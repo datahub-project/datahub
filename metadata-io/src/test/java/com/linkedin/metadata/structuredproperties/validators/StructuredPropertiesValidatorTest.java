@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
@@ -28,8 +29,11 @@ import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.structured.AttributedPropertyValues;
+import com.linkedin.structured.AttributedPropertyValuesArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.PropertyCardinality;
 import com.linkedin.structured.PropertyValue;
 import com.linkedin.structured.PropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -42,10 +46,12 @@ import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.net.URISyntaxException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -1312,6 +1318,205 @@ public class StructuredPropertiesValidatorTest {
     StructuredProperties duplicated = merge(stored, sourceKeyedPatch);
     assertEquals(duplicated.getProperties().size(), 2);
     Assert.assertTrue(validate(duplicated, propertyUrn, stringPropertyDef) > 0);
+  }
+
+  private static final Urn SOURCE_A = UrnUtils.getUrn("urn:li:dataHubAction:a");
+
+  private static AttributedPropertyValues attributed(@Nullable Urn source, Object... values) {
+    AttributedPropertyValues item =
+        new AttributedPropertyValues()
+            .setValues(
+                new PrimitivePropertyValueArray(
+                    Arrays.stream(values)
+                        .map(
+                            v ->
+                                v instanceof String
+                                    ? PrimitivePropertyValue.create((String) v)
+                                    : PrimitivePropertyValue.create((Double) v))
+                        .collect(Collectors.toList())));
+    if (source != null) {
+      item.setAttribution(
+          new MetadataAttribution()
+              .setSource(source)
+              .setActor(UrnUtils.getUrn("urn:li:corpuser:datahub"))
+              .setTime(0L));
+    }
+    return item;
+  }
+
+  private static StructuredProperties withAttributedValues(
+      Urn propertyUrn, List<Object> applied, AttributedPropertyValues... items) {
+    return new StructuredProperties()
+        .setProperties(
+            new StructuredPropertyValueAssignmentArray(
+                new StructuredPropertyValueAssignment()
+                    .setPropertyUrn(propertyUrn)
+                    .setValues(attributed(null, applied.toArray()).getValues())
+                    .setAttributedValues(new AttributedPropertyValuesArray(Arrays.asList(items)))));
+  }
+
+  @Test
+  public void testAttributedValuesAreCheckedWhetherOrNotTheyApply() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retentionDays");
+    StructuredPropertyDefinition numberDef =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"))
+            .setCardinality(PropertyCardinality.SINGLE);
+
+    assertEquals(
+        validate(
+            withAttributedValues(
+                propertyUrn, List.of(30.0), attributed(null, 30.0), attributed(SOURCE_A, 90.0)),
+            propertyUrn,
+            numberDef),
+        0L);
+    assertTrue(
+        validate(
+                withAttributedValues(
+                    propertyUrn, List.of(30.0), attributed(null, 30.0), attributed(SOURCE_A, "x")),
+                propertyUrn,
+                numberDef)
+            > 0,
+        "an unapplied value of the wrong type is rejected");
+    assertTrue(
+        validate(
+                withAttributedValues(
+                    propertyUrn,
+                    List.of(30.0),
+                    attributed(null, 30.0),
+                    attributed(SOURCE_A, 60.0, 90.0)),
+                propertyUrn,
+                numberDef)
+            > 0,
+        "a single-valued property allows one value per source");
+    assertTrue(
+        validate(
+                withAttributedValues(
+                    propertyUrn,
+                    List.of(30.0),
+                    attributed(SOURCE_A, 30.0),
+                    attributed(SOURCE_A, 60.0)),
+                propertyUrn,
+                numberDef)
+            > 0,
+        "a source holds at most one entry");
+  }
+
+  @Test
+  public void testImmutablePropertyRejectsASecondSource() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:immutableDays");
+    StructuredPropertyDefinition immutableDef =
+        new StructuredPropertyDefinition()
+            .setImmutable(true)
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"));
+    StructuredProperties previous =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(propertyUrn)
+                        .setValues(
+                            new PrimitivePropertyValueArray(PrimitivePropertyValue.create(30.0)))));
+
+    assertEquals(
+        StructuredPropertiesValidator.validateImmutable(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    TEST_DATASET_URN,
+                    previous,
+                    withAttributedValues(propertyUrn, List.of(30.0), attributed(null, 30.0)),
+                    TEST_REGISTRY),
+                new MockAspectRetriever(propertyUrn, immutableDef))
+            .count(),
+        0L,
+        "recording the stored value under no source is not a change");
+    assertEquals(
+        StructuredPropertiesValidator.validateImmutable(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    TEST_DATASET_URN,
+                    previous,
+                    withAttributedValues(
+                        propertyUrn,
+                        List.of(30.0),
+                        attributed(null, 30.0),
+                        attributed(SOURCE_A, 60.0)),
+                    TEST_REGISTRY),
+                new MockAspectRetriever(propertyUrn, immutableDef))
+            .count(),
+        1L);
+  }
+
+  @Test
+  public void testProposedPatchChecksEveryAddShape() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retentionDays");
+    StructuredPropertyDefinition numberDef =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"));
+
+    assertEquals(proposedPatchFailures(propertyUrn, numberDef, 90.0), 0L);
+    assertEquals(
+        proposedPatchFailures(propertyUrn, numberDef, "ninety"),
+        1L,
+        "a source's value is checked even though the patch also sets the applied values");
+  }
+
+  private long proposedPatchFailures(
+      Urn propertyUrn, StructuredPropertyDefinition definition, Object sourceValue)
+      throws Exception {
+    GenericJsonPatch.PatchOp plain = new GenericJsonPatch.PatchOp();
+    plain.setOp("add");
+    plain.setPath("/properties/" + propertyUrn);
+    plain.setValue(
+        Map.of("propertyUrn", propertyUrn.toString(), "values", List.of(Map.of("double", 30.0))));
+    GenericJsonPatch.PatchOp emptySegment = new GenericJsonPatch.PatchOp();
+    emptySegment.setOp("add");
+    emptySegment.setPath("/properties/" + propertyUrn + "/");
+    emptySegment.setValue(
+        Map.of("propertyUrn", propertyUrn.toString(), "values", List.of(Map.of("double", 30.0))));
+    GenericJsonPatch.PatchOp sourced = new GenericJsonPatch.PatchOp();
+    sourced.setOp("add");
+    sourced.setPath("/properties/" + propertyUrn + "/" + SOURCE_A);
+    sourced.setValue(
+        Map.of(
+            "values",
+            List.of(Map.of(sourceValue instanceof String ? "string" : "double", sourceValue))));
+
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(TEST_DATASET_URN);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME);
+    mcp.setChangeType(ChangeType.PATCH);
+    mcp.setAspect(
+        GenericRecordUtils.serializePatch(
+            GenericJsonPatch.builder()
+                .arrayPrimaryKeys(Map.of("properties", List.of("propertyUrn")))
+                .patch(List.of(plain, emptySegment, sourced))
+                .build(),
+            TEST_OP_CONTEXT.getObjectMapper()));
+    PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .build(
+                mcp,
+                new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")).setTime(0L),
+                TEST_REGISTRY);
+
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    MockAspectRetriever aspectRetriever = new MockAspectRetriever(propertyUrn, definition);
+    aspectRetriever.setEntityRegistry(TEST_REGISTRY);
+    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    StructuredPropertiesValidator validator =
+        new StructuredPropertiesValidator()
+            .setConfig(
+                AspectPluginConfig.builder()
+                    .className(StructuredPropertiesValidator.class.getName())
+                    .enabled(true)
+                    .supportedOperations(List.of("UPSERT", "PATCH"))
+                    .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                    .build());
+    return validator
+        .validateProposed(TEST_OP_CONTEXT, List.of(patchItem), retrieverContext, null)
+        .count();
   }
 
   private static StructuredProperties merge(StructuredProperties stored, GenericJsonPatch patch)

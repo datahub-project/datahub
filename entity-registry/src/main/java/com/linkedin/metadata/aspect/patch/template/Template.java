@@ -11,6 +11,8 @@ import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonPatch;
 import java.io.StringReader;
+import java.util.List;
+import java.util.Map;
 import javax.annotation.Nonnull;
 
 public interface Template<T extends RecordTemplate> {
@@ -75,6 +77,15 @@ public interface Template<T extends RecordTemplate> {
   /** Creates the missing parents of the patch paths, which JSON Patch requires to exist. */
   default JsonNode populateParents(JsonNode transformed, JsonPatch jsonPatch) {
     return populateTopLevelKeys(transformed, jsonPatch);
+  }
+
+  /**
+   * Whether this template, rather than the generic patch template, applies a patch that names these
+   * array primary keys. A template claims keys whose paths the generic template would misread, for
+   * example paths into an array nested inside an array element.
+   */
+  default boolean appliesArrayPrimaryKeys(@Nonnull Map<String, List<String>> arrayPrimaryKeys) {
+    return false;
   }
 
   /**

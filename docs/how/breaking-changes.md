@@ -88,15 +88,35 @@ When a request meets a server error, a timeout, a dropped connection or a failed
 
 - **(Python SDK / Ingestion)** The REST and Kafka emitters now reject an `entityUrn` that `Urn.from_string` cannot parse, raising `InvalidUrnError` before the write is sent. Previously such a URN was accepted by GMS — which only rejects reserved characters inside URN components when `STRICT_URN_VALIDATION_ENABLED` is enabled, and that defaults to false — then persisted, after which every typed-URN read of that entity failed forever with nothing surfaced at write time. The guard parses with `Urn.from_string`, so it accepts exactly what a reader accepts and can only reject URNs that were already unreadable. Two shapes are affected in practice: reserved characters (`(`, `)`, `,`, `␟`) left unencoded inside an id, and structurally malformed URNs such as a dataset URN whose platform component is not a `dataPlatform` URN. Reading an already-persisted bad URN, constructing a `MetadataChangeProposalWrapper` from it, and soft-deleting it (a `Status(removed=True)` write) are deliberately unaffected, so migration tooling, `datahub delete` and stateful ingestion's stale-entity removal can still handle existing entities. The pgQueue emitter applies the same check. **Action:** build URNs with the typed classes (`DatasetUrn(...)`, `DashboardUrn(...)`) or the `make_*_urn` builders, which URL-encode reserved characters for you, rather than assembling URN strings by hand.
 
+### Structured properties keep each source's value
+
+A structured property on an asset can now hold a value from each source that sets it: a person in the UI, an automation, or an ingestion source. The asset still shows one set of values, but values from other sources are kept instead of being overwritten.
+
+For example, "Retention" holds one value. A person sets it to "30 days". An automation then sets "90 days". The asset keeps showing "30 days", and "90 days" is stored behind it. If the person removes their value, "90 days" is shown.
+
+**Which value is shown:** for a property that holds one value, a value set in the UI or by an SDK write without a source comes first, then values from other sources, the most recent first. For a property that holds several values, every source's values are shown together.
+
+**What changes for you:**
+
+- An automation or ingestion source that writes with an attribution source no longer replaces a value set in the UI. Before, the last write won.
+- A write without a source still replaces the values that are shown. Values another source set stay stored, and one of them is shown again if the shown value is removed.
+- Removing a property, in the UI or with `remove_structured_property(key)`, removes the values that are shown. A value another source set is then shown, if there is one. `remove_structured_property(key, attribution_source=...)` removes only that source's values.
+- The `attribution_source` argument of the Python `set_structured_property` and `add_structured_property`, and the Java `setStringProperty(urn, value, attributionSource)`, work again: they set that source's value. `set_structured_property_manual` does the same when the assignment's attribution has a source.
+- The `structuredProperties` aspect gets a new field, `attributedValues`, on each property, listing what each source set. `values` still holds the values that are shown, so search, lineage and the UI read it as before. The `attribution` field on a property is deprecated: it is set only when the shown values all come from one source.
+- Entity change events for structured properties fire also when only a stored value that is not shown changes, and carry a new `attributedValues` parameter. See [Entity Change Event](../actions/events/entity-change-event.md).
+- An immutable property now also rejects a value from a second source once it is set.
+
+**Action:** upgrade GMS before SDKs that send `attribution_source` on writes: an older GMS rejects such a write when the property already has a value from another source. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
 
 **Before:** SDKs from v1.6.0 up to this release key these writes on the property urn plus the attribution source. If the property already has a value from a different source, including one set in the UI or by an action, the write adds a second value assignment and GMS rejects the whole patch, so the other properties in it are not written either. Sent asynchronously, the failure appears only in the GMS or MCE consumer logs, not to the caller. SDKs older than v1.6.0 key these writes on the property urn alone and are not affected.
 
-**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. If an aspect still holds two values for one property, written before GMS rejected that, any structured property patch to it now merges them into one entry instead of being rejected; the merged entry can take its values from one and its attribution or creation stamp from the other. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. See the next entry for how a builder orders requests. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
+**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. If an aspect still holds two values for one property, written before GMS rejected that, any structured property patch to it now merges them into one entry instead of being rejected; the merged entry can take its values from one and its attribution or creation stamp from the other. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. See the next entry for how a builder orders requests. A write with an attribution source is keyed on the source; see "Structured properties keep each source's value" above.
 
-**Action:** if you use an SDK from v1.6.0 up to this release, upgrade it; SDK writes need no server change. If you use forms, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`: `build()` on such a builder now throws `IllegalStateException` at run time, which the compiler does not catch. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
+**Action:** if you use an SDK from v1.6.0 up to this release, upgrade it; SDK writes need no server change. If you use forms, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` or `setStringProperty` along with other operations needs `buildAll()` instead of `build()`: `build()` on such a builder now throws `IllegalStateException` at run time, which the compiler does not catch. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
 
 ### SDK: patch builders send requests in call order ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
@@ -104,7 +124,7 @@ When a request meets a server error, a timeout, a dropped connection or a failed
 
 - tags: `add_tag` with a `remove_tag` that has no `attribution_source`, which removes the tag from every source;
 - terms: `add_term` with `set_terms_for_source`;
-- structured properties: writes with a source-scoped `remove_structured_property`.
+- structured properties: writes without a source with writes or removes that have one.
 
 Links are affected the same way, without attribution: `add_institutional_memory` with the `_by_url_and_label` methods.
 

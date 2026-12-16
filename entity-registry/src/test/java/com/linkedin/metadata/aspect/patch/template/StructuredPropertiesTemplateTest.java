@@ -13,6 +13,7 @@ import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
+import java.io.StringReader;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -285,5 +286,139 @@ public class StructuredPropertiesTemplateTest {
     Assert.assertEquals(propX.get(0).getValues().get(0).getString(), "newValue");
     Assert.assertFalse(propX.get(0).hasAttribution());
     Assert.assertEquals(byUrn.get("urn:li:structuredProperty:propY").size(), 1);
+  }
+
+  private static final String PROP = "urn:li:structuredProperty:retention";
+  private static final String SOURCE = "urn:li:dataHubAction:automation";
+
+  private static JsonPatch ops(String... ops) {
+    return Json.createPatch(
+        Json.createReader(new StringReader("[" + String.join(",", ops) + "]")).readArray());
+  }
+
+  private static String add(String path, String value) {
+    return "{\"op\":\"add\",\"path\":\"" + path + "\",\"value\":" + value + "}";
+  }
+
+  private static String remove(String path) {
+    return "{\"op\":\"remove\",\"path\":\"" + path + "\"}";
+  }
+
+  private static String values(String... values) {
+    return "{\"values\":["
+        + Arrays.stream(values)
+            .map(v -> "{\"string\":\"" + v + "\"}")
+            .collect(Collectors.joining(","))
+        + "]}";
+  }
+
+  private static StructuredProperties legacyEntry(String value) {
+    return new StructuredProperties()
+        .setProperties(
+            new StructuredPropertyValueAssignmentArray(
+                new StructuredPropertyValueAssignment()
+                    .setPropertyUrn(UrnUtils.getUrn(PROP))
+                    .setValues(
+                        new PrimitivePropertyValueArray(PrimitivePropertyValue.create(value)))));
+  }
+
+  private static Map<String, List<String>> bySource(StructuredPropertyValueAssignment entry) {
+    return entry.getAttributedValues().stream()
+        .collect(
+            Collectors.toMap(
+                item ->
+                    item.hasAttribution() && item.getAttribution().hasSource()
+                        ? item.getAttribution().getSource().toString()
+                        : "none",
+                item ->
+                    item.getValues().stream()
+                        .map(PrimitivePropertyValue::getString)
+                        .collect(Collectors.toList())));
+  }
+
+  @Test
+  public void testSourceAddFromOldClientOnLegacyEntryKeepsItsValues() throws Exception {
+    StructuredProperties result =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"),
+            ops(add("/properties/" + PROP + "/" + SOURCE, values("90 days"))));
+
+    StructuredPropertyValueAssignment entry = result.getProperties().get(0);
+    Assert.assertEquals(entry.getValues().get(0).getString(), "30 days");
+    Assert.assertEquals(
+        bySource(entry), Map.of("none", List.of("30 days"), SOURCE, List.of("90 days")));
+    MetadataAttribution attribution =
+        entry.getAttributedValues().stream()
+            .filter(item -> item.hasAttribution())
+            .findFirst()
+            .orElseThrow()
+            .getAttribution();
+    Assert.assertEquals(attribution.getActor().toString(), "urn:li:corpuser:__datahub_system");
+    Assert.assertTrue(attribution.getTime() > 0);
+  }
+
+  @Test
+  public void testSourceAddTakesTheSourceFromThePath() throws Exception {
+    String value =
+        "{\"propertyUrn\":\""
+            + PROP
+            + "\",\"values\":[{\"string\":\"90 days\"}],"
+            + "\"attribution\":{\"source\":\"urn:li:dataHubAction:other\","
+            + "\"actor\":\"urn:li:corpuser:bot\",\"time\":7}}";
+
+    StructuredProperties result =
+        TEMPLATE.applyPatch(
+            TEMPLATE.getDefault(), ops(add("/properties/" + PROP + "/" + SOURCE, value)));
+
+    StructuredPropertyValueAssignment entry = result.getProperties().get(0);
+    Assert.assertTrue(entry.getValues().isEmpty(), "applied values are left to the mutator");
+    MetadataAttribution attribution = entry.getAttributedValues().get(0).getAttribution();
+    Assert.assertEquals(attribution.getSource().toString(), SOURCE);
+    Assert.assertEquals(attribution.getActor().toString(), "urn:li:corpuser:bot");
+    Assert.assertEquals(attribution.getTime().longValue(), 7L);
+  }
+
+  @Test
+  public void testPropertyAddKeepsWhatEachSourceAssigned() throws Exception {
+    StructuredProperties stored =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"),
+            ops(add("/properties/" + PROP + "/" + SOURCE, values("90 days"))));
+
+    for (String path : List.of("/properties/" + PROP, "/properties/" + PROP + "/")) {
+      StructuredPropertyValueAssignment entry =
+          TEMPLATE.applyPatch(stored, ops(add(path, values("60 days")))).getProperties().get(0);
+      Assert.assertEquals(entry.getValues().get(0).getString(), "60 days", path);
+      Assert.assertEquals(
+          bySource(entry), Map.of("none", List.of("30 days"), SOURCE, List.of("90 days")), path);
+    }
+  }
+
+  @Test
+  public void testSourceRemoveDropsOnlyThatSource() throws Exception {
+    StructuredProperties stored =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"),
+            ops(add("/properties/" + PROP + "/" + SOURCE, values("90 days"))));
+
+    StructuredPropertyValueAssignment entry =
+        TEMPLATE
+            .applyPatch(stored, ops(remove("/properties/" + PROP + "/" + SOURCE)))
+            .getProperties()
+            .get(0);
+    Assert.assertEquals(bySource(entry), Map.of("none", List.of("30 days")));
+
+    StructuredProperties untouched =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"),
+            ops(remove("/properties/urn:li:structuredProperty:other/" + SOURCE)));
+    Assert.assertEquals(untouched, legacyEntry("30 days"));
+  }
+
+  @Test
+  public void testPropertyRemoveWithEmptyLastSegmentRemovesTheEntry() throws Exception {
+    StructuredProperties result =
+        TEMPLATE.applyPatch(legacyEntry("30 days"), ops(remove("/properties/" + PROP + "/")));
+    Assert.assertTrue(result.getProperties().isEmpty());
   }
 }

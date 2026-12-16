@@ -11,9 +11,10 @@ record StructuredPropertyValueAssignment {
   propertyUrn: Urn
 
   /**
-   * The value assigned to the property.
+   * The values applied to the property: the ones search, lineage and the UI read. When
+   * attributedValues is present, these are derived from it.
    */
-   values: array[PrimitivePropertyValue]
+  values: array[PrimitivePropertyValue]
 
   /**
    * Audit stamp containing who created this relationship edge and when
@@ -25,9 +26,10 @@ record StructuredPropertyValueAssignment {
    */
   lastModified: optional AuditStamp
 
-  
   /**
-   * Information about who, why, and how this metadata was applied
+   * Information about who, why, and how this metadata was applied.
+   * Deprecated: read attributedValues instead. This is set only when a single source holds all
+   * of the applied values.
    */
   @Searchable = {
     "/time": {
@@ -46,7 +48,14 @@ record StructuredPropertyValueAssignment {
         "queryByDefault": false,
       },
   }
+  @deprecated = "Read attributedValues instead."
   attribution: optional MetadataAttribution
+
+  /**
+   * What each attribution source assigned. At most one entry per attribution source. May hold
+   * values that are not applied. Kept in sync with values by a mutation hook.
+   */
+  attributedValues: optional array[AttributedPropertyValues]
 }
 
 

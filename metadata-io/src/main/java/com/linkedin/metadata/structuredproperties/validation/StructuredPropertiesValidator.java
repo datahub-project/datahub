@@ -14,6 +14,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
@@ -37,6 +38,8 @@ import com.linkedin.metadata.models.LogicalValueType;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.DataPlatformInstanceUtils;
+import com.linkedin.structured.AttributedPropertyValues;
+import com.linkedin.structured.AttributedPropertyValuesArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -56,6 +59,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -200,6 +204,10 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             .build(aspectRetriever));
   }
 
+  /**
+   * The entries a PATCH adds, one per property: {@code add /properties/<urn>} sets the entry's
+   * values, and {@code add /properties/<urn>/<source>} sets what that source assigned.
+   */
   @Nonnull
   public static List<StructuredPropertyValueAssignment> extractPatchAddAssignments(
       @Nonnull MCPItem patchItem, @Nonnull ObjectMapper objectMapper) {
@@ -207,7 +215,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     if (genericJsonPatch == null || genericJsonPatch.getPatch() == null) {
       return List.of();
     }
-    List<StructuredPropertyValueAssignment> assignments = new ArrayList<>();
+    Map<Urn, StructuredPropertyValueAssignment> entries = new LinkedHashMap<>();
     for (GenericJsonPatch.PatchOp op : genericJsonPatch.getPatch()) {
       if (op.getOp() == null || !"add".equalsIgnoreCase(op.getOp()) || op.getValue() == null) {
         continue;
@@ -217,16 +225,73 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       }
       StructuredPropertyValueAssignment assignment =
           parseAssignmentFromPatchValue(op.getValue(), objectMapper);
-      if (assignment != null) {
-        assignments.add(assignment);
-      } else {
+      if (assignment != null && !assignment.hasPropertyUrn()) {
+        Urn propertyUrn = pathSegmentUrn(op.getPath(), 2);
+        if (propertyUrn != null) {
+          assignment.setPropertyUrn(propertyUrn);
+        }
+      }
+      if (assignment != null && !assignment.hasValues()) {
+        assignment.setValues(new PrimitivePropertyValueArray());
+      }
+      if (assignment == null || !assignment.hasPropertyUrn()) {
         log.warn(
             "Skipping unparseable structured property PATCH add on {} path={}",
             patchItem.getUrn(),
             op.getPath());
+        continue;
       }
+      Urn source = pathSegmentUrn(op.getPath(), 3);
+      if (source == null) {
+        StructuredPropertyValueAssignment previous =
+            entries.put(assignment.getPropertyUrn(), assignment);
+        if (previous != null
+            && previous.hasAttributedValues()
+            && !assignment.hasAttributedValues()) {
+          assignment.setAttributedValues(previous.getAttributedValues());
+        }
+        continue;
+      }
+      StructuredPropertyValueAssignment entry =
+          entries.computeIfAbsent(
+              assignment.getPropertyUrn(),
+              urn ->
+                  new StructuredPropertyValueAssignment()
+                      .setPropertyUrn(urn)
+                      .setValues(new PrimitivePropertyValueArray()));
+      List<AttributedPropertyValues> items =
+          entry.hasAttributedValues()
+              ? new ArrayList<>(entry.getAttributedValues())
+              : new ArrayList<>();
+      items.removeIf(item -> source.equals(StructuredPropertyUtils.getSource(item)));
+      items.add(
+          new AttributedPropertyValues()
+              .setValues(assignment.getValues())
+              .setAttribution(
+                  new MetadataAttribution()
+                      .setSource(source)
+                      .setActor(UrnUtils.getUrn(SYSTEM_ACTOR))
+                      .setTime(0L)));
+      entry.setAttributedValues(new AttributedPropertyValuesArray(items));
     }
-    return assignments;
+    return new ArrayList<>(entries.values());
+  }
+
+  /**
+   * The urn at {@code index} in a path {@code /properties/<urn>/<source>}: 2 for the property, 3
+   * for the source. Null when the path has no urn there.
+   */
+  @Nullable
+  private static Urn pathSegmentUrn(@Nonnull String path, int index) {
+    String[] segments = path.split("/", -1);
+    if (segments.length > 4 || segments.length <= index || segments[index].isEmpty()) {
+      return null;
+    }
+    try {
+      return Urn.createFromString(segments[index].replace("~1", "/").replace("~0", "~"));
+    } catch (URISyntaxException e) {
+      return null;
+    }
   }
 
   @Nonnull
@@ -409,6 +474,14 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
               .ifPresent(exceptions::addException);
         }
 
+        validateAttributedValues(
+                i,
+                structuredPropertyValueAssignment,
+                structuredPropertyDefinition,
+                keywordMaxLength,
+                dropOversizedKeywordValuesFromIndex)
+            .forEach(exceptions::addException);
+
         // Check allowed platforms
         validateAllowedPlatforms(i, propertyUrn, structuredPropertyDefinition, entityPlatformUrns)
             .ifPresent(exceptions::addException);
@@ -416,6 +489,57 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     }
 
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * At most one {@code attributedValues} item per source, and every item's values pass the checks
+   * applied values pass, whether they apply or not.
+   */
+  private static List<AspectValidationException> validateAttributedValues(
+      @Nonnull BatchItem item,
+      @Nonnull StructuredPropertyValueAssignment assignment,
+      @Nonnull StructuredPropertyDefinition definition,
+      int keywordMaxLength,
+      boolean dropOversizedKeywordValuesFromIndex) {
+    if (!assignment.hasAttributedValues()) {
+      return List.of();
+    }
+    Urn propertyUrn = assignment.getPropertyUrn();
+    List<AspectValidationException> failures = new ArrayList<>();
+    Set<Optional<Urn>> sources = new HashSet<>();
+    for (AttributedPropertyValues attributed : assignment.getAttributedValues()) {
+      Urn source = StructuredPropertyUtils.getSource(attributed);
+      if (!sources.add(Optional.ofNullable(source))) {
+        failures.add(
+            AspectValidationException.forItem(
+                item,
+                String.format(
+                    "Property: %s has more than one attributedValues entry for source %s",
+                    propertyUrn, source)));
+      }
+      if (definition.getCardinality() == PropertyCardinality.SINGLE
+          && attributed.getValues().size() > 1) {
+        failures.add(
+            AspectValidationException.forItem(
+                item,
+                String.format(
+                    "Property: %s has cardinality 1, but source %s assigned multiple values: %s",
+                    propertyUrn, source, attributed.getValues())));
+      }
+      for (PrimitivePropertyValue value : attributed.getValues()) {
+        validateType(item, propertyUrn, definition, value).ifPresent(failures::add);
+        validateAllowedValues(item, propertyUrn, definition, value).ifPresent(failures::add);
+        validateKeywordByteLength(
+                item,
+                propertyUrn,
+                definition,
+                value,
+                keywordMaxLength,
+                dropOversizedKeywordValuesFromIndex)
+            .ifPresent(failures::add);
+      }
+    }
+    return failures;
   }
 
   public static Stream<AspectValidationException> validateImmutable(
@@ -465,7 +589,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
                   StructuredPropertyValueAssignment assignment = entry.getValue();
 
                   if (oldImmutablePropertyMap.containsKey(propertyUrn)
-                      && !oldImmutablePropertyMap.get(propertyUrn).equals(assignment)) {
+                      && changed(oldImmutablePropertyMap.get(propertyUrn), assignment)) {
                     exceptions.addException(
                         i, String.format("Cannot mutate an immutable property: %s", propertyUrn));
                   }
@@ -483,6 +607,16 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     }
 
     return exceptions.streamAllExceptions();
+  }
+
+  /** Whether the applied values, or what any source assigned, differ. */
+  private static boolean changed(
+      @Nonnull StructuredPropertyValueAssignment previous,
+      @Nonnull StructuredPropertyValueAssignment proposed) {
+    return !new HashSet<>(previous.getValues()).equals(new HashSet<>(proposed.getValues()))
+        || !StructuredPropertyUtils.sameAttributedValues(
+            StructuredPropertyUtils.getAttributedValues(previous),
+            StructuredPropertyUtils.getAttributedValues(proposed));
   }
 
   private static Set<Urn> validateStructuredPropertyUrns(

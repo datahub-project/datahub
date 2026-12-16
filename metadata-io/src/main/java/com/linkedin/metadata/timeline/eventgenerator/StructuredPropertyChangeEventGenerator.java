@@ -6,23 +6,30 @@ import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.timeline.data.ChangeCategory;
 import com.linkedin.metadata.timeline.data.ChangeEvent;
 import com.linkedin.metadata.timeline.data.ChangeOperation;
 import com.linkedin.metadata.timeline.data.ChangeTransaction;
 import com.linkedin.metadata.timeline.data.SemanticChangeType;
 import com.linkedin.metadata.timeline.data.entity.StructuredPropertyAssignmentChangeEvent;
+import com.linkedin.metadata.timeline.data.entity.StructuredPropertyAssignmentChangeEvent.SourceChange;
+import com.linkedin.structured.AttributedPropertyValues;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import jakarta.json.JsonPatch;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 public class StructuredPropertyChangeEventGenerator
     extends EntityChangeEventGenerator<StructuredProperties> {
@@ -111,6 +118,7 @@ public class StructuredPropertyChangeEventGenerator
     for (Urn propertyUrn : allPropertyUrns) {
       StructuredPropertyValueAssignment baseAssignment = baseAssignments.get(propertyUrn);
       StructuredPropertyValueAssignment targetAssignment = targetAssignments.get(propertyUrn);
+      List<SourceChange> sourceChanges = sourceChanges(baseAssignment, targetAssignment);
 
       if (baseAssignment == null) {
         changeEvents.add(
@@ -118,6 +126,7 @@ public class StructuredPropertyChangeEventGenerator
                 ChangeOperation.ADD,
                 STRUCTURED_PROPERTY_ADDED_FORMAT,
                 targetAssignment,
+                sourceChanges,
                 entityUrn,
                 auditStamp));
       } else if (targetAssignment == null) {
@@ -126,14 +135,18 @@ public class StructuredPropertyChangeEventGenerator
                 ChangeOperation.REMOVE,
                 STRUCTURED_PROPERTY_REMOVED_FORMAT,
                 baseAssignment,
+                sourceChanges,
                 entityUrn,
                 auditStamp));
-      } else if (!baseAssignment.getValues().equals(targetAssignment.getValues())) {
+      } else if (!new HashSet<>(baseAssignment.getValues())
+              .equals(new HashSet<>(targetAssignment.getValues()))
+          || sourceChanges.stream().anyMatch(change -> change.operation() != null)) {
         changeEvents.add(
             buildChangeEvent(
                 ChangeOperation.MODIFY,
                 STRUCTURED_PROPERTY_CHANGED_FORMAT,
                 targetAssignment,
+                sourceChanges,
                 entityUrn,
                 auditStamp));
       }
@@ -153,10 +166,56 @@ public class StructuredPropertyChangeEventGenerator
     return map;
   }
 
+  /**
+   * What each attribution source assigns to the property after the change, followed by the sources
+   * the change removed.
+   */
+  private static List<SourceChange> sourceChanges(
+      @Nullable StructuredPropertyValueAssignment base,
+      @Nullable StructuredPropertyValueAssignment target) {
+    Map<Optional<Urn>, AttributedPropertyValues> baseBySource = bySource(base);
+    Map<Optional<Urn>, AttributedPropertyValues> targetBySource = bySource(target);
+
+    List<SourceChange> sourceChanges = new ArrayList<>();
+    targetBySource.forEach(
+        (source, values) -> {
+          AttributedPropertyValues previous = baseBySource.get(source);
+          ChangeOperation operation = null;
+          if (previous == null) {
+            operation = ChangeOperation.ADD;
+          } else if (!new HashSet<>(previous.getValues())
+              .equals(new HashSet<>(values.getValues()))) {
+            operation = ChangeOperation.MODIFY;
+          }
+          sourceChanges.add(new SourceChange(values, operation));
+        });
+    baseBySource.forEach(
+        (source, values) -> {
+          if (!targetBySource.containsKey(source)) {
+            sourceChanges.add(new SourceChange(values, ChangeOperation.REMOVE));
+          }
+        });
+    return sourceChanges;
+  }
+
+  private static Map<Optional<Urn>, AttributedPropertyValues> bySource(
+      @Nullable StructuredPropertyValueAssignment assignment) {
+    Map<Optional<Urn>, AttributedPropertyValues> bySource = new LinkedHashMap<>();
+    for (AttributedPropertyValues values :
+        StructuredPropertyUtils.getAttributedValues(assignment)) {
+      if (!values.getValues().isEmpty()) {
+        bySource.putIfAbsent(
+            Optional.ofNullable(StructuredPropertyUtils.getSource(values)), values);
+      }
+    }
+    return bySource;
+  }
+
   private static ChangeEvent buildChangeEvent(
       final ChangeOperation operation,
       final String descriptionFormat,
       final StructuredPropertyValueAssignment assignment,
+      final List<SourceChange> sourceChanges,
       final String entityUrn,
       final AuditStamp auditStamp) {
     return StructuredPropertyAssignmentChangeEvent
@@ -169,7 +228,9 @@ public class StructuredPropertyChangeEventGenerator
         .description(
             String.format(descriptionFormat, assignment.getPropertyUrn().getId(), entityUrn))
         .auditStamp(auditStamp)
-        .structuredPropertyValueAssignment(assignment)
+        .propertyUrn(assignment.getPropertyUrn())
+        .propertyValues(assignment.getValues())
+        .sourceChanges(sourceChanges)
         .build();
   }
 }

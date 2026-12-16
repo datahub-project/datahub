@@ -9,7 +9,10 @@ import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.timeline.data.ChangeEvent;
+import com.linkedin.metadata.timeline.data.ChangeOperation;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.AttributedPropertyValues;
+import com.linkedin.structured.AttributedPropertyValuesArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -538,5 +541,97 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
         "urn:li:structuredProperty:io.acryl.propertyC",
         actual.get(2).getParameters().get("propertyUrn").toString());
     assertEquals("[\"3\",\"4\"]", actual.get(2).getParameters().get("propertyValues"));
+  }
+
+  private static final String RETENTION = "urn:li:structuredProperty:io.acryl.retention";
+  private static final String AUTOMATION = "urn:li:dataHubAction:automation";
+
+  private static StructuredPropertyValueAssignment withSources(
+      StructuredPropertyValueAssignment entry, AttributedPropertyValues... items) {
+    return entry.setAttributedValues(new AttributedPropertyValuesArray(Arrays.asList(items)));
+  }
+
+  private static AttributedPropertyValues sourceValues(String source, String... values)
+      throws Exception {
+    AttributedPropertyValues item =
+        new AttributedPropertyValues().setValues(buildAssignment(RETENTION, values).getValues());
+    if (source != null) {
+      item.setAttribution(
+          new MetadataAttribution()
+              .setSource(Urn.createFromString(source))
+              .setActor(Urn.createFromString("urn:li:corpuser:__datahub_system"))
+              .setTime(0L)
+              .setSourceDetail(new StringMap(Map.of("rule", "r1"))));
+    }
+    return item;
+  }
+
+  private static List<ChangeEvent> diff(StructuredProperties from, StructuredProperties to)
+      throws Exception {
+    return new StructuredPropertyChangeEventGenerator()
+        .getChangeEvents(
+            Urn.createFromString(
+                "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleHdfsDataset,PROD)"),
+            "dataset",
+            "structuredProperties",
+            new Aspect<>(from, new SystemMetadata()),
+            new Aspect<>(to, new SystemMetadata()),
+            new AuditStamp()
+                .setActor(Urn.createFromString("urn:li:corpuser:__datahub_system"))
+                .setTime(1L));
+  }
+
+  @Test
+  public void testUnappliedValueChangeIsAModifyWithUnchangedValues() throws Exception {
+    StructuredProperties before =
+        buildStructuredProperties(
+            withSources(buildAssignment(RETENTION, "30 days"), sourceValues(null, "30 days")));
+    StructuredProperties after =
+        buildStructuredProperties(
+            withSources(
+                buildAssignment(RETENTION, "30 days"),
+                sourceValues(null, "30 days"),
+                sourceValues(AUTOMATION, "90 days")));
+
+    List<ChangeEvent> events = diff(before, after);
+
+    assertEquals(1, events.size());
+    assertEquals(ChangeOperation.MODIFY, events.get(0).getOperation());
+    Map<String, Object> parameters = events.get(0).getParameters();
+    assertEquals("[\"30 days\"]", parameters.get("propertyValues"));
+    assertEquals("{\"rule\":\"r1\"}", parameters.get("sourceDetails"));
+    assertEquals(
+        "[{\"source\":null,\"values\":[\"30 days\"]},"
+            + "{\"source\":\""
+            + AUTOMATION
+            + "\",\"operation\":\"ADD\",\"values\":[\"90 days\"]}]",
+        parameters.get("attributedValues"));
+  }
+
+  @Test
+  public void testRemovedSourceIsListedWithTheValuesItHeld() throws Exception {
+    StructuredProperties before =
+        buildStructuredProperties(
+            withSources(
+                buildAssignment(RETENTION, "30 days"),
+                sourceValues(null, "30 days"),
+                sourceValues(AUTOMATION, "90 days")));
+    StructuredProperties after =
+        buildStructuredProperties(
+            withSources(
+                buildAssignment(RETENTION, "90 days"), sourceValues(AUTOMATION, "90 days")));
+
+    List<ChangeEvent> events = diff(before, after);
+
+    assertEquals(1, events.size());
+    Map<String, Object> parameters = events.get(0).getParameters();
+    assertEquals("[\"90 days\"]", parameters.get("propertyValues"));
+    assertEquals("{}", parameters.get("sourceDetails"));
+    assertEquals(
+        "[{\"source\":\""
+            + AUTOMATION
+            + "\",\"values\":[\"90 days\"]},"
+            + "{\"source\":null,\"operation\":\"REMOVE\",\"values\":[\"30 days\"]}]",
+        parameters.get("attributedValues"));
   }
 }

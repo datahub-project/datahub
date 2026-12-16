@@ -18,6 +18,7 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.AssertionAuthorizationUtils;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
@@ -130,7 +131,7 @@ public class StructuredPropertyPrivilegeConstraintsValidator
       // removed too - each one must be authorized, or a constrained user could bypass the
       // per-property removal check by deleting the aspect outright.
       difference =
-          currentProps == null ? Collections.emptySet() : valuesByProperty(currentProps).keySet();
+          currentProps == null ? Collections.emptySet() : entriesByProperty(currentProps).keySet();
     } else {
       StructuredProperties newProps;
       newProps =
@@ -188,40 +189,51 @@ public class StructuredPropertyPrivilegeConstraintsValidator
             aspectRetriever.getEntityRegistry(), info));
   }
 
-  /** A property URN is "changed" if it was added, removed, or its values differ. */
+  /**
+   * A property URN is "changed" if it was added, removed, its values differ, or the write sets what
+   * an attribution source assigned to it and that differs.
+   */
   private Set<Urn> extractPropertyDifference(
       @Nonnull StructuredProperties newProps, @Nullable StructuredProperties currentProps) {
-    Map<Urn, PrimitivePropertyValueArray> newValues = valuesByProperty(newProps);
-    Map<Urn, PrimitivePropertyValueArray> currentValues =
-        currentProps == null ? Collections.emptyMap() : valuesByProperty(currentProps);
+    Map<Urn, StructuredPropertyValueAssignment> newEntries = entriesByProperty(newProps);
+    Map<Urn, StructuredPropertyValueAssignment> currentEntries =
+        currentProps == null ? Collections.emptyMap() : entriesByProperty(currentProps);
 
     Set<Urn> difference = new HashSet<>();
-    newValues.forEach(
-        (urn, values) -> {
-          PrimitivePropertyValueArray existing = currentValues.get(urn);
+    newEntries.forEach(
+        (urn, entry) -> {
+          StructuredPropertyValueAssignment existing = currentEntries.get(urn);
           // PrimitivePropertyValueArray.equals() is order-sensitive, so re-sending the same
           // values in a different order is treated as a change. This only triggers an extra
           // authorization check (fail-restrictive), never a bypass.
-          if (existing == null || !existing.equals(values)) {
+          if (existing == null
+              || !valuesOf(existing).equals(valuesOf(entry))
+              || (entry.hasAttributedValues()
+                  && !StructuredPropertyUtils.sameAttributedValues(
+                      entry.getAttributedValues(),
+                      StructuredPropertyUtils.getAttributedValues(existing)))) {
             difference.add(urn);
           }
         });
-    currentValues.keySet().stream()
-        .filter(urn -> !newValues.containsKey(urn))
+    currentEntries.keySet().stream()
+        .filter(urn -> !newEntries.containsKey(urn))
         .forEach(difference::add);
     return difference;
   }
 
-  private static Map<Urn, PrimitivePropertyValueArray> valuesByProperty(
+  private static PrimitivePropertyValueArray valuesOf(
+      @Nonnull StructuredPropertyValueAssignment entry) {
+    return Optional.ofNullable(entry.getValues()).orElse(new PrimitivePropertyValueArray());
+  }
+
+  private static Map<Urn, StructuredPropertyValueAssignment> entriesByProperty(
       @Nonnull StructuredProperties props) {
     return Optional.ofNullable(props.getProperties())
         .orElse(new StructuredPropertyValueAssignmentArray())
         .stream()
         .collect(
             Collectors.toMap(
-                StructuredPropertyValueAssignment::getPropertyUrn,
-                a -> Optional.ofNullable(a.getValues()).orElse(new PrimitivePropertyValueArray()),
-                (a, b) -> b));
+                StructuredPropertyValueAssignment::getPropertyUrn, a -> a, (a, b) -> b));
   }
 
   @Nullable
