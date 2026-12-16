@@ -252,6 +252,10 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
             .cachingAspectRetriever(retriever)
             .build();
 
+    // The shipped fulltext as bootstrap stores it: a system template by editable: false
+    SearchTemplateProperties shippedFulltext = body("Fulltext", "{ \"match_all\": {} }", null);
+    shippedFulltext.setEditable(false);
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, shippedFulltext);
     assertFalse(
         validate(
                 validator,
@@ -261,6 +265,12 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
                     USER,
                     ChangeType.UPSERT,
                     body("Fulltext", "{ \"match_all\": {} }", null)))
+            .isEmpty());
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN), USER, ChangeType.DELETE, null))
             .isEmpty());
     assertTrue(
         validate(
@@ -272,7 +282,8 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
                     ChangeType.UPSERT,
                     body("Fulltext", "{ \"match_all\": {} }", null)))
             .isEmpty());
-    assertFalse(
+    // The system may remove a system template; replacing it is a bootstrap re-run
+    assertTrue(
         validate(
                 validator,
                 retrieverContext,

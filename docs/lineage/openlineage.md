@@ -177,8 +177,9 @@ Spark facets — `spark_properties`, `spark_jobDetails`, `spark_version`, `spark
 `unknownSourceAttribute` — become custom properties. Others, including the `gcp_*` facets that
 Dataproc emits, are dropped.
 
-The caller needs `Edit Entity` and `Edit Lineage` privileges on the entity types the event
-touches — DataFlow, DataJob, DataProcessInstance and Dataset.
+The caller needs the same privilege as regular ingestion: `Edit Entity` on the entity types the
+event touches — DataFlow, DataJob, DataProcessInstance and Dataset. `Create Entity` also allows
+writing an entity that does not exist yet. `Edit Lineage` alone is not enough.
 
 Metadata reported across several events for one run accumulates rather than the last event
 winning, so a producer that declares inputs at `START` and outputs at `COMPLETE` ends up with
