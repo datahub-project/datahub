@@ -314,15 +314,17 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
   public void removeOutgoingEdgesBySource(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
-      @Nonnull final String edgeSource) {
-    graphWriteDAO.deleteByQuery(
-        opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true)),
+      @Nonnull final String edgeSource,
+      @Nonnull final Collection<Edge> kept) {
+    graphWriteDAO.deleteByQueryExcept(
+        opContext,
         GraphFilters.from(
             createUrnFilter(urn),
             Set.of(),
             newRelationshipFilter(
                 newFilter(EDGE_FIELD_PROPERTIES + ".source", edgeSource),
-                RelationshipDirection.OUTGOING)));
+                RelationshipDirection.OUTGOING)),
+        kept.stream().map(edge -> edge.toDocId(idHashAlgo)).collect(Collectors.toSet()));
   }
 
   @Override

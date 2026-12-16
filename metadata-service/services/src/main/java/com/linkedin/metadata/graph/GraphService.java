@@ -11,6 +11,7 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.query.filter.RelationshipFilter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -252,12 +253,14 @@ public interface GraphService {
 
   /**
    * Removes every edge from {@code urn} whose {@code properties.source} is {@code edgeSource},
-   * whatever its relationship type, including edges marked soft-deleted.
+   * whatever its relationship type and including edges marked soft-deleted, except {@code kept}.
+   * Kept edges are left in place, so their soft-delete marks survive being added again.
    */
   default void removeOutgoingEdgesBySource(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
-      @Nonnull final String edgeSource) {
+      @Nonnull final String edgeSource,
+      @Nonnull final Collection<Edge> kept) {
     throw new UnsupportedOperationException(
         "Removing edges by source is not supported by this graph service implementation.");
   }

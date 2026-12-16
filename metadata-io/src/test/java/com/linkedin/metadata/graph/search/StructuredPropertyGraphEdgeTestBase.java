@@ -307,6 +307,36 @@ public abstract class StructuredPropertyGraphEdgeTestBase extends AbstractTestNG
   }
 
   @Test
+  public void testForcedReindexKeepsACurrentEdgeToASoftDeletedEntityHidden() throws Exception {
+    ElasticSearchGraphService statusGraphService = buildGraphService(graphStatusConfiguration());
+    UpdateGraphIndicesService statusUpdateService =
+        UpdateGraphIndicesService.withService(statusGraphService);
+    OperationContext includeSoftDeleted =
+        opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true));
+    assign(statusUpdateService, SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString());
+    syncAfterWrite();
+    statusGraphService.setEdgeStatus(opContext, DEST_DATASET, true, EdgeUrnType.values());
+    syncAfterWrite();
+
+    statusUpdateService.handleChangeEvent(
+        opContext, forced(assignment(SOURCE_DATASET, REL_PROPERTY_URN, DEST_DATASET.toString())));
+    syncAfterWrite();
+
+    assertEquals(
+        findRelated(statusGraphService, opContext, SOURCE_DATASET, RelationshipDirection.OUTGOING)
+            .getTotal(),
+        0);
+    assertEquals(
+        findRelated(
+                statusGraphService,
+                includeSoftDeleted,
+                SOURCE_DATASET,
+                RelationshipDirection.OUTGOING)
+            .getTotal(),
+        1);
+  }
+
+  @Test
   public void testNonRelationshipAndNonUrnPropertiesProduceNoEdge() throws Exception {
     // URN-valued but isRelationship == false -> no edge
     assign(SOURCE_DATASET, NON_REL_PROPERTY_URN, DEST_DATASET.toString());

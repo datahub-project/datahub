@@ -323,7 +323,7 @@ public class UpdateGraphIndicesService implements SearchIndicesService {
     if (replace) {
       // With no previous value to diff against, stale edges are found by their marker.
       graphService.removeOutgoingEdgesBySource(
-          opContext, urn, StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_VALUE);
+          opContext, urn, StructuredPropertyGraphEdgeExtractor.EDGE_SOURCE_VALUE, newEdges);
       newEdges.forEach(edge -> graphService.addEdge(opContext, edge));
       return;
     }
