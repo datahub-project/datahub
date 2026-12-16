@@ -375,6 +375,12 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
             Collections.emptyMap()));
   }
 
+  @Nonnull
+  @Override
+  public Set<String> getGlobalIndexNames(@Nonnull OperationContext opContext) {
+    return Set.of(indexConvention.getIndexName(opContext, SearchComponent.GRAPH, INDEX_NAME));
+  }
+
   @Override
   public void clear(@Nonnull OperationContext opContext) {
     // Instead of deleting all documents (inefficient), delete and recreate the index

@@ -233,12 +233,15 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     RelationshipDirection = RelationshipDirection
     LineageDirection = LineageDirection
 
-    def __init__(self, config: DatahubClientConfig) -> None:
+    def __init__(
+        self, config: DatahubClientConfig, *, resolve_env_auth: bool = True
+    ) -> None:
         self.config = config
         resolved_auth = None
         if self.config.auth is not None:
             resolved_auth = TokenProviderAuth(build_token_provider(self.config.auth))
         super().__init__(
+            resolve_env_auth=resolve_env_auth,
             default_emit_mode=self.config.default_emit_mode,
             gms_server=self.config.server,
             token=self.config.token,
@@ -260,6 +263,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             datahub_component=config.datahub_component,
             server_config_refresh_interval=config.server_config_refresh_interval,
             tcp_keepalive=self.config.tcp_keepalive,
+            fail_on_rejected_proposals=self.config.fail_on_rejected_proposals,
         )
         self.server_id: str = _MISSING_SERVER_ID
         self._query_projector: Optional["QueryProjector"] = None
@@ -379,22 +383,30 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
                 # emitter to a graph (e.g. emitter.to_graph()) doesn't silently
                 # revert to the global default.
                 default_emit_mode=emitter._default_emit_mode,
+                fail_on_rejected_proposals=emitter._fail_on_rejected_proposals,
             ),
+            # Don't re-resolve env auth on the rebuild: the reconstructed config
+            # looks credential-free (an auth=-built emitter has _token None), so
+            # the constructor would re-run DATAHUB_AUTH_TYPE — overriding the
+            # source emitter's settled auth, or raising on a malformed value. The verbatim
+            # copy below carries the already-settled credentials instead.
+            resolve_env_auth=False,
         )
-        if emitter._session.auth is not None:
-            # The declarative AuthConfig is not recoverable from a live emitter,
-            # so carry the resolved requests auth object onto the new session —
-            # otherwise a graph built from an OAuth-authenticated emitter would
-            # silently lose its credentials.
-            #
-            # Known edge: the derived graph's config.auth stays None, so anything
-            # that re-derives a client from this graph's CONFIG (rather than its
-            # session) — e.g. emit_all()/make_rest_sink() via
-            # _make_rest_sink_config() — only picks up env-based OAuth
-            # (DATAHUB_AUTH_TYPE), not auth that came from a recipe sink block.
-            # TODO(oauth): retain the declarative AuthConfig alongside the
-            # resolved auth so derived configs keep it.
-            graph._session.auth = emitter._session.auth
+        # Carry the source emitter's resolved auth verbatim (including None): the
+        # declarative AuthConfig is not recoverable from a live emitter, so
+        # re-resolving from the rebuilt config would drop OAuth credentials, or —
+        # under the sink's origin guard — attach them to a host it just refused.
+        # Static tokens / system auth are baked headers, re-derived from `token`
+        # and extra_headers above; this moves only session auth (env OAuth, a
+        # caller's `auth=`, or the sink's resolved auth).
+        # TODO(oauth): also retain the declarative AuthConfig on the config, so a
+        # client re-derived from graph.config keeps it, not just the session.
+        graph._session.auth = emitter._session.auth
+        # The rebuild has no token, so the constructor may have baked the system
+        # credentials that the source emitter skipped because it had session auth.
+        # Keep the graph's Authorization header in line with the emitter's.
+        if "Authorization" not in emitter._session.headers:
+            graph._session.headers.pop("Authorization", None)
         return graph
 
     def _send_restli_request(self, method: str, url: str, **kwargs: Any) -> Dict:
@@ -443,7 +455,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # TODO: We should refactor out the multithreading functionality of the sink
         # into a separate class that can be used by both the sink and the graph client
         # e.g. a DatahubBulkRestEmitter that both the sink and the graph client use.
-        return DatahubRestSinkConfig(**self.config.model_dump(), **(extra_config or {}))
+        return DatahubRestSinkConfig(
+            **{**self.config.model_dump(), **(extra_config or {})}
+        )
 
     @contextlib.contextmanager
     def make_rest_sink(
@@ -482,6 +496,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         with self.make_rest_sink(run_id=run_id) as sink:
             for item in items:
                 sink.emit_async(item)
+        # Rejected writes are reported as warnings unless fail_on_rejected_proposals
+        # is set, and make_rest_sink raises only on failures.
+        if sink.report.warnings:
+            logger.warning(
+                f"{len(sink.report.warnings)} warning(s) while emitting records, "
+                f"e.g. {sink.report.warnings[0]}"
+            )
 
     def get_aspect(
         self,
@@ -2048,18 +2069,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if len(merged) == existing_count:
                 return False
 
+            # The set replaces the property's entry whoever wrote it, so the merged list
+            # goes out as a single conditional write.
             patch = HasStructuredPropertiesPatch(entity_urn)
-            # Patch entries are keyed by attribution source. Remove the attributed entries so
-            # the manual entry below is the only one; the add replaces an unattributed entry.
-            # Removing the whole property instead would also drop the map the add writes to.
-            for source in {
-                entry.attribution.source
-                for entry in entries
-                if entry.attribution and entry.attribution.source
-            }:
-                patch.remove_structured_property(
-                    key=property_urn, attribution_source=source
-                )
             # Stamp the entry the way the SDK's Entity.set_structured_property does: keep the
             # stored `created` (the earliest, when entries are merged), else now; and set
             # `lastModified` to now. A bare set would write the entry without either.

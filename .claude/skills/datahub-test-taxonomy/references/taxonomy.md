@@ -150,7 +150,7 @@ Plus one ingestion compound:
   (distinct from the ingestion framework tags above)
 
 Verify each compound tag by reading representative test files in
-`smoke-test/tests/e2e/propagation/` and `smoke-test/tests/e2e/actions/`.
+`smoke-test/tests/e2e/actions/` (`doc_propagation/`, `term_propagation/`).
 
 Do NOT add compounds for other concepts unless you find a tag matching
 >30% of a test tier. In the backtest, search-indexing, aspect-validation,

@@ -31,6 +31,7 @@ import com.linkedin.metadata.aspect.validation.CorpUserPrivilegedFlagsValidator;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
 import com.linkedin.metadata.aspect.validation.CustomFabricTypeDeleteValidator;
 import com.linkedin.metadata.aspect.validation.CustomFabricTypeKeyValidator;
+import com.linkedin.metadata.aspect.validation.DataHubViewSearchTemplateValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformInstanceWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataProductDeleteValidator;
 import com.linkedin.metadata.aspect.validation.DataProductMembershipAuthorizationValidator;
@@ -1462,6 +1463,38 @@ public class SpringStandardPluginConfiguration {
                     List.of(CREATE, CREATE_ENTITY, DELETE, UPDATE, UPSERT, PATCH, RESTATE))
                 .supportedEntityAspectNames(
                     List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(SEARCH_TEMPLATE_ENTITY_NAME)
+                            .aspectName(ALL)
+                            .build()))
+                .build());
+  }
+
+  /**
+   * The search template a View names: a global View only a system or global template, a personal
+   * View also a personal template its creator owns. Checked on the resulting View on every API. It
+   * also receives template writes and deletes, so a View is checked against a template changed in
+   * the same batch.
+   */
+  @Bean
+  @ConditionalOnProperty(
+      name = "metadataChangeProposal.validation.aspectAuthorization.viewSearchTemplate.enabled",
+      havingValue = "true",
+      matchIfMissing = true)
+  public AspectPayloadValidator dataHubViewSearchTemplateValidator() {
+    return new DataHubViewSearchTemplateValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(DataHubViewSearchTemplateValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of(CREATE, CREATE_ENTITY, DELETE, UPDATE, UPSERT, PATCH, RESTATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(DATAHUB_VIEW_ENTITY_NAME)
+                            .aspectName(DATAHUB_VIEW_INFO_ASPECT_NAME)
+                            .build(),
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(SEARCH_TEMPLATE_ENTITY_NAME)
                             .aspectName(ALL)

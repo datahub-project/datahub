@@ -148,6 +148,19 @@ public class ReindexBatchSizerTest {
   }
 
   @Test
+  public void aRetryNeverRaisesAnIndexOverrideBelowTheFloor() {
+    assertEquals(ReindexBatchSizer.retryBatchSize(5, true, 10, 5), 5);
+  }
+
+  @Test
+  public void anExplicitOverrideActsAsACeilingForByteSizing() {
+    // Byte sizing wants 200 docs, but an index override of 50 caps it; if byte sizing wants 20,
+    // byte sizing wins.
+    assertEquals(ReindexBatchSizer.batchSize(50, 100L * 1024 * 1024, 10, 1, 512L * 1024), 50);
+    assertEquals(ReindexBatchSizer.batchSize(50, 10L * 1024 * 1024, 10, 1, 512L * 1024), 20);
+  }
+
+  @Test
   public void aRetryKeepsAtLeastOneDocument() {
     assertEquals(ReindexBatchSizer.reduced(1, 0, 5000), 1);
     assertEquals(ReindexBatchSizer.reduced(1, 10, 0), 1);
