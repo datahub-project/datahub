@@ -2458,11 +2458,19 @@ class NativeQueryLineage(AbstractLineage):
                 context=f"table-full-name={self.table.full_name}, server={server}",
             )
 
+        # An unqualified table on a Fabric endpoint lives in dbo, as for
+        # Sql.Database(..., [Query=...]); the OneLake swap needs all three parts.
+        default_schema = (
+            MSSqlLineage.DEFAULT_SCHEMA
+            if platform == SupportedDataPlatform.MS_SQL
+            and fabric_sql_endpoint_host(server)
+            else None
+        )
         lineage = self.parse_custom_sql(
             query=sql_query,
             server=server,
             database=database_name,
-            schema=None,
+            schema=default_schema,
         )
         self._add_fabric_endpoint_references_from_urns(lineage, server)
         return lineage
