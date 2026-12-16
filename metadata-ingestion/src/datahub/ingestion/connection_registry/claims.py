@@ -338,6 +338,18 @@ def _desired_claim(
             claimed_by.add(conflict.pipeline)
         else:
             conflicts.append(conflict)
+    if existing is not None and not same_instance:
+        # Pipelines that held the old instance and are not moving with it now disagree. Only
+        # a withdrawn claim (no instance, retired, its recipe still listed) has any: moving an
+        # active claim that others hold is refused.
+        listed = {c.pipeline for c in conflicts}
+        for holder in existing.claimedBy:
+            if holder != pipeline_name and holder not in listed:
+                conflicts.append(
+                    DataPlatformConnectionConflictClass(
+                        pipeline=holder, instance=existing.instance
+                    )
+                )
     fingerprints = set(existing.fingerprints) if existing and same_instance else set()
     fingerprints.update(claim.fingerprints)
     env: Optional[str] = claim.env

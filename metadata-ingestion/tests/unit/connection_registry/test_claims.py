@@ -215,9 +215,13 @@ def test_recipe_that_drops_its_instance_withdraws_its_claim() -> None:
     assert _run(graph, _claim(None)).claims_retired == []
     taken = _run(graph, _claim("prod_b"), pipeline="other")
     assert list(taken.claims_rejected) == []
-    assert graph.store[_claim("prod_b").key.urn][0].state == (
-        DataPlatformConnectionClaimStateClass.ACTIVE
-    )
+    moved = graph.store[_claim("prod_b").key.urn][0]
+    assert moved.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    # The withdrawn recipe still ingests this server without an instance, so the takeover
+    # keeps it as a conflict rather than resolving its tables to prod_b.
+    assert moved.claimedBy == ["other"]
+    assert [(c.pipeline, c.instance) for c in moved.conflicts] == [("sf-prod", None)]
+    assert is_conflicted(moved)
 
 
 def test_recipe_without_an_instance_conflicts_with_a_shared_claim() -> None:
