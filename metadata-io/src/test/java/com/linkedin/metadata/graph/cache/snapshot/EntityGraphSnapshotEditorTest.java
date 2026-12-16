@@ -457,6 +457,8 @@ public class EntityGraphSnapshotEditorTest {
     DirectionCoverage forward =
         afterB.getTraversalCoverage().getDirection(TraversalDirection.FORWARD);
     assertEquals(Set.copyOf(forward.getTrustedSeeds()), Set.of(a, b));
+    // Keeping a's trust keeps a's build time, so its TTL is not extended by b's walk.
+    assertEquals(afterB.getBuiltAtMillis(), afterA.getBuiltAtMillis());
     EntityGraphView view = new EntityGraphView(afterB.getEdges());
     for (String trustedRoot : List.of(a, b)) {
       assertTrue(

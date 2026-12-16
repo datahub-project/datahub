@@ -83,12 +83,16 @@ public final class EntityGraphSnapshotEditor {
     DirectionCoverage previous = prior == null ? null : prior.getDirection(direction);
     Set<String> trustedSeeds = new LinkedHashSet<>(seeds);
     Set<String> trustedEdgeLines = new LinkedHashSet<>(replacement.getTrustedEdgeLines());
+    long stampedBuiltAtMillis = builtAtMillis;
     if (previous != null
         && previous.isTrustedFullWalk()
         && earlierTrustStillHolds(direction, previous, seeds, replacement)) {
       EntityGraphView merged = new EntityGraphView(replacement.getEdges());
       previous.getTrustedSeeds().stream().filter(merged::containsVertex).forEach(trustedSeeds::add);
       trustedEdgeLines.addAll(previous.getTrustedEdgeLines());
+      // A snapshot has one build time, and its TTL and write watermarks are measured from it. Keep
+      // the earlier one so an earlier walk's trust is not extended by this walk.
+      stampedBuiltAtMillis = Math.min(existing.getBuiltAtMillis(), builtAtMillis);
     }
     DirectionCoverage.DirectionCoverageBuilder stamped =
         DirectionCoverage.builder()
@@ -121,7 +125,7 @@ public final class EntityGraphSnapshotEditor {
             graphId,
             cacheKey,
             buildSource,
-            builtAtMillis,
+            stampedBuiltAtMillis,
             generation,
             replacement.getEdges(),
             coverage));
