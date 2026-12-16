@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
@@ -27,6 +28,7 @@ import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
@@ -414,6 +416,25 @@ public class VersionSnapshotManagerTest {
         .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), anyBoolean());
   }
 
+  /** The sortId the create wrote for {@code snapshot}. */
+  private String writtenSortId(Urn snapshot) {
+    final MCPItem write =
+        batchCaptor.getValue().getMCPItems().stream()
+            .filter(
+                i ->
+                    i.getUrn().equals(snapshot)
+                        && i.getAspectName().equals(VERSION_PROPERTIES_ASPECT_NAME))
+            .findFirst()
+            .orElseThrow();
+    return new VersionProperties(write.getRecordTemplate().data()).getSortId();
+  }
+
+  private void softDelete(Urn urn) {
+    stored
+        .computeIfAbsent(urn, k -> new HashMap<>())
+        .put(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data()));
+  }
+
   // ---- create: labels ----
 
   @Test
@@ -449,6 +470,11 @@ public class VersionSnapshotManagerTest {
             .findFirst()
             .orElseThrow();
     assertEquals(VersionSnapshotMarker.headOf(snapshotWrite.getSystemMetadata()), HEAD);
+    // The first server snapshot sorts right above HEAD.
+    assertEquals(
+        new VersionProperties(snapshotWrite.getRecordTemplate().data()).getSortId(), "AAAAAAAB");
+    assertEquals(
+        new VersionProperties(headWrite.getRecordTemplate().data()).getSortId(), "AAAAAAAA");
     // Every row of the snapshot carries the marker.
     items.stream()
         .filter(i -> i.getUrn().equals(result.snapshotUrn()))
@@ -466,6 +492,39 @@ public class VersionSnapshotManagerTest {
     existing.add(snapshotUrn("6"));
 
     assertEquals(create(server("3")).label(), "7");
+    // The sortId moves with the label, past the skipped ones.
+    assertEquals(writtenSortId(snapshotUrn("7")), "AAAAAAAH");
+  }
+
+  @Test
+  public void testServerSortIdSortsAboveSoftDeletedTopSnapshot() {
+    final Urn eight = addSnapshot("8", "AAAAAAAI", SERVER);
+    softDelete(addSnapshot("9", "AAAAAAAJ", SERVER));
+    headInSet(eight, 9L, SERVER);
+
+    assertEquals(create(server("8")).label(), "10");
+    // Above the soft-deleted ~9, so restoring ~9 can't shadow the new snapshot.
+    assertEquals(writtenSortId(snapshotUrn("10")), "AAAAAAAK");
+  }
+
+  @Test
+  public void testServerSortIdWhenLatestIsHeadAfterAllSnapshotsHidden() {
+    softDelete(addSnapshot("1", "AAAAAAAB", SERVER));
+    softDelete(addSnapshot("2", "AAAAAAAC", SERVER));
+    headInSet(HEAD, 2L, SERVER);
+
+    assertEquals(create(server("HEAD")).label(), "3");
+    assertEquals(writtenSortId(snapshotUrn("3")), "AAAAAAAD");
+  }
+
+  @Test
+  public void testServerSortIdWhenLatestSnapshotHardDeleted() {
+    addSnapshot("2", "AAAAAAAC", SERVER);
+    // ~3 was hard-deleted; the set still names it.
+    headInSet(snapshotUrn("3"), 3L, SERVER);
+
+    assertEquals(create(server(null)).label(), "4");
+    assertEquals(writtenSortId(snapshotUrn("4")), "AAAAAAAE");
   }
 
   @Test

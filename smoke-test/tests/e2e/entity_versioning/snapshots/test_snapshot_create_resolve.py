@@ -16,7 +16,7 @@ from typing import Any, Callable
 import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
-from tests.e2e.utils import TestSessionWrapper
+from tests.e2e.utils import TestSessionWrapper, with_test_retry
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
@@ -270,3 +270,41 @@ def test_graphql_create_and_head_flags(
     )["data"]
     assert flags["head"]["versionProperties"] == {"isHead": True, "isSnapshot": False}
     assert flags["snap"]["versionProperties"] == {"isHead": False, "isSnapshot": True}
+
+
+def test_server_snapshot_after_soft_deleted_top_snapshot(
+    auth_session: TestSessionWrapper, orders: str
+) -> None:
+    """
+    ~1 and ~2; soft-delete ~2, create ~3, restore ~2: ~3 sorts above ~2, so it
+    stays latest. HEAD stays HEAD.
+    """
+    sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
+    second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
+    response = sh.upsert(
+        auth_session, "dataset", second["urn"], {"status": {"removed": True}}
+    )
+    assert response.status_code == 200, response.text
+
+    @with_test_retry(max_attempts=12)
+    def _latest_is_first() -> None:
+        code, _, body = sh.resolve(auth_session, orders, "latest")
+        assert code == 200 and body["urn"] == _snapshot_urn(orders, "1"), body
+
+    _latest_is_first()
+
+    third = sh.snapshot_ok(auth_session, orders)
+    assert third["version"] == "3"
+    response = sh.upsert(
+        auth_session, "dataset", second["urn"], {"status": {"removed": False}}
+    )
+    assert response.status_code == 200, response.text
+
+    @with_test_retry(max_attempts=12)
+    def _latest_is_third() -> None:
+        code, _, body = sh.resolve(auth_session, orders, "latest")
+        assert code == 200 and body["urn"] == third["urn"], body
+        code, _, body = sh.resolve(auth_session, orders, "HEAD")
+        assert code == 200 and body["urn"] == orders, body
+
+    _latest_is_third()
