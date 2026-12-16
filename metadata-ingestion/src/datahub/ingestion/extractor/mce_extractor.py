@@ -29,6 +29,7 @@ class WorkUnitRecordExtractorConfig(ConfigModel):
 
     _unpack_mces_into_mcps_deprecated = pydantic_field_deprecated(
         "unpack_mces_into_mcps",
+        warn_if_value_is_not=False,
         message="unpack_mces_into_mcps is deprecated and will be removed in a future "
         "release. Use MetadataChangeProposalWrapper work units in your source instead.",
     )

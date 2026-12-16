@@ -567,14 +567,26 @@ def _read_metadata_file_as_mcps(
             if warn_on_mce:
                 warn_on_mce = False
                 warn_deprecated(_READ_MCE_FILE_DEPRECATION_MESSAGE)
-            mcps = list(mcps_from_mce(item))
-            if mcps:
-                yield from mcps
-            else:
-                # An MCE without aspects has no MCPs; keep it so it is not silently lost.
-                yield item
+            yield from _mce_as_mcps(item)
         else:
             yield item
+
+
+def _mce_as_mcps(
+    mce: MetadataChangeEvent,
+) -> List[Union[MetadataChangeEvent, MetadataChangeProposalWrapper]]:
+    """Return the MCE's MCPs, or the MCE itself when it has no aspects or cannot be converted."""
+    try:
+        mcps = list(mcps_from_mce(mce))
+    except Exception as e:
+        # Kept as it is so one bad record does not fail the whole file.
+        logger.warning(
+            f"Could not convert the MetadataChangeEvent for {mce.proposedSnapshot.urn} "
+            f"to MCPs; keeping it as it is: {e}"
+        )
+        return [mce]
+    # An MCE without aspects has no MCPs; keep it so it is not silently lost.
+    return [*mcps] if mcps else [mce]
 
 
 def _read_metadata_file_raw(

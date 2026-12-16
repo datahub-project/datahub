@@ -14,6 +14,7 @@ import warnings
 from typing import (
     Any,
     Callable,
+    Dict,
     Generic,
     Iterable,
     Iterator,
@@ -83,6 +84,7 @@ from datahub.metadata.schema_classes import (
     GenericAspectClass,
     MetadataChangeEventClass,
     StatusClass,
+    SystemMetadataClass,
 )
 from datahub.pgqueue.config import PgQueueConnectionConfig, PgQueueConsumerConfig
 from datahub.pgqueue.consumer import DatahubPgQueueConsumer, poll_mce_messages
@@ -777,6 +779,12 @@ def test_unpack_mces_into_mcps_recipe_key_warns() -> None:
         WorkUnitRecordExtractorConfig.model_validate({"unpack_mces_into_mcps": True})
 
 
+def test_unpack_mces_into_mcps_recipe_key_false_does_not_warn() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConfigurationWarning)
+        WorkUnitRecordExtractorConfig.model_validate({"unpack_mces_into_mcps": False})
+
+
 def test_unpack_mces_cli_flag_warns(tmp_path: pathlib.Path) -> None:
     output = _check_unpack_mces(tmp_path)
     assert "unpack_mces" in output and "deprecated" in output.lower()
@@ -913,3 +921,44 @@ def test_iterate_generic_file_warning_is_not_swallowed(tmp_path: pathlib.Path) -
         warnings.simplefilter("error", DataHubDeprecationWarning)
         with pytest.raises(DataHubDeprecationWarning):
             _iterate_generic_file(_mce_file(tmp_path))
+
+
+def test_converting_paths_keep_an_mce_that_cannot_be_converted(
+    tmp_path: pathlib.Path,
+) -> None:
+    bad = _mce()
+    bad.proposedSnapshot.urn = "not-a-urn"
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps([bad.to_obj(), _mcp().to_obj()]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DataHubDeprecationWarning)
+        assert _objs(read_metadata_file(path)) == _objs([bad, _mcp()])
+
+    # The bad MCE stays in the emitter's file and later emits still work.
+    sync_file = tmp_path / "sync.json"
+    SynchronizedFileEmitter(str(sync_file)).emit(bad)
+    SynchronizedFileEmitter(str(sync_file)).emit(_mcp())
+    assert len(json.loads(sync_file.read_text())) == 2
+
+
+def test_converting_paths_keep_system_metadata(tmp_path: pathlib.Path) -> None:
+    mce = _mce()
+    mce.systemMetadata = SystemMetadataClass(runId="run-1", lastObserved=1)
+    sync_file = tmp_path / "sync.json"
+    SynchronizedFileEmitter(str(sync_file)).emit(mce)
+    written = json.loads(sync_file.read_text())
+    assert len(written) == 2
+    assert {m["systemMetadata"]["runId"] for m in written} == {"run-1"}
+
+
+def test_warning_from_custom_models_package_points_at_the_caller(
+    tmp_path: pathlib.Path,
+) -> None:
+    # A custom models package generates its schema classes outside the datahub package.
+    namespace: Dict[str, Any] = {"__name__": "my_models.metadata.schema_classes"}
+    code = "from datahub.utilities.deprecation import warn_deprecated\ndef build():\n    warn_deprecated('x')\n"
+    exec(compile(code, str(tmp_path / "schema_classes.py"), "exec"), namespace)
+
+    caught = _deprecations(lambda p: namespace["build"](), tmp_path)
+
+    assert [w.filename for w in caught] == [__file__]
