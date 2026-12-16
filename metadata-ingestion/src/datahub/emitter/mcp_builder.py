@@ -59,6 +59,10 @@ _INCLUDE_ENV_IN_CONTAINER_PROPERTIES = get_boolean_env_variable(
 )
 
 
+def include_env_in_container_properties() -> bool:
+    return _INCLUDE_ENV_IN_CONTAINER_PROPERTIES
+
+
 class DatahubKey(BaseModel):
     def guid_dict(self) -> Dict[str, str]:
         return self.model_dump(by_alias=True, exclude_none=True)

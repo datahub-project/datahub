@@ -336,6 +336,11 @@ class StateProviderWrapper:
         assert usecase_handler.job_id not in self._usecase_handlers
         self._usecase_handlers[usecase_handler.job_id] = usecase_handler
 
+    def get_usecase_handler(
+        self, job_id: JobId
+    ) -> Optional[StatefulIngestionUsecaseHandlerBase]:
+        return self._usecase_handlers.get(job_id)
+
     def is_stateful_ingestion_configured(self) -> bool:
         if (
             self.stateful_ingestion_config is not None

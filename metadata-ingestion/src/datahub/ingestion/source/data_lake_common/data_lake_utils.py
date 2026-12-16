@@ -262,6 +262,15 @@ class ContainerWUCreator:
         assert parent_key is not None
         yield from add_dataset_to_container(parent_key, dataset_urn)
 
+    def container_key_for_folder(self, folder_path: str) -> ContainerKey:
+        """Key of the container `create_folder_containers` emits last for
+        `folder_path`: the bucket itself when the path has no folder part."""
+        bucket_name = self.get_bucket_name(folder_path)
+        relative = self.get_base_full_path(folder_path).strip("/")
+        if not relative:
+            return self.gen_bucket_key(bucket_name)
+        return self.gen_folder_key(f"{bucket_name}/{relative}")
+
     def create_folder_containers(self, folder_path: str) -> Iterable[MetadataWorkUnit]:
         """
         Emit the bucket and every folder component of ``folder_path`` as Containers,

@@ -125,6 +125,17 @@ class DataLakeSourceConfig(
             raise ValueError("path_specs must not be empty")
         return path_specs
 
+    @field_validator("path_specs", mode="after")
+    @classmethod
+    def _unstructured_not_supported_yet(
+        cls, path_specs: List[PathSpec]
+    ) -> List[PathSpec]:
+        if any(path_spec.unstructured.enabled for path_spec in path_specs):
+            raise ValueError(
+                "path_spec.unstructured is not supported by this source yet"
+            )
+        return path_specs
+
     @staticmethod
     def _infer_platform_from_path_spec(
         path_spec: Optional[Union[Dict, PathSpec]],
