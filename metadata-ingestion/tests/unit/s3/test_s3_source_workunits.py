@@ -541,6 +541,68 @@ def test_a_missing_bucket_beside_one_that_cannot_be_listed_is_a_failure(
     ]
 
 
+def test_a_read_bucket_with_one_failed_folder_still_shows_the_endpoint_is_right(
+    s3_client: S3Client,
+) -> None:
+    # The bucket's own listing worked, so a later folder failure must not make it
+    # look unread, or every run would fail and stale removal would never run again.
+    s3_client.create_bucket(Bucket="bkt")
+    for table in ("events", "broken"):
+        s3_client.put_object(Bucket="bkt", Key=f"data/{table}/1.csv", Body=CSV_BODY)
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://bkt/data/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://gone/data/{table}/*.csv", "table_name": "{table}"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
+    )
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_objects_recursive_path",
+        side_effect=_fail_listing_of(
+            "s3://bkt/data/broken", real=list_objects_recursive_path
+        ),
+    ):
+        urns = dataset_urns(aspects_by_urn(source.get_workunits_internal()))
+
+    assert [urn for urn in urns if "events" in urn]
+    assert not source.report.failures
+    warnings = {w.title for w in source.report.warnings}
+    assert {"Missing bucket", "Failed to list S3 path"} <= warnings
+
+
+def test_a_missing_bucket_named_by_two_path_specs_counts_for_both(
+    s3_client: S3Client,
+) -> None:
+    # The bucket wildcard turns off the named-bucket check, so only the per-spec
+    # count can turn a run that read nothing into a failure.
+    s3_client.create_bucket(Bucket="bkt")
+    source = S3Source.create(
+        config_dict={
+            "path_specs": [
+                {"include": "s3://gone/a/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://gone/b/{table}/*.csv", "table_name": "{table}"},
+                {"include": "s3://*/c/{table}/*.csv", "table_name": "{table}"},
+            ],
+            "aws_config": AWS_CONFIG,
+        },
+        ctx=PipelineContext(run_id="test-s3"),
+    )
+
+    with patch(
+        "datahub.ingestion.source.s3.source.list_folders_path",
+        side_effect=_fail_listing_of("s3://bkt/"),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert [f.title for f in source.report.failures] == [
+        "Nothing ingested after failed listings"
+    ]
+
+
 def test_a_missing_bucket_beside_a_bucket_wildcard_is_not_a_failure(
     s3_client: S3Client,
 ) -> None:
@@ -593,11 +655,11 @@ def test_a_denied_content_type_lookup_skips_only_the_content_type() -> None:
     assert source.report.num_content_type_lookups_failed == 2
 
 
-def _fail_listing_of(prefix: str) -> Any:
+def _fail_listing_of(prefix: str, real: Any = list_folders_path) -> Any:
     def fake(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
         if path.startswith(prefix):
             raise ConnectionClosedError(endpoint_url=f"https://{prefix}")
-        return list_folders_path(path, *args, **kwargs)
+        return real(path, *args, **kwargs)
 
     return fake
 
