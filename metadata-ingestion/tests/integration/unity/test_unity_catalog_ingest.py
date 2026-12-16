@@ -14,7 +14,6 @@ import pytest
 import time_machine
 from databricks.sdk.service.catalog import (
     CatalogInfo,
-    GetMetastoreSummaryResponse,
     SchemaInfo,
 )
 from databricks.sdk.service.iam import ServicePrincipal
@@ -169,27 +168,6 @@ def register_mock_api(request_mock):
 
 
 def register_mock_data(workspace_client, include_federation=False):
-    workspace_client.metastores.summary.return_value = GetMetastoreSummaryResponse.from_dict(
-        {
-            "name": "acryl metastore",
-            "storage_root": "s3://db-9063-5b7e3b6d3736-s3-root-bucket/metastore/2c983545-d403-4f87-9063-5b7e3b6d3736",
-            "default_data_access_config_id": "9a9bacc4-cd82-409f-b55c-8ad1b2bde8da",
-            "storage_root_credential_id": "9a9bacc4-cd82-409f-b55c-8ad1b2bde8da",
-            "storage_root_credential_name": "2c983545-d403-4f87-9063-5b7e3b6d3736-data-access-config-1666185153576",
-            "delta_sharing_scope": "INTERNAL",
-            "owner": "abc@acryl.io",
-            "privilege_model_version": "1.0",
-            "region": "us-west-1",
-            "metastore_id": "2c983545-d403-4f87-9063-5b7e3b6d3736",
-            "created_at": 1666185153375,
-            "created_by": "abc@acryl.io",
-            "updated_at": 1666185154797,
-            "updated_by": "abc@acryl.io",
-            "cloud": "aws",
-            "global_metastore_id": "aws:us-west-1:2c983545-d403-4f87-9063-5b7e3b6d3736",
-        }
-    )
-
     workspace_client.catalogs.list.return_value = [
         CatalogInfo.from_dict(d)
         for d in [
@@ -1126,18 +1104,6 @@ def register_metric_view_mock_data(
 ) -> None:
     """Distinct metastore/catalog so this mock can be used without colliding with register_mock_data."""
     metric_view_metastore_id = "11111111-1111-1111-1111-111111111111"
-    workspace_client.metastores.summary.return_value = (
-        GetMetastoreSummaryResponse.from_dict(
-            {
-                "name": "metric_view_metastore",
-                "metastore_id": metric_view_metastore_id,
-                "global_metastore_id": (f"aws:us-east-1:{metric_view_metastore_id}"),
-                "region": "us-east-1",
-                "cloud": "aws",
-                "owner": "abc@acryl.io",
-            }
-        )
-    )
 
     catalog_dict = {
         "name": "metric_catalog",
@@ -2152,18 +2118,6 @@ def register_metric_view_payload_mock_data(
 ) -> None:
     """Serve one metric view exactly as the tables API returns it."""
     metastore_id = "22222222-2222-2222-2222-222222222222"
-    workspace_client.metastores.summary.return_value = (
-        GetMetastoreSummaryResponse.from_dict(
-            {
-                "name": "payload_metastore",
-                "metastore_id": metastore_id,
-                "global_metastore_id": f"aws:us-east-1:{metastore_id}",
-                "region": "us-east-1",
-                "cloud": "aws",
-                "owner": "test-user@example.com",
-            }
-        )
-    )
     catalog_dict = {
         "name": payload["catalog_name"],
         "owner": "test-user@example.com",

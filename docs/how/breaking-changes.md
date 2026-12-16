@@ -48,9 +48,10 @@ the consuming workspace for a shared model, change it to the owning workspace.
 
 **(Ingestion / Databricks Unity Catalog)**
 
-- **`include_metastore`:** a recipe that sets it to `true` now fails validation. `false` only warns.
-  After you remove it, every Databricks URN changes: no workspace-name platform instance, no
-  metastore id in dataset names, and no metastore container. With stateful ingestion the new
+- **`include_metastore`:** a recipe that sets it to `false` only gets a warning, and its URNs
+  do not change. A recipe that sets it to `true` now fails validation. Once you remove it from
+  such a recipe, every Databricks URN changes: no workspace-name platform instance, no metastore
+  name in dataset names, and no metastore container. With stateful ingestion the new
   entities replace the old ones, and the old ones (with any metadata added in the UI) are
   soft-deleted. If `fail_safe_threshold` stops the run, raise it for that one run. No setting
   reproduces the old URNs. Set `platform_instance` if you ingest several metastores or workspaces.

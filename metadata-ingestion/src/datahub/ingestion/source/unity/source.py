@@ -683,7 +683,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             with self.report.new_stage("Ingest notebooks"):
                 yield from self.process_notebooks()
 
-        yield from self.process_metastores()
+        yield from self.process_catalogs_and_genie()
         yield from self._gen_deferred_lineage()
 
         yield from self.get_view_lineage()
@@ -951,7 +951,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
         return kept
 
-    def process_metastores(self) -> Iterable[MetadataWorkUnit]:
+    def process_catalogs_and_genie(self) -> Iterable[MetadataWorkUnit]:
         yield from self.process_catalogs()
         if self.config.include_genie_spaces:
             with self.report.new_stage("Ingest Genie agents"):

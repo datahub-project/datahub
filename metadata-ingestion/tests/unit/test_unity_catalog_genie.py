@@ -261,7 +261,7 @@ def test_permission_failure_continues_and_filtered_spaces_are_not_fetched(
         space.model_dump(),
     ]
     with patch.object(source, "process_catalogs", return_value=iter([])):
-        workunits = list(source.process_metastores())
+        workunits = list(source.process_catalogs_and_genie())
     assert aspect_names(workunits) == AGENT_ASPECTS
     assert not source.report.failures
     assert [warning.message for warning in source.report.warnings] == [CAN_EDIT]
@@ -310,7 +310,7 @@ def test_genie_disabled_skips_listing(source: UnityCatalogSource) -> None:
     source.config.include_genie_spaces = False
     source.unity_catalog_api_proxy.genie = Mock(spec=GenieSpaceClient)
     with patch.object(source, "process_catalogs", return_value=iter([])):
-        assert list(source.process_metastores()) == []
+        assert list(source.process_catalogs_and_genie()) == []
     source.unity_catalog_api_proxy.genie.list_spaces.assert_not_called()
 
 
@@ -421,7 +421,7 @@ def test_partial_listing_failure_retains_completed_space_and_warns(
     ]
     source.unity_catalog_api_proxy.genie = GenieSpaceClient(api)
     with patch.object(source, "process_catalogs", return_value=iter([])):
-        workunits = list(source.process_metastores())
+        workunits = list(source.process_catalogs_and_genie())
     assert aspect_names(workunits) == AGENT_ASPECTS
     assert not source.report.failures
     assert [w.message for w in source.report.warnings] == [

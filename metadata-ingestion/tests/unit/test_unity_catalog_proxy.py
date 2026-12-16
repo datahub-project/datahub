@@ -706,7 +706,6 @@ class TestUnityCatalogProxy:
         # Setup mock
         mock_client = mock_workspace_client.return_value
         mock_client.catalogs.list.return_value = []
-        mock_client.metastores.summary.return_value = None
         mock_client.config.warehouse_id = "test_warehouse"
 
         proxy = UnityCatalogApiProxy(
