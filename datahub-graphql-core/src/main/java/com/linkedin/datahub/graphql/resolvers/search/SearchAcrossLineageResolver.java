@@ -177,7 +177,8 @@ public class SearchAcrossLineageResolver
                     context
                         .getOperationContext()
                         .withSearchFlags(flags -> searchFlags)
-                        .withLineageFlags(flags -> lineageFlags),
+                        .withLineageFlags(flags -> lineageFlags)
+                        .withViewSearchTemplate(SearchUtils.viewSearchTemplate(maybeResolvedView)),
                     urn,
                     resolvedDirection,
                     entityNames,

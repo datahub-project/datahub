@@ -1884,6 +1884,13 @@ type Dataset implements EntityWithRelationships & Entity & BrowsableEntity {
     @aspectMapping(aspects: ["institutionalMemory"])
 
   """
+  Documentation of the dataset from each source that wrote one, with its attribution. Shown when
+  the dataset has no description of its own. A description a user cleared on purpose (an empty
+  edited description) still counts as one, so ingested entries stay hidden.
+  """
+  documentation: Documentation @aspectMapping(aspects: ["documentation"])
+
+  """
   Schema metadata of the dataset, available by version number
   """
   schemaMetadata(version: Long): SchemaMetadata @noAspects
@@ -13406,6 +13413,11 @@ type DataHubViewDefinition {
   A set of filters to apply. If left empty, then no filters will be applied.
   """
   filter: DataHubViewFilter!
+
+  """
+  The search template URN that searches through this View use, unless the search names its own.
+  """
+  searchTemplate: String
 }
 
 """
@@ -13554,6 +13566,11 @@ input DataHubViewDefinitionInput {
   A set of filters to apply.
   """
   filter: DataHubViewFilterInput!
+
+  """
+  The search template URN that searches through this View use, unless the search names its own.
+  """
+  searchTemplate: String
 }
 
 """
