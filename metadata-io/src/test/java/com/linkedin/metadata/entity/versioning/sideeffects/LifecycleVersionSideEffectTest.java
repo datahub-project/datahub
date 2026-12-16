@@ -162,7 +162,8 @@ public class LifecycleVersionSideEffectTest {
   @Test
   public void testNonLatestGoesHidden_noOp() {
     // ENTITY_V1 (isLatest=false) goes hidden — should not trigger anything
-    MockAspectRetriever aspectRetriever = buildAspectRetriever(v2IsLatest(), v1NotLatest());
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(v2IsLatest(), v1NotLatest(), classicSetNaming(ENTITY_V2_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, mock(SearchRetriever.class));
 
     EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
@@ -189,7 +190,8 @@ public class LifecycleVersionSideEffectTest {
   public void testLatestGoesHidden_promotesNextVisibleSibling() {
     // ENTITY_V2 (isLatest=true) enters hidden stage; ENTITY_V1 is visible (no status aspect)
     // Expect: demote V2, promote V1, update VersionSetProperties
-    MockAspectRetriever aspectRetriever = buildAspectRetriever(v2IsLatest(), v1NotLatest());
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(v2IsLatest(), v1NotLatest(), classicSetNaming(ENTITY_V2_URN));
     SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
 
@@ -208,18 +210,10 @@ public class LifecycleVersionSideEffectTest {
     List<ChangeMCP> results = runSideEffect(changeItem, ctx);
 
     assertEquals(results.size(), 3, "Expected demote V2 + promote V1 + VSP update");
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V2_URN), Boolean.FALSE);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V1_URN), Boolean.TRUE);
 
-    MCPItem demote = results.get(0);
-    assertEquals(demote.getUrn(), ENTITY_V2_URN);
-    assertEquals(demote.getAspectName(), VERSION_PROPERTIES_ASPECT_NAME);
-    assertFalse(demote.getAspect(VersionProperties.class).isIsLatest());
-
-    MCPItem promote = results.get(1);
-    assertEquals(promote.getUrn(), ENTITY_V1_URN);
-    assertEquals(promote.getAspectName(), VERSION_PROPERTIES_ASPECT_NAME);
-    assertTrue(promote.getAspect(VersionProperties.class).isIsLatest());
-
-    MCPItem vspUpdate = results.get(2);
+    MCPItem vspUpdate = VersionSetFixture.setWrites(results, VERSION_SET_URN).get(0);
     assertEquals(vspUpdate.getUrn(), VERSION_SET_URN);
     assertEquals(vspUpdate.getAspectName(), VERSION_SET_PROPERTIES_ASPECT_NAME);
     assertEquals(vspUpdate.getAspect(VersionSetProperties.class).getLatest(), ENTITY_V1_URN);
@@ -234,7 +228,8 @@ public class LifecycleVersionSideEffectTest {
             v2IsLatest(),
             v1NotLatest(),
             // ENTITY_V1 status: hidden
-            Map.entry(ENTITY_V1_URN, new Status().setLifecycleStage(HIDDEN_STAGE_URN)));
+            Map.entry(ENTITY_V1_URN, new Status().setLifecycleStage(HIDDEN_STAGE_URN)),
+            classicSetNaming(ENTITY_V2_URN));
 
     SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
@@ -387,7 +382,8 @@ public class LifecycleVersionSideEffectTest {
         buildAspectRetriever(
             Map.entry(ENTITY_V2_URN, v2Hidden),
             Map.entry(ENTITY_V1_URN, v1Hidden),
-            Map.entry(ENTITY_V1_URN, new Status().setLifecycleStage(HIDDEN_STAGE_URN)));
+            Map.entry(ENTITY_V1_URN, new Status().setLifecycleStage(HIDDEN_STAGE_URN)),
+            classicSetNaming(ENTITY_V2_URN));
 
     SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
@@ -408,11 +404,11 @@ public class LifecycleVersionSideEffectTest {
 
     List<ChangeMCP> results = runSideEffect(changeItem, ctx);
 
-    assertEquals(
-        results.size(), 2, "Promotion plus set-latest update when no current effective-latest");
-    assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
-    assertTrue(results.get(0).getAspect(VersionProperties.class).isIsLatest());
-    assertVersionSetLatest(results.get(1), ENTITY_V2_URN);
+    // V2 is promoted; the set already names it, so a set write, if any, keeps it.
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V2_URN), Boolean.TRUE);
+    assertNull(VersionSetFixture.flagWritten(results, ENTITY_V1_URN));
+    VersionSetFixture.setWrites(results, VERSION_SET_URN)
+        .forEach(write -> assertVersionSetLatest(write, ENTITY_V2_URN));
   }
 
   @Test
@@ -436,7 +432,9 @@ public class LifecycleVersionSideEffectTest {
 
     MockAspectRetriever aspectRetriever =
         buildAspectRetriever(
-            Map.entry(ENTITY_V2_URN, v2Hidden), Map.entry(ENTITY_V1_URN, v1AsLatest));
+            Map.entry(ENTITY_V2_URN, v2Hidden),
+            Map.entry(ENTITY_V1_URN, v1AsLatest),
+            classicSetNaming(ENTITY_V1_URN));
 
     SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
@@ -458,18 +456,13 @@ public class LifecycleVersionSideEffectTest {
     List<ChangeMCP> results = runSideEffect(changeItem, ctx);
 
     assertEquals(results.size(), 3, "Expected demote V1 + promote V2 + set-latest update");
-
-    MCPItem demote = results.get(0);
-    assertEquals(demote.getUrn(), ENTITY_V1_URN);
-    assertFalse(demote.getAspect(VersionProperties.class).isIsLatest());
-
-    MCPItem promote = results.get(1);
-    assertEquals(promote.getUrn(), ENTITY_V2_URN);
-    assertTrue(promote.getAspect(VersionProperties.class).isIsLatest());
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V1_URN), Boolean.FALSE);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V2_URN), Boolean.TRUE);
 
     // The set must follow the published version, or the next version is created against a
     // stale latest.
-    assertVersionSetLatest(results.get(2), ENTITY_V2_URN);
+    assertVersionSetLatest(
+        VersionSetFixture.setWrites(results, VERSION_SET_URN).get(0), ENTITY_V2_URN);
   }
 
   @Test
@@ -493,7 +486,9 @@ public class LifecycleVersionSideEffectTest {
 
     MockAspectRetriever aspectRetriever =
         buildAspectRetriever(
-            Map.entry(ENTITY_V2_URN, v2Hidden), Map.entry(ENTITY_V1_URN, v1AsLatest));
+            Map.entry(ENTITY_V2_URN, v2Hidden),
+            Map.entry(ENTITY_V1_URN, v1AsLatest),
+            classicSetNaming(ENTITY_V1_URN));
 
     SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
@@ -515,11 +510,10 @@ public class LifecycleVersionSideEffectTest {
     List<ChangeMCP> results = runSideEffect(changeItem, ctx);
 
     assertEquals(results.size(), 3, "Expected demote V1 + promote V2 + set-latest update");
-    assertEquals(results.get(0).getUrn(), ENTITY_V1_URN);
-    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
-    assertEquals(results.get(1).getUrn(), ENTITY_V2_URN);
-    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
-    assertVersionSetLatest(results.get(2), ENTITY_V2_URN);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V1_URN), Boolean.FALSE);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V2_URN), Boolean.TRUE);
+    assertVersionSetLatest(
+        VersionSetFixture.setWrites(results, VERSION_SET_URN).get(0), ENTITY_V2_URN);
   }
 
   @Test
@@ -611,11 +605,10 @@ public class LifecycleVersionSideEffectTest {
     List<ChangeMCP> results = runSideEffect(changeItem, ctx);
 
     assertEquals(results.size(), 3, "Expected demote V1 + promote V2 + set-latest update");
-    assertEquals(results.get(0).getUrn(), ENTITY_V1_URN);
-    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
-    assertEquals(results.get(1).getUrn(), ENTITY_V2_URN);
-    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
-    assertVersionSetLatest(results.get(2), ENTITY_V2_URN);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V1_URN), Boolean.FALSE);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V2_URN), Boolean.TRUE);
+    assertVersionSetLatest(
+        VersionSetFixture.setWrites(results, VERSION_SET_URN).get(0), ENTITY_V2_URN);
   }
 
   @Test
@@ -666,11 +659,10 @@ public class LifecycleVersionSideEffectTest {
     List<ChangeMCP> results = runSideEffect(changeItem, ctx);
 
     assertEquals(results.size(), 3, "Expected demote V2 + promote V1 + set-latest update");
-    assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
-    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
-    assertEquals(results.get(1).getUrn(), ENTITY_V1_URN);
-    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
-    assertVersionSetLatest(results.get(2), ENTITY_V1_URN);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V2_URN), Boolean.FALSE);
+    assertEquals(VersionSetFixture.flagWritten(results, ENTITY_V1_URN), Boolean.TRUE);
+    assertVersionSetLatest(
+        VersionSetFixture.setWrites(results, VERSION_SET_URN).get(0), ENTITY_V1_URN);
   }
 
   private static void assertVersionSetLatest(MCPItem item, Urn expectedLatest) {
@@ -700,7 +692,9 @@ public class LifecycleVersionSideEffectTest {
 
     MockAspectRetriever aspectRetriever =
         buildAspectRetriever(
-            Map.entry(ENTITY_V2_URN, v2Visible), Map.entry(ENTITY_V1_URN, v1Hidden));
+            Map.entry(ENTITY_V2_URN, v2Visible),
+            Map.entry(ENTITY_V1_URN, v1Hidden),
+            classicSetNaming(ENTITY_V2_URN));
 
     SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
@@ -727,6 +721,15 @@ public class LifecycleVersionSideEffectTest {
   // ---------------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------------
+
+  /** The stored set, classic, naming {@code latest}. */
+  private static Map.Entry<Urn, VersionSetProperties> classicSetNaming(Urn latest) {
+    return Map.entry(
+        VERSION_SET_URN,
+        new VersionSetProperties()
+            .setLatest(latest)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING));
+  }
 
   /** Builds a VersionProperties for ENTITY_V2 with isLatest=true. */
   private Map.Entry<Urn, VersionProperties> v2IsLatest() {
@@ -829,6 +832,333 @@ public class LifecycleVersionSideEffectTest {
         .applyMCPSideEffect(
             mock(OperationFingerprint.class), Collections.singletonList(changeItem), ctx)
         .collect(Collectors.toList());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Soft delete, restore and stage changes decided by the latest rule, once per set per batch
+  // ---------------------------------------------------------------------------
+
+  private static final Urn CHURN = VersionSetFixture.versionSet("churn");
+  private static final Urn C1 = VersionSetFixture.dataset("churn-v1");
+  private static final Urn C2 = VersionSetFixture.dataset("churn-v2");
+  private static final Urn C3 = VersionSetFixture.dataset("churn-v3");
+
+  /** Model "churn": v1, v2, v3; v3 latest and flagged; v1 and v2 flagged not latest. */
+  private static VersionSetFixture churn() {
+    return new VersionSetFixture()
+        .stored(
+            CHURN,
+            VersionSetFixture.classicSet(C3).setCustomProperties(new StringMap(Map.of("a", "b"))))
+        .stored(C3, VersionSetFixture.version(CHURN, "3", true))
+        .stored(C2, VersionSetFixture.version(CHURN, "2", false))
+        .stored(C1, VersionSetFixture.version(CHURN, "1", false))
+        .indexed(CHURN, C3, C2, C1);
+  }
+
+  private static Status removed() {
+    return new Status().setRemoved(true);
+  }
+
+  private static ChangeItemImpl softDelete(Urn urn) {
+    return VersionSetFixture.statusWrite(urn, removed(), null);
+  }
+
+  private static ChangeItemImpl restore(Urn urn) {
+    return VersionSetFixture.statusWrite(urn, new Status().setRemoved(false), removed());
+  }
+
+  private static ChangeItemImpl hide(Urn urn) {
+    return VersionSetFixture.statusWrite(urn, VersionSetFixture.hidden(), null);
+  }
+
+  private static MCPItem onlySetWrite(List<? extends MCPItem> results, Urn set) {
+    final List<? extends MCPItem> writes = VersionSetFixture.setWrites(results, set);
+    assertEquals(writes.size(), 1, VersionSetFixture.describe(results));
+    return writes.get(0);
+  }
+
+  private static Urn latestWritten(List<? extends MCPItem> results, Urn set) {
+    return onlySetWrite(results, set).getAspect(VersionSetProperties.class).getLatest();
+  }
+
+  @Test
+  public void testSoftDeleteLatest_promotesNextVisible() {
+    final List<ChangeMCP> results = churn().lifecycleSideEffect(List.of(softDelete(C3)));
+
+    final MCPItem setWrite = onlySetWrite(results, CHURN);
+    final VersionSetProperties written = setWrite.getAspect(VersionSetProperties.class);
+    assertEquals(written.getLatest(), C2);
+    assertEquals(written.getCustomProperties().get("a"), "b");
+    assertTrue(
+        setWrite.getHeader(HTTP_HEADER_IF_VERSION_MATCH).isEmpty(),
+        "classic in-transaction set writes stay unconditional");
+    assertEquals(VersionSetFixture.flagWritten(results, C2), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, C3), Boolean.FALSE);
+    assertNull(VersionSetFixture.flagWritten(results, C1));
+  }
+
+  @Test
+  public void testRestoreLatest_repromotes() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(CHURN, VersionSetFixture.classicSet(C2))
+            .stored(C3, VersionSetFixture.version(CHURN, "3", false), removed())
+            .stored(C2, VersionSetFixture.version(CHURN, "2", true))
+            .stored(C1, VersionSetFixture.version(CHURN, "1", false))
+            .indexed(CHURN, C3, C2, C1);
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(restore(C3)));
+
+    assertEquals(latestWritten(results, CHURN), C3);
+    assertTrue(onlySetWrite(results, CHURN).getHeader(HTTP_HEADER_IF_VERSION_MATCH).isEmpty());
+    assertEquals(VersionSetFixture.flagWritten(results, C3), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, C2), Boolean.FALSE);
+  }
+
+  @Test
+  public void testRestoreLowerMember_noPointerMove() {
+    // v1 has no flag: once visible again, default search would show it as a second latest.
+    final VersionSetFixture fixture = churn().stored(C1, removed());
+    final VersionSetFixture withUnflaggedV1 =
+        new VersionSetFixture()
+            .stored(CHURN, VersionSetFixture.classicSet(C3))
+            .stored(C3, VersionSetFixture.version(CHURN, "3", true))
+            .stored(C2, VersionSetFixture.version(CHURN, "2", false))
+            .stored(C1, VersionSetFixture.version(CHURN, "1"), removed())
+            .indexed(CHURN, C3, C2, C1);
+
+    final List<ChangeMCP> results = withUnflaggedV1.lifecycleSideEffect(List.of(restore(C1)));
+
+    assertTrue(VersionSetFixture.setWrites(results, CHURN).isEmpty());
+    assertEquals(VersionSetFixture.flagWritten(results, C1), Boolean.FALSE);
+    assertEquals(results.size(), 1, VersionSetFixture.describe(results));
+    // A restored member whose flag is already false needs no write.
+    assertTrue(fixture.lifecycleSideEffect(List.of(restore(C1))).isEmpty());
+  }
+
+  @Test
+  public void testLatestGoesHidden_moreThan50Versions_pagesToNextVisible() {
+    final Urn set = VersionSetFixture.versionSet("vertex");
+    final VersionSetFixture fixture = new VersionSetFixture();
+    final Urn[] members = new Urn[120];
+    for (int i = 120; i >= 1; i--) {
+      final Urn member = VersionSetFixture.dataset(String.format("vertex-v%03d", i));
+      members[120 - i] = member;
+      final String sortId = String.format("%03d", i);
+      if (i == 120) {
+        fixture.stored(member, VersionSetFixture.version(set, sortId, true));
+      } else if (i > 60) {
+        fixture.stored(
+            member, VersionSetFixture.version(set, sortId, false), VersionSetFixture.hidden());
+      } else {
+        fixture.stored(member, VersionSetFixture.version(set, sortId, false));
+      }
+    }
+    final Urn v120 = members[0];
+    final Urn v60 = members[60];
+    fixture.stored(set, VersionSetFixture.classicSet(v120)).indexed(set, members);
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(hide(v120)));
+
+    assertEquals(latestWritten(results, set), v60);
+    assertEquals(VersionSetFixture.flagWritten(results, v60), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, v120), Boolean.FALSE);
+  }
+
+  @Test
+  public void testBatchHidesLatestAndNext_pointsAtThird() {
+    final List<ChangeMCP> results = churn().lifecycleSideEffect(List.of(hide(C3), hide(C2)));
+
+    assertEquals(latestWritten(results, CHURN), C1);
+    assertEquals(VersionSetFixture.flagWritten(results, C1), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, C3), Boolean.FALSE);
+    assertNotEquals(VersionSetFixture.flagWritten(results, C2), Boolean.TRUE);
+  }
+
+  @Test
+  public void testBatchSoftDeletesLatestAndNext_pointsAtThird() {
+    final List<ChangeMCP> results =
+        churn().lifecycleSideEffect(List.of(softDelete(C3), softDelete(C2)));
+
+    assertEquals(latestWritten(results, CHURN), C1);
+    assertEquals(VersionSetFixture.flagWritten(results, C1), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, C3), Boolean.FALSE);
+    assertNotEquals(VersionSetFixture.flagWritten(results, C2), Boolean.TRUE);
+  }
+
+  @Test
+  public void testBatchSpanningTwoSets_decidesEachOnce() {
+    final Urn fraud = VersionSetFixture.versionSet("fraud");
+    final Urn f1 = VersionSetFixture.dataset("fraud-f1");
+    final Urn f2 = VersionSetFixture.dataset("fraud-f2");
+    final VersionSetFixture fixture =
+        churn()
+            .stored(fraud, VersionSetFixture.classicSet(f2))
+            .stored(f2, VersionSetFixture.version(fraud, "2", true))
+            .stored(f1, VersionSetFixture.version(fraud, "1", false))
+            .indexed(fraud, f2, f1);
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(hide(C3), hide(f2)));
+
+    assertEquals(latestWritten(results, CHURN), C2);
+    assertEquals(latestWritten(results, fraud), f1);
+    assertEquals(VersionSetFixture.flagWritten(results, C2), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, f1), Boolean.TRUE);
+  }
+
+  @Test
+  public void testOnlyVisibleMemberGoesHidden_pointsAtFirstMember() {
+    // v3 is a hidden draft above the latest v2; v1 is hidden too.
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(CHURN, VersionSetFixture.classicSet(C2))
+            .stored(C3, VersionSetFixture.version(CHURN, "3", false), VersionSetFixture.hidden())
+            .stored(C2, VersionSetFixture.version(CHURN, "2", true))
+            .stored(C1, VersionSetFixture.version(CHURN, "1", false), VersionSetFixture.hidden())
+            .indexed(CHURN, C3, C2, C1);
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(hide(C2)));
+
+    assertEquals(latestWritten(results, CHURN), C3);
+    assertEquals(VersionSetFixture.flagWritten(results, C2), Boolean.FALSE);
+    assertNotEquals(VersionSetFixture.flagWritten(results, C3), Boolean.TRUE);
+    assertNotEquals(VersionSetFixture.flagWritten(results, C1), Boolean.TRUE);
+  }
+
+  @Test
+  public void testStageLookupFails_writeFails() {
+    final VersionSetFixture fixture = churn();
+    assertThrows(
+        RuntimeException.class,
+        () ->
+            fixture.lifecycleSideEffect(
+                List.of(
+                    VersionSetFixture.statusWrite(
+                        C3, VersionSetFixture.inStage(VersionSetFixture.UNREADABLE_STAGE), null))));
+  }
+
+  @Test
+  public void testMemberStatusReadFails_writeFails() {
+    final VersionSetFixture fixture = churn().unreadable(C2);
+    assertThrows(
+        RuntimeException.class, () -> fixture.lifecycleSideEffect(List.of(softDelete(C3))));
+  }
+
+  @Test
+  public void testVisibilityUnchanged_noReads() {
+    final VersionSetFixture fixture =
+        churn().stored(C3, new Status().setLifecycleStage(VersionSetFixture.VISIBLE_STAGE));
+
+    final List<ChangeMCP> results =
+        fixture.lifecycleSideEffect(
+            List.of(
+                VersionSetFixture.statusWrite(
+                    C3,
+                    VersionSetFixture.inStage(VersionSetFixture.STAGE_WITHOUT_SETTINGS),
+                    VersionSetFixture.inStage(VersionSetFixture.VISIBLE_STAGE))));
+
+    assertTrue(results.isEmpty());
+    assertEquals(fixture.scrolls(), 0);
+    assertTrue(
+        fixture.reads(VERSION_PROPERTIES_ASPECT_NAME).isEmpty(), "no versionProperties read");
+    assertTrue(fixture.reads(VERSION_SET_PROPERTIES_ASPECT_NAME).isEmpty(), "no set read");
+  }
+
+  @Test
+  public void testSoftDeleteAndRestoreOnNonVersionedEntity_noOp() {
+    final Urn plain = VersionSetFixture.dataset("plain");
+    final VersionSetFixture fixture = new VersionSetFixture();
+    assertTrue(fixture.lifecycleSideEffect(List.of(softDelete(plain))).isEmpty());
+    assertTrue(fixture.lifecycleSideEffect(List.of(restore(plain))).isEmpty());
+    assertEquals(fixture.scrolls(), 0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // HEAD sets: soft delete and restore of snapshots
+  // ---------------------------------------------------------------------------
+
+  private static final Urn ORDERS = VersionSetFixture.versionSet("orders");
+  private static final Urn ORDERS_HEAD = VersionSetFixture.dataset("orders");
+  private static final Urn S1 = VersionSetFixture.dataset("orders-s1");
+  private static final Urn S2 = VersionSetFixture.dataset("orders-s2");
+
+  private static VersionProperties snapshotVp(String label, String sortId, boolean latest) {
+    return VersionSetFixture.snapshot(ORDERS, label, sortId).setIsLatest(latest);
+  }
+
+  /** "orders": HEAD, snapshots S1 and S2; S2 latest. */
+  private static VersionSetFixture orders(Urn latest) {
+    return new VersionSetFixture()
+        .stored(ORDERS, VersionSetFixture.headSet(ORDERS_HEAD, latest))
+        .stored(ORDERS_HEAD, VersionSetFixture.head(ORDERS))
+        .indexed(ORDERS, ORDERS_HEAD, S2, S1);
+  }
+
+  @Test
+  public void testHeadSet_softDeleteLatestSnapshot_promotesNextSnapshot() {
+    final VersionSetFixture fixture =
+        orders(S2).stored(S2, snapshotVp("2", "C", true)).stored(S1, snapshotVp("1", "B", false));
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(softDelete(S2)));
+
+    final MCPItem setWrite = onlySetWrite(results, ORDERS);
+    final VersionSetProperties written = setWrite.getAspect(VersionSetProperties.class);
+    assertEquals(written.getLatest(), S1);
+    assertTrue(setWrite.getHeader(HTTP_HEADER_IF_VERSION_MATCH).isPresent());
+    assertEquals(written.getHead(), ORDERS_HEAD);
+    assertEquals(written.getUrnKeyField(), "name");
+    assertEquals(written.getLastServerLabel(), Long.valueOf(1L));
+    assertEquals(VersionSetFixture.flagWritten(results, S1), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, S2), Boolean.FALSE);
+    assertTrue(
+        VersionSnapshotMarker.isSnapshotWrite(
+            S1, VersionSetFixture.versionWrites(results, S1).get(0).getSystemMetadata()));
+    assertTrue(
+        VersionSnapshotMarker.isSnapshotWrite(
+            S2, VersionSetFixture.versionWrites(results, S2).get(0).getSystemMetadata()));
+    assertTrue(VersionSetFixture.versionWrites(results, ORDERS_HEAD).isEmpty());
+  }
+
+  @Test
+  public void testHeadSet_softDeleteOnlyVisibleSnapshot_pointerStays() {
+    final VersionSetFixture fixture =
+        orders(S2)
+            .stored(S2, snapshotVp("2", "C", true))
+            .stored(S1, snapshotVp("1", "B", false), removed());
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(softDelete(S2)));
+
+    assertTrue(VersionSetFixture.setWrites(results, ORDERS).isEmpty(), "latest stays on S2");
+    assertEquals(VersionSetFixture.flagWritten(results, S2), Boolean.FALSE);
+    assertTrue(VersionSetFixture.versionWrites(results, ORDERS_HEAD).isEmpty());
+  }
+
+  @Test
+  public void testHeadSet_softDeleteHead_noOp() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(ORDERS, VersionSetFixture.headSet(ORDERS_HEAD, S2))
+            .stored(ORDERS_HEAD, VersionSetFixture.head(ORDERS).setIsLatest(true))
+            .stored(S2, snapshotVp("2", "C", true))
+            .stored(S1, snapshotVp("1", "B", false))
+            .indexed(ORDERS, ORDERS_HEAD, S2, S1);
+
+    assertTrue(fixture.lifecycleSideEffect(List.of(softDelete(ORDERS_HEAD))).isEmpty());
+  }
+
+  @Test
+  public void testHeadSet_restoreSnapshot_repromotes() {
+    final VersionSetFixture fixture =
+        orders(S1)
+            .stored(S2, snapshotVp("2", "C", false), removed())
+            .stored(S1, snapshotVp("1", "B", true));
+
+    final List<ChangeMCP> results = fixture.lifecycleSideEffect(List.of(restore(S2)));
+
+    assertEquals(latestWritten(results, ORDERS), S2);
+    assertTrue(onlySetWrite(results, ORDERS).getHeader(HTTP_HEADER_IF_VERSION_MATCH).isPresent());
+    assertEquals(VersionSetFixture.flagWritten(results, S2), Boolean.TRUE);
+    assertEquals(VersionSetFixture.flagWritten(results, S1), Boolean.FALSE);
   }
 
   // ---------------------------------------------------------------------------

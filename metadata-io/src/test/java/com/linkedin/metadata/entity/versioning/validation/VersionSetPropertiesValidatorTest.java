@@ -591,4 +591,97 @@ public class VersionSetPropertiesValidatorTest {
     // System credentials alone are not enough.
     Assert.assertTrue(deleteRejected(system, setPropertiesDelete(SET)));
   }
+
+  // ---------------------------------------------------------------------------
+  // HEAD sets: a non-exempt writer may move latest only off a stored latest that no longer exists,
+  // and only to what the latest rule picks (the background repair after a hard delete).
+  // ---------------------------------------------------------------------------
+
+  private static final Urn ORDERS = VersionSetFixture.versionSet("orders");
+  private static final Urn ORDERS_HEAD = VersionSetFixture.dataset("orders");
+  private static final Urn S1 = VersionSetFixture.dataset("orders-s1");
+  private static final Urn S2 = VersionSetFixture.dataset("orders-s2");
+
+  private static VersionProperties snapshotVp(String label, String sortId, boolean latest) {
+    return VersionSetFixture.snapshot(ORDERS, label, sortId).setIsLatest(latest);
+  }
+
+  private static VersionSetFixture orders(Urn latest) {
+    return new VersionSetFixture()
+        .stored(ORDERS, VersionSetFixture.headSet(ORDERS_HEAD, latest))
+        .stored(ORDERS_HEAD, VersionSetFixture.head(ORDERS))
+        .indexed(ORDERS, ORDERS_HEAD, S2, S1);
+  }
+
+  private static BatchItem ordersProposal(Urn storedLatest, Urn latest) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(ORDERS);
+    when(item.getAspectName()).thenReturn(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    when(item.getChangeType()).thenReturn(ChangeType.UPSERT);
+    when(item.getAspect(VersionSetProperties.class))
+        .thenReturn(VersionSetFixture.headSet(ORDERS_HEAD, storedLatest).setLatest(latest));
+    return item;
+  }
+
+  private static boolean ordersRejected(VersionSetFixture fixture, BatchItem proposal) {
+    return VersionSetPropertiesValidator.validateLatestProposals(
+            OperationFingerprint.EMPTY, List.of(proposal), fixture.context())
+        .findAny()
+        .isPresent();
+  }
+
+  @Test
+  public void testHeadSet_latestMovedOffVisibleLatest_refused() {
+    VersionSetFixture fixture =
+        orders(S2).stored(S2, snapshotVp("2", "C", true)).stored(S1, snapshotVp("1", "B", false));
+    Assert.assertTrue(ordersRejected(fixture, ordersProposal(S2, S1)));
+    Assert.assertEquals(fixture.scrolls(), 0, "a stored latest that exists is refused unsearched");
+  }
+
+  @Test
+  public void testHeadSet_latestToHeadWhileSnapshotVisible_refused() {
+    VersionSetFixture fixture =
+        orders(S2)
+            .stored(S2, snapshotVp("2", "C", true), new Status().setRemoved(true))
+            .stored(S1, snapshotVp("1", "B", false));
+    Assert.assertTrue(ordersRejected(fixture, ordersProposal(S2, ORDERS_HEAD)));
+  }
+
+  @Test
+  public void testHeadSet_ruleLatestIsAcceptedWhenStoredLatestIsGone() {
+    // S2 was hard-deleted; the repair proposes S1, which the rule picks.
+    VersionSetFixture fixture = orders(S2).stored(S1, snapshotVp("1", "B", false));
+    Assert.assertFalse(ordersRejected(fixture, ordersProposal(S2, S1)));
+  }
+
+  @Test
+  public void testHeadSet_otherLatestIsRefusedWhenStoredLatestIsGone() {
+    // Only the rule's pick gets through: not HEAD while S1 is visible.
+    VersionSetFixture fixture = orders(S2).stored(S1, snapshotVp("1", "B", false));
+    Assert.assertTrue(ordersRejected(fixture, ordersProposal(S2, ORDERS_HEAD)));
+  }
+
+  @Test
+  public void testHeadSet_ruleLatestIsRefusedWhenStoredLatestIsSoftDeleted() {
+    VersionSetFixture fixture =
+        orders(S2)
+            .stored(S2, snapshotVp("2", "C", false), new Status().setRemoved(true))
+            .stored(S1, snapshotVp("1", "B", false));
+    Assert.assertTrue(ordersRejected(fixture, ordersProposal(S2, S1)));
+  }
+
+  @Test
+  public void testHeadSet_latestToHeadWhenOnlySnapshotGone_accepted() {
+    VersionSetFixture fixture = orders(S1).indexed(ORDERS, ORDERS_HEAD, S1);
+    Assert.assertFalse(ordersRejected(fixture, ordersProposal(S1, ORDERS_HEAD)));
+  }
+
+  @Test
+  public void testHeadSet_latestToHeadWhenSnapshotsOnlySoftDeleted_refused() {
+    VersionSetFixture fixture =
+        orders(S2)
+            .stored(S2, snapshotVp("2", "C", false), new Status().setRemoved(true))
+            .stored(S1, snapshotVp("1", "B", false), new Status().setRemoved(true));
+    Assert.assertTrue(ordersRejected(fixture, ordersProposal(S2, ORDERS_HEAD)));
+  }
 }

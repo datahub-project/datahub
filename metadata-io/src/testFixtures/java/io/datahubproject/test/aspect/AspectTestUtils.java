@@ -3,12 +3,14 @@ package io.datahubproject.test.aspect;
 import com.linkedin.metadata.aspect.plugins.PluginFactory;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.config.PluginConfiguration;
+import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /**
  * Utilities for configuring aspect validation plugins in DataHub tests.
@@ -185,6 +187,33 @@ public class AspectTestUtils {
     PluginFactory testPlugins = createTestPluginFactory();
     PluginFactory mergedPlugins = PluginFactory.merge(basePlugins, testPlugins, null);
     return new TestEntityRegistryWithPlugins(baseRegistry, mergedPlugins);
+  }
+
+  /**
+   * {@link #enhanceRegistryWithTestPlugins} plus the given validators and MCP side effects, each
+   * with its own config (for tests that need real plugins, such as the versioning side effects).
+   */
+  public static EntityRegistry enhanceRegistryWithPlugins(
+      EntityRegistry baseRegistry,
+      List<AspectPayloadValidator> validators,
+      List<MCPSideEffect> mcpSideEffects) {
+    final EntityRegistry withTestPlugins = enhanceRegistryWithTestPlugins(baseRegistry);
+    final PluginFactory extra =
+        new PluginFactory(
+            new PluginConfiguration(
+                validators.stream().map(v -> v.getConfig()).collect(Collectors.toList()),
+                Collections.emptyList(),
+                Collections.emptyList(),
+                mcpSideEffects.stream().map(e -> e.getConfig()).collect(Collectors.toList()),
+                Collections.emptyList()),
+            Collections.emptyList(),
+            validators,
+            Collections.emptyList(),
+            Collections.emptyList(),
+            mcpSideEffects,
+            Collections.emptyList());
+    return new TestEntityRegistryWithPlugins(
+        baseRegistry, PluginFactory.merge(withTestPlugins.getPluginFactory(), extra, null));
   }
 
   /**

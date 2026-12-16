@@ -439,6 +439,58 @@ public class VersionSetSideEffectTest {
     assertTrue(results.get(0).getAspect(VersionProperties.class).isIsLatest());
   }
 
+  @Test
+  public void testNewLatestHidden_flaggedFalse() {
+    // The repair after a hard delete names a soft-deleted version when nothing visible is left;
+    // the previous latest's versionProperties are gone with it.
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(
+        NEW_LATEST_URN,
+        List.of(
+            new VersionProperties()
+                .setVersionSet(TEST_VERSION_SET_URN)
+                .setSortId("AAAAAAAB")
+                .setVersion(new VersionTag().setVersionTag("2")),
+            new com.linkedin.common.Status().setRemoved(true)));
+
+    final List<MCPItem> results =
+        applyLatestChange(
+            data, setWithoutHead(PREVIOUS_LATEST_URN), setWithoutHead(NEW_LATEST_URN), null);
+
+    assertEquals(results.size(), 1, results.toString());
+    assertEquals(results.get(0).getUrn(), NEW_LATEST_URN);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  @Test
+  public void testNewLatestHiddenAlreadyFalse_noWrite() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(
+        NEW_LATEST_URN,
+        List.of(
+            ordinaryProperties("2", "AAAAAAAB", false),
+            new com.linkedin.common.Status().setRemoved(true)));
+
+    assertTrue(
+        applyLatestChange(
+                data, setWithoutHead(PREVIOUS_LATEST_URN), setWithoutHead(NEW_LATEST_URN), null)
+            .isEmpty());
+  }
+
+  @Test
+  public void testNewLatestVisible_flaggedTrue() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(NEW_LATEST_URN, List.of(ordinaryProperties("2", "AAAAAAAB", false)));
+
+    final List<MCPItem> results =
+        applyLatestChange(
+            data, setWithoutHead(PREVIOUS_LATEST_URN), setWithoutHead(NEW_LATEST_URN), null);
+
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).getUrn(), NEW_LATEST_URN);
+    assertTrue(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
   private static VersionProperties ordinaryProperties(String label, String sortId, boolean latest) {
     return new VersionProperties()
         .setVersionSet(TEST_VERSION_SET_URN)

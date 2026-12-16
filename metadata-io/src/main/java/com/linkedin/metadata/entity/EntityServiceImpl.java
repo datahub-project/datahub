@@ -4543,6 +4543,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         new PropertyDefinitionBeforeHardDelete();
     final DataProductPropertiesBeforeHardDelete dataProductPropertiesBeforeHardDelete =
         new DataProductPropertiesBeforeHardDelete();
+    // Version sets: VersionPropertiesSideEffect repairs the set's latest after a version is gone.
+    final VersionPropertiesBeforeHardDelete versionPropertiesBeforeHardDelete =
+        new VersionPropertiesBeforeHardDelete();
 
     final boolean entityWideHardDelete =
         hardDelete && aspectName.equals(opContext.getKeyAspectName(entityUrn));
@@ -4596,6 +4599,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                   opContext,
                   (txContext) -> {
                     Integer additionalRowsDeleted = 0;
+                    // A retried transaction must not keep an earlier attempt's capture.
+                    versionPropertiesBeforeHardDelete.properties = null;
+                    versionPropertiesBeforeHardDelete.metadata = null;
 
                     // 1. Fetch the latest existing version of the aspect.
                     SystemAspect latest = null;
@@ -4838,6 +4844,19 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                   urn);
                             }
                           }
+                          if (deleteItem
+                              .getEntitySpec()
+                              .hasAspect(VERSION_PROPERTIES_ASPECT_NAME)) {
+                            final SystemAspect versionPropertiesAspect =
+                                aspectDao.getLatestAspect(
+                                    opContext, urn, VERSION_PROPERTIES_ASPECT_NAME, false);
+                            if (versionPropertiesAspect != null) {
+                              versionPropertiesBeforeHardDelete.properties =
+                                  versionPropertiesAspect.getRecordTemplate();
+                              versionPropertiesBeforeHardDelete.metadata =
+                                  versionPropertiesAspect.getSystemMetadata();
+                            }
+                          }
                           if (ceiling == null) {
                             additionalRowsDeleted = aspectDao.deleteUrn(opContext, txContext, urn);
                           } else {
@@ -4972,6 +4991,20 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 null,
                 dataProductPropertiesBeforeHardDelete.properties,
                 dataProductPropertiesBeforeHardDelete.metadata));
+      }
+      if (versionPropertiesBeforeHardDelete.properties != null) {
+        mclsForSideEffects.add(
+            constructMCL(
+                null,
+                urnToEntityName(entityUrn),
+                entityUrn,
+                ChangeType.DELETE,
+                VERSION_PROPERTIES_ASPECT_NAME,
+                auditStamp,
+                null,
+                null,
+                versionPropertiesBeforeHardDelete.properties,
+                versionPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
       if (deferredSideEffects != null) {
@@ -6148,6 +6181,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
   /** Mutable holder for dataProductProperties captured inside a transaction lambda. */
   private static final class DataProductPropertiesBeforeHardDelete {
+    private RecordTemplate properties;
+    private SystemMetadata metadata;
+  }
+
+  /** Mutable holder for versionProperties captured inside a transaction lambda. */
+  private static final class VersionPropertiesBeforeHardDelete {
     private RecordTemplate properties;
     private SystemMetadata metadata;
   }

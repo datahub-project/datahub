@@ -636,13 +636,16 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
-  public MCPSideEffect versionPropertiesSideEffect() {
+  public MCPSideEffect versionPropertiesSideEffect(@Nullable MetricUtils metricUtils) {
     return new VersionPropertiesSideEffect()
+        .setMetricUtils(metricUtils)
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionPropertiesSideEffect.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                // DELETE: after a commit removes a version's versionProperties (a hard delete),
+                // its set's latest is repaired. Deletes never reach the in-transaction side effect.
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
@@ -663,13 +666,16 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
-  public MCPSideEffect lifecycleVersionSideEffect() {
+  public MCPSideEffect lifecycleVersionSideEffect(@Nullable MetricUtils metricUtils) {
     return new LifecycleVersionSideEffect()
+        .setMetricUtils(metricUtils)
         .setConfig(
             AspectPluginConfig.builder()
                 .className(LifecycleVersionSideEffect.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                // DELETE: after a commit deletes a hidden version's status (a restore), its set's
+                // latest is repaired. Deletes never reach the in-transaction side effect.
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
