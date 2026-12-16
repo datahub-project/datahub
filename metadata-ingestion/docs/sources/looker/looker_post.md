@@ -46,6 +46,10 @@ Keys are LookML project names. A view from an imported project is keyed by the i
 
 The `lookml` source accepts the same option for imported projects that another `lookml` recipe ingests. A recipe does not emit views of a project mapped to a different `platform_instance` or `env` than its own, because the recipe for that project owns them. They are listed under `views_owned_elsewhere` in the run report. Ingest each project with its own recipe, and keep the recipe's own project out of the map.
 
+#### Matching `view_naming_pattern` for Per-Model Refinements
+
+If your `lookml` recipe enables `process_refinements: true` and multiple models refine the same view differently, include `{model}` in `view_naming_pattern` (for example, `"{project}.{model}.view.{name}"`) in **both** your `lookml` and `looker` recipes so that explores emitted by the `looker` source link to each model's refined view URN.
+
 #### Probe support
 
 `datahub recipe probe` lists what this recipe's credential can see and judges
