@@ -465,6 +465,83 @@ public class EntityGraphDistributedStorePartialTest {
             .contains(evictedKey));
   }
 
+  @Test
+  public void fullWalkScanRefreshesRepublishedKeyAfterMissedEviction() {
+    String key =
+        EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp-repub");
+    // Publish generation 1, then generation 2 with a later build time.
+    store.publish(
+        sampleSnapshot(key).toBuilder()
+            .builtAtMillis(1_000L)
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:child0")
+                        .destinationUrn("urn:li:glossaryNode:root0")
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+    store.publish(
+        sampleSnapshot(key).toBuilder()
+            .builtAtMillis(2_000L)
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:child0")
+                        .destinationUrn("urn:li:glossaryNode:root0")
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+
+    // Simulate a non-owning pod whose seed index learned key at (gen=2, builtAt=2000) and receives
+    // no eviction event when the owning pod evicts it.
+    EntityGraphDistributedStore otherPod =
+        new EntityGraphDistributedStore(hazelcast, registry, ignored -> {});
+    otherPod.partialSeedIndex.indexSnapshot(store.getSnapshot(key));
+
+    // Evict and republish at the same key: generation restarts at 1 with an earlier build time and
+    // a new vertex.
+    hazelcast
+        .<String, EntityGraphSnapshot>getMap(
+            EntityGraphCacheProperties.partialSnapshotsMapName("glossary"))
+        .evict(key);
+    store.publish(
+        sampleSnapshot(key).toBuilder()
+            .builtAtMillis(1_500L)
+            .edges(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:glossaryNode:republished")
+                        .destinationUrn("urn:li:glossaryNode:root0")
+                        .relationshipType("IsPartOf")
+                        .build()))
+            .build(),
+        CacheStatus.ACTIVE);
+
+    // A full-walk publish on otherPod referencing the new vertex must detect the version conflict
+    // during its scan, refresh from the map, and update key rather than creating a second snapshot.
+    FullWalkPublishResult result =
+        otherPod.publishFullWalk(
+            registry.getDefinition("glossary"),
+            walkBuilder(
+                    "urn:li:glossaryNode:republished",
+                    List.of(
+                        walkEdge("urn:li:glossaryNode:leaf", "urn:li:glossaryNode:republished")))
+                .walkStartedAtMillis(3_000L)
+                .build());
+
+    assertEquals(result, FullWalkPublishResult.PUBLISHED);
+    assertEquals(store.partialSnapshotCount("glossary"), 1);
+    assertTrue(
+        otherPod
+            .partialSeedIndex
+            .candidateKeysForSeeds(
+                "glossary", GraphSnapshotSource.GRAPH, Set.of("urn:li:glossaryNode:republished"))
+            .contains(key));
+  }
+
   private String publishPair(int i) {
     String cacheKey =
         EntityGraphCacheKeys.componentCacheKey("glossary", GraphSnapshotSource.GRAPH, "fp" + i);

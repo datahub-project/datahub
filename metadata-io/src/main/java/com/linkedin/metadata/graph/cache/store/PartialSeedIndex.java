@@ -19,39 +19,63 @@ final class PartialSeedIndex {
   private final Map<String, Indexed> verticesByCacheKey = new ConcurrentHashMap<>();
 
   /** Vertices indexed for one cache key, and the version of the snapshot they came from. */
-  private record Indexed(long generation, long builtAtMillis, Set<String> vertices) {
-    /**
-     * A snapshot read before the indexed one is older on both counts. Generation alone is not
-     * enough: it restarts at 1 when an evicted key is published again.
-     */
-    boolean isNewerThan(@Nonnull EntityGraphSnapshot snapshot) {
-      return generation > snapshot.getGeneration() && builtAtMillis >= snapshot.getBuiltAtMillis();
-    }
+  private record Indexed(long generation, long builtAtMillis, Set<String> vertices) {}
+
+  /**
+   * Authoritatively indexes {@code snapshot}'s vertices. An unchanged vertex set leaves the index
+   * untouched, and a changed one is applied as a diff, so concurrent lookups never see a
+   * still-present vertex lose its key. Updates for one cache key are serialized by {@link
+   * Map#compute}.
+   */
+  void indexSnapshot(@Nonnull EntityGraphSnapshot snapshot) {
+    applySnapshot(snapshot, false);
   }
 
   /**
-   * Indexes {@code snapshot}'s vertices. An unchanged vertex set leaves the index untouched, and a
-   * changed one is applied as a diff, so concurrent lookups never see a still-present vertex lose
-   * its key. Updates for one cache key are serialized by {@link Map#compute}.
+   * Indexes a snapshot read by a bulk map scan. Returns {@code false} without modifying the index
+   * when the scanned copy conflicts with the currently indexed version (such as an older copy from
+   * a slow scan, or a key evicted and republished with a restarted generation); the caller should
+   * re-read the key from the map and apply it authoritatively via {@link #indexSnapshot}.
    */
-  void indexSnapshot(@Nonnull EntityGraphSnapshot snapshot) {
+  boolean indexScannedSnapshot(@Nonnull EntityGraphSnapshot snapshot) {
+    return applySnapshot(snapshot, true);
+  }
+
+  private boolean applySnapshot(@Nonnull EntityGraphSnapshot snapshot, boolean requireMonotonic) {
     String graphId = snapshot.getGraphId();
     String cacheKey = snapshot.getCacheKey();
     Set<String> vertices = verticesFromSnapshot(snapshot);
     if (vertices.isEmpty()) {
-      removeCacheKey(cacheKey);
-      return;
+      if (!requireMonotonic) {
+        removeCacheKey(cacheKey);
+        return true;
+      }
+      return !verticesByCacheKey.containsKey(cacheKey);
     }
+    boolean[] accepted = {true};
     verticesByCacheKey.compute(
         cacheKey,
         (key, previous) -> {
-          if (previous != null && previous.isNewerThan(snapshot)) {
-            // A scan's copy can be older than what a publish already indexed.
-            return previous;
+          Map<String, Set<String>> vertexToKeys = vertexToKeysByGraphId.get(graphId);
+          if (requireMonotonic && previous != null) {
+            boolean sameVersion =
+                snapshot.getGeneration() == previous.generation()
+                    && snapshot.getBuiltAtMillis() == previous.builtAtMillis();
+            boolean strictlyNewer =
+                snapshot.getGeneration() > previous.generation()
+                    && snapshot.getBuiltAtMillis() >= previous.builtAtMillis();
+            if (sameVersion) {
+              if (!vertices.equals(previous.vertices())) {
+                accepted[0] = false;
+                return previous;
+              }
+            } else if (!strictlyNewer) {
+              accepted[0] = false;
+              return previous;
+            }
           }
           Indexed indexed =
               new Indexed(snapshot.getGeneration(), snapshot.getBuiltAtMillis(), vertices);
-          Map<String, Set<String>> vertexToKeys = vertexToKeysByGraphId.get(graphId);
           // A missing graph map means removeGraph dropped this graph's index: index everything.
           Set<String> previousVertices =
               previous == null || vertexToKeys == null ? null : previous.vertices();
@@ -79,6 +103,7 @@ final class PartialSeedIndex {
           // key or ran before this check; dropping the entry makes the next refresh index it fully.
           return vertexToKeysByGraphId.get(graphId) == vertexToKeys ? indexed : null;
         });
+    return accepted[0];
   }
 
   void removeCacheKey(@Nonnull String cacheKey) {

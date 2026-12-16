@@ -840,7 +840,9 @@ public class EntityGraphDistributedStore {
       }
       EntityGraphView view = resolveViewForVertexLookup(snapshot, localViewLookup);
       if (view != null && view.seedsInSameWeakComponent(seeds)) {
-        partialSeedIndex.indexSnapshot(snapshot);
+        if (!partialSeedIndex.indexScannedSnapshot(snapshot)) {
+          refreshPartialSeedIndex(entry.getKey());
+        }
         return Optional.of(entry.getKey());
       }
     }
@@ -890,7 +892,9 @@ public class EntityGraphDistributedStore {
       if (entry.getValue() != null
           && EntityGraphCacheKeys.cacheKeyMatchesSource(entry.getKey(), graphId, source)) {
         seen.add(entry.getKey());
-        partialSeedIndex.indexSnapshot(entry.getValue());
+        if (!partialSeedIndex.indexScannedSnapshot(entry.getValue())) {
+          refreshPartialSeedIndex(entry.getKey());
+        }
       }
     }
     for (String cacheKey : partialSeedIndex.indexedCacheKeys(graphId, source)) {
