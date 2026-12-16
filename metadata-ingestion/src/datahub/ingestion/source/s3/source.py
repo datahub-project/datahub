@@ -1483,7 +1483,10 @@ class S3Source(StatefulIngestionSourceBase):
                 yield wu
             # Counts a missing bucket too: it is not kept, so it is as unread as a
             # failed listing, even when an earlier path spec already recorded it.
-            if not emitted and self.report.paths_skipped_on_listing_error > skipped_before:
+            if (
+                not emitted
+                and self.report.paths_skipped_on_listing_error > skipped_before
+            ):
                 unreadable_specs += 1
         if self._no_named_bucket_read():
             self._report_no_named_bucket_read()
