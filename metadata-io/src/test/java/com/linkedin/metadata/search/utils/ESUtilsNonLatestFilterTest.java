@@ -12,11 +12,13 @@ import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.query.SearchFlags;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
 import com.linkedin.metadata.search.elasticsearch.query.ESSearchDAO;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
+import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
 import com.linkedin.metadata.search.hybrid.HybridSearchResultReranker;
 import com.linkedin.metadata.service.LifecycleStageTypeService;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
@@ -139,13 +141,6 @@ public class ESUtilsNonLatestFilterTest {
 
   @Test
   public void testDocCountOnV3MatchesTheStageOnTheKeywordRoot() {
-    OperationContext opContext =
-        TestOperationContexts.withFixedSearchClient(
-                TestOperationContexts.systemContextNoSearchAuthorization(),
-                mock(SearchClientShim.class))
-            .withSearchFlags(
-                flags ->
-                    flags.setFilterNonLatestVersions(true).setIncludeHiddenLifecycleStages(true));
     ElasticSearchConfiguration v3Config =
         TEST_OS_SEARCH_CONFIG.toBuilder()
             .entityIndex(
@@ -153,23 +148,89 @@ public class ESUtilsNonLatestFilterTest {
                     .v3(EntityIndexVersionConfiguration.builder().enabled(true).build())
                     .build())
             .build();
-    ESSearchDAO dao =
-        new ESSearchDAO(
-            false,
-            v3Config,
-            null,
-            QueryFilterRewriteChain.EMPTY,
-            false,
-            TEST_SEARCH_SERVICE_CONFIG,
-            new Sha256UrnEntityDocumentIdHasher(),
-            mock(HybridSearchResultReranker.class),
-            null);
 
-    String count = dao.buildDocCountRequest(opContext, "glossaryTerm", null).query().toString();
+    String count =
+        docCountQuery(
+            v3Config,
+            flags -> flags.setFilterNonLatestVersions(true).setIncludeHiddenLifecycleStages(true));
 
     assertTrue(count.contains(DRAFT), count);
     assertTrue(count.contains("\"lifecycleStage\""), count);
     assertFalse(count.contains("lifecycleStage.keyword"), count);
+  }
+
+  @Test
+  public void testDocCountOnV2MatchesTheStageOnKeyword() {
+    ElasticSearchConfiguration v2Config =
+        TEST_OS_SEARCH_CONFIG.toBuilder()
+            .entityIndex(
+                EntityIndexConfiguration.builder()
+                    .v2(EntityIndexVersionConfiguration.builder().enabled(true).build())
+                    .v3(EntityIndexVersionConfiguration.builder().enabled(false).build())
+                    .build())
+            .build();
+
+    String count =
+        docCountQuery(
+            v2Config,
+            flags -> flags.setFilterNonLatestVersions(true).setIncludeHiddenLifecycleStages(true));
+
+    assertTrue(count.contains(DRAFT), count);
+    assertTrue(count.contains("lifecycleStage.keyword"), count);
+  }
+
+  @Test
+  public void testSoftDeletedSupersededDraftStaysHidden() {
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(
+                flags ->
+                    flags
+                        .setFilterNonLatestVersions(true)
+                        .setIncludeHiddenLifecycleStages(true)
+                        .setIncludeSoftDeleted(false));
+    BoolQueryBuilder query =
+        SearchRequestHandler.getFilterQuery(
+            opContext,
+            List.of("glossaryTerm"),
+            null,
+            new HashMap<>(),
+            QueryFilterRewriteChain.EMPTY);
+
+    // The admitted hidden-stage branch sits inside the non-latest must; the soft-delete
+    // exclusion sits beside it, so a removed draft is excluded however it matched the must.
+    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    assertEquals(nonLatest.should().size(), 3, query.toString());
+    assertEquals(query.mustNot().size(), 1, query.toString());
+    String excluded = query.mustNot().get(0).toString();
+    assertTrue(excluded.contains("\"removed\""), excluded);
+    assertTrue(excluded.contains("\"value\" : true"), excluded);
+  }
+
+  @Test
+  public void testExplicitLifecycleStageFilterDoesNotAdmitSupersededVersions() {
+    // Without the hidden-stage flag, filtering on a stage shows current members in that stage
+    // but never superseded ones: only the flag widens the non-latest clause.
+    BoolQueryBuilder query =
+        stageFilteredQuery(DRAFT, flags -> flags.setFilterNonLatestVersions(true));
+
+    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    assertEquals(nonLatest.should().size(), 2, query.toString());
+  }
+
+  @Test
+  public void testExplicitLifecycleStageFilterDoesNotNarrowAdmittedStages() {
+    // With the flag, every superseded version in a hidden stage is admitted; the stage filter
+    // narrows the results on its own and does not change which stages the clause admits.
+    BoolQueryBuilder query =
+        stageFilteredQuery(
+            DRAFT,
+            flags -> flags.setFilterNonLatestVersions(true).setIncludeHiddenLifecycleStages(true));
+
+    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    assertEquals(nonLatest.should().size(), 3, query.toString());
+    assertAdmitsNonLatestInStages(
+        nonLatest.should().get(2), "lifecycleStage.keyword", DRAFT, ARCHIVED, RETIRED);
   }
 
   @Test
@@ -178,6 +239,38 @@ public class ESUtilsNonLatestFilterTest {
 
     assertTrue(unversioned.contains("isLatest"), unversioned);
     assertFalse(unversioned.contains("versionSet"), unversioned);
+  }
+
+  private static BoolQueryBuilder stageFilteredQuery(
+      String stageUrn, UnaryOperator<SearchFlags> flagSetter) {
+    Filter stageFilter = QueryUtils.newFilter("lifecycleStage", stageUrn);
+    return SearchRequestHandler.getFilterQuery(
+        TestOperationContexts.systemContextNoSearchAuthorization().withSearchFlags(flagSetter),
+        List.of("glossaryTerm"),
+        stageFilter,
+        new HashMap<>(),
+        QueryFilterRewriteChain.EMPTY);
+  }
+
+  private static String docCountQuery(
+      ElasticSearchConfiguration config, UnaryOperator<SearchFlags> flagSetter) {
+    OperationContext opContext =
+        TestOperationContexts.withFixedSearchClient(
+                TestOperationContexts.systemContextNoSearchAuthorization(),
+                mock(SearchClientShim.class))
+            .withSearchFlags(flagSetter);
+    ESSearchDAO dao =
+        new ESSearchDAO(
+            false,
+            config,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            false,
+            TEST_SEARCH_SERVICE_CONFIG,
+            new Sha256UrnEntityDocumentIdHasher(),
+            mock(HybridSearchResultReranker.class),
+            null);
+    return dao.buildDocCountRequest(opContext, "glossaryTerm", null).query().toString();
   }
 
   private static BoolQueryBuilder nonLatestClause(
