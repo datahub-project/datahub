@@ -35,5 +35,17 @@
         "domains": ["urn:li:domain:pw-data-product-domain"]
       }
     }
+  },
+  {
+    "entityType": "dataProduct",
+    "entityUrn": "urn:li:dataProduct:pw-dp-without-domain-parent",
+    "changeType": "UPSERT",
+    "aspectName": "dataProductProperties",
+    "aspect": {
+      "json": {
+        "name": "PW Parent Data Product",
+        "description": "Parent data product with no domain; the data-products-without-domain specs create children under it"
+      }
+    }
   }
 ]

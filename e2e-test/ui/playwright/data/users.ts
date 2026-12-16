@@ -50,3 +50,24 @@ try {
  * Always import credentials from here, never from `defaultUsers` directly.
  */
 export const users: UserMap = { ...defaultUsers, ...ciOverrides };
+
+/**
+ * Users that permission specs create for themselves through `helpers/role-user-helper.ts` (invite
+ * token + `/signUp` on the first run, then just a login). They are throwaway accounts on the stack
+ * under test, not real credentials, so they are not read from the environment or overridable from
+ * `users.ci.ts`. Each one has its own role; specs that share a user share its role too.
+ */
+export const roleUsers = {
+  /** Reader role; cannot create Data Products. */
+  dataProductReader: {
+    username: 'dp-reader-e2e@example.com',
+    password: 'test_password',
+    displayName: 'Data Product Reader E2E',
+  },
+  /** No role; cannot create Data Products. */
+  dataProductNoRole: {
+    username: 'dp-no-role-e2e@example.com',
+    password: 'test_password',
+    displayName: 'Data Product No Role E2E',
+  },
+} satisfies UserMap;
