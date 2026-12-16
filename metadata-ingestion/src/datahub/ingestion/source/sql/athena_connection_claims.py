@@ -46,17 +46,34 @@ def read_athena_account(
     return None
 
 
+def athena_endpoint(region: str) -> str:
+    """The Athena endpoint of a region. China regions use their own DNS suffix."""
+    suffix = "amazonaws.com.cn" if region.startswith("cn-") else "amazonaws.com"
+    return f"athena.{region}.{suffix}"
+
+
 def build_athena_claims(
     *,
     region: str,
     account: Optional[str],
     platform_instance: Optional[str],
     env: str,
+    s3_tables_catalog: bool,
     report: ConnectionClaimReport,
 ) -> List[ConnectionClaim]:
     """Without the account nothing is claimed: a claim on the region endpoint alone could
     not be told apart from another account's. The run is reported as incomplete, not
-    empty, so a transient STS failure does not retire an earlier run's claims."""
+    empty, so a transient STS failure does not retire an earlier run's claims.
+
+    A recipe on an S3 Tables catalog claims nothing either: its platform instance names
+    that catalog (it defaults to the catalog name), while both keys stand for every
+    catalog in the account."""
+    if s3_tables_catalog:
+        report.claims_skipped = (
+            "The recipe ingests an S3 Tables catalog, whose platform instance names the "
+            "catalog, not the AWS account: Athena was not claimed."
+        )
+        return []
     if not account:
         report.claims_incomplete = (
             "Could not determine the AWS account Athena runs in (allow "
@@ -66,7 +83,7 @@ def build_athena_claims(
         return []
     keys = [
         make_connection_key(f"arn:aws:athena:{region}:{account}"),
-        make_connection_key(f"athena.{region}.amazonaws.com", "athena"),
+        make_connection_key(athena_endpoint(region), "athena"),
     ]
     fingerprints = (f"aws:account:{account}",)
     return [

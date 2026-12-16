@@ -645,16 +645,37 @@ class AthenaSource(SQLAlchemySource):
             inspector = inspect(conn)
             yield inspector
 
-    def _read_account_id(self, inspector: Optional[Inspector]) -> Optional[str]:
-        """The caller's account through the session PyAthena opened, so the claim names
-        the account the tables are read from, whichever setting chose the role. None
-        without an open Athena connection."""
+    @staticmethod
+    def _athena_connection(
+        inspector: Optional[Inspector],
+    ) -> Optional[AthenaConnection]:
+        """The PyAthena connection the inspector reads through, which carries the region
+        and credentials the queries actually use, recipe options included."""
         if inspector is None or not isinstance(inspector.bind, Connection):
             return None
         dbapi_connection = inspector.bind.connection.dbapi_connection
-        if not isinstance(dbapi_connection, AthenaConnection):
+        return (
+            dbapi_connection if isinstance(dbapi_connection, AthenaConnection) else None
+        )
+
+    def _claim_region(self, connection: Optional[AthenaConnection]) -> str:
+        # options.connect_args.region_name overrides aws_region for the queries, so the
+        # claim follows the connection.
+        if connection is not None:
+            region = connection.region_name or connection.session.region_name
+            if region:
+                return region
+        return self.config.aws_region
+
+    def _read_account_id(
+        self, connection: Optional[AthenaConnection], region: str
+    ) -> Optional[str]:
+        """The caller's account through the session PyAthena opened, so the claim names
+        the account the tables are read from, whichever setting chose the role. None
+        without an open Athena connection."""
+        if connection is None:
             return None
-        sts = dbapi_connection.session.client("sts", region_name=self.config.aws_region)
+        sts = connection.session.client("sts", region_name=region)
         return sts.get_caller_identity().get("Account")
 
     def _claim_platform_instance_connections(
@@ -663,13 +684,17 @@ class AthenaSource(SQLAlchemySource):
         # AthenaConfig is not a BasicSQLAlchemyConfig: the base step would skip it, and
         # its host_port alone (the region endpoint) does not name the account.
         def build_claims() -> List[ConnectionClaim]:
+            connection = self._athena_connection(inspector)
+            region = self._claim_region(connection)
             return build_athena_claims(
-                region=self.config.aws_region,
+                region=region,
                 account=read_athena_account(
-                    lambda: self._read_account_id(inspector), self.config.aws_role_arn
+                    lambda: self._read_account_id(connection, region),
+                    self.config.aws_role_arn,
                 ),
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
+                s3_tables_catalog=_is_s3_tables_catalog(self.config.catalog_name),
                 report=self.report.platform_instance_claims,
             )
 
