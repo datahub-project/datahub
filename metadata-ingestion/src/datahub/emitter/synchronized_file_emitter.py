@@ -6,10 +6,9 @@ import filelock
 
 from datahub.emitter.generic_emitter import Emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.sink.file import write_metadata_file
-from datahub.ingestion.source.file import read_metadata_file
+from datahub.ingestion.source.file import _mce_as_mcps, read_metadata_file
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
@@ -46,8 +45,7 @@ class SynchronizedFileEmitter(Closeable, Emitter):
             ]
         ] = [item]
         if isinstance(item, MetadataChangeEvent):
-            # An MCE without aspects has no MCPs; keep it so it is not silently lost.
-            new_items = list(mcps_from_mce(item)) or [item]
+            new_items = list(_mce_as_mcps(item))
 
         with self._lock:
             if self._filename.exists():

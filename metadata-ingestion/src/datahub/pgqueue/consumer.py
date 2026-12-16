@@ -30,7 +30,7 @@ from datahub.pgqueue.repository import (
     PgQueueReceivedMessage,
     PgQueueRepository,
 )
-from datahub.utilities.deprecation import deprecation_message, warn_deprecated
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 
 logger = logging.getLogger(__name__)
 
@@ -230,7 +230,7 @@ class DatahubPgQueueConsumer(Closeable):
         if kind == "mcp":
             return MetadataChangeProposal.from_obj(deserialized, tuples=True)
         if kind == "mce":
-            warn_deprecated(deprecation_message(poll_mce_messages))
+            warn_deprecated_once(deprecation_message(poll_mce_messages))
             return MetadataChangeEvent.from_obj(deserialized, tuples=True)
         if kind == "mcl":
             return MetadataChangeLogClass.from_obj(deserialized, tuples=True)
@@ -257,9 +257,8 @@ def poll_mcp_messages(
     )
 
 
-# category=None marks it for type checkers only: reading an MCE already warns in _deserialize,
-# so the body warns only for a poll that read none, giving one warning per call. The message
-# also covers the "mce" payload kind, which _deserialize reports with it.
+# category=None marks it for type checkers only; the body warns once per process with the
+# message _deserialize uses for the "mce" payload kind, so a poll reports one message.
 @deprecated(
     (
         'Reading MetadataChangeEvents from pgQueue (poll_mce_messages or the "mce" payload '
@@ -274,9 +273,7 @@ def poll_mce_messages(
     max_messages: int = 100,
     partition_ids: Optional[Sequence[int]] = None,
 ) -> List[PgQueueConsumedRecord]:
-    records = consumer.poll_route_key(
+    warn_deprecated_once(deprecation_message(poll_mce_messages))
+    return consumer.poll_route_key(
         MCE_KEY, max_messages=max_messages, partition_ids=partition_ids
     )
-    if not any(isinstance(r.record, MetadataChangeEvent) for r in records):
-        warn_deprecated(deprecation_message(poll_mce_messages))
-    return records

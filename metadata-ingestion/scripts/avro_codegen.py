@@ -384,11 +384,16 @@ def deprecate_mce_class(outdir: Path) -> None:
 
     # category=None marks the class for type checkers only. A runtime @deprecated would wrap
     # __new__, which avrogen's _construct, from_obj, copy and pickle call on every MCE read.
-    # The import is deferred because datahub.utilities.deprecation loads pydantic.
+    # The import is deferred because datahub.utilities.deprecation loads pydantic, and guarded
+    # because a custom models package may run with an acryl-datahub that predates it.
     schema_classes_lines[super_init_line] += f"""
-        from datahub.utilities.deprecation import called_from_datahub, warn_deprecated_once
-        if not called_from_datahub():
-            warn_deprecated_once({_MCE_CLASS_DEPRECATION_MESSAGE!r})"""
+        try:
+            from datahub.utilities.deprecation import called_from_datahub, warn_deprecated_once
+        except ImportError:
+            pass
+        else:
+            if not called_from_datahub():
+                warn_deprecated_once({_MCE_CLASS_DEPRECATION_MESSAGE!r})"""
     schema_classes_lines[class_def_line] = (
         f"@typing_extensions.deprecated({_MCE_CLASS_DEPRECATION_MESSAGE!r}, category=None)\n"
         + schema_classes_lines[class_def_line]
@@ -405,6 +410,13 @@ def deprecate_mce_class(outdir: Path) -> None:
     mxe_lines[mxe_lines.index("MetadataChangeEvent = MetadataChangeEventClass")] = (
         "from .....schema_classes import MetadataChangeEventClass as MetadataChangeEvent"
     )
+    # An import under another name is not a re-export for strict type checkers without __all__.
+    names = [
+        line.split()[-1]
+        for line in mxe_lines
+        if line.startswith("from .....schema_classes import ")
+    ] + [line.split(" = ")[0] for line in mxe_lines if " = " in line]
+    mxe_lines.append(f"__all__ = {sorted(names)!r}")
     mxe_init.write_text("\n".join(mxe_lines) + "\n")
 
 

@@ -39,7 +39,7 @@ def _skipped(frame: FrameType) -> bool:
     return (
         _in_datahub(frame)
         or name in _SKIPPED_MODULES
-        or name.endswith(".metadata._internal_schema_classes")
+        or name.endswith(".metadata.schema_classes")
     )
 
 

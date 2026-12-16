@@ -119,7 +119,7 @@ from datahub.metadata.schema_classes import (
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.telemetry import telemetry
-from datahub.utilities.deprecation import deprecation_message, warn_deprecated
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 from datahub.utilities.registries.domain_registry import DomainRegistry
 from datahub.utilities.sqlalchemy_type_converter import (
     get_native_data_type_for_sqlalchemy_type,
@@ -137,8 +137,8 @@ if TYPE_CHECKING:
 logger: logging.Logger = logging.getLogger(__name__)
 
 
-# category=None marks it for type checkers only; __init__ warns through warn_deprecated so the
-# warning points at the caller and is logged once.
+# category=None marks it for type checkers only; __init__ warns once per process, pointing at
+# the caller.
 @deprecated(
     (
         "SqlWorkUnit is deprecated and will be removed in a future release. "
@@ -148,7 +148,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 )
 class SqlWorkUnit(MetadataWorkUnit):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        warn_deprecated(deprecation_message(SqlWorkUnit))
+        warn_deprecated_once(deprecation_message(SqlWorkUnit))
         super().__init__(*args, **kwargs)
 
 
