@@ -20,6 +20,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelPropertiesClass,
     StatusClass,
 )
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import DialectExpressionInput, Metric
 from datahub.sdk.semantic_model import (
@@ -39,11 +40,8 @@ _DAX_DIALECT = DialectClass.OTHER
 # dimension. Power BI reports the TOM data type name here.
 _TIME_DIMENSION_TYPES = frozenset({"datetime", "date", "time"})
 
-# The classic table builder already emits every aspect the SDK builds for a
-# Semantic Model Dataset except these, and its versions carry what the SDK
-# cannot: Power BI's own type mapping, foreign keys and field properties in
-# schemaMetadata, the M language on viewProperties, the custom properties. So
-# only these are kept from the SDK, as the dbt source does.
+# The classic table aspects carry what the SDK's cannot (Power BI types,
+# foreign keys, M expressions), so only these are taken from the SDK, as dbt does.
 _SEMANTIC_ASPECTS = frozenset(
     {
         SemanticModelPropertiesClass.ASPECT_NAME,
@@ -53,16 +51,14 @@ _SEMANTIC_ASPECTS = frozenset(
 
 _TABLE_CLAIMED_TITLE = "Semantic Model Table URN Shared"
 _TABLE_CLAIMED_MESSAGE = (
-    "Two semantic models in one workspace share a name, so their tables map to "
-    "one dataset URN. The table stays with the model mapped first; the other "
-    "model's metrics still point at it."
+    "Tables of two semantic models map to one dataset URN, for example two "
+    "same-named datasets in one workspace. The table stays with the model mapped "
+    "first; the other model's metrics still point at it."
 )
 
 
 @dataclass(frozen=True)
 class MeasureUpstreams:
-    """Dataset and schema-field URNs a measure's DAX reads."""
-
     datasets: List[str]
     fields: List[str]
 
@@ -93,15 +89,8 @@ class _TableMapper(Protocol):
 
 
 class PowerBiSemanticModelMapper:
-    """Emits a Power BI dataset as `semanticModel` + `metric` + logical datasets.
-
-    This is the shape behind ``emit_semantic_model_entities``. Each Power BI
-    table keeps its dataset URN and every aspect the classic shape gives it, so
-    its lineage and any downstream references are preserved. It gains the
-    ``Semantic Model Dataset`` subtype, a ``semanticModelProperties``
-    back-reference and per-field semantic annotations. Each measure becomes a
-    ``metric`` that reads the fields its DAX references.
-    """
+    """Tables keep their classic URN and aspects, so existing lineage and
+    references survive; the semantic aspects are added on top."""
 
     def __init__(
         self,
@@ -117,12 +106,10 @@ class PowerBiSemanticModelMapper:
         # the same model is mapped several times per run; count each URN once.
         self._seen_urns: Set[str] = set()
         # Table URN -> the model that claimed it first this run. Table URNs
-        # carry the workspace (required in this shape), so only same-named
-        # datasets in one workspace can collide.
+        # carry the (normalised) workspace name, which this shape requires, but
+        # same-named datasets in one workspace can still collide.
         self._table_models: Dict[str, str] = {}
-        # Model and metric entities mapped since the source last took them,
-        # by URN: the source emits them in the stream of the workspace that
-        # mapped them.
+        # Taken by the source after each workspace, so they land in its stream.
         self._pending: Dict[str, Entity] = {}
 
     def take_entities(self) -> List[Entity]:
@@ -142,8 +129,11 @@ class PowerBiSemanticModelMapper:
         try:
             model = self._semantic_model(dataset, workspace_container_key)
         except Exception as e:
-            self._report.semantic_model_datasets_failed += len(dataset.tables)
-            self._report.warning(
+            if self._first_seen(f"failed:model:{dataset.id}"):
+                self._report.semantic_model_datasets_failed += len(dataset.tables)
+            # A failure, not a warning: the entities are not emitted, and only
+            # report.failures keeps stale removal from deleting them.
+            self._report.failure(
                 title="Semantic Model Not Built",
                 message="A Power BI dataset could not be mapped to a semanticModel; "
                 "none of its tables or measures are emitted.",
@@ -171,8 +161,9 @@ class PowerBiSemanticModelMapper:
                     )
                 )
             except Exception as e:
-                self._report.semantic_model_datasets_failed += 1
-                self._report.warning(
+                if self._first_seen(f"failed:table:{dataset.id}:{table.name}"):
+                    self._report.semantic_model_datasets_failed += 1
+                self._report.failure(
                     title="Semantic Model Dataset Not Built",
                     message="A table of a Power BI dataset could not be mapped; it "
                     "and its measures are not emitted.",
@@ -193,7 +184,7 @@ class PowerBiSemanticModelMapper:
         ds_urn: str,
         model_urn: str,
     ) -> List[MetadataChangeProposalWrapper]:
-        claimed_by = self._table_models.setdefault(ds_urn, model_urn)
+        claimed_by = self._table_models.get(ds_urn, model_urn)
         if claimed_by != model_urn:
             # The first model keeps the table. This model still returns the
             # URN, which chart inputs and report lineage are built from, with
@@ -218,20 +209,17 @@ class PowerBiSemanticModelMapper:
             browse_path=self._browse_path(dataset, workspace_container_key, model_urn),
             container_key=workspace_container_key,
         )
+        # Reuse the classic URN's parts: rebuilding it from config drifts on
+        # casing (the instance prefix is lowercased too) and platform_name.
+        table_urn = DatasetUrn.from_string(ds_urn)
         logical = SemanticModelDataset(
-            platform=Constant.PLATFORM_NAME,
-            name=self._table_name(table),
+            platform=table_urn.platform,
+            name=table_urn.name,
             semantic_model=model_urn,
             alias=table.name,
             schema=self._semantic_fields(table),
-            platform_instance=self._config.platform_instance,
-            env=self._config.env,
+            env=table_urn.env,
         )
-        if str(logical.urn) != ds_urn:
-            # Only reachable if the classic URN rule changes without this one.
-            raise ValueError(
-                f"logical dataset URN {logical.urn} does not match table URN {ds_urn}"
-            )
         # Field annotations are anchored on the fields of the schema, which
         # extract_dataset_schema controls.
         kept = (
@@ -240,15 +228,11 @@ class PowerBiSemanticModelMapper:
             else {SemanticModelPropertiesClass.ASPECT_NAME}
         )
         mcps.extend(mcp for mcp in logical.as_mcps() if mcp.aspectName in kept)
+        # Claimed only once built, so a failed build leaves the table free.
+        self._table_models[ds_urn] = model_urn
         if self._first_seen(ds_urn):
             self._report.semantic_model_datasets_emitted += 1
         return mcps
-
-    def _table_name(self, table: data_classes.Table) -> str:
-        # make_dataset_urn_for_table lowercases only the name.
-        if self._config.convert_urns_to_lowercase:
-            return table.full_name.lower()
-        return table.full_name
 
     @staticmethod
     def _semantic_fields(table: data_classes.Table) -> List[SemanticFieldInput]:
@@ -300,10 +284,8 @@ class PowerBiSemanticModelMapper:
         return escape_percent(value)
 
     def _model_path(self, dataset: data_classes.PowerBIDataset) -> str:
-        # Model and metric identity come from the dataset's own workspace, not
-        # the one whose report reached it, so a shared dataset is one model.
-        # Neither key has an instance field of its own (unlike dataset URNs),
-        # so the instance lives in the path.
+        # The dataset's own workspace, not the one whose report reached it, so a
+        # shared dataset is one model. These URNs have no instance field.
         path = data_classes.workspace_dataset_identifier(
             dataset.workspace_id,
             dataset.workspace_name,
@@ -341,8 +323,11 @@ class PowerBiSemanticModelMapper:
         try:
             metric = self._build_metric(dataset, table, measure, ds_urn, model_urn)
         except Exception as e:
-            self._report.metrics_failed += 1
-            self._report.warning(
+            if self._first_seen(
+                f"failed:metric:{dataset.id}:{table.name}:{measure.name}"
+            ):
+                self._report.metrics_failed += 1
+            self._report.failure(
                 title="Metric Not Built",
                 message="A Power BI measure could not be mapped to a metric; it is "
                 "still a field of its table.",
@@ -382,9 +367,7 @@ class PowerBiSemanticModelMapper:
             name=measure.name,
             description=measure.description,
             expression=expression,
-            # [] rather than None with lineage off, so the edge an earlier run
-            # wrote is cleared. metricUpstreams is upserted whole, so None for
-            # the fields still clears column edges from an earlier run.
+            # [] rather than None, so turning lineage off clears earlier edges.
             upstream_datasets=upstreams.datasets if upstreams is not None else [],
             upstream_fields=upstreams.fields
             if upstreams is not None and self._config.extract_column_level_lineage

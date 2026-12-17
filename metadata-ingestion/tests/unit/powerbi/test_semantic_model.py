@@ -461,7 +461,7 @@ def test_a_table_that_fails_does_not_stop_the_others(
     # The failed table's measures are not emitted either.
     assert not _aspects_of(mcps, MetricInfoClass)
     assert setup.report.semantic_model_datasets_failed == 1
-    assert setup.report.warnings
+    assert setup.report.failures
 
 
 def test_a_metric_that_fails_does_not_stop_its_table(
@@ -479,7 +479,7 @@ def test_a_metric_that_fails_does_not_stop_its_table(
     assert _urns_with(mcps, SemanticModelPropertiesClass) == {_DS_URN}
     assert not _aspects_of(mcps, MetricInfoClass)
     assert setup.report.metrics_failed == 1
-    assert setup.report.warnings
+    assert setup.report.failures
 
 
 def test_profiling_emitted_for_logical_dataset() -> None:
@@ -598,6 +598,19 @@ def test_semantic_model_and_metric_urns_are_stable(
     assert _model_and_metric_urns(mcps) == expected
 
 
+def test_lowercased_urns_keep_tables_with_a_mixed_case_instance() -> None:
+    # The classic table URN lowercases the instance prefix too; the logical
+    # dataset must land on that same URN rather than fail the table.
+    setup = _setup(platform_instance="My_Instance", convert_urns_to_lowercase=True)
+
+    mcps = setup.emit(_dataset())
+
+    assert _urns_with(mcps, SemanticModelPropertiesClass) == {
+        "urn:li:dataset:(urn:li:dataPlatform:powerbi,my_instance.testworkspace.testdataset.green_tripdata_2017,PROD)"
+    }
+    assert not setup.report.failures
+
+
 def test_explicit_true_requires_workspace_in_table_urns() -> None:
     with pytest.raises(ValueError, match="include_workspace_name_in_dataset_urn"):
         _config(include_workspace_name_in_dataset_urn=False)
@@ -607,18 +620,20 @@ def test_explicit_true_requires_workspace_in_table_urns() -> None:
 def test_server_auto_enable_needs_workspace_in_table_urns(
     monkeypatch: pytest.MonkeyPatch, include_workspace: bool
 ) -> None:
-    monkeypatch.setattr(
-        powerbi_module,
-        "resolve_and_report_emission",
-        lambda *args, **kwargs: ResolvedEmitDecision(
+    probes: List[Any] = []
+
+    def resolve(*args: Any, **kwargs: Any) -> ResolvedEmitDecision:
+        probes.append(args)
+        return ResolvedEmitDecision(
             enabled=True,
             reason="server auto-enabled",
             is_saas=True,
             version=None,
             metrics_enabled=True,
             entity_types_capable=True,
-        ),
-    )
+        )
+
+    monkeypatch.setattr(powerbi_module, "resolve_and_report_emission", resolve)
     source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
     source.source_config = _config(
         emit_semantic_model_entities=None,
@@ -629,9 +644,10 @@ def test_server_auto_enable_needs_workspace_in_table_urns(
     source._resolve_semantic_model_emission(PipelineContext(run_id="test-run-id"))
 
     # Turning it on without the workspace in table URNs would change every
-    # table URN, so the auto-enable path keeps the classic shape and warns.
+    # table URN, so that path keeps the classic shape without asking the server.
     assert source.source_config.emit_semantic_model_entities is include_workspace
-    assert bool(source.reporter.warnings) is not include_workspace
+    assert bool(probes) is include_workspace
+    assert not source.reporter.warnings
 
 
 def test_dataset_containers_ignored_with_a_warning() -> None:

@@ -1497,10 +1497,8 @@ class PowerBiDashboardSourceConfig(
 
     @model_validator(mode="after")
     def validate_semantic_model_entities_urns(self) -> "PowerBiDashboardSourceConfig":
-        # Without the workspace in table URNs, same-named datasets in two
-        # workspaces map their tables to one URN, which two semantic models
-        # would then both claim. The auto-enable path (None) is checked at
-        # runtime instead, where it falls back to the classic shape.
+        # Otherwise same-named datasets in two workspaces share table URNs that
+        # two models would claim. None is resolved at runtime instead.
         if (
             self.emit_semantic_model_entities
             and not self.include_workspace_name_in_dataset_urn

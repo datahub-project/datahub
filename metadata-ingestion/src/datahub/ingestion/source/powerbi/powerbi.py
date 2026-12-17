@@ -417,9 +417,8 @@ class _ModelReferenceResolver:
         measure: powerbi_data_classes.Measure,
         reference: powerbi_data_classes.DaxFieldReference,
     ) -> Optional[str]:
-        """Schema-field URN of a column of this table that a measure reads.
-        resolve_measure_reference skips these (on the table they would be
-        self-edges), but a metric reads them like any other field."""
+        """resolve_measure_reference skips own-table columns (self-edges on the
+        table), but a metric reads them like any other field."""
         if reference.table is None:
             if self.measure_owner(reference.field) is not None or _in_iterator(
                 measure, reference
@@ -2346,9 +2345,8 @@ class Mapper:
         browse_path: List[BrowsePathEntryClass],
         container_key: Optional[ContainerKey],
     ) -> List[MetadataChangeProposalWrapper]:
-        """The aspects of one Power BI table. Shared by the classic and the
-        semantic-model shapes, which differ only in the subtype and where the
-        table is filed, so a fix to either reaches both."""
+        """Shared by the classic and semantic-model shapes, so a fix to one
+        reaches both."""
         dataset_mcps: List[MetadataChangeProposalWrapper] = []
         ds_urn = self.make_dataset_urn_for_table(table)
 
@@ -2420,8 +2418,8 @@ class Mapper:
         ds_urn: str,
         measure: powerbi_data_classes.Measure,
     ) -> MeasureUpstreams:
-        """Tables and fields a measure's DAX reads, resolved as for the
-        classic fine-grained lineage, plus the measure's own table."""
+        """Resolved as for classic fine-grained lineage, plus the measure's
+        own table."""
         if table.dataset is None:
             return MeasureUpstreams(datasets=[ds_urn], fields=[])
         other_tables: List[UpstreamClass] = []
@@ -4263,29 +4261,22 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             )
 
     def _resolve_semantic_model_emission(self, ctx: PipelineContext) -> None:
-        """Resolve the tri-state emit_semantic_model_entities once, before any
-        mapping reads it, and write the result back as a plain bool, as the
-        Snowflake source does. The request stays on the report."""
-        decision = resolve_and_report_emission(
+        if not self.source_config.include_workspace_name_in_dataset_urn:
+            # Explicit true is rejected by the config validator, and auto-enable
+            # must not change every table URN, so skip the server probe.
+            self.source_config.emit_semantic_model_entities = False
+            self.reporter.semantic_model_emission_effective = False
+            self.reporter.semantic_model_emission_reason = (
+                "include_workspace_name_in_dataset_urn is false"
+            )
+            return
+        enabled = resolve_and_report_emission(
             ctx.graph,
             self.source_config.emit_semantic_model_entities,
             self.reporter,
             setting_name="emit_semantic_model_entities",
             fallback_description="Power BI datasets were emitted in the classic shape",
-        )
-        enabled = decision.enabled
-        # An explicit true is rejected at config time; this is the server
-        # auto-enable path, which must not change table URNs on its own.
-        if enabled and not self.source_config.include_workspace_name_in_dataset_urn:
-            enabled = False
-            self.reporter.semantic_model_emission_effective = False
-            self.reporter.warning(
-                title="Semantic Model Emission Needs Workspace In Table URNs",
-                message="The server supports semanticModel and metric entities, but "
-                "they are only emitted with include_workspace_name_in_dataset_urn: "
-                "true. Power BI datasets were emitted in the classic shape.",
-                context=decision.reason,
-            )
+        ).enabled
         if enabled and self.source_config.extract_datasets_to_containers:
             self.reporter.warning(
                 title="extract_datasets_to_containers Ignored",
