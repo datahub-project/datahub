@@ -224,8 +224,8 @@ class AasLineageExtractor:
             return result
 
         # The engine's own native-SQL path: T-SQL cleanup (SET ... ON, GO,
-        # USE), #(lf) expansion and the Databricks metastore prefix match what
-        # the same SQL gets inside Value.NativeQuery.
+        # USE) and #(lf) expansion match what the same SQL gets inside
+        # Value.NativeQuery.
         partition_table = table.model_copy(update={"partitions": [partition]})
         try:
             lineage = parser.get_native_sql_lineage(

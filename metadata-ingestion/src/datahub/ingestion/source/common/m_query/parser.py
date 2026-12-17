@@ -234,7 +234,7 @@ def get_native_sql_lineage(
     """Return upstream lineage for native SQL a source holds outside an M
     expression, such as an Analysis Services query partition, using the SQL
     handling Value.NativeQuery gets: #(lf) expansion, T-SQL cleanup, BigQuery
-    EXTERNAL_QUERY and the Databricks metastore prefix on three-part names.
+    EXTERNAL_QUERY.
     The caller passes the database and schema to use; the per-DSN remapping
     Odbc.Query applies is not repeated here.
 

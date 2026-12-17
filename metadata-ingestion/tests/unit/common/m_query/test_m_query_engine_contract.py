@@ -9,7 +9,6 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.common.m_query import parser
 from datahub.ingestion.source.common.m_query.config import (
     BigQueryExternalQueryPlatformDetail,
-    DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
     SupportedDataPlatform,
@@ -31,7 +30,7 @@ from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
 @dataclass
 class _Config:
     server_to_platform_instance: Mapping[
-        str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
+        str, Union[OraclePlatformDetail, PlatformDetail]
     ]
     native_query_parsing: bool = True
     m_query_parse_timeout: int = 60
@@ -98,12 +97,12 @@ def test_engine_resolves_lineage_from_non_powerbi_objects() -> None:
     assert reporter.m_query_resolver_successes == 1
 
 
-def test_native_sql_entry_point_cleans_tsql_and_prefixes_metastore() -> None:
+def test_native_sql_entry_point_cleans_tsql() -> None:
     config = _Config(
         server_to_platform_instance={
             "my-sql-server": PlatformDetail(env="DEV"),
-            "my-workspace.azuredatabricks.net": DataBricksPlatformDetail(
-                metastore="my_metastore"
+            "my-workspace.azuredatabricks.net": PlatformDetail(
+                platform_instance="my_workspace"
             ),
         }
     )
@@ -130,7 +129,8 @@ def test_native_sql_entry_point_cleans_tsql_and_prefixes_metastore() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.my_schema.events,DEV)"
     ]
 
-    # The metastore goes ahead of three-part names only.
+    # Databricks names are emitted as the Unity Catalog source does, under the
+    # server's platform instance.
     databricks = parser.get_native_sql_lineage(
         table=table,
         reporter=reporter,
@@ -145,8 +145,9 @@ def test_native_sql_entry_point_cleans_tsql_and_prefixes_metastore() -> None:
     )
     assert sorted(u.urn for u in databricks.upstreams) == [
         "urn:li:dataset:(urn:li:dataPlatform:databricks,"
-        "my_metastore.my_catalog.my_schema.events,PROD)",
-        "urn:li:dataset:(urn:li:dataPlatform:databricks,my_schema.other,PROD)",
+        "my_workspace.my_catalog.my_schema.events,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+        "my_workspace.my_schema.other,PROD)",
     ]
 
 

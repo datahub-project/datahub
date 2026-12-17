@@ -77228,11 +77228,7 @@
     "duration": "0.009s"
   },
   {
-    "testId": "tests.unit.powerbi.test_pattern_handler::test_odbc_databricks_metastore_prefix_keeps_unparseable_urn_and_warns",
-    "duration": "0.011s"
-  },
-  {
-    "testId": "tests.unit.powerbi.test_pattern_handler::test_odbc_databricks_nav_prepends_metastore",
+    "testId": "tests.unit.powerbi.test_pattern_handler::test_odbc_databricks_nav_uses_catalog_schema_table",
     "duration": "0.010s"
   },
   {

@@ -33,7 +33,6 @@ from datahub.ingestion.source.common.m_query.pattern_handler import (
 from datahub.ingestion.source.powerbi.config import (
     AthenaPlatformOverride,
     Constant,
-    DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
     PowerBiDashboardSourceConfig,
@@ -1099,13 +1098,11 @@ def test_odbc_databricks_spark_pseudo_catalog(
         assert titles == []
 
 
-def test_odbc_databricks_nav_prepends_metastore() -> None:
-    """Like Databricks.Catalogs navigation, a metastore configured for the server
-    prefixes the catalog so both paths emit the same URN."""
+def test_odbc_databricks_nav_uses_catalog_schema_table() -> None:
+    """ODBC navigation emits the Unity Catalog source's catalog.schema.table
+    name under the server's platform instance."""
     instance = _build_odbc_lineage(
-        platform_detail=DataBricksPlatformDetail(
-            platform_instance="dbx", metastore="my_ms"
-        )
+        platform_detail=PlatformDetail(platform_instance="dbx")
     )
     detail = DataAccessFunctionDetail(
         arg_list={},
@@ -1127,7 +1124,7 @@ def test_odbc_databricks_nav_prepends_metastore() -> None:
     )
 
     assert [u.urn for u in result.upstreams] == [
-        "urn:li:dataset:(urn:li:dataPlatform:databricks,dbx.my_ms.main.sales.orders,PROD)"
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,dbx.main.sales.orders,PROD)"
     ]
 
 
@@ -2094,25 +2091,6 @@ def test_odbc_athena_post_processing_keeps_unparseable_urn_and_warns() -> None:
     assert [u.urn for u in stripped.upstreams] == ["not-a-urn"]
     assert [u.urn for u in overridden.upstreams] == ["not-a-urn"]
     assert len(instance.reporter.warnings) == 2
-
-
-def test_odbc_databricks_metastore_prefix_keeps_unparseable_urn_and_warns() -> None:
-    instance = _build_odbc_lineage()
-    pair = DataPlatformPair(
-        powerbi_data_platform_name="Databricks",
-        datahub_data_platform_name="databricks",
-    )
-    lineage = Lineage(
-        upstreams=[DataPlatformTable(data_platform_pair=pair, urn="not-a-urn")],
-        column_lineage=[],
-    )
-
-    prefixed = instance._prefix_databricks_metastore(
-        lineage, pair, DataBricksPlatformDetail(metastore="my_ms")
-    )
-
-    assert [u.urn for u in prefixed.upstreams] == ["not-a-urn"]
-    assert len(instance.reporter.warnings) == 1
 
 
 def test_odbc_athena_nav_override_matches_case_insensitively():

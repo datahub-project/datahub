@@ -86,6 +86,8 @@ Azure Data Factory or Power BI recipes together.
     Unity Catalog recipe's.
   - **Azure Data Factory:** the per-pair sibling DataJobs for Databricks tables get new URNs. With
     stateful ingestion the old ones are removed; without it they stay as duplicates.
+- **Azure Analysis Services:** `metastore` in a `server_to_platform_instance` entry is ignored the
+  same way, with a warning. The source is not released yet, so no existing users are affected.
 
 ### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
 

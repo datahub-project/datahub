@@ -1,5 +1,4 @@
 import logging
-import warnings
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
     Annotated,
@@ -21,7 +20,6 @@ from datahub.configuration.common import (
     AllowDenyPattern,
     ConfigEnum,
     ConfigModel,
-    ConfigurationWarning,
     Enables,
     Filters,
     HiddenFromDocs,
@@ -41,11 +39,11 @@ from datahub.ingestion.source.common.m_query import config as m_query_config
 from datahub.ingestion.source.common.m_query.config import (
     AthenaPlatformOverride as AthenaPlatformOverride,
     BigQueryExternalQueryPlatformDetail as BigQueryExternalQueryPlatformDetail,
-    DataBricksPlatformDetail as DataBricksPlatformDetail,
     DataPlatformPair as DataPlatformPair,
     OraclePlatformDetail as OraclePlatformDetail,
     PowerBIPlatformDetail as PowerBIPlatformDetail,
     SupportedDataPlatform as SupportedDataPlatform,
+    drop_removed_databricks_metastore,
     reject_case_insensitive_duplicate_dsn_keys,
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
@@ -929,24 +927,7 @@ class PowerBiDashboardSourceConfig(
     @field_validator("server_to_platform_instance", mode="before")
     @classmethod
     def _drop_removed_databricks_metastore(cls, value: Any) -> Any:
-        # Databricks entries used to take a `metastore` that prefixed the
-        # catalog in dataset names; the Unity Catalog source no longer emits
-        # that shape, so old recipes warn and the value is ignored.
-        if not isinstance(value, dict):
-            return value
-        cleaned: Dict[Any, Any] = {}
-        for server, detail in value.items():
-            if isinstance(detail, dict) and "metastore" in detail:
-                warnings.warn(
-                    f"server_to_platform_instance[{server!r}]: `metastore` was "
-                    "removed on December 2026 and is ignored, please remove it "
-                    "from your recipe.",
-                    ConfigurationWarning,
-                    stacklevel=2,
-                )
-                detail = {k: v for k, v in detail.items() if k != "metastore"}
-            cleaned[server] = detail
-        return cleaned
+        return drop_removed_databricks_metastore(value)
 
     @field_validator("server_to_platform_instance", mode="after")
     @classmethod
