@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Columns with dots in their names get new field paths ([#22321](https://github.com/datahub-project/datahub/pull/22321))
+
+**Affected:** Unity Catalog, Hive, Glue, Athena, Iceberg and Delta Lake tables with a struct member or a complex column whose name contains a dot, such as ``struct<`a.b`:int>``.
+
+Ingestion used to drop everything up to the last dot in those names, so `a.b` was stored as `b`. Two members such as `a.b` and `x.b` in the same struct became one field, and their column comments were lost. The full name is now kept.
+
+On the next ingestion run these columns get a new field path. Descriptions, tags, glossary terms and column lineage added in DataHub to the old, shortened column stay on the old path: add them again on the new one. Columns without a dot in their name are unchanged.
+
 ### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
 
 **Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).

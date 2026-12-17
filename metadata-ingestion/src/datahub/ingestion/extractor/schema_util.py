@@ -255,8 +255,10 @@ class AvroToMceSchemaConverter:
 
     @staticmethod
     def _get_simple_native_type(schema: SchemaOrField) -> str:
-        if isinstance(schema, (avro.schema.RecordSchema, avro.schema.Field)):
-            # For Records, fields, always return the name.
+        if isinstance(schema, avro.schema.Field):
+            # Field names have no namespace, and Hive/Spark names may contain dots.
+            return schema.name
+        if isinstance(schema, avro.schema.RecordSchema):
             return AvroToMceSchemaConverter._strip_namespace(schema.name)
 
         # For optional, use the underlying non-null type

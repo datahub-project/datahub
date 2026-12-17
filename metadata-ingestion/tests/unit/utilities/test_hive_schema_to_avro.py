@@ -174,3 +174,21 @@ def test_get_column_descriptions_from_type_json_map_and_invalid_inputs():
         )
         == {}
     )
+
+
+def test_dotted_struct_member_names_are_kept_whole():
+    # Spark/Unity Catalog allow dots in column and struct member names; Unity's
+    # type_text leaves them unquoted, Hive DDL backticks them.
+    for type_string in (
+        "struct<`a.b`:int,c:struct<`d.e`:string>>",
+        "struct<a.b:int,c:struct<d.e:string>>",
+    ):
+        paths = [
+            f.fieldPath for f in get_schema_fields_for_hive_column("x.y", type_string)
+        ]
+        assert paths == [
+            "[version=2.0].[type=struct].[type=struct].x.y",
+            "[version=2.0].[type=struct].[type=struct].x.y.[type=int].a.b",
+            "[version=2.0].[type=struct].[type=struct].x.y.[type=struct].c",
+            "[version=2.0].[type=struct].[type=struct].x.y.[type=struct].c.[type=string].d.e",
+        ]
