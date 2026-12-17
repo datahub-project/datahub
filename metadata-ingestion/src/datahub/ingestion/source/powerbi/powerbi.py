@@ -1429,9 +1429,12 @@ class Mapper:
         endpoint host is mapped to, as for semantic-model tables."""
         if entity.name not in bindings:
             return []
+        # full_name keys per-table report dedupe in the M-Query engine; a
+        # workspace name and a dataflow name within it are each unique, so
+        # two dataflows never share it the way their display names can.
         table = powerbi_data_classes.Table(
             name=entity.name,
-            full_name=f"{dataflow.name}.{entity.name}",
+            full_name=f"{workspace.name}.{dataflow.name}.{entity.name}",
             expression=compose_let_expression(
                 bindings_used_by(bindings, entity.name), entity.name
             ),
