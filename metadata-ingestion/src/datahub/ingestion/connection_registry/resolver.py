@@ -204,6 +204,8 @@ class PlatformInstanceResolver:
         self.source_report = source_report
         # Drift is reported once per server, whichever consumer path saw it first.
         self._warned_drift: Set[Tuple[str, str, Optional[str]]] = set()
+        # So are servers that do not resolve because their recipes disagree.
+        self._warned_conflicts: Set[str] = set()
 
     @classmethod
     def empty(
@@ -362,8 +364,8 @@ class PlatformInstanceResolver:
             return found
         reason = self._conflicted.get((key.platform, key.id)) if key else None
         if reason is not None:
-            self.report.conflicted += 1
-            self.report.conflicted_connections.add(f"{label}: {reason}")
+            assert key is not None
+            self._report_conflict(key, label, reason)
             return UNRESOLVED
         if is_keyed_platform(platform):
             self.report.unresolved += 1
@@ -374,6 +376,24 @@ class PlatformInstanceResolver:
         if found.disputed is not None:
             self.report.resolved_disputed += 1
             self.report.disputed_connections.add(f"{label}: {found.disputed}")
+
+    def _report_conflict(self, key: ConnectionKey, label: str, reason: str) -> None:
+        self.report.conflicted += 1
+        self.report.conflicted_connections.add(f"{label}: {reason}")
+        if self.source_report is None or key.id in self._warned_conflicts:
+            return
+        self._warned_conflicts.add(key.id)
+        self.source_report.warning(
+            title="Platform instance not resolved: recipes disagree",
+            message=(
+                "The recipes that ingest this connection's server use different "
+                "platform instances, so its claim does not resolve and lineage is built "
+                "without one. Give those recipes the same platform_instance, or pin "
+                "the server with a manual claim. See "
+                "https://docs.datahub.com/docs/platform-instances/"
+            ),
+            context=f"{label}: {reason}",
+        )
 
     def _report_drift(
         self, key: ConnectionKey, label: str, configured: str, found: Resolution
