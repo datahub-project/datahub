@@ -104,7 +104,8 @@ public final class SearchResultUtils {
 
   /**
    * The value at a dotted {@code path} through nested objects, or {@link #MISSING} when a segment
-   * is absent or not an object.
+   * is absent or not an object. Arrays along the path are not walked, so a path through an array of
+   * objects is {@link #MISSING}.
    */
   @Nullable
   private static Object nestedValue(@Nonnull Map<String, Object> source, @Nonnull String path) {
