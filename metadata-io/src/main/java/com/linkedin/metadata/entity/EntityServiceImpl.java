@@ -1582,8 +1582,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * The target aspects whose latest row and every history version were written by {@code runId}.
    * History is checked as the rollback walks it: every version above the range's minimum, a missing
    * version being a gap and skipped. One batched latest-row read covers all targets; only targets
-   * whose latest row the run wrote get a version-range read, and their history is read in one
-   * batch. Runs only during a run rollback.
+   * whose latest row the run wrote get a version-range read, and their history is read in batched
+   * reads of at most {@code MAX_KEYS_PER_QUERY} keys. Runs only during a run rollback.
    */
   private Map<String, Set<String>> aspectsOnlyWrittenByRun(
       @Nonnull OperationContext primaryReadContext,
@@ -1624,10 +1624,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     }
     final Set<EntityAspectIdentifier> historyKeys =
         historyByTarget.values().stream().flatMap(List::stream).collect(Collectors.toSet());
-    final Map<EntityAspectIdentifier, EntityAspect> history =
-        historyKeys.isEmpty()
-            ? Map.of()
-            : aspectDao.batchGet(primaryReadContext, historyKeys, false);
+    final Map<EntityAspectIdentifier, EntityAspect> history = new HashMap<>();
+    Iterators.partition(historyKeys.iterator(), MAX_KEYS_PER_QUERY)
+        .forEachRemaining(
+            chunk ->
+                history.putAll(
+                    aspectDao.batchGet(primaryReadContext, ImmutableSet.copyOf(chunk), false)));
     final Map<String, Set<String>> removed = new HashMap<>();
     historyByTarget.forEach(
         (target, keys) -> {

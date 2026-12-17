@@ -86,6 +86,7 @@ import io.ebean.TxScope;
 import jakarta.persistence.EntityNotFoundException;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -1204,6 +1205,53 @@ public class EbeanEntityServiceTest
             .collect(Collectors.toList());
 
     assertEquals(kept, List.of(target));
+  }
+
+  @Test
+  public void testRollbackSideEffectsReadHistoryInChunks() {
+    // More history keys than one query takes are read in chunks, and every chunk counts: the
+    // restored target's other-run version must still be found. The widened version ranges are
+    // mostly gaps, which are skipped as the rollback skips them.
+    String run = "rb_side_effects_chunks-r1";
+    String other = "rb_side_effects_chunks-other";
+    Urn owned = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sechunk_owned,PROD)");
+    Urn restored =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sechunk_restored,PROD)");
+    ingestOwnership(owned, run, "urn:li:corpuser:alice");
+    ingestOwnership(owned, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(restored, other, "urn:li:corpuser:alice");
+    ingestOwnership(restored, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    long maxVersion = EntityServiceImpl.MAX_KEYS_PER_QUERY - 100L;
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doReturn(Pair.of(0L, maxVersion))
+        .when(aspectDao)
+        .getVersionRange(any(), anyString(), eq("ownership"));
+    List<Integer> historyReadSizes = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              Set<EntityAspectIdentifier> keys = invocation.getArgument(1);
+              if (keys.stream().anyMatch(key -> key.getVersion() > 0)) {
+                historyReadSizes.add(keys.size());
+              }
+              return invocation.callRealMethod();
+            })
+        .when(aspectDao)
+        .batchGet(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+
+    List<Urn> kept =
+        entityService
+            .withoutWritesToRunOwnedAspects(
+                opContext, List.of(clearOwnershipWrite(owned), clearOwnershipWrite(restored)), run)
+            .stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(restored));
+    assertEquals(historyReadSizes.stream().mapToInt(Integer::intValue).sum(), 2 * maxVersion);
+    assertTrue(historyReadSizes.size() > 1);
+    assertTrue(
+        historyReadSizes.stream().allMatch(size -> size <= EntityServiceImpl.MAX_KEYS_PER_QUERY));
   }
 
   /** Every post-commit side effect run yields one write to {@code target}'s ownership. */
