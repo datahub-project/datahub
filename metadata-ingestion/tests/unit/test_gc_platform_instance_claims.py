@@ -160,6 +160,7 @@ def test_existing_sources_and_other_pipeline_names_are_left_alone() -> None:
     report = _clean(graph)
 
     assert graph.written == []
+    assert list(report.platform_instance_claims_disputed) == [CLAIM]
     assert list(report.platform_instance_claims_conflicted) == [CLAIM]
     assert list(report.platform_instance_claims_unverified_pipelines) == [
         f"cli_postgres_recipe on {CLAIM}"

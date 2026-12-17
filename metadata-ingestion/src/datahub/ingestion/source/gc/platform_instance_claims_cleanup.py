@@ -9,6 +9,7 @@ from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.claims import (
     ClaimsGraph,
     is_conflicted,
+    is_disputed,
     release_pipeline_claim,
     without_pipeline,
 )
@@ -47,10 +48,14 @@ class PlatformInstanceClaimsCleanupReport(SourceReport):
     # "<pipeline> from <claim urn>" for each deleted ingestion source taken off a claim.
     platform_instance_claims_released: LossyList[str] = field(default_factory=LossyList)
     # Claims whose recipes still disagree on the instance after the cleanup.
+    platform_instance_claims_disputed: LossyList[str] = field(
+        default_factory=LossyList
+    )
+    # Those of them that do not resolve: they never resolved with every recipe agreeing.
     platform_instance_claims_conflicted: LossyList[str] = field(
         default_factory=LossyList
     )
-    # Pipelines on a conflicted claim that are not ingestion sources, so whether their
+    # Pipelines on a disputed claim that are not ingestion sources, so whether their
     # recipe still exists is unknown. Release them by hand if it does not.
     platform_instance_claims_unverified_pipelines: LossyList[str] = field(
         default_factory=LossyList
@@ -111,8 +116,10 @@ class PlatformInstanceClaimsCleanup:
             if written is not None:
                 info = written
                 self.report.platform_instance_claims_released.append(entry)
-        if is_conflicted(info):
-            self.report.platform_instance_claims_conflicted.append(claim.urn)
+        if is_disputed(info):
+            self.report.platform_instance_claims_disputed.append(claim.urn)
+            if is_conflicted(info):
+                self.report.platform_instance_claims_conflicted.append(claim.urn)
             for pipeline in _pipelines(info):
                 if _source_urn(pipeline) is None:
                     self.report.platform_instance_claims_unverified_pipelines.append(
