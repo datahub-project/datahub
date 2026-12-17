@@ -4835,6 +4835,58 @@ def test_v32_api_version_is_accepted_and_validated(tmp_path: pathlib.Path) -> No
     assert "3.2.0" in src._validators
 
 
+def _contract_for_schema_check(
+    api_version: str, schema_entry: Dict[str, Any]
+) -> Dict[str, Any]:
+    return {
+        "apiVersion": api_version,
+        "kind": "DataContract",
+        "id": "orders-contract",
+        "version": "1.0.0",
+        "status": "active",
+        "schema": [
+            {
+                "name": "orders",
+                "properties": [{"name": "amount", "logicalType": "number"}],
+                **schema_entry,
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("api_version", ["v3.1.0", "v3.2.0"])
+def test_quality_rule_may_combine_operators(
+    tmp_path: pathlib.Path, api_version: str
+) -> None:
+    """The schemas at the v3.1.0 and v3.2.0 tags made the operators `oneOf`, so a
+    range check failed validation; the dated snapshots vendored here use `anyOf`."""
+    src = _make_source(tmp_path, strict_validation=True)
+    raw_dict = _contract_for_schema_check(
+        api_version,
+        {
+            "quality": [
+                {
+                    "type": "library",
+                    "metric": "rowCount",
+                    "mustBeGreaterThan": 0,
+                    "mustBeLessThan": 100,
+                }
+            ]
+        },
+    )
+    assert src._validate(raw_dict, str(tmp_path / "range.yaml"))
+    assert src.report.validation_errors == 0
+
+
+def test_v31_id_may_contain_a_colon(tmp_path: pathlib.Path) -> None:
+    """RFC-0026a forbids only `. # / \\ @ ! % & ^` and whitespace in an id; the
+    schema at the v3.1.0 tag allowed letters, digits, `_` and `-` only."""
+    src = _make_source(tmp_path, strict_validation=True)
+    raw_dict = _contract_for_schema_check("v3.1.0", {"id": "urn:uuid:1234"})
+    assert src._validate(raw_dict, str(tmp_path / "colon.yaml"))
+    assert src.report.validation_errors == 0
+
+
 def test_field_aspects_are_not_stale_removal_candidates(
     tmp_path: pathlib.Path,
 ) -> None:

@@ -1166,6 +1166,54 @@ def test_must_not_be_between_routes_to_custom_with_rendered_logic() -> None:
     assert "mustNotBeBetween" in _custom_logic(info)
 
 
+def test_inclusive_bounds_on_one_rule_build_one_between() -> None:
+    _, mcps, trace = _route_single(
+        {"metric": "rowCount", "mustBeGreaterOrEqualTo": 1, "mustBeLessOrEqualTo": 99},
+        on_column=None,
+    )
+    info = _single_info(mcps)
+    assert info.type == AssertionTypeClass.VOLUME
+    va = info.volumeAssertion
+    assert va is not None and va.rowCountTotal is not None
+    assert va.rowCountTotal.operator == AssertionStdOperatorClass.BETWEEN
+    params = va.rowCountTotal.parameters
+    assert params.minValue is not None and params.maxValue is not None
+    assert float(params.minValue.value) == 1.0
+    assert float(params.maxValue.value) == 99.0
+    assert not trace.routed_to_custom
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"mustBeGreaterThan": 0, "mustBeLessThan": 100},
+        {"mustBeGreaterOrEqualTo": 0, "mustBeLessThan": 100},
+        {"mustBeBetween": [0, 100], "mustNotBe": 50},
+    ],
+)
+def test_other_combined_bounds_keep_every_bound_in_a_custom_assertion(
+    bounds: Dict[str, Any],
+) -> None:
+    """No single native operator says these exactly, so the rule is not reduced
+    to its first bound."""
+    _, mcps, trace = _route_single({"metric": "rowCount", **bounds}, on_column=None)
+    info = _single_info(mcps)
+    assert info.type == AssertionTypeClass.CUSTOM
+    logic = _custom_logic(info)
+    for name in bounds:
+        assert name in logic
+    assert trace.routed_to_custom
+
+
+def test_must_be_zero_with_another_bound_is_not_read_as_no_nulls() -> None:
+    _, mcps, _ = _route_single(
+        {"metric": "nullValues", "mustBe": 0, "mustBeLessThan": 5}
+    )
+    info = _single_info(mcps)
+    assert info.type == AssertionTypeClass.CUSTOM
+    assert "mustBeLessThan" in _custom_logic(info)
+
+
 def test_unknown_metric_routes_to_custom() -> None:
     _, mcps, trace = _route_single({"metric": "entropy", "mustBeLessThan": 3})
     info = _single_info(mcps)
@@ -1198,6 +1246,41 @@ def test_sql_rule_without_threshold_routes_to_custom_with_query_logic() -> None:
     info = _single_info(mcps)
     assert info.type == AssertionTypeClass.CUSTOM
     assert _custom_logic(info) == "SELECT 1"
+    assert info.customProperties is not None
+    assert "odcs.rule.thresholds" not in info.customProperties
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        {"mustBeGreaterThan": 0, "mustBeLessThan": 100},
+        {"mustNotBeBetween": [1, 10]},
+    ],
+)
+def test_sql_rule_kept_as_custom_records_its_thresholds(
+    bounds: Dict[str, Any],
+) -> None:
+    """The query says how to measure, not what passes, so the thresholds go beside it."""
+    query = "SELECT COUNT(*) FROM t"
+    _, mcps, _ = _route_single(
+        {"type": "sql", "query": query, **bounds}, on_column=None
+    )
+    info = _single_info(mcps)
+    assert info.type == AssertionTypeClass.CUSTOM
+    assert _custom_logic(info) == query
+    assert info.customProperties is not None
+    assert json.loads(info.customProperties["odcs.rule.thresholds"]) == bounds
+
+
+def test_library_rule_kept_as_custom_has_its_thresholds_in_its_logic() -> None:
+    _, mcps, _ = _route_single(
+        {"metric": "rowCount", "mustBeGreaterThan": 0, "mustBeLessThan": 100},
+        on_column=None,
+    )
+    info = _single_info(mcps)
+    assert info.customProperties is not None
+    assert "odcs.rule.thresholds" not in info.customProperties
+    assert "mustBeLessThan" in _custom_logic(info)
 
 
 def test_custom_rule_uses_engine_and_implementation() -> None:
