@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -394,6 +395,27 @@ public class VersionSnapshotManagerTest {
     return urn;
   }
 
+  /** A regular (non-snapshot) member of the set. */
+  private Urn addRegular(String name, String sortId) {
+    final Urn urn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db." + name + ",PROD)");
+    existing.add(urn);
+    stored
+        .computeIfAbsent(urn, k -> new HashMap<>())
+        .put(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(name, sortId, false, SERVER));
+    return urn;
+  }
+
+  /** What a walk of the set's members in the index returns, in this order. */
+  private void indexed(Urn... members) {
+    final SearchEntityArray hits = new SearchEntityArray();
+    for (Urn member : members) {
+      hits.add(new SearchEntity().setEntity(member));
+    }
+    when(searchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
+        .thenReturn(new ScrollResult().setEntities(hits));
+  }
+
   private static VersionSnapshotLimits limits(
       int columns, int aspects, int concurrentAspectWrites, long queueTimeoutMillis) {
     return new VersionSnapshotLimits(
@@ -530,6 +552,55 @@ public class VersionSnapshotManagerTest {
 
     assertEquals(create(server(null)).label(), "4");
     assertEquals(writtenSortId(snapshotUrn("4")), "AAAAAAAE");
+  }
+
+  @Test
+  public void testServerSortIdSortsAboveSoftDeletedSnapshotAboveRegularLatest() {
+    // Mixed set: ~2 took one above the regular latest, then was soft-deleted.
+    final Urn one = addSnapshot("1", "AAAAAAAB", SERVER);
+    final Urn regular = addRegular("regular", "AAAAAAAZ");
+    final Urn two = addSnapshot("2", "AAAAAABA", SERVER);
+    softDelete(two);
+    headInSet(regular, 2L, SERVER);
+    indexed(two, regular, one, HEAD);
+
+    assertEquals(create(server(null)).label(), "3");
+    // Not ~3's label id (AAAAAAAD) or one above the latest (AAAAAABA, ~2's): restoring ~2 must not
+    // tie with it.
+    assertEquals(writtenSortId(snapshotUrn("3")), "AAAAAABB");
+  }
+
+  @Test
+  public void testServerSortIdSortsAboveSoftDeletedRegularMember() {
+    final Urn one = addSnapshot("1", "AAAAAAAB", SERVER);
+    final Urn regular = addRegular("regular", "AAAAAAAZ");
+    softDelete(regular);
+    headInSet(one, 1L, SERVER);
+    indexed(regular, one, HEAD);
+
+    assertEquals(create(server("1")).label(), "2");
+    // Restoring the regular version must not put it back above the new snapshot.
+    assertEquals(writtenSortId(snapshotUrn("2")), "AAAAAABA");
+  }
+
+  @Test
+  public void testServerSnapshotRefusedWhenLatestSortIdIsNotGenerated() {
+    // An ingested regular version whose sortId no generated id can sort above.
+    final Urn regular = addRegular("regular", "beta");
+    headInSet(regular, null, SERVER);
+    indexed(regular, HEAD);
+
+    assertEquals(codeOf(() -> create(server(null))), Code.SORT_ID_NOT_ABOVE_LATEST);
+    assertNothingWritten();
+  }
+
+  @Test
+  public void testServerLabelPastTheLargestSortIdIsRefused() {
+    final Urn top = addSnapshot("208827064575", "ZZZZZZZZ", SERVER);
+    headInSet(top, 208_827_064_575L, SERVER);
+
+    assertEquals(codeOf(() -> create(server(null))), Code.LABEL_EXISTS);
+    assertNothingWritten();
   }
 
   @Test
