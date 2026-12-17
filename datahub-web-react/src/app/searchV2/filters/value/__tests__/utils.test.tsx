@@ -9,6 +9,7 @@ import {
     mergeFilterOptionsInAllowedValuesOrder,
     useLoadAggregationOptions,
 } from '@app/searchV2/filters/value/utils';
+import useSearchTemplateOverride from '@app/searchV2/useSearchTemplateOverride';
 import { FILTER_DELIMITER } from '@app/searchV2/utils/constants';
 import useGetSearchQueryInputs from '@src/app/search/useGetSearchQueryInputs';
 import { renderHook } from '@utils/test-utils/renderHook';
@@ -30,6 +31,10 @@ vi.mock('@graphql/search.generated', async (importOriginal) => {
 // Mock the search query inputs hook
 vi.mock('@src/app/search/useGetSearchQueryInputs', () => ({
     default: vi.fn(),
+}));
+
+vi.mock('@app/searchV2/useSearchTemplateOverride', () => ({
+    default: vi.fn(() => ({ searchTemplate: undefined, searchTemplateReady: true })),
 }));
 
 // Mock the entity registry hook
@@ -195,6 +200,7 @@ describe('useLoadAggregationOptions', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         (useGetSearchQueryInputs as any).mockReturnValue(mockSearchQueryInputs);
+        (useSearchTemplateOverride as any).mockReturnValue({ searchTemplate: undefined, searchTemplateReady: true });
     });
 
     it('should return loading false and empty options when not visible', () => {
@@ -502,6 +508,25 @@ describe('useLoadAggregationOptions', () => {
                 variables: { input: expect.objectContaining({ searchFlags: { maxAggValues: 60 } }) },
             }),
         );
+    });
+
+    it('counts with the search template the URL names, once app config says whether to', () => {
+        (useAggregateAcrossEntitiesQuery as any).mockReturnValue({ data: null, loading: false });
+        (useSearchTemplateOverride as any).mockReturnValue({ searchTemplate: undefined, searchTemplateReady: false });
+        const waiting = renderHook(() =>
+            useLoadAggregationOptions({ field: mockField, visible: true, includeCounts: true }),
+        );
+        expect((useAggregateAcrossEntitiesQuery as any).mock.lastCall[0].skip).toBe(true);
+        expect(waiting.result.current.loading).toBe(true);
+
+        (useSearchTemplateOverride as any).mockReturnValue({
+            searchTemplate: 'urn:li:searchTemplate:override',
+            searchTemplateReady: true,
+        });
+        renderHook(() => useLoadAggregationOptions({ field: mockField, visible: true, includeCounts: true }));
+        const options = (useAggregateAcrossEntitiesQuery as any).mock.lastCall[0];
+        expect(options.skip).toBe(false);
+        expect(options.variables.input.searchFlags.searchTemplate).toBe('urn:li:searchTemplate:override');
     });
 });
 

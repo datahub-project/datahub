@@ -362,7 +362,8 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
         with:
-          node: true
+          # Only "Populate yarn cache" (:datahub-web-react:yarnInstall) needs Node.
+          node: ${{ steps.yarn-cache.outputs.cache-hit != 'true' }}
           java: ${{ steps.uv-cache.outputs.cache-hit != 'true' || steps.yarn-cache.outputs.cache-hit != 'true' }}
           python: ${{ steps.uv-cache.outputs.cache-hit != 'true' }}
           gradle: ${{ steps.uv-cache.outputs.cache-hit != 'true' || steps.yarn-cache.outputs.cache-hit != 'true' }}

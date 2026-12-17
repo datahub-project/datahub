@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -7,6 +8,7 @@ from typing import (
     FrozenSet,
     Iterable,
     List,
+    Mapping,
     Optional,
     Set,
     Tuple,
@@ -15,6 +17,7 @@ from typing import (
 )
 from urllib.parse import urlparse
 
+from datahub.configuration.source_common import is_env_name
 from datahub.emitter.mce_builder import (
     ALL_ENV_TYPES,
     datahub_guid,
@@ -35,6 +38,7 @@ from datahub.ingestion.source.odcs.odcs_config import (
     ODCS_PLATFORM,
     SERVER_TYPE_TO_PLATFORM,
     ODCSSourceConfig,
+    RetentionGlossaryTerm,
     SchemaAssertionCompatibility,
     ServerMapping,
 )
@@ -43,6 +47,11 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SLA_LATENCY,
     AUTHDEF_TYPE_BUSINESS_DEFINITION,
     CLASSIFICATION_TERM_PREFIX,
+    CONTRACT_LIFECYCLE_STAGES,
+    CONTRACT_STATUS_ACTIVE,
+    CONTRACT_STATUS_DEPRECATED,
+    CONTRACT_STATUS_RETIRED,
+    CONTRACT_STATUSES_IN_FORCE,
     LOGICAL_TYPE_MAP,
     METRIC_DUPLICATE_COUNT,
     METRIC_DUPLICATE_VALUES,
@@ -80,6 +89,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     PROP_STATUS,
     PROP_TENANT,
     PROP_VERSION,
+    RETENTION_UNIT_DAYS,
     RULE_TYPE_CUSTOM,
     RULE_TYPE_LIBRARY,
     RULE_TYPE_SQL,
@@ -89,6 +99,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     SEMANTIC_TYPE_MEASURE,
     SERVER_TYPE_ICEBERG,
     SLA_PROPERTY_LATENCY,
+    SLA_PROPERTY_RETENTION,
     SLA_UNIT_TO_CALENDAR_INTERVAL,
     SYNONYM_STATUS_DEPRECATED,
     UNIT_PERCENT,
@@ -311,7 +322,12 @@ def _overrides_for_contract(
 ) -> List[ServerMapping]:
     """The mappings that apply to the contract: its own, then those for every
     contract, so the first match is the most specific."""
-    own = [m for m in overrides if m.contract is not None and m.contract == contract.id]
+    contract_id = contract.id.strip()
+    own = [
+        m
+        for m in overrides
+        if m.contract is not None and m.contract.strip() == contract_id
+    ]
     return own + [m for m in overrides if m.contract is None]
 
 
@@ -567,12 +583,14 @@ def _override_binding(
                 RefusalKind.INVALID_OVERRIDE,
                 f"physical_urn_overrides value '{override_urn}' is not a dataset URN",
             )
-        # GMS only stores the FabricType spelling, so `prod` names no dataset.
-        elif urn.env not in ALL_ENV_TYPES:
+        # GMS stores envs upper-cased (a FabricType value or a custom env id), so
+        # a spelling such as `prod` names no dataset.
+        elif not is_env_name(urn.env):
             refusal = BindingRefusal(
                 RefusalKind.INVALID_OVERRIDE,
                 f"physical_urn_overrides value '{override_urn}' has env '{urn.env}', "
-                f"not one of {', '.join(sorted(ALL_ENV_TYPES))}",
+                f"which is neither one of {', '.join(sorted(ALL_ENV_TYPES))} nor a "
+                "custom environment id (uppercase letters, digits and underscores)",
             )
         else:
             return PhysicalBinding(
@@ -588,6 +606,28 @@ def _override_binding(
         logical_urn=logical_urn,
         physical_urn=None,
         refusal=refusal,
+    )
+
+
+def physical_urn_overrides_for(
+    contract: ODCSContract, config: ODCSSourceConfig
+) -> Optional[Dict[str, str]]:
+    """The contract's `physical_urn_overrides` entry: the exact id's, else the
+    one whose stripped key is the stripped id, as server_overrides' `contract`
+    is matched."""
+    contract_id = contract.id.strip()
+    if not contract_id:
+        return None
+    exact = config.physical_urn_overrides.get(contract.id)
+    if exact is not None:
+        return exact
+    return next(
+        (
+            entries
+            for key, entries in config.physical_urn_overrides.items()
+            if key.strip() == contract_id
+        ),
+        None,
     )
 
 
@@ -610,7 +650,7 @@ def odcs_to_physical_bindings(
     if not contract.schema_:
         return bindings
 
-    overrides = config.physical_urn_overrides.get(contract.id)
+    overrides = physical_urn_overrides_for(contract, config)
     resolved, server_refusal = _resolve_server(contract, config)
 
     for index, schema_entry in enumerate(contract.schema_):
@@ -624,9 +664,10 @@ def odcs_to_physical_bindings(
                     logical_urn=logical_urn,
                     override=overrides[schema_entry.name],
                     resolved=resolved,
-                    server_overrides=_overrides_for_contract(
-                        contract, config.server_overrides
-                    ),
+                    # Every configured instance, not only this contract's: one
+                    # scoped to another contract can still prefix this table's
+                    # name, so it isn't guessed at either.
+                    server_overrides=config.server_overrides,
                 )
             )
             continue
@@ -778,16 +819,38 @@ def unmapped_owner_roles(contract: ODCSContract) -> List[str]:
 
 
 def _walk_properties(
-    properties: Optional[List[ODCSProperty]], parent_path: str = ""
+    properties: Optional[List[ODCSProperty]],
+    parent_path: str = "",
+    physical: bool = False,
 ) -> Iterable[Tuple[str, ODCSProperty]]:
-    """Yield (field_path, property) pairs, recursing into nested properties."""
+    """Yield (field_path, property) pairs, recursing into nested properties.
+    With `physical`, each path segment is the column's physical name."""
     if not properties:
         return
     for prop in properties:
-        path = f"{parent_path}.{prop.name}" if parent_path else prop.name
+        name = (prop.physicalName or prop.name) if physical else prop.name
+        path = f"{parent_path}.{name}" if parent_path else name
         yield path, prop
         if prop.properties:
-            yield from _walk_properties(prop.properties, path)
+            yield from _walk_properties(prop.properties, path, physical)
+
+
+def physical_column_paths(
+    schema_entry: ODCSSchemaObject, lowercase: bool
+) -> Dict[str, str]:
+    """Logical field path -> the column path on the physical table: physical
+    names, lowercased for platforms whose connectors lowercase them. Measures
+    are aggregates, not columns, so neither they nor anything nested under them
+    has a physical path."""
+    columns = _without_measures(schema_entry).properties
+    return {
+        logical_path: physical_path.lower() if lowercase else physical_path
+        for (logical_path, _), (physical_path, _) in zip(
+            _walk_properties(columns),
+            _walk_properties(columns, physical=True),
+            strict=True,
+        )
+    }
 
 
 def _map_field_type(prop: ODCSProperty) -> Tuple[SchemaFieldDataTypeClass, bool]:
@@ -850,6 +913,15 @@ def _field_description(prop: ODCSProperty) -> Optional[str]:
             + "\n".join(_enum_value_line(entry) for entry in prop.enum)
         )
     return "\n\n".join(p for p in parts if p) or None
+
+
+def field_description_with_synonyms(
+    description: Optional[str], synonyms: List[str]
+) -> str:
+    """A field's description followed by its synonyms, for a column whose AI
+    context another source wrote."""
+    line = f"**Synonyms:** {', '.join(synonyms)}"
+    return f"{description}\n\n{line}" if description else line
 
 
 def _alphanumeric(text: str) -> str:
@@ -929,7 +1001,9 @@ def _definition_term_reference(
     return url
 
 
-def _field_term_references(prop: ODCSProperty) -> List[str]:
+def _field_term_references(
+    prop: ODCSProperty, classification_terms: Optional[Mapping[str, str]] = None
+) -> List[str]:
     references = [
         ref
         for d in prop.authoritativeDefinitions or []
@@ -937,16 +1011,26 @@ def _field_term_references(prop: ODCSProperty) -> List[str]:
     ]
     classification = (prop.classification or "").strip()
     if classification:
-        references.append(f"{CLASSIFICATION_TERM_PREFIX}{classification}")
+        references.append(
+            (classification_terms or {}).get(classification.casefold())
+            or f"{CLASSIFICATION_TERM_PREFIX}{classification}"
+        )
     return references
 
 
-def _field_term_urns(prop: ODCSProperty) -> List[str]:
-    urns = (business_term_urn(ref) for ref in _field_term_references(prop))
+def _field_term_urns(
+    prop: ODCSProperty, classification_terms: Optional[Mapping[str, str]] = None
+) -> List[str]:
+    urns = (
+        business_term_urn(ref)
+        for ref in _field_term_references(prop, classification_terms)
+    )
     return list(dict.fromkeys(urn for urn in urns if urn))
 
 
-def unresolved_term_references(contract: ODCSContract) -> List[str]:
+def unresolved_term_references(
+    contract: ODCSContract, classification_terms: Optional[Mapping[str, str]] = None
+) -> List[str]:
     """Distinct property term references (business definitions and
     `classification:<value>`) that name no glossary term, so the source can
     report them."""
@@ -955,15 +1039,73 @@ def unresolved_term_references(contract: ODCSContract) -> List[str]:
             ref
             for entry in contract.schema_ or []
             for _, prop in _walk_properties(entry.properties)
-            for ref in _field_term_references(prop)
+            for ref in _field_term_references(prop, classification_terms)
             if business_term_urn(ref) is None
         }
     )
 
 
+def unmapped_classifications(
+    contract: ODCSContract, classification_terms: Mapping[str, str]
+) -> List[str]:
+    """Distinct `classification` values the mapping has no entry for."""
+    values = (
+        (prop.classification or "").strip()
+        for entry in contract.schema_ or []
+        for _, prop in _walk_properties(entry.properties)
+    )
+    return sorted(
+        {
+            value
+            for value in values
+            if value and value.casefold() not in classification_terms
+        }
+    )
+
+
+def physical_field_term_urns(
+    schema_entry: ODCSSchemaObject, classification_terms: Mapping[str, str]
+) -> Dict[str, List[str]]:
+    """Physical column path -> the glossary terms the contract gives it.
+    Measures are not columns, so they have none; properties sharing a
+    physical path share their terms."""
+    columns = _without_measures(schema_entry).properties
+    terms_by_path: Dict[str, List[str]] = {}
+    for path, prop in _walk_properties(columns, physical=True):
+        terms = _field_term_urns(prop, classification_terms)
+        if terms:
+            merged = terms_by_path.setdefault(path, [])
+            merged.extend(t for t in terms if t not in merged)
+    return terms_by_path
+
+
+def measures_with_terms(
+    schema_entry: ODCSSchemaObject, classification_terms: Mapping[str, str]
+) -> List[str]:
+    """Paths of the measures, and properties under them, that give glossary
+    terms: they have no column on a physical table to carry them."""
+    found: List[str] = []
+
+    def walk(
+        props: Optional[List[ODCSProperty]], parent: str, in_measure: bool
+    ) -> None:
+        for prop in props or []:
+            path = f"{parent}.{prop.name}" if parent else prop.name
+            measure = in_measure or (
+                (prop.semanticType or "").strip().lower() == SEMANTIC_TYPE_MEASURE
+            )
+            if measure and _field_term_urns(prop, classification_terms):
+                found.append(path)
+            walk(prop.properties, path, measure)
+
+    walk(schema_entry.properties, "", False)
+    return found
+
+
 def build_schema_metadata(
     schema_entry: ODCSSchemaObject,
     tag_prefix: Optional[str] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> SchemaBuildResult:
     """Build canonical `schemaMetadata` from an ODCS `schema[].properties[]` tree.
 
@@ -982,7 +1124,7 @@ def build_schema_metadata(
                 f"{field_path}:{prop.logicalType or prop.physicalType}"
             )
         tag_assoc = _make_tag_associations(prop.tags, tag_prefix)
-        term_urns = _field_term_urns(prop)
+        term_urns = _field_term_urns(prop, classification_terms)
         fields.append(
             SchemaFieldClass(
                 fieldPath=field_path,
@@ -1139,12 +1281,89 @@ def _institutional_memory_mcp(
     )
 
 
+def _entry_deprecation_note(contract: ODCSContract) -> str:
+    return f"Marked deprecated in ODCS contract {contract.id}"
+
+
+def _status_deprecation_note(contract: ODCSContract, status: str) -> str:
+    return f"ODCS contract {contract.id} is {status}"
+
+
 def _deprecation(contract: ODCSContract, deprecated: bool) -> DeprecationClass:
     return DeprecationClass(
         deprecated=deprecated,
-        note=f"Marked deprecated in ODCS contract {contract.id}" if deprecated else "",
+        note=_entry_deprecation_note(contract) if deprecated else "",
         actor=ODCS_ACTOR,
     )
+
+
+def _contract_status(contract: ODCSContract) -> str:
+    return (contract.status or "").strip().lower()
+
+
+def is_contract_active(contract: ODCSContract) -> bool:
+    return _contract_status(contract) == CONTRACT_STATUS_ACTIVE
+
+
+def contract_lifecycle_stage(contract: ODCSContract) -> Optional[str]:
+    """The DataHub lifecycle stage urn a contract's ODCS `status` maps to, or
+    None for an `active` contract or any status without one."""
+    return CONTRACT_LIFECYCLE_STAGES.get(_contract_status(contract))
+
+
+def is_contract_retired(contract: ODCSContract) -> bool:
+    return _contract_status(contract) == CONTRACT_STATUS_RETIRED
+
+
+def is_contract_deprecated_or_retired(contract: ODCSContract) -> bool:
+    return _contract_status(contract) in (
+        CONTRACT_STATUS_DEPRECATED,
+        CONTRACT_STATUS_RETIRED,
+    )
+
+
+# The notes _entry_deprecation_note and _status_deprecation_note write for a
+# contract id without whitespace, so a note with a reason added doesn't match.
+_ODCS_DEPRECATION_NOTE = re.compile(
+    rf"Marked deprecated in ODCS contract \S+|ODCS contract \S+ is "
+    rf"(?:{CONTRACT_STATUS_DEPRECATED}|{CONTRACT_STATUS_RETIRED})"
+)
+
+
+def is_odcs_deprecation(
+    contracts: Iterable[ODCSContract], deprecation: DeprecationClass
+) -> bool:
+    """Whether an ODCS contract's mapping set the deprecation, not someone in
+    DataHub: the exact note one of `contracts` writes, or any contract's. A
+    contract that shared the logical dataset may be gone, and its deprecation
+    must not stay for good."""
+    if not deprecation.deprecated:
+        return False
+    note = deprecation.note or ""
+    return bool(_ODCS_DEPRECATION_NOTE.fullmatch(note)) or any(
+        note
+        in (
+            _entry_deprecation_note(contract),
+            _status_deprecation_note(contract, CONTRACT_STATUS_DEPRECATED),
+            _status_deprecation_note(contract, CONTRACT_STATUS_RETIRED),
+        )
+        for contract in contracts
+    )
+
+
+def dataset_deprecation(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject
+) -> Optional[DeprecationClass]:
+    """The logical dataset's deprecation, or None when the contract says nothing."""
+    if is_contract_deprecated_or_retired(contract):
+        return DeprecationClass(
+            deprecated=True,
+            note=_status_deprecation_note(contract, _contract_status(contract)),
+            actor=ODCS_ACTOR,
+        )
+    if schema_entry.deprecated is not None:
+        return _deprecation(contract, schema_entry.deprecated)
+    return None
 
 
 def _field_aspect_mcps(
@@ -1186,10 +1405,13 @@ def _field_aspect_mcps(
     return mcps
 
 
-def _dataset_description(
-    contract: ODCSContract, schema_entry: ODCSSchemaObject
+def dataset_description(
+    contract: ODCSContract,
+    schema_entry: ODCSSchemaObject,
+    include_context: bool = True,
 ) -> Optional[str]:
-    """Table description, then its grain, then the contract description.
+    """Table description, then its grain, then the contract description, then
+    the v3.2 `context` unless it goes to the dataset's AI context instead.
 
     A multi-table contract repeats the contract description on every table:
     each logical dataset is read on its own, by people and by Ask DataHub.
@@ -1199,47 +1421,80 @@ def _dataset_description(
         _description_to_str(schema_entry.description),
         f"**Grain:** {grain}" if grain else None,
         _description_to_str(contract.description),
-        _context_section([contract.context, schema_entry.context]),
+        _context_section([contract.context, schema_entry.context])
+        if include_context
+        else None,
     ]
     return "\n\n".join(p for p in parts if p) or None
 
 
-def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
-    """v3.2 `context`, contract level first, as one description section.
+@dataclass
+class _ContextParts:
+    instructions: List[str]
+    constraints: List[str]
+    # (question, answer or None)
+    statements: List[Tuple[str, Optional[str]]]
 
-    Datasets have no aiContext aspect, so the guidance goes where people and
-    Ask DataHub both read it. `${VAR}` in it is prose and kept verbatim.
-    """
-    instructions: List[str] = []
-    constraints: List[str] = []
-    statements: List[str] = []
+
+def _context_parts(contexts: List[Optional[ODCSContext]]) -> _ContextParts:
+    """v3.2 `context` entries, contract level first, as one-line pieces.
+    `${VAR}` in them is prose and kept verbatim."""
+    parts = _ContextParts(instructions=[], constraints=[], statements=[])
     for context in contexts:
         if context is None:
             continue
         text = _description_to_str(context.instructions)
         if text:
-            instructions.append(text)
+            parts.instructions.append(text)
         for c in context.constraints or []:
             constraint = _one_line(c.constraint)
             if constraint:
-                constraints.append(f"- {constraint}")
+                parts.constraints.append(constraint)
         for v in context.verifiedStatements or []:
             question = _one_line(v.question)
-            if not question:
-                continue
-            statement = f"- Q: {question}"
-            answer = _one_line(v.answer)
-            if answer:
-                statement += f" A: {answer}"
-            statements.append(statement)
-    parts = list(instructions)
-    if constraints:
-        parts.append("**Constraints:**\n" + "\n".join(constraints))
-    if statements:
-        parts.append("**Verified Q&A:**\n" + "\n".join(statements))
+            if question:
+                parts.statements.append((question, _one_line(v.answer)))
+    return parts
+
+
+def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
+    """v3.2 `context` as one description section, for servers whose datasets
+    have no AI context aspect, and for a table whose AI context belongs to
+    another source: there people and Ask DataHub read it in the description."""
+    context = _context_parts(contexts)
+    parts = list(context.instructions)
+    if context.constraints:
+        parts.append(
+            "**Constraints:**\n" + "\n".join(f"- {c}" for c in context.constraints)
+        )
+    if context.statements:
+        parts.append(
+            "**Verified Q&A:**\n"
+            + "\n".join(f"- {_qa_line(q, a)}" for q, a in context.statements)
+        )
     if not parts:
         return None
     return "\n\n".join(["**Guidance for AI and analysts:**", *parts])
+
+
+def _qa_line(question: str, answer: Optional[str]) -> str:
+    return f"Q: {question} A: {answer}" if answer else f"Q: {question}"
+
+
+def dataset_ai_context(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject
+) -> Optional[AiContextClass]:
+    """The v3.2 `context` of a table, contract level first, as the dataset's AI
+    context: instructions, constraints as custom instructions, and verified
+    statements as examples. None when the contract gives no context."""
+    context = _context_parts([contract.context, schema_entry.context])
+    if not (context.instructions or context.constraints or context.statements):
+        return None
+    return AiContextClass(
+        instructions="\n\n".join(context.instructions) or None,
+        customInstructions="\n".join(f"- {c}" for c in context.constraints) or None,
+        examples=[_qa_line(q, a) for q, a in context.statements] or None,
+    )
 
 
 def _sla_label(sla: ODCSSlaProperty, element: Optional[str]) -> str:
@@ -1355,15 +1610,101 @@ def duplicate_latency_slas(contract: ODCSContract) -> List[str]:
     return duplicates
 
 
-def unmapped_sla_properties(contract: ODCSContract) -> List[str]:
-    """Distinct SLA properties other than `latency`, which are not mapped."""
+def unmapped_sla_properties(
+    contract: ODCSContract, retention_mapped: bool = False
+) -> List[str]:
+    """Distinct SLA properties that are not mapped: all but `latency`, and
+    `retention` too unless `retention_glossary_terms` is set."""
+    mapped = {SLA_PROPERTY_LATENCY}
+    if retention_mapped:
+        mapped.add(SLA_PROPERTY_RETENTION)
     return sorted(
         {
             sla.property
             for sla in contract.slaProperties or []
-            if sla.property.strip().lower() != SLA_PROPERTY_LATENCY
+            if sla.property.strip().lower() not in mapped
         }
     )
+
+
+def _sla_number(sla: ODCSSlaProperty) -> Optional[float]:
+    """The SLA's value as a finite number, or None."""
+    value = sla.value
+    if isinstance(value, str) and value.strip().isdecimal():
+        try:
+            value = int(value)
+        except ValueError:  # beyond Python's digit limit for int()
+            return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _retention_slas(
+    contract: ODCSContract,
+) -> Iterable[Tuple[ODCSSlaProperty, Optional[str]]]:
+    """The `retention` SLA entries, each with its effective element."""
+    for sla in contract.slaProperties or []:
+        if sla.property.strip().lower() == SLA_PROPERTY_RETENTION:
+            yield sla, sla.element or contract.slaDefaultElement
+
+
+def _retention_days(sla: ODCSSlaProperty) -> Optional[float]:
+    days_per_unit = RETENTION_UNIT_DAYS.get((sla.unit or "").strip().lower())
+    value = _sla_number(sla)
+    if days_per_unit is None or value is None or value < 0:
+        return None
+    days = value * days_per_unit
+    # A huge finite value can overflow to infinity in days.
+    return days if math.isfinite(days) else None
+
+
+def _retention_term(
+    days: float, retention_terms: List[RetentionGlossaryTerm]
+) -> Optional[str]:
+    eligible = [t for t in retention_terms if t.min_days <= days]
+    return max(eligible, key=lambda t: t.min_days).term if eligible else None
+
+
+def retention_term_urn(
+    contract: ODCSContract,
+    schema_entry: ODCSSchemaObject,
+    retention_terms: List[RetentionGlossaryTerm],
+) -> Optional[str]:
+    """The term for the longest retention SLA on the entry's table or its
+    columns: a table keeps its data as long as its longest retention."""
+    tables = _table_names(contract)
+    applying = (
+        _retention_days(sla)
+        for sla, element in _retention_slas(contract)
+        if _sla_applies(element, schema_entry, tables)
+    )
+    days = [d for d in applying if d is not None]
+    return _retention_term(max(days), retention_terms) if days else None
+
+
+def unmapped_retention_slas(
+    contract: ODCSContract, retention_terms: List[RetentionGlossaryTerm]
+) -> List[str]:
+    """Retention SLAs that give no term: on no table of the contract, with a
+    value or unit that is not a number of days, or fewer days than every
+    `retention_glossary_terms` entry."""
+    entries = contract.schema_ or []
+    tables = _table_names(contract)
+    unmapped = []
+    for sla, element in _retention_slas(contract):
+        days = _retention_days(sla)
+        if (
+            not any(_sla_applies(element, e, tables) for e in entries)
+            or days is None
+            or _retention_term(days, retention_terms) is None
+        ):
+            unmapped.append(_sla_label(sla, element))
+    return unmapped
 
 
 def odcs_to_logical_dataset_mcps(
@@ -1375,15 +1716,21 @@ def odcs_to_logical_dataset_mcps(
     replicate_contract_metadata: bool = True,
     strip_owner_email_domain: bool = False,
     owner_email_domain: Optional[str] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
+    context_in_description: bool = True,
 ) -> Tuple[List[MetadataChangeProposalWrapper], List[str]]:
     """Emit the aspects ODCS owns on the logical `odcs` dataset.
 
     Returns `(mcps, unmapped_types)` — the MCPs to emit and any field types that
-    fell back to NullType (for SourceReport telemetry).
+    fell back to NullType (for SourceReport telemetry). Without
+    `context_in_description` the v3.2 `context` is left out of the description,
+    for the caller to write as the dataset's AI context.
     """
     mcps: List[MetadataChangeProposalWrapper] = []
 
-    description = _dataset_description(contract, schema_entry)
+    description = dataset_description(
+        contract, schema_entry, include_context=context_in_description
+    )
     custom_props: Dict[str, str] = {
         PROP_ID: contract.id,
         PROP_SCHEMA_NAME: schema_entry.name,
@@ -1419,7 +1766,9 @@ def odcs_to_logical_dataset_mcps(
         )
     )
 
-    schema_result = build_schema_metadata(schema_entry, tag_prefix)
+    schema_result = build_schema_metadata(
+        schema_entry, tag_prefix, classification_terms
+    )
     if schema_result.schema_metadata is not None:
         mcps.append(
             MetadataChangeProposalWrapper(
@@ -1460,12 +1809,10 @@ def odcs_to_logical_dataset_mcps(
     if inst_mem is not None:
         mcps.append(inst_mem)
 
-    if schema_entry.deprecated is not None:
+    deprecation = dataset_deprecation(contract, schema_entry)
+    if deprecation is not None:
         mcps.append(
-            MetadataChangeProposalWrapper(
-                entityUrn=logical_urn,
-                aspect=_deprecation(contract, schema_entry.deprecated),
-            )
+            MetadataChangeProposalWrapper(entityUrn=logical_urn, aspect=deprecation)
         )
     mcps.extend(_field_aspect_mcps(contract, schema_entry, logical_urn))
 
@@ -1486,13 +1833,9 @@ def odcs_to_logical_parent_mcp(
     )
 
 
-# Assertions are emitted against the LOGICAL dataset: ODCS quality rules are the
-# producer's published expectations for the dataset the contract describes, so
-# the Assertion entities target the logical `odcs` dataset (the assertion's
-# `entity` is the logical URN). Propagation of those expectations onto bound
-# physical datasets is handled by a separate DataHub mechanism via the
-# PhysicalInstanceOf relationship — this source never writes assertions against
-# physical URNs.
+# Assertions target the logical `odcs` dataset by default; propagation onto
+# bound physical datasets is left to DataHub's PhysicalInstanceOf relationship.
+# With `bind_to_physical_dataset` they target the bound physical table instead.
 
 
 @dataclass
@@ -1502,9 +1845,18 @@ class _RuleContext:
     rule: ODCSQualityRule
     column: Optional[str]
     scope: str
-    entity_urn: str  # the logical `odcs` dataset URN
+    entity_urn: str
     contract_id: str
     index: int
+    # For a rule without an `id` on a physically bound entry: what it checks,
+    # so the urn survives a rename or reorder (see `rule_content_key`).
+    content_key: Optional[str] = None
+    # The 2nd, 3rd... rule in the entry with the same content key, so identical
+    # checks keep separate urns. 1 for the first, which leaves its urn unchanged.
+    content_occurrence: int = 1
+    # The contract's own column path. Rules without an id are keyed on it, so
+    # the urn doesn't move when the table's column casing is read or not.
+    logical_column: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -1644,15 +1996,118 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "odcs_rule_id": ctx.rule.id,
             "dataset": ctx.entity_urn,
         }
+    elif ctx.content_key is not None:
+        guid_dict = {
+            "contract": ctx.contract_id,
+            "rule_content": ctx.content_key,
+            "dataset": ctx.entity_urn,
+        }
+        if ctx.content_occurrence > 1:
+            guid_dict["occurrence"] = str(ctx.content_occurrence)
     else:
         guid_dict = {
             "contract": ctx.contract_id,
             "dataset": ctx.entity_urn,
             "rule_name": ctx.rule.name or f"{rule_kind}_{ctx.index}",
             "rule_kind": rule_kind,
-            "field": ctx.column or "",
+            "field": ctx.logical_column or ctx.column or "",
         }
     return make_assertion_urn(datahub_guid(guid_dict))
+
+
+# Wording and annotations that do not change what a rule checks.
+_RULE_TEXT_FIELDS = frozenset(
+    (
+        "name",
+        "description",
+        "businessImpact",
+        "dimension",
+        "severity",
+        "schedule",
+        "scheduler",
+        "method",
+        "tags",
+        "customProperties",
+        "authoritativeDefinitions",
+    )
+)
+
+
+def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
+    """Whether the rule's unit leaves what it checks unchanged, so it stays out
+    of the content key. The unit counts only where it picks the native metric
+    or threshold type, or shows in a library rule's custom-assertion logic."""
+    if not rule.effective_metric:
+        # No metric: the logic is the query, implementation or description.
+        return True
+    rule_type = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if rule_type != RULE_TYPE_LIBRARY:
+        # SQL, custom and text rules show their query or implementation when
+        # they have one; otherwise their logic is the library rendition, unit
+        # included.
+        return bool(rule.query or _has_implementation(rule))
+    if column is None:
+        return False
+    metric = rule.effective_metric
+    if metric in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT):
+        # No nulls, or a single column without duplicates, whatever the unit.
+        return _must_be_zero(rule) and not (
+            metric != METRIC_NULL_VALUES
+            and rule.arguments is not None
+            and bool(rule.arguments.properties)
+        )
+    if metric in (METRIC_INVALID_VALUES, METRIC_VALID_VALUES):
+        # Natively a per-row check; with no failing rows tolerated the unit
+        # does not pick the threshold type.
+        args = rule.arguments
+        valid_values = (args.validValues if args is not None else None) or (
+            rule.validValues
+        )
+        pattern = args.pattern if args is not None else None
+        native = bool(valid_values) != bool(isinstance(pattern, str) and pattern)
+        return native and (not _has_any_threshold(rule) or _must_be_zero(rule))
+    return False
+
+
+def _has_implementation(rule: ODCSQualityRule) -> bool:
+    # A blank implementation string is skipped by `_custom_logic_for_rule`.
+    if isinstance(rule.implementation, str):
+        return bool(rule.implementation.strip())
+    return rule.implementation is not None
+
+
+def rule_content_key(
+    rule: ODCSQualityRule, schema_name: str, column: Optional[str]
+) -> str:
+    """A stable key for what a rule checks: the schema entry, the column as the
+    contract names it, and the rule without its wording. Renaming or
+    reordering the rule keeps the key; changing its check gives a new one.
+    Spellings the router treats alike (`rule` for `metric`, an omitted
+    `type: library`, the case of `type` and `unit`) key alike."""
+    body = rule.model_dump(
+        mode="json",
+        exclude_none=True,
+        exclude=set(_RULE_TEXT_FIELDS | {"metric", "rule", "type", "unit"}),
+    )
+    body["metric"] = rule.effective_metric
+    body["type"] = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if not _has_implementation(rule):
+        body.pop("implementation", None)
+    if not _unit_ignored(rule, column):
+        body["unit"] = (rule.unit or UNIT_ROWS).strip().lower()
+    for name in _THRESHOLD_FIELD_NAMES:
+        # 0 and 0.0 are the same threshold, as `_num` renders them.
+        value = body.get(name)
+        if _is_plain_number(value):
+            body[name] = float(value)
+        elif isinstance(value, list):
+            body[name] = [float(v) if _is_plain_number(v) else v for v in value]
+    if not (rule.query or _has_implementation(rule) or _library_rule_logic(rule)):
+        # A text rule's wording is its check.
+        body["text"] = _description_to_str(rule.description) or rule.name
+    return json.dumps(
+        {"schema": schema_name, "column": column or "", "rule": body}, sort_keys=True
+    )
 
 
 def _render_thresholds(rule: ODCSQualityRule) -> List[str]:
@@ -1959,8 +2414,11 @@ class AssertionRoutingTrace:
     """Per-rule routing decisions for SourceReport telemetry."""
 
     skipped_no_body: List[str] = field(default_factory=list)
+    skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
+    # Id-less rules that check the same thing as an earlier rule in the entry.
+    repeated_rule_checks: List[str] = field(default_factory=list)
 
 
 def _custom_or_skip(
@@ -2145,36 +2603,58 @@ def substitute_object_placeholder(query: str, table: str) -> str:
 def odcs_to_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
     bound_table: Optional[str] = None,
+    column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[str], List[MetadataChangeProposalWrapper], AssertionRoutingTrace]:
     """Emit Assertion entities for every rule on one schema entry.
 
-    Assertions target the logical dataset and are emitted whether or not a
-    physical binding resolved. Each assertion also gets a dataPlatformInstance
-    aspect attributing it to the `odcs` platform. Returns the assertion URNs,
+    Assertions target `entity_urn`: the logical dataset, or the bound physical
+    table under `bind_to_physical_dataset`. Each assertion also gets a
+    dataPlatformInstance aspect attributing it to the `odcs` platform. Returns the assertion URNs,
     the MCPs, and a routing trace.
     """
     assertion_urns: List[str] = []
     mcps: List[MetadataChangeProposalWrapper] = []
     trace = AssertionRoutingTrace()
     api_version = (contract.apiVersion or "").lstrip("v")
+    # Content key -> (rules seen with it, the first one's label).
+    seen_checks: Dict[str, Tuple[int, str]] = {}
 
     for index, (rule, column, scope) in enumerate(iter_schema_rules(schema_entry)):
+        # Keyed before the table is substituted into the query, so the key
+        # does not move with the table.
+        content_key = (
+            rule_content_key(rule, schema_entry.name, column)
+            if column_paths is not None and not rule.id
+            else None
+        )
         if bound_table and rule.query:
             # Before routing, so the SQL assertion and the custom-assertion
             # fallback show the same query.
             rule = rule.model_copy(
                 update={"query": substitute_object_placeholder(rule.query, bound_table)}
             )
+        if column and column_paths is not None and column not in column_paths:
+            # A measure has no column on the physical table to check.
+            trace.skipped_no_column.append(rule.name or rule.id or column)
+            continue
         ctx = _RuleContext(
             rule=rule,
-            column=column,
+            column=(column_paths or {}).get(column, column) if column else column,
             scope=scope,
-            entity_urn=logical_urn,
+            entity_urn=entity_urn,
             contract_id=contract.id,
             index=index,
+            content_key=content_key,
+            logical_column=column,
         )
+        if content_key is not None:
+            count, first_label = seen_checks.get(content_key, (0, ctx.label))
+            seen_checks[content_key] = (count + 1, first_label)
+            if count:
+                ctx.content_occurrence = count + 1
+                trace.repeated_rule_checks.append(f"{ctx.label} (as {first_label})")
         built = _route_and_build(ctx, trace, api_version)
         if built is None:
             continue
@@ -2208,25 +2688,33 @@ def _without_measures(schema_entry: ODCSSchemaObject) -> ODCSSchemaObject:
 def odcs_to_schema_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
+    column_paths: Optional[Mapping[str, str]] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
-    The assertion carries the ODCS-derived SchemaMetadata and targets the
-    logical dataset: "an instance of this model must present (at least) this
-    schema". This is what makes schema drift an evaluable contract violation
-    rather than an implied one. Returns (None, []) when the entry declares no
+    The assertion carries the ODCS-derived SchemaMetadata and targets
+    `entity_urn`: "this dataset must present (at least) this schema". This is
+    what makes schema drift an evaluable contract violation rather than an
+    implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
-    schema_result = build_schema_metadata(_without_measures(schema_entry))
+    schema_result = build_schema_metadata(
+        _without_measures(schema_entry), classification_terms=classification_terms
+    )
     if schema_result.schema_metadata is None:
         return None, []
+    for schema_field in schema_result.schema_metadata.fields:
+        schema_field.fieldPath = (column_paths or {}).get(
+            schema_field.fieldPath, schema_field.fieldPath
+        )
     assertion_urn = make_assertion_urn(
         datahub_guid(
             {
                 "contract": contract.id,
-                "dataset": logical_urn,
+                "dataset": entity_urn,
                 "kind": "schema_compliance",
                 "schema": schema_entry.name,
             }
@@ -2245,7 +2733,7 @@ def odcs_to_schema_assertion_mcps(
             PROP_ASSERTION: ASSERTION_SCHEMA_COMPLIANCE,
         },
         schemaAssertion=SchemaAssertionInfoClass(
-            entity=logical_urn,
+            entity=entity_urn,
             schema=schema_result.schema_metadata,
             compatibility=compatibility.value,
         ),
@@ -2262,18 +2750,12 @@ _MAX_INTERVAL_MULTIPLE = 2**31 - 1
 
 def _sla_interval(sla: ODCSSlaProperty) -> Optional[FixedIntervalScheduleClass]:
     unit = SLA_UNIT_TO_CALENDAR_INTERVAL.get((sla.unit or "").strip().lower())
-    value = sla.value
-    if isinstance(value, str) and value.strip().isdecimal():
-        try:
-            value = int(value)
-        except ValueError:  # beyond Python's digit limit for int()
-            return None
+    value = _sla_number(sla)
     if (
         unit is None
-        or isinstance(value, bool)
-        or not isinstance(value, (int, float))
+        or value is None
         or not 0 < value <= _MAX_INTERVAL_MULTIPLE
-        or not float(value).is_integer()
+        or not value.is_integer()
     ):
         return None
     return FixedIntervalScheduleClass(unit=unit, multiple=int(value))
@@ -2309,12 +2791,12 @@ def _sla_assertion_urn(
 def odcs_to_sla_freshness_assertion_mcps(
     contract: ODCSContract,
     schema_entry: ODCSSchemaObject,
-    logical_urn: str,
+    entity_urn: str,
 ) -> SlaFreshnessResult:
     """One FRESHNESS assertion per `latency` SLA that applies to the entry.
 
-    Like the quality-rule assertions, it records the contract's promise on the
-    logical dataset. A latency without a whole positive value and an
+    Like the quality-rule assertions, it records the contract's promise on
+    `entity_urn`. A latency without a whole positive value and an
     unambiguous unit, or one repeating an earlier entry, produces none; see
     `unconvertible_latency_slas` and `duplicate_latency_slas`.
     """
@@ -2326,7 +2808,7 @@ def odcs_to_sla_freshness_assertion_mcps(
         interval = _sla_interval(sla)
         if interval is None:
             continue
-        urn = _sla_assertion_urn(contract, sla, element, logical_urn)
+        urn = _sla_assertion_urn(contract, sla, element, entity_urn)
         if urn in result.assertion_urns:
             continue
         props = {
@@ -2348,7 +2830,7 @@ def odcs_to_sla_freshness_assertion_mcps(
             customProperties=props,
             freshnessAssertion=FreshnessAssertionInfoClass(
                 type=FreshnessAssertionTypeClass.DATASET_CHANGE,
-                entity=logical_urn,
+                entity=entity_urn,
                 schedule=FreshnessAssertionScheduleClass(
                     type=FreshnessAssertionScheduleTypeClass.FIXED_INTERVAL,
                     fixedInterval=interval,
@@ -2424,6 +2906,8 @@ def odcs_to_data_contract_mcps(
     freshness_assertion_urns: List[str],
     contract_urn: Optional[str] = None,
     raw_contract: Optional[str] = None,
+    lifecycle_stage: Optional[str] = None,
+    write_status: bool = True,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2431,9 +2915,14 @@ def odcs_to_data_contract_mcps(
     self-consistent home) and the bound physical dataset (where consumers browse)
     use this: the contract just references the schema, data-quality and
     freshness assertion urns, never duplicating assertion entities. State
-    mirrors ODCS `status` (`active` -> ACTIVE, otherwise PENDING). Returns
+    mirrors ODCS `status` (`active` and `deprecated` -> ACTIVE, otherwise
+    PENDING); the caller emits no contract for a `retired` one. Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
-    `contract_urn` defaults to the urn keyed on `entity_urn`.
+    `contract_urn` defaults to the urn keyed on `entity_urn`. `lifecycle_stage`
+    is the stage the caller found the server accepts for the contract's status;
+    the `status` aspect is written whole, so None clears an earlier stage;
+    `write_status=False` leaves the `status` aspect out, keeping whatever stage
+    it has.
     """
     schema_contracts = (
         [SchemaContractClass(assertion=schema_assertion_urn)]
@@ -2450,9 +2939,11 @@ def odcs_to_data_contract_mcps(
         return None, []
 
     contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
+    # A deprecated contract is still in force until it is retired, so it is
+    # active; its Deprecated lifecycle stage says it is on its way out.
     state = (
         DataContractStateClass.ACTIVE
-        if (contract.status or "").strip().lower() == "active"
+        if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
         else DataContractStateClass.PENDING
     )
     mcps = list(
@@ -2466,7 +2957,11 @@ def odcs_to_data_contract_mcps(
                     freshness=freshness_contracts or None,
                     rawContract=raw_contract,
                 ),
-                StatusClass(removed=False),
+                *(
+                    [StatusClass(removed=False, lifecycleStage=lifecycle_stage)]
+                    if write_status
+                    else []
+                ),
                 DataContractStatusClass(state=state),
             ],
         )

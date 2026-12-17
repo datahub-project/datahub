@@ -116,7 +116,7 @@ Each Qlik dataset links upstream to the app tables that `STORE` into it, so line
 
 A table's lineage is replaced each run, as its app owns it. When something it loads could not be read this run, such as the list of datasets or the app's load script, the lineage read this run is added to the table's existing lineage instead, and the run reports a warning.
 
-A dataset is not built by one app, so only its edges from Qlik app tables are replaced: the connector reads the dataset's current lineage from DataHub, keeps every other edge, such as lineage added in DataHub, and drops edges from app tables that no longer store into it. When a storing app could not be read, or DataHub's current lineage can't be read, the storing tables are only added. If Qlik Cloud has no lineage graph for an app whose last read had tables, the app is treated as partly read rather than as having lost its tables.
+A dataset is not built by one app, so only its edges from Qlik app tables are replaced: the connector reads the dataset's current lineage from DataHub, keeps every other edge, such as lineage added in DataHub, and drops edges from app tables that no longer store into it. When a storing app could not be read, or DataHub's current lineage can't be read, the storing tables are only added. Qlik's lineage graph only shows the `STORE`s of each app's last reload, so a reload that skips a `STORE`, such as behind an `IF`, would drop the edge. With stateful ingestion, the connector remembers the app tables that stored into each dataset and keeps their edges until the app is deleted or left out of the recipe, or its load script no longer stores into a file of the dataset's name. When the script can't be read in full, the edge is kept. When the last run's app checkpoints can't be loaded or are not trusted, no edge from an app table is removed from a dataset that run, with a warning, and the tables in its lineage of apps read or kept that run are remembered for the next run to judge. If Qlik Cloud has no lineage graph for an app whose last read had tables, the app is treated as partly read rather than as having lost its tables.
 
 #### Lineage from files on Azure Storage, Amazon S3 and Google Cloud Storage (Qlik Cloud)
 
@@ -193,6 +193,7 @@ Set `convert_urns_to_lowercase` as for [Qlik Cloud files](#lineage-from-files-on
 - A `lib://` path may separate the connection from the path with a backslash.
 - As in Qlik, a variable the app doesn't have expands to nothing in a connection name, such as an empty connection prefix in `lib://$(vPrefix)QVD Data/`, but only when what is left names a folder or storage connection and the visible script doesn't set the variable in `IF` or `SWITCH` branches that disagree.
 - Quotes a `SET` variable carries into a path are dropped.
+- A path whose folders or file name hold variables set at reload, such as a period in `ItemsAggr_$(vYearMonth).qvd`, or a `LOAD` wildcard (`*` or `?`), is linked as one QVD dataset per pattern. Each such part, together with any wildcard next to it, becomes one `*`, so `lib://QvdData/Dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd` and `lib://QvdData/Dw/*/ItemsAggr_*.qvd` both name the dataset `.../dw/*/itemsaggr_*.qvd`, whatever the variables are called. A `STORE` and a `LOAD` join only when their patterns are the same. Variables the app has are expanded first, so a variable the app keeps from its last reload names that one file instead. A path stays unresolved when its connection holds such a part, when its file name is only a pattern (such as `*.qvd`), when it is on a connection mapped in `file_connection_to_storage`, or when the app's variables could not be read. `qvd_path_patterns` in the report lists the patterns used. To leave such paths unresolved instead, without datasets that have `*` in their names, set `on_prem.link_qvd_path_patterns: false`.
 - Variables that stay unknown in load scripts (see [Script variables](#script-variables)) are not expanded in paths either. After a loop, a variable it set takes the app's value again, or stays unknown if the app doesn't have it, and a `SUB` parameter stays unknown until the call ends. Assignments in comments, in a `SUB` that is never called and after `EXIT SCRIPT` are not counted.
 
 QVDs of the connections in `qvd_ignored_connections` (by default the monitoring apps' `ServerLogFolder` and `ArchivedLogsFolder`) and the Engine's `BUFFER` QVDs are not ingested. When an app's load script can't be read, the QVDs it writes are unknown, so QVD schemas and lineage are kept from the last run.
@@ -253,6 +254,7 @@ The Engine loads each app's data when the connector opens the app, on Qlik Cloud
 - `max_workers` sets how many apps and datasets are read at the same time, across all spaces and streams. It defaults to 1, and to 4 on-prem when `read_data_model` is false. Each worker holds its own Engine session under the configured user.
 - On Qlik Cloud, a rate-limited (HTTP 429) REST request is retried up to 5 times. Each retry waits for the `Retry-After` time when Qlik sends one, and otherwise backs off for 0, 2, 4, 8 and 16 seconds. A request made while listing or reading a space, item or app that is still rate-limited after that fails, and that space, item or app is reported as unread or partly read, which keeps stale metadata removal from deleting its metadata.
 - On Qlik Cloud, a rate-limited Engine connection is not retried and leaves its app unread.
+- When the Engine closes an app's session while the app is read, as Qlik Cloud can do with a session left idle while the app's REST requests wait out rate limits, the connector reopens the session, opens the app and the objects it was reading again, and resends the request. A session is reopened at most 3 times per app read. The run lists the apps whose sessions were reopened as an info entry.
 - On-prem, while the Engine refuses connections, as it does while its service restarts, app reads retry every 15 seconds until the Engine has refused them for 5 minutes in a row. After that, each app whose connection is refused is reported as partly read straight away, until a connection attempt ends in anything other than a refusal, which starts a new 5 minutes. The run reports the longest time the Engine refused connections as an info entry.
 - Only refusals are waited for this way. When the Engine host is down or a firewall drops the connection, each app read tries to connect 3 times, waiting up to `timeout_seconds` each time, before the app is reported as partly read.
 
@@ -268,29 +270,34 @@ With stateful ingestion and stale metadata removal enabled, each run records whi
 
 The checkpoint holds every entity URN of every app, alongside the stale metadata removal state. On-prem, it also holds the data model field lists of the apps named in `binary_file_to_app`. If it grows past `stateful_ingestion.max_checkpoint_state_size` (16 MB by default), it is not saved and the run reports a warning.
 
-##### Skipping unchanged apps (on-prem)
+##### Skipping unchanged apps
 
-With `skip_unchanged_apps: true` in the `on_prem` block and stateful ingestion enabled, later runs only open apps that changed in the Engine. This is on-prem only, because the Repository Service reports when each app, sheet, story and master item was last modified, and Qlik Cloud has no equivalent listing.
+With `skip_unchanged_apps: true` and stateful ingestion enabled, later runs only read apps that changed since the last run. How the connector tells is different on each deployment:
+
+- On-prem, the Repository Service reports when each app, sheet, story and master item was last modified, so unchanged apps are not opened in the Engine at all.
+- Qlik Cloud has no such listing. Each app's item, which the connector lists anyway, gives its last update, reload and publish times. The app is then opened in the Engine without its data to list its sheets, stories and master items. That is much faster than a full read, which opens the app with its data and reads every chart, table and lineage graph.
 
 ```yaml
 max_workers: 4
-on_prem:
-  # server and certificates as above
-  skip_unchanged_apps: true
+skip_unchanged_apps: true
 stateful_ingestion:
   enabled: true
   remove_stale_metadata: true
 ```
 
+`on_prem.skip_unchanged_apps` still works, but is deprecated in favour of the top-level option.
+
 An app is read again when:
 
 - the app or any of its sheets, stories or master items is saved
-- it is reloaded, published or moves stream
+- it is reloaded, published or moves stream or space
 - its owner or a sheet's owner changes
 - the recipe or a data connection changes, or the connector is upgraded
 - the last read of it failed
 - its app container in DataHub is missing or does not carry the fingerprint of that read (stored as the container's `ingestionFingerprint` custom property, which is visible in the UI)
 - any entity that read produced is missing from DataHub or soft-deleted
+
+On Qlik Cloud, the Engine lists an app's sheets, stories and master items, but not the charts on its sheets. An edit to a chart that leaves its sheet's and its app's last modified times unchanged is picked up when the app is next reloaded or published, or when `skip_unchanged_apps` is off for a run.
 
 Entities of a skipped app stay in place and are not soft-deleted. Aspects that failed to write for an entity that exists are not detected. To read every app again, turn `skip_unchanged_apps` off for one run; `stateful_ingestion.ignore_old_state: true` also does that, but skips stale metadata removal for that run.
 
@@ -335,7 +342,7 @@ A `SELECT` that cannot be parsed is skipped, for example one that uses an unexpa
 
 #### "Some Qlik QVD loads have no lineage", or `unresolved_qvd_paths` and `unlabelled_qvd_loads` in the report (on-prem)
 
-`unresolved_qvd_paths` lists paths the connector can't resolve to one file, such as a wildcard, a variable the app doesn't have, a path relative to the `Directory` statement, or a `lib://` path of a connection that isn't a folder connection and isn't in `file_connection_to_storage`. Set missing variables in `script_variables`, map one share reached by different names with `qvd_folder_aliases`, and map storage connections in `file_connection_to_storage`.
+`unresolved_qvd_paths` lists paths the connector can't resolve to one file or one pattern, such as a wildcard or a variable the app doesn't have in the connection or in place of the whole file name, a path relative to the `Directory` statement, or a `lib://` path of a connection that isn't a folder connection and isn't in `file_connection_to_storage`. Other paths with such variables or wildcards are linked as patterns (see [QVD paths](#qvd-paths)) and listed in `qvd_path_patterns`. Set missing variables in `script_variables` when they have one value, map one share reached by different names with `qvd_folder_aliases`, and map storage connections in `file_connection_to_storage`.
 
 `unlabelled_qvd_loads` lists QVDs loaded without a table label. Qlik names such a table itself, so it is not linked to the QVD. Give the `LOAD` a label, such as `Orders: LOAD * FROM [lib://QVD Data/orders.qvd] (qvd);`.
 
@@ -362,6 +369,10 @@ These apps load another app with a mapped `BINARY` statement and also include sc
 #### `unresolved_file_connections` in the report, or "Qlik file connections have no known storage" (Qlik Cloud)
 
 Apps read or store files through these connections, but their storage is not known. Their files are linked only between Qlik apps, by space, connection and path (see [Lineage from files on cloud storage](#lineage-from-files-on-azure-storage-amazon-s3-and-google-cloud-storage-qlik-cloud)). A personal-space app's file on a connection named without its space is named from the loading app's lineage graph when the app's tables come from the graph, and is otherwise left out of lineage; a `STORE` into it is not linked. For an Azure Storage, Amazon S3 or Google Cloud Storage connection, add it to `file_connection_to_storage` with its `storage_uri`, or give the API key's user **Can consume data** in the connection's space. Other connectors, such as SFTP, Dropbox or SharePoint, can't be mapped; a file an app's lineage graph places on one of those is not listed here.
+
+#### "Qlik app tables not matched to their lineage graph" (Qlik Cloud)
+
+These tables of the app's lineage graph match no table ingested from the app, so lineage that other apps' tables or QVDs have from them is only added to. A graph table is matched by its label to a data model table. When Qlik doesn't say where that table's data comes from, as for a table the app keeps after storing it into a QVD, it is matched to the table of that name in the load script. A table is left unmatched when neither is found, for example when the load script can't be read or two graph tables share a label.
 
 #### "Unable to read Qlik upstream lineage graph" (Qlik Cloud)
 

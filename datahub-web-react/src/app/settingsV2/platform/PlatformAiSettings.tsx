@@ -96,14 +96,14 @@ export const PlatformAiSettings = () => {
 
     // Read the MCP master switch so Create hides while MCP is off. Apollo dedupes this with
     // the tab's identical query.
-    const { data: mcpData, error: mcpError } = useGetMcpServersQuery({
+    const { data: mcpData } = useGetMcpServersQuery({
         skip: !canManageMcpServers,
         errorPolicy: 'all',
     });
     const scopedServersEnabled = config.featureFlags.createMcpServersEnabled;
-    // The tab shows an error instead of the list, and a create can't check slugs it never loaded.
-    const canCreateMcpServers =
-        scopedServersEnabled && (mcpData?.mcpSettings?.enabled ?? true) && !(mcpError && !mcpData?.mcpSettings);
+    // Only once the settings have loaded: a create can't check slugs it never loaded (an existing
+    // slug would be overwritten), and after a failure the tab shows an error instead of the list.
+    const canCreateMcpServers = scopedServersEnabled && !!mcpData?.mcpSettings?.enabled;
 
     const mcpServersTab: AiSettingsTab | null = canManageMcpServers
         ? {

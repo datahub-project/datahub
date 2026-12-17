@@ -13,14 +13,17 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.AllowedValueInput;
 import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.datahub.graphql.generated.StructuredPropertySettingsInput;
 import com.linkedin.datahub.graphql.generated.UpdateStructuredPropertyInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertyMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertyDefinitionPatchBuilder;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValue;
@@ -30,6 +33,7 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertySettings;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
 import java.util.ArrayList;
 import java.util.List;
@@ -82,15 +86,23 @@ public class UpdateStructuredPropertyResolver
               mcps.add(updateSettings(context, input.getSettings(), propertyUrn, entityResponse));
             }
 
-            _entityClient.batchIngestProposals(context.getOperationContext(), mcps, false);
-
-            EntityResponse response =
-                _entityClient.getV2(
-                    context.getOperationContext(),
-                    STRUCTURED_PROPERTY_ENTITY_NAME,
+            final WrittenEntity written =
+                WrittenEntity.of(
                     propertyUrn,
-                    null);
-            return StructuredPropertyMapper.map(context, response);
+                    _entityClient.batchIngestProposalsReturningWritten(
+                        context.getOperationContext(), mcps));
+
+            // The property already has aspects this write did not touch, so the read always runs.
+            return StructuredPropertyMapper.map(
+                context,
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    written,
+                    StructuredPropertyMapper.REQUIRED_ASPECTS,
+                    StructuredPropertyMapper.MAPPED_ASPECTS,
+                    (opContext, urn) -> getStructuredProperty(opContext, urn)));
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to perform update against input %s", input), e);
@@ -283,6 +295,16 @@ public class UpdateStructuredPropertyResolver
       values.add(value);
     }
     return values;
+  }
+
+  private EntityResponse getStructuredProperty(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn propertyUrn) {
+    try {
+      return _entityClient.getV2(opContext, STRUCTURED_PROPERTY_ENTITY_NAME, propertyUrn, null);
+    } catch (Exception e) {
+      throw new RuntimeException(
+          String.format("Failed to retrieve structured property %s", propertyUrn), e);
+    }
   }
 
   private EntityResponse getExistingStructuredProperty(

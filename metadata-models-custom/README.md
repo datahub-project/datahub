@@ -39,6 +39,8 @@ The entity registry has a few important fields to pay attention to:
 - id: The name of your registry. This drives naming, artifact generation, so make sure you pick a unique name that will not conflict with other names you might create for other registries.
 - entities: A list of entities with aspects attached to them that you are creating additional aspects for as well as any new entities you wish to define. In this example, we are adding the aspect `customDataQualityRules` to the `dataset` entity.
   A new entity can also list core aspects such as `status`, `ownership` or `globalTags` next to its own aspects.
+  A new entity can list `referenceableFrom` entries so URN fields of existing aspects, such as data product assets, accept
+  it. See [referencing a plugin entity from existing URN fields](../docs/modeling/extending-the-metadata-model.md#referencing-a-plugin-entity-from-existing-urn-fields).
 
 ## Build your new model
 
@@ -270,6 +272,13 @@ plugins:
         - entityName: "*"
           aspectName: customDataQualityRules
 ```
+
+PATCH writes reach the two integration points differently. A PATCH request reaches `validateProposedAspects` only
+when `PATCH` is listed in `supportedOperations`, and even then it carries no aspect: `getRecordTemplate()` is null,
+because the patch has not been applied yet. The patched aspect reaches `validatePreCommitAspects` as an `UPSERT`
+change, whose `getMetadataChangeProposal().getChangeType()` is `PATCH`. A rule implemented only in
+`validateProposedAspects` is therefore bypassed by a PATCH. To enforce it on PATCH writes too, check the aspect in
+`validatePreCommitAspects` with `UPSERT` in `supportedOperations`.
 
 To see an example working validator, please refer to the [Demo Dataset Validator](../contrib/metadata-model-extensions/datahub-demo-dataset-governance-validator).
 

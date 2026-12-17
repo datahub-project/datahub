@@ -11,6 +11,7 @@ import {
     useAvailableAgentTools,
     useAvailableToolGroups,
 } from '@app/context/agents/toolDefinitions';
+import { writeToClipboard } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
 import { serverUpdateInput } from '@app/settingsV2/platform/ai/mcpServers/hooks/useMcpServerActions';
 import {
     type McpServerRow,
@@ -99,8 +100,11 @@ export const McpServerModal: React.FC<McpServerModalProps> = ({
     const canSave = isDefault || (!!name.trim() && !!slug && !slugError);
 
     const handleCopyUrl = useCallback(() => {
-        navigator.clipboard?.writeText(connectionUrl);
-        toast.success(t('platform.ai.mcpServers.urlCopied'));
+        writeToClipboard(connectionUrl).then((copied) =>
+            copied
+                ? toast.success(t('platform.ai.mcpServers.urlCopied'))
+                : toast.error(t('platform.ai.mcpServers.urlCopyFailed')),
+        );
     }, [connectionUrl, t]);
 
     const handleSave = useCallback(async () => {

@@ -12,18 +12,30 @@ import com.linkedin.common.InstitutionalMemoryMetadataArray;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.ByteString;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpGroupEditableInfo;
 import com.linkedin.identity.CorpUserEditableInfo;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.mxe.GenericAspect;
+import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import com.linkedin.test.metadata.aspect.batch.TestPatchMCP;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Set;
+import javax.annotation.Nullable;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
@@ -679,6 +691,63 @@ public class UrlValidatorTest {
         "HTTPS links set via PATCH should be accepted");
   }
 
+  @Test
+  public void testInstitutionalMemoryPatchOfAllLinksForAUrlRejectsDisallowedScheme() {
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/javascript:alert(1)\","
+            + "\"value\":{\"docs\":{\"url\":\"javascript:alert(1)\",\"description\":\"docs\"}}}]";
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                mockRetrieverContext,
+                null)
+            .count(),
+        1,
+        "a link nested under its URL key must be checked like a direct one");
+  }
+
+  @Test
+  public void testInstitutionalMemoryPatchChecksLinksDescribedAsUrlOrElements() {
+    // The descriptions are map keys here, so they must not be mistaken for the link's own fields.
+    for (String description : List.of("url", "elements")) {
+      String ops =
+          "[{\"op\":\"add\",\"path\":\"/elements/javascript:alert(1)\",\"value\":{\""
+              + description
+              + "\":{\"url\":\"javascript:alert(1)\",\"description\":\""
+              + description
+              + "\"}}}]";
+      assertEquals(
+          validator
+              .validateProposed(
+                  OperationFingerprint.EMPTY,
+                  Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                  mockRetrieverContext,
+                  null)
+              .count(),
+          1,
+          "a link described as '" + description + "' must still be checked");
+    }
+  }
+
+  @Test
+  public void testInstitutionalMemoryPatchAcceptsAppendWithAValidUrl() {
+    // The URL comes from the value here; the path key is not a URL and must not be checked as one.
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/-\","
+            + "\"value\":{\"url\":\"https://example.com/docs\",\"description\":\"docs\"}}]";
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(TestPatchMCP.of(TEST_DATASET_URN, INSTITUTIONAL_MEMORY_ASPECT_NAME, ops)),
+                mockRetrieverContext,
+                null)
+            .count(),
+        0);
+  }
+
   private long validateInstitutionalMemory(String url) {
     InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
     element.setUrl(new Url(url));
@@ -704,5 +773,196 @@ public class UrlValidatorTest {
             mockRetrieverContext,
             null)
         .count();
+  }
+
+  /**
+   * A PATCH carries no aspect at proposal time; the picture link it sets is checked on the patched
+   * result at pre-commit. Other writes are not checked twice.
+   */
+  @Test
+  public void testInternalPictureLinkRejectedOnPatchedResult() {
+    CorpUserEditableInfo info = new CorpUserEditableInfo();
+    info.setPictureLink(new Url("https://169.254.169.254/latest/meta-data/"));
+    TestMCP upsert =
+        TestMCP.builder()
+            .changeType(ChangeType.UPSERT)
+            .urn(TEST_USER_URN)
+            .entitySpec(entityRegistry.getEntitySpec(TEST_USER_URN.getEntityType()))
+            .aspectSpec(
+                entityRegistry
+                    .getEntitySpec(TEST_USER_URN.getEntityType())
+                    .getAspectSpec(CORP_USER_EDITABLE_INFO_ASPECT_NAME))
+            .recordTemplate(info)
+            .build();
+    TestMCP patched =
+        upsert.toBuilder()
+            .metadataChangeProposal(new MetadataChangeProposal().setChangeType(ChangeType.PATCH))
+            .build();
+
+    assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.<ChangeMCP>of(patched), mockRetrieverContext)
+            .count(),
+        1);
+    assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.<ChangeMCP>of(upsert), mockRetrieverContext)
+            .count(),
+        0);
+  }
+
+  /**
+   * Patch ops can set a link's URL through a map key or a move or copy op, which the proposal-time
+   * check does not see, so the patched result is checked too. Links the patch left alone are not.
+   */
+  @Test
+  public void testInstitutionalMemoryLinkRejectedOnPatchedResult() {
+    InstitutionalMemory stored = institutionalMemory("javascript:alert(1)");
+    InstitutionalMemory patched = institutionalMemory("javascript:alert(1)", "javascript:alert(2)");
+
+    assertEquals(preCommitCount(patchedInstitutionalMemory(stored, null)), 1);
+    assertEquals(
+        preCommitCount(patchedInstitutionalMemory(patched, stored)),
+        1,
+        "the link the patch added must be checked");
+    assertEquals(
+        preCommitCount(patchedInstitutionalMemory(stored, stored)),
+        0,
+        "a stored link the patch left alone must not block it");
+  }
+
+  /**
+   * Through the real patch pipeline: a PATCH whose link URL is only a map key passes the
+   * proposal-time check, and applying it with the institutional memory template produces a link
+   * that the pre-commit check on the patched result rejects.
+   */
+  @Test
+  public void testUrlFromAPatchKeyIsRejectedAfterTheRealPatchIsApplied() {
+    EntityRegistry registry = TestOperationContexts.defaultEntityRegistry();
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getEntityRegistry()).thenReturn(registry);
+    RetrieverContext context = mock(RetrieverContext.class);
+    when(context.getAspectRetriever()).thenReturn(retriever);
+
+    PatchItemImpl bad = keyOnlyLinkPatch("javascript:alert(1)", registry);
+    assertEquals(
+        validator.validateProposed(OperationFingerprint.EMPTY, Set.of(bad), context, null).count(),
+        0,
+        "the proposal-time check cannot see a URL that is only a map key");
+    ChangeItemImpl applied = bad.applyPatch(null, retriever);
+    assertEquals(
+        new InstitutionalMemory(applied.getRecordTemplate().data())
+            .getElements()
+            .get(0)
+            .getUrl()
+            .toString(),
+        "javascript:alert(1)");
+    assertEquals(
+        validator
+            .validatePreCommit(OperationFingerprint.EMPTY, List.<ChangeMCP>of(applied), context)
+            .count(),
+        1);
+
+    ChangeItemImpl good =
+        keyOnlyLinkPatch("https:~1~1example.com~1docs", registry).applyPatch(null, retriever);
+    assertEquals(
+        validator
+            .validatePreCommit(OperationFingerprint.EMPTY, List.<ChangeMCP>of(good), context)
+            .count(),
+        0);
+  }
+
+  private static PatchItemImpl keyOnlyLinkPatch(String urlKey, EntityRegistry registry) {
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/elements/"
+            + urlKey
+            + "/docs\",\"value\":{\"createStamp\":{\"time\":0,"
+            + "\"actor\":\"urn:li:corpuser:datahub\"}}}]";
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityUrn(TEST_DATASET_URN)
+            .setEntityType(TEST_DATASET_URN.getEntityType())
+            .setAspectName(INSTITUTIONAL_MEMORY_ASPECT_NAME)
+            .setChangeType(ChangeType.PATCH)
+            .setAspect(
+                new GenericAspect()
+                    .setContentType("application/json")
+                    .setValue(ByteString.copyString(ops, StandardCharsets.UTF_8)));
+    return PatchItemImpl.builder().build(mcp, AuditStampUtils.createDefaultAuditStamp(), registry);
+  }
+
+  private long preCommitCount(TestMCP item) {
+    return validator
+        .validatePreCommit(
+            OperationFingerprint.EMPTY, List.<ChangeMCP>of(item), mockRetrieverContext)
+        .count();
+  }
+
+  private TestMCP patchedInstitutionalMemory(
+      InstitutionalMemory memory, @Nullable InstitutionalMemory previous) {
+    return TestMCP.builder()
+        .changeType(ChangeType.UPSERT)
+        .urn(TEST_DATASET_URN)
+        .entitySpec(entityRegistry.getEntitySpec(TEST_DATASET_URN.getEntityType()))
+        .aspectSpec(
+            entityRegistry
+                .getEntitySpec(TEST_DATASET_URN.getEntityType())
+                .getAspectSpec(INSTITUTIONAL_MEMORY_ASPECT_NAME))
+        .recordTemplate(memory)
+        .previousSystemAspect(previousAspect(previous))
+        .metadataChangeProposal(new MetadataChangeProposal().setChangeType(ChangeType.PATCH))
+        .build();
+  }
+
+  @Nullable
+  private static SystemAspect previousAspect(@Nullable RecordTemplate aspect) {
+    if (aspect == null) {
+      return null;
+    }
+    SystemAspect previous = mock(SystemAspect.class);
+    when(previous.getRecordTemplate()).thenReturn(aspect);
+    return previous;
+  }
+
+  private static InstitutionalMemory institutionalMemory(String... urls) {
+    InstitutionalMemoryMetadataArray elements = new InstitutionalMemoryMetadataArray();
+    for (String url : urls) {
+      InstitutionalMemoryMetadata element = new InstitutionalMemoryMetadata();
+      element.setUrl(new Url(url));
+      element.setDescription("docs");
+      elements.add(element);
+    }
+    return new InstitutionalMemory().setElements(elements);
+  }
+
+  /** A patch to another field is not rejected for a stored picture link it left unchanged. */
+  @Test
+  public void testUnchangedStoredPictureLinkNotRecheckedOnPatchedResult() {
+    Url internal = new Url("https://169.254.169.254/latest/meta-data/");
+    SystemAspect previous = mock(SystemAspect.class);
+    when(previous.getRecordTemplate())
+        .thenReturn(new CorpUserEditableInfo().setPictureLink(internal));
+    TestMCP patched =
+        TestMCP.builder()
+            .changeType(ChangeType.UPSERT)
+            .urn(TEST_USER_URN)
+            .entitySpec(entityRegistry.getEntitySpec(TEST_USER_URN.getEntityType()))
+            .aspectSpec(
+                entityRegistry
+                    .getEntitySpec(TEST_USER_URN.getEntityType())
+                    .getAspectSpec(CORP_USER_EDITABLE_INFO_ASPECT_NAME))
+            .recordTemplate(new CorpUserEditableInfo().setPictureLink(internal).setSlack("handle"))
+            .metadataChangeProposal(new MetadataChangeProposal().setChangeType(ChangeType.PATCH))
+            .previousSystemAspect(previous)
+            .build();
+
+    assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.<ChangeMCP>of(patched), mockRetrieverContext)
+            .count(),
+        0);
   }
 }

@@ -4,7 +4,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
 /** Static class containing commonly-used constants across DataHub services. */
 public class Constants {
@@ -174,6 +173,7 @@ public class Constants {
   public static final Urn DEFAULT_OWNERSHIP_TYPE_URN =
       UrnUtils.getUrn("urn:li:ownershipType:__system__none");
   public static final String STRUCTURED_PROPERTY_ENTITY_NAME = "structuredProperty";
+  public static final String CUSTOM_FABRIC_TYPE_ENTITY_NAME = "customFabricType";
   public static final String DATA_TYPE_ENTITY_NAME = "dataType";
   public static final String ENTITY_TYPE_ENTITY_NAME = "entityType";
   public static final String FORM_ENTITY_NAME = "form";
@@ -475,6 +475,10 @@ public class Constants {
   public static final String OWNERSHIP_TYPE_KEY_ASPECT_NAME = "ownershipTypeKey";
   public static final String OWNERSHIP_TYPE_INFO_ASPECT_NAME = "ownershipTypeInfo";
 
+  // Custom Fabric Type
+  public static final String CUSTOM_FABRIC_TYPE_KEY_ASPECT_NAME = "customFabricTypeKey";
+  public static final String CUSTOM_FABRIC_TYPE_INFO_ASPECT_NAME = "customFabricTypeInfo";
+
   // Structured Property
   public static final String STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME = "propertyDefinition";
   public static final String STRUCTURED_PROPERTY_KEY_ASPECT_NAME = "structuredPropertyKey";
@@ -607,22 +611,6 @@ public class Constants {
       "urn:li:searchTemplate:structuredExact";
   public static final String SEARCH_TEMPLATE_IDENTITY_URN = "urn:li:searchTemplate:identity";
   public static final String SEARCH_TEMPLATE_SEARCH_URN = "urn:li:searchTemplate:search";
-  public static final String SEARCH_TEMPLATE_AUTOCOMPLETE_URN =
-      "urn:li:searchTemplate:autocomplete";
-  public static final Set<String> SEARCH_TEMPLATE_SYSTEM_IDS =
-      Set.of(
-          "fulltext",
-          "light",
-          "list",
-          "listUrn",
-          "structured",
-          "exact",
-          "structuredExact",
-          "identity",
-          "search",
-          "searchLight",
-          "autocomplete",
-          "semantic");
 
   // Module
   public static final String DATAHUB_PAGE_MODULE_ENTITY_NAME = "dataHubPageModule";

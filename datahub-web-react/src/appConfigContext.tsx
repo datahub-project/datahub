@@ -64,6 +64,7 @@ export const DEFAULT_APP_CONFIG = {
     },
     searchFlagsConfig: {
         defaultSkipHighlighting: false,
+        searchTemplatesEnabled: false,
     },
     homePageConfig: {
         firstInPersonalSidebar: PersonalSidebarSection.YourAssets,
@@ -79,6 +80,7 @@ export const DEFAULT_APP_CONFIG = {
         platformBrowseV2: false,
         browserTracingEnabled: false,
         browserWebVitalsEnabled: false,
+        customFabricTypesEnabled: false,
         createMcpServersEnabled: false,
         businessAttributeEntityEnabled: false,
         dataContractsEnabled: false,
@@ -104,6 +106,7 @@ export const DEFAULT_APP_CONFIG = {
         showIntroducePage: false,
         showLineageExpandMore: false,
         showLineageFilterNodes: false,
+        lineageToolbarEnabled: true,
         showDefaultExternalLinks: true,
         showStatsTabRedesign: false,
         showHomePageRedesign: false,

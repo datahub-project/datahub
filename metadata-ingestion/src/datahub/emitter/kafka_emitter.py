@@ -23,7 +23,12 @@ from datahub.emitter.generic_emitter import (
     Emitter,
     warn_mce_deprecated,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    mcps_from_mce,
+    validate_emitted_mce,
+    validate_emitted_mcp,
+)
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
 from datahub.metadata.schema_classes import (
@@ -311,6 +316,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         ``callback`` never fires after the raise, but may already have fired with an earlier aspect's error.
         """
         warn_mce_deprecated()
+        validate_emitted_mce(mce)
         # The MCP topic is consumed by every GMS that consumes the MCE topic.
         mcps = list(mcps_from_mce(mce))
         if not mcps:
@@ -330,6 +336,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         mcp: Union[MetadataChangeProposal, MetadataChangeProposalWrapper],
         callback: KafkaOnDelivery,
     ) -> None:
+        validate_emitted_mcp(mcp)
         # Call poll to trigger any callbacks on success / failure of previous writes
         producer: SerializingProducer = self.producers[MCP_KEY]
         producer.poll(0)

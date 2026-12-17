@@ -8,7 +8,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
-import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateRolloutConfiguration;
 import com.linkedin.metadata.config.search.VectorStoreConfiguration;
@@ -33,6 +32,7 @@ import com.linkedin.search.template.SearchTemplateLadder;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.SearchTemplateRuntime;
+import io.datahubproject.metadata.exception.ActorAccessException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -119,6 +119,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     return loader.load(opContext, urn);
   }
 
+  /** Like {@link #load} but null when the template is neither stored nor shipped. */
+  @Nullable
+  public MergedSearchTemplate find(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    return loader.find(opContext, urn);
+  }
+
   public double hybridKeywordScale() {
     return templates(elasticSearchConfiguration).getHybridKeywordScale();
   }
@@ -128,9 +134,13 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   }
 
   public boolean active() {
-    SearchTemplateConfiguration templates = templates(elasticSearchConfiguration);
-    return templates.isEnabled()
-        && EntitySearchIndexResolver.shouldReadV3(elasticSearchConfiguration.getEntityIndex());
+    return active(elasticSearchConfiguration);
+  }
+
+  /** The feature switch for a configuration, for callers that have no coordinator. */
+  public static boolean active(@Nonnull ElasticSearchConfiguration configuration) {
+    return templates(configuration).isEnabled()
+        && EntitySearchIndexResolver.shouldReadV3(configuration.getEntityIndex());
   }
 
   /**
@@ -193,6 +203,9 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       lastShadowDsl = preview.queryDsl();
       SearchTemplateMetrics.shadow(
           opContext, preview.resolvedUrn(), opContext.getSearchContext().getSearchSurface());
+    } catch (ActorAccessException e) {
+      // The caller may not read the template it named; the search is served without it
+      lastShadowDsl = null;
     } catch (RuntimeException e) {
       lastShadowDsl = null;
       log.warn("Search template shadow render failed", e);
@@ -1051,24 +1064,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   @Nullable
   private static SearchClientShim.SearchEngineType engineType(@Nonnull OperationContext opContext) {
-    try {
-      return opContext
-          .getSearchContext()
-          .requireSearchClusterAccess()
-          .engineTypeFor(SearchComponent.SEARCH_V3);
-    } catch (RuntimeException e) {
-      return null;
-    }
+    return SearchTemplateSeeds.engineType(opContext);
   }
 
   @Nonnull
   private static SearchTemplateConfiguration templates(
       @Nonnull ElasticSearchConfiguration configuration) {
-    if (configuration.getSearch() == null
-        || configuration.getSearch().getV3() == null
-        || configuration.getSearch().getV3().getTemplates() == null) {
-      return new SearchTemplateConfiguration();
-    }
-    return configuration.getSearch().getV3().getTemplates();
+    return SearchTemplateSeeds.templates(configuration);
   }
 }

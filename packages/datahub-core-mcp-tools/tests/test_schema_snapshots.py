@@ -10,7 +10,16 @@ import pathlib
 from typing import Any
 
 import pytest
-from graphql import GraphQLSchema, build_schema, parse, validate
+from graphql import (
+    GraphQLInterfaceType,
+    GraphQLSchema,
+    InlineFragmentNode,
+    Visitor,
+    build_schema,
+    parse,
+    validate,
+    visit,
+)
 
 from datahub_core_mcp_tools.gms_server_info import GmsServerInfo
 from datahub_core_mcp_tools.gql_compiler import compile_gql
@@ -83,3 +92,23 @@ def test_marked_field_is_dropped_before_its_release() -> None:
     assert "getRootDataProducts" in kept
     # Without the marker the query is invalid on 1.7.0: the gate is doing real work.
     assert errors(unmarked, _pin("oss-1.7.0"))
+
+
+def test_related_documents_query_covers_every_type_that_has_them() -> None:
+    # The older pinned schemas lack the HasRelatedDocuments interface, so the query
+    # names each type, and a type left out reads as having no related documents.
+    master = schema("master")
+    interface = master.get_type("HasRelatedDocuments")
+    assert isinstance(interface, GraphQLInterfaceType)
+    implementing = {t.name for t in master.get_possible_types(interface)}
+
+    selected: set[str] = set()
+
+    class TypeConditions(Visitor):
+        def enter_inline_fragment(self, node: InlineFragmentNode, *_: Any) -> None:
+            if node.type_condition:
+                selected.add(node.type_condition.name.value)
+
+    visit(parse((GQL_DIR / "related_documents.gql").read_text()), TypeConditions())
+
+    assert implementing <= selected

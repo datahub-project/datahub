@@ -7,6 +7,8 @@ import { EntityType } from '@types';
 export const ENTITY_TYPE_MAX_AGG_VALUES = 60;
 
 export const FILTER_URL_PREFIX = 'filter_';
+/** Search results page URL parameter that names the search template, when the override is allowed. */
+export const SEARCH_TEMPLATE_PARAM = 'searchTemplate';
 export const SEARCH_FOR_ENTITY_PREFIX = 'SEARCH__';
 export const EXACT_SEARCH_PREFIX = 'EXACT__';
 
