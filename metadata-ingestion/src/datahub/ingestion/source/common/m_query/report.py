@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, List, Sequence, Set, TypeVar
 
 from datahub.ingestion.api.source import SourceReport
+from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.perf_timer import PerfTimer
 
 _OverrideT = TypeVar("_OverrideT")
@@ -38,6 +39,10 @@ class MQueryLineageReport(SourceReport):
     # once per run about overrides that never matched.
     # The leading underscore keeps these meaningless indexes out of the report.
     _athena_table_platform_overrides_matched: Set[int] = field(default_factory=set)
+    # Native-SQL column lineage whose output column is not a source column of
+    # the model table (a calculated column, or a column the model dropped).
+    cll_dropped_not_a_source_column: int = 0
+    cll_dropped_columns: LossyList[str] = field(default_factory=LossyList)
 
     def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None:
         self._athena_table_platform_overrides_matched.update(indexes)

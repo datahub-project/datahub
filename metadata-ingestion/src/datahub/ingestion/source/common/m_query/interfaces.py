@@ -100,6 +100,16 @@ class MQueryColumn(Protocol):
     @property
     def datahubDataType(self) -> DataHubFieldType: ...
 
+    # The column's name in the M query output when the model renamed it
+    # (TMDL ``sourceColumn``); None when it is the display name.
+    @property
+    def source_column(self) -> Optional[str]: ...
+
+    # Computed by DAX inside the model, so it has no column in the source and
+    # gets no column-level lineage from the M query.
+    @property
+    def is_calculated(self) -> bool: ...
+
 
 class MQueryTable(Protocol):
     # A model table carrying an M-Query ``expression``. ``full_name`` is used
