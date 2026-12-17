@@ -1,6 +1,7 @@
 """Sql.Database queries over a Fabric SQL analytics endpoint host resolve to
 the OneLake table behind the endpoint (Mapper.extract_lineage)."""
 
+import dataclasses
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -542,6 +543,45 @@ def test_dataflow_entity_over_endpoint_gets_onelake_edge() -> None:
     report = _report(mapper)
     assert report.fabric_endpoint_references_resolved == 1
     assert report.warnings == []
+
+
+def test_same_named_dataflows_in_two_workspaces_are_reported_apart() -> None:
+    """Dataflow display names repeat across workspaces; an unsupported
+    endpoint shape in each is its own table and is counted once each."""
+    mapper = _mapper()
+    expression = (
+        "let\n"
+        f'    Source = Sql.Databases("{ENDPOINT_HOST}"),\n'
+        '    db = Source{[Name="Claims_Warehouse"]}[Data],\n'
+        '    dbo_claims = db{[Schema="dbo",Item="claims"]}[Data]\n'
+        "in\n"
+        "    dbo_claims"
+    )
+    for workspace in (
+        _workspace([_warehouse()]),
+        dataclasses.replace(
+            _workspace([_warehouse()]),
+            id="0f1e2d3c-4b5a-4968-8776-655443322110",
+            name="Other Workspace",
+        ),
+    ):
+        dataflow = Dataflow(
+            id=f"dataflow-{workspace.id}",
+            name="Claims Dataflow",
+            description=None,
+            workspace_name=workspace.name,
+            queries=[
+                DataflowQuery(
+                    name="claims",
+                    expression=expression,
+                    is_shared=True,
+                    load_enabled=True,
+                )
+            ],
+        )
+        mapper.to_datahub_dataflow(dataflow, workspace)
+
+    assert _report(mapper).fabric_endpoint_m_shapes_unsupported == 2
 
 
 def test_swapped_endpoint_keeps_source_column_lineage_of_a_renamed_field() -> None:
