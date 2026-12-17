@@ -52,7 +52,6 @@ import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -398,26 +397,18 @@ final class VersionSnapshotCreator {
       throw new VersionSnapshotException(
           Code.LABEL_EXISTS, "Server label " + label + " is past the largest sortId");
     }
-    // Label N's id (base-26 of N) unless that is not above every member of the set (hidden,
-    // soft-deleted and regular ones included, as the index and the primary store show them) and
-    // the stored latest (which the index may not show yet). In a pure snapshot set the label's id
-    // is already the highest, so ~N keeps sorting at base-26 of N. A latest sortId not in the
-    // generated form is not raised past; checkAgainstLatest refuses the create if it sorts above.
+    // Label N's id (base-26 of N), with no search: a set with a HEAD holds only snapshots, never
+    // mixes server and caller labels, and server labels only go up, so it sorts above every member.
+    // A regular latest (one resolve treats as HEAD) is still superseded: the id is raised to one
+    // above it. A latest sortId not in the generated form is not raised past; checkAgainstLatest
+    // refuses the create if it sorts above.
     final String fromLabel = AlphanumericSortIdGenerator.fromNumber(labelNumber);
     final String aboveLatest =
         AlphanumericSortIdGenerator.increment(
             AlphanumericSortIdGenerator.isGenerated(latestSortId)
                 ? latestSortId
                 : INITIAL_VERSION_SORT_ID);
-    final String aboveMembers =
-        VersioningSideEffectSupport.highestSortId(
-                primary, versionSetUrn, liveUrn.getEntityType(), primary.getRetrieverContext())
-            .map(AlphanumericSortIdGenerator::increment)
-            .orElse(INITIAL_VERSION_SORT_ID);
-    final String sortId =
-        Stream.of(fromLabel, aboveLatest, aboveMembers)
-            .max(Comparator.naturalOrder())
-            .orElseThrow();
+    final String sortId = fromLabel.compareTo(aboveLatest) >= 0 ? fromLabel : aboveLatest;
     return new Target(
         false,
         versionSetUrn,
