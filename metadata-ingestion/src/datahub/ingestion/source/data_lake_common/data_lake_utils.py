@@ -1,6 +1,6 @@
 import functools
 import logging
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import Iterable, Iterator, List, Optional, Set, Tuple
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict
@@ -322,15 +322,33 @@ def _comparable_dataset(urn: str) -> Optional[_ComparableDataset]:
     )
 
 
-def skipped_path_matcher(
-    platform: str, platform_instance: Optional[str], dataset_name_prefix: str
-) -> Callable[[str], bool]:
-    instance_prefix = (
-        _comparable_name(f"{platform_instance}.") if platform_instance else ""
-    )
-    name_prefix = instance_prefix + _comparable_name(dataset_name_prefix)
+class SkippedPaths:
+    """The dataset-name prefixes a run skipped, as one stale-removal matcher.
 
-    def matches(urn: str) -> bool:
+    Every skipped listing adds a prefix here instead of registering its own
+    matcher, so checking a stale URN costs one parse and a set lookup per level
+    of its path, however many listings failed.
+    """
+
+    def __init__(self, platform: str, platform_instance: Optional[str]) -> None:
+        self._platform = platform
+        self._instance_prefix = (
+            _comparable_name(f"{platform_instance}.") if platform_instance else ""
+        )
+        self._whole_instance = False
+        self._prefixes: Set[str] = set()
+        # Every folder above a skipped prefix.
+        self._above_prefixes: Set[str] = set()
+
+    def add(self, dataset_name_prefix: str) -> None:
+        if not dataset_name_prefix:
+            self._whole_instance = True
+            return
+        name_prefix = self._instance_prefix + _comparable_name(dataset_name_prefix)
+        self._prefixes.add(name_prefix)
+        self._above_prefixes.update(_folders_above(name_prefix))
+
+    def __call__(self, urn: str) -> bool:
         entity_type = guess_entity_type(urn)
         if entity_type == "container":
             # Container URNs hash their path, so they cannot be told apart by path;
@@ -339,30 +357,36 @@ def skipped_path_matcher(
         if entity_type != "dataset":
             return False
         dataset = _comparable_dataset(urn)
-        if dataset is None or dataset.platform != platform:
+        if dataset is None or dataset.platform != self._platform:
             return False
-        if not dataset_name_prefix:
-            return dataset.name.startswith(instance_prefix)
+        name = dataset.name
+        if self._whole_instance and name.startswith(self._instance_prefix):
+            return True
         return (
-            dataset.name == name_prefix
-            or dataset.name.startswith(name_prefix + "/")
+            name in self._prefixes
+            or any(folder in self._prefixes for folder in _folders_above(name))
             # A table named above the skipped folder, as with `{table}/{dept}/` where
             # the folder skipped is a `{dept}` one, had files there that were not seen.
-            or name_prefix.startswith(dataset.name + "/")
+            or name in self._above_prefixes
         )
 
-    return matches
+
+def _folders_above(name: str) -> Iterator[str]:
+    """`a/b/c` gives `a` and `a/b`."""
+    position = name.find("/")
+    while position != -1:
+        yield name[:position]
+        position = name.find("/", position + 1)
 
 
 def report_skipped_listing(
     report: SourceReport,
     state_provider: StateProviderWrapper,
+    skipped_paths: SkippedPaths,
     *,
     title: str,
     message: str,
     scope: str,
-    platform: str,
-    platform_instance: Optional[str],
     dataset_name_prefix: str,
     exc: Optional[Exception] = None,
 ) -> None:
@@ -372,6 +396,7 @@ def report_skipped_listing(
         context=scope,
         exc=exc,
     )
-    state_provider.keep_from_stale_removal(
-        scope, skipped_path_matcher(platform, platform_instance, dataset_name_prefix)
-    )
+    skipped_paths.add(dataset_name_prefix)
+    # The same matcher every time: the state provider lists the scope and keeps
+    # one matcher, which now also covers this prefix.
+    state_provider.keep_from_stale_removal(scope, skipped_paths)

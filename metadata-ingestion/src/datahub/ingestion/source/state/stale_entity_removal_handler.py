@@ -151,6 +151,7 @@ class StaleEntityRemovalHandler(
         self._job_id = self._init_job_id()
         self._urns_to_skip: Set[str] = set()
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
+        self.state_provider.register_stale_removal_handler(self)
 
     @classmethod
     def compute_job_id(

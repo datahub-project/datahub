@@ -7,7 +7,6 @@ import time
 from typing import (
     AbstractSet,
     Any,
-    Callable,
     Dict,
     Generator,
     Iterable,
@@ -79,12 +78,6 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
     SourceCapabilityModifier,
-)
-from datahub.ingestion.source.state.entity_removal_state import (
-    GenericCheckpointState,
-)
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
 )
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
@@ -921,9 +914,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         # A warned space is not emitted, so stale removal would soft-delete it.
         # Only a URN from the previous run is kept; a space never ingested is
         # not tracked.
-        self.state_provider.keep_from_stale_removal(
-            urn, lambda previous: previous == urn
-        )
+        self.state_provider.keep_from_stale_removal(urn, urns=[urn])
 
     def _preserve_all_genie_agent_urns(self) -> None:
         # Genie is the only aiAgent producer in this source, so after a listing
@@ -933,35 +924,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             "Genie agents",
             lambda previous: guess_entity_type(previous) == AiAgentUrn.ENTITY_TYPE,
         )
-
-    def _carry_forward_checkpoint_urns(
-        self, keep: Callable[[str], bool]
-    ) -> Optional[List[str]]:
-        """Copy the previous run's URNs that ``keep`` selects into this run's state.
-
-        Returns the URNs carried forward, or None when stale removal is off and
-        there is no state to read. Use ``state_provider.keep_from_stale_removal``
-        instead unless the caller needs that list during the run, as the
-        metric-view mapping does.
-        """
-        job_id = StaleEntityRemovalHandler.compute_job_id(self.platform)
-        # The current checkpoint is None without reading state when stale
-        # removal is off, so check it before loading the last checkpoint.
-        current_checkpoint = self.state_provider.get_current_checkpoint(job_id)
-        if current_checkpoint is None:
-            return None
-        current_state = current_checkpoint.state
-        if not isinstance(current_state, GenericCheckpointState):
-            return None
-        last_checkpoint = self.state_provider.get_last_checkpoint(
-            job_id, GenericCheckpointState
-        )
-        if last_checkpoint is None:
-            return []
-        kept = [urn for urn in last_checkpoint.state.urns if keep(urn)]
-        for urn in kept:
-            current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
-        return kept
 
     def process_genie_spaces(self) -> Iterable[MetadataWorkUnit]:
         if not self.config.include_genie_spaces:
@@ -2488,7 +2450,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 context=table.ref.qualified_table_name,
                 exc=error,
             )
-        kept = self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
+        # Lineage to the view is pointed at the logical datasets the last run
+        # emitted, so those are kept from stale removal; it needs the list now.
+        previous = self.state_provider.previous_stale_urns()
+        kept: Optional[List[str]] = None
+        if previous is not None:
+            matches = mapper.view_urn_matcher(table.ref)
+            kept = sorted(urn for urn in previous if matches(urn))
+            self.state_provider.keep_from_stale_removal(
+                f"metric view {table.ref.qualified_table_name}", urns=kept
+            )
         mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:

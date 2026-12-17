@@ -51,9 +51,6 @@ from datahub.ingestion.source.common.gcp_errors import (
     is_service_disabled,
 )
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
-)
 from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAINameFormatter
 from datahub.ingestion.source.vertexai.vertexai_constants import (
@@ -484,15 +481,18 @@ class CarryForward:
             or self._unkept
         ):
             return
-        job_id = StaleEntityRemovalHandler.compute_job_id(self._platform)
-        # The current checkpoint is None when stale removal is off.
+        job_id = self._state_provider.stale_removal_job_id()
+        if job_id is None:
+            return
         current = self._state_provider.get_current_checkpoint(job_id)
-        if current is None or not isinstance(current.state, GenericCheckpointState):
+        previous = self._state_provider.previous_stale_urns()
+        if (
+            current is None
+            or not isinstance(current.state, GenericCheckpointState)
+            or not previous
+        ):
             return
-        last = self._state_provider.get_last_checkpoint(job_id, GenericCheckpointState)
-        if last is None:
-            return
-        last_urns = set(last.state.urns)
+        last_urns = set(previous)
         broad = self._ingested_before(self._broad, last_urns)
         unkept = self._ingested_before(self._unkept, last_urns)
         # A failed run soft-deletes nothing: stale removal copies the last state.
@@ -533,7 +533,7 @@ class CarryForward:
         # URNs out of its fail_safe_threshold check, only looks them up.
         written = set(current.state.urns)
         kept: Set[str] = set()
-        for urn in last.state.urns:
+        for urn in last_urns:
             if urn in written:
                 continue
             entity_type = guess_entity_type(urn)
@@ -542,7 +542,7 @@ class CarryForward:
         self._report.report_urns_carried_forward(len(kept))
         if kept:
             self._state_provider.keep_from_stale_removal(
-                "Vertex AI reads this run lost", kept.__contains__
+                "Vertex AI reads this run lost", urns=kept
             )
 
     def _keeps(self, urn: str, entity_type: str, prefixes: Tuple[str, ...]) -> bool:

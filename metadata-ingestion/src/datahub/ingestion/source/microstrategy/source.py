@@ -1487,19 +1487,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _last_run_recorded_metrics(self) -> bool:
         # Stale removal can only soft-delete metrics the last checkpoint holds.
-        handler = self.stale_entity_removal_handler
-        if not handler.is_checkpointing_enabled():
-            return False
         try:
-            last = handler.state_provider.get_last_checkpoint(
-                handler.job_id, GenericCheckpointState
-            )
+            previous = self.state_provider.previous_stale_urns()
         except Exception:
             # Unknown, so treated as holding metrics: the run then skips stale
             # removal rather than risk soft-deleting metrics still linked.
             return True
-        return last is not None and any(
-            guess_entity_type(urn) == MetricUrn.ENTITY_TYPE for urn in last.state.urns
+        return any(
+            guess_entity_type(urn) == MetricUrn.ENTITY_TYPE for urn in previous or ()
         )
 
     def _gen_metric_consumer_workunits(

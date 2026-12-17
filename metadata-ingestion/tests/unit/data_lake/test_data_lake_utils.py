@@ -4,8 +4,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
+    SkippedPaths,
     add_partition_columns_to_schema,
-    skipped_path_matcher,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.metadata.schema_classes import (
@@ -284,7 +284,26 @@ class TestAddPartitionColumnsToSchema:
         ),
     ],
 )
-def test_skipped_path_matcher(
+def test_skipped_paths(
     platform_instance: Optional[str], prefix: str, urn: str, kept: bool
 ) -> None:
-    assert skipped_path_matcher("s3", platform_instance, prefix)(urn) is kept
+    skipped = SkippedPaths("s3", platform_instance)
+    skipped.add(prefix)
+    assert skipped(urn) is kept
+
+
+def _s3_dataset(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:s3,{name},PROD)"
+
+
+def test_skipped_paths_keep_what_any_skipped_prefix_covers() -> None:
+    skipped = SkippedPaths("s3", None)
+    for prefix in ["bkt/a", "bkt/b/t1/dept_x", "other"]:
+        skipped.add(prefix)
+
+    assert skipped(_s3_dataset("bkt/a/t1"))
+    assert skipped(_s3_dataset("other"))
+    # The table above a skipped `{dept}` folder.
+    assert skipped(_s3_dataset("bkt/b/t1"))
+    assert not skipped(_s3_dataset("bkt/b/t2"))
+    assert not skipped(_s3_dataset("bkt/ab/t1"))

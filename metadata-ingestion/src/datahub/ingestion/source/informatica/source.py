@@ -231,7 +231,6 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             run_id=ctx.run_id,
             platform=self.platform,
         )
-        self._previous_state_urns: Optional[Set[str]] = None
 
     @classmethod
     def create(cls, config_dict: Dict, ctx: PipelineContext) -> "InformaticaSource":
@@ -283,25 +282,10 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             partial(auto_stale_entity_removal, self.stale_entity_removal_handler),
         ]
 
-    def _get_previous_state_urns(self) -> Set[str]:
-        if self._previous_state_urns is None:
-            handler = self.stale_entity_removal_handler
-            last = (
-                self.state_provider.get_last_checkpoint(
-                    handler.job_id, GenericCheckpointState
-                )
-                if handler.is_checkpointing_enabled()
-                else None
-            )
-            self._previous_state_urns = set(last.state.urns) if last else set()
-        return self._previous_state_urns
-
     def _keep_previous_entity(self, urn: str) -> None:
         # Only a URN from the previous run is kept: soft-deleting a never-emitted
         # URN would create an empty entity.
-        self.state_provider.keep_from_stale_removal(
-            urn, lambda previous: previous == urn
-        )
+        self.state_provider.keep_from_stale_removal(urn, urns=[urn])
 
     def _keep_previous_entities_of_type(self, entity_type: str) -> None:
         self.state_provider.keep_from_stale_removal(
@@ -311,7 +295,7 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
 
     def _skip_previously_tracked_datasets(self) -> None:
         # Datasets belong to other connectors, but older state may list them.
-        for urn in self._get_previous_state_urns():
+        for urn in self.state_provider.previous_stale_urns() or ():
             if guess_entity_type(urn) == DATASET_ENTITY_TYPE:
                 self.stale_entity_removal_handler.add_urn_to_skip(urn)
 

@@ -1,6 +1,18 @@
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Generic, Optional, Type, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Generic,
+    Iterable,
+    List,
+    Optional,
+    Type,
+    TypeVar,
+)
 
 import pydantic
 from pydantic import model_validator
@@ -30,6 +42,11 @@ from datahub.ingestion.source.state_provider.state_provider_registry import (
     ingestion_checkpoint_provider_registry,
 )
 from datahub.metadata.schema_classes import DatahubIngestionCheckpointClass
+
+if TYPE_CHECKING:
+    from datahub.ingestion.source.state.stale_entity_removal_handler import (
+        StaleEntityRemovalHandler,
+    )
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -259,9 +276,74 @@ class StateProviderWrapper:
         self._initialize_checkpointing_state_provider()
         self._usecase_handlers: Dict[JobId, StatefulIngestionUsecaseHandlerBase] = {}
         self.stale_removal_keeps = StaleRemovalKeeps()
+        self._stale_removal_handlers: List["StaleEntityRemovalHandler"] = []
+        self._previous_stale_urns: Dict[JobId, FrozenSet[str]] = {}
+
+    def register_stale_removal_handler(
+        self, handler: "StaleEntityRemovalHandler"
+    ) -> None:
+        """Called by `StaleEntityRemovalHandler` itself, so the source can read
+        the checkpoint stale removal uses without rebuilding its job id."""
+        self._stale_removal_handlers.append(handler)
+
+    def _active_stale_removal_handler(
+        self,
+    ) -> Optional["StaleEntityRemovalHandler"]:
+        handlers = self._stale_removal_handlers
+        if not handlers:
+            if not self.is_stateful_ingestion_configured():
+                return None
+            raise ValueError(
+                "No stale entity removal handler yet: read stale-removal state "
+                "while the source emits work units"
+            )
+        if len(handlers) > 1:
+            raise ValueError(
+                f"Expected one stale entity removal handler, found {len(handlers)}"
+            )
+        # The handler's own check includes whether stateful ingestion is on.
+        handler = handlers[0]
+        return handler if handler.is_checkpointing_enabled() else None
+
+    def stale_removal_job_id(self) -> Optional[JobId]:
+        """The job id stale removal checkpoints under right now, or None when
+        stale removal is off. Use it instead of rebuilding the id, which depends
+        on how the handler was made and on `set_job_id`."""
+        handler = self._active_stale_removal_handler()
+        return handler.job_id if handler else None
+
+    def previous_stale_urns(self) -> Optional[FrozenSet[str]]:
+        """The URNs in the previous run's stale-removal checkpoint: what this run
+        can soft-delete.
+
+        None when stale removal is off for this run, so nothing can be
+        soft-deleted. Empty on a first run, or with `ignore_old_state`.
+
+        It reads the checkpoint of the handler's current job id, so a source that
+        calls `set_job_id` per workspace reads that workspace's. The result is
+        cached per job id. An error reading state is raised: the caller decides
+        what an unknown previous state means for it.
+
+        Call it while the source emits work units: for most sources the handler
+        is made when the stream starts, and calling earlier raises.
+        """
+        handler = self._active_stale_removal_handler()
+        if handler is None:
+            return None
+        job_id = handler.job_id
+        if job_id not in self._previous_stale_urns:
+            last = self.get_last_checkpoint(job_id, handler.state_type_class)
+            self._previous_stale_urns[job_id] = (
+                frozenset(last.state.urns) if last else frozenset()
+            )
+        return self._previous_stale_urns[job_id]
 
     def keep_from_stale_removal(
-        self, scope: str, matches: Callable[[str], bool]
+        self,
+        scope: str,
+        matches: Optional[Callable[[str], bool]] = None,
+        *,
+        urns: Optional[Iterable[str]] = None,
     ) -> None:
         """Keep a scope this run skipped from stale entity removal.
 
@@ -280,6 +362,10 @@ class StateProviderWrapper:
         the keeps once the stream ends, so a keep added later, such as in `close()`,
         is ignored.
 
+        Pass `urns` instead of `matches` when the kept URNs are known, such as
+        ones taken from `previous_stale_urns()`: they are looked up, not matched.
+        Only URNs in the previous run's checkpoint are kept either way.
+
         The matcher sees only the URN string, because that is all a checkpoint
         stores. URNs that hash their key, such as containers, cannot be placed in a
         scope, so a matcher has to keep all of them or none.
@@ -287,7 +373,13 @@ class StateProviderWrapper:
         Keeps apply to every stale-removal run of this source, such as each
         per-workspace checkpoint. Without stateful ingestion they do nothing.
         """
-        self.stale_removal_keeps.add(scope, matches)
+        if (matches is None) == (urns is None):
+            raise ValueError("Pass exactly one of matches and urns")
+        if urns is not None:
+            self.stale_removal_keeps.add_urns(scope, urns)
+        else:
+            assert matches is not None
+            self.stale_removal_keeps.add(scope, matches)
 
     #
     # Checkpointing specific support.

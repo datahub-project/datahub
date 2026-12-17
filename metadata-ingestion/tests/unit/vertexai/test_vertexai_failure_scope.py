@@ -3,7 +3,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
@@ -44,9 +44,6 @@ from datahub.emitter.mcp_builder import ExperimentKey
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
-)
 from datahub.ingestion.source.vertexai.vertexai import VertexAIConfig, VertexAISource
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
 from datahub.ingestion.source.vertexai.vertexai_constants import (
@@ -231,20 +228,19 @@ def _carry_forward(
     provider = MagicMock()
     if has_current:
         provider.get_current_checkpoint.return_value.state = current
+        provider.previous_stale_urns.return_value = frozenset(previous or [])
     else:
+        # Stale removal is off: there is no job and no state to read.
+        provider.stale_removal_job_id.return_value = None
         provider.get_current_checkpoint.return_value = None
-    if previous is None:
-        provider.get_last_checkpoint.return_value = None
-    else:
-        provider.get_last_checkpoint.return_value.state = GenericCheckpointState(
-            urns=previous
-        )
+        provider.previous_stale_urns.return_value = None
 
-    def apply_keep(scope: str, matches: Callable[[str], bool]) -> None:
+    def apply_keep(scope: str, *, urns: Iterable[str]) -> None:
         # Stands in for StaleEntityRemovalHandler, which applies a keep to the
         # last run's URNs that this run did not write.
+        kept = set(urns)
         for urn in previous or []:
-            if urn not in current.urns and matches(urn):
+            if urn not in current.urns and urn in kept:
                 current.add_checkpoint_urn(type="", urn=urn)
 
     provider.keep_from_stale_removal.side_effect = apply_keep
@@ -368,7 +364,8 @@ def test_primitives_carry_forward_is_noop_without_checkpoint() -> None:
     carry.keep_kind("p1", ["model"])
     carry.flush()
     assert current.urns == []
-    provider.get_last_checkpoint.assert_not_called()
+    provider.previous_stale_urns.assert_not_called()
+    provider.keep_from_stale_removal.assert_not_called()
     no_state = CarryForward(None, PLATFORM, report=VertexAISourceReport())
     no_state.keep_kind("p1", ["model"])
     no_state.flush()
@@ -379,8 +376,9 @@ def test_primitives_carry_forward_is_noop_without_last_checkpoint() -> None:
     carry.keep_kind("p1", ["model"])
     carry.flush()
     assert current.urns == []
+    # The job id comes from the stale-removal handler, not rebuilt here.
     provider.get_current_checkpoint.assert_called_with(
-        StaleEntityRemovalHandler.compute_job_id(PLATFORM)
+        provider.stale_removal_job_id.return_value
     )
 
 
@@ -389,7 +387,7 @@ def test_primitives_carry_forward_loads_last_checkpoint_once() -> None:
     carry.keep_kind("p1", ["model"])
     carry.keep_urn(_model_urn("p1.model.a"))
     carry.flush()
-    assert provider.get_last_checkpoint.call_count == 1
+    assert provider.previous_stale_urns.call_count == 1
 
 
 def test_primitives_carry_forward_keep_all_containers_keeps_only_containers() -> None:

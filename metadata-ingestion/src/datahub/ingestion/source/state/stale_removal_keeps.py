@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Callable, Iterable, List
+from typing import Callable, Dict, Iterable, List, Set
 
 
 @dataclass(frozen=True)
@@ -30,20 +30,38 @@ class StaleRemovalKeeps:
 
     def __init__(self) -> None:
         self._scopes: List[KeptScope] = []
+        # Exact URNs, checked before any matcher: a keep of known URNs costs one
+        # lookup per stale URN.
+        self._urns: Set[str] = set()
+        self._scope_order: Dict[str, None] = {}
 
     def add(self, scope: str, matches: Callable[[str], bool]) -> None:
-        self._scopes.append(KeptScope(scope=scope, matches=matches))
+        self._scope_order.setdefault(scope)
+        # A source that folds many scopes into one matcher passes it again for
+        # each scope; it is still asked about each URN once.
+        if not any(kept.matches is matches for kept in self._scopes):
+            self._scopes.append(KeptScope(scope=scope, matches=matches))
+
+    def add_urns(self, scope: str, urns: Iterable[str]) -> None:
+        listed = set(urns)
+        if listed:
+            self._urns |= listed
+            self._scope_order.setdefault(scope)
 
     def extend(self, other: "StaleRemovalKeeps") -> None:
-        self._scopes.extend(other._scopes)
+        for kept in other._scopes:
+            self.add(kept.scope, kept.matches)
+        self._urns |= other._urns
+        for scope in other._scope_order:
+            self._scope_order.setdefault(scope)
 
     @property
     def scopes(self) -> List[str]:
         """Distinct scopes, in the order they were first added."""
-        return list(dict.fromkeys(kept.scope for kept in self._scopes))
+        return list(self._scope_order)
 
     def __bool__(self) -> bool:
-        return bool(self._scopes)
+        return bool(self._scopes or self._urns)
 
     def covers(self, urn: str) -> bool:
         """Whether stale removal would keep `urn`. A broken matcher keeps
@@ -61,6 +79,9 @@ class StaleRemovalKeeps:
         """
         selected: List[str] = []
         for urn in urns:
+            if urn in self._urns:
+                selected.append(urn)
+                continue
             for kept in self._scopes:
                 try:
                     matched = kept.matches(urn)

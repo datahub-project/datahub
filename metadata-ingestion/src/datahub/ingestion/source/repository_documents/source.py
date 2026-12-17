@@ -220,7 +220,6 @@ class RepositoryDocumentsSourceBase(
         )
         # Cache of import_source_id -> existing document URN (sync-back round-trip).
         self._resolved_source_id_urns: Dict[str, Optional[str]] = {}
-        self._last_checkpoint_urns: Optional[Set[str]] = None
         self._soft_deleted_cache: Optional[Set[str]] = None
         self._okf_bundles: Dict[str, OkfBundleClass] = {}
         self._okf_index_contents: Dict[str, Optional[str]] = {}
@@ -700,7 +699,7 @@ class RepositoryDocumentsSourceBase(
                 source_id, owner_repo, file_path, canonical_urn, is_directory=False
             ) or (
                 canonical_urn
-                if canonical_urn in self._previous_document_urns()
+                if canonical_urn in (self.state_provider.previous_stale_urns() or ())
                 else None
             )
             if existing_urn:
@@ -1077,22 +1076,6 @@ class RepositoryDocumentsSourceBase(
 
     def _register_document_for_stale_removal(self, document_urn: str) -> None:
         self.stale_entity_removal_handler.add_entity_to_state("document", document_urn)
-
-    def _previous_document_urns(self) -> Set[str]:
-        if self._last_checkpoint_urns is None:
-            handler = self.stale_entity_removal_handler
-            last_checkpoint = (
-                self.state_provider.get_last_checkpoint(
-                    handler.job_id, GenericCheckpointState
-                )
-                if handler.is_checkpointing_enabled()
-                and not handler._ignore_old_state()
-                else None
-            )
-            self._last_checkpoint_urns = (
-                set(last_checkpoint.state.urns) if last_checkpoint else set()
-            )
-        return self._last_checkpoint_urns
 
     def _keep_previous_documents(self, scope: str) -> None:
         """Keep the last run's documents from stale removal.

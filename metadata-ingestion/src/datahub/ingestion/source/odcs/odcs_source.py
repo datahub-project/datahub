@@ -4856,15 +4856,11 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     def _previous_run_contract_urns(self) -> Set[str]:
         """Urns the previous run wrote, when stale removal is on; else none."""
-        stateful = self.config.stateful_ingestion
-        if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
-            return set()
         if self._previous_run_urns is None:
             try:
-                last = self.state_provider.get_last_checkpoint(
-                    self.stale_entity_removal_handler.job_id, GenericCheckpointState
+                self._previous_run_urns = set(
+                    self.state_provider.previous_stale_urns() or ()
                 )
-                self._previous_run_urns = set(last.state.urns) if last else set()
             except Exception as e:
                 # A failure, so stale removal removes nothing; with no previous
                 # urns, no contract is held, replaced or soft-deleted either.
