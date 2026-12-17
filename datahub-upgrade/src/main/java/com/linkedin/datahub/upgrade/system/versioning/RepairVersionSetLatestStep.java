@@ -35,9 +35,10 @@ import lombok.extern.slf4j.Slf4j;
  * HEAD are counted and skipped.
  *
  * <p>A set that fails doesn't stop the scan, but leaves the step {@code FAILED}, so the next system
- * update runs it again. Progress (the last set scanned and how many failed so far) is saved after
- * each page under {@code IN_PROGRESS}, and an interrupted run resumes from it. Only a {@code
- * SUCCEEDED} run is final, unless reprocess is enabled.
+ * update runs it again. Progress (the last set scanned and the counters so far) is saved after each
+ * page under {@code IN_PROGRESS}, and an interrupted run resumes after that set with those
+ * counters, so the final result covers the whole run. Only a {@code SUCCEEDED} run is final, unless
+ * reprocess is enabled.
  */
 @Slf4j
 public class RepairVersionSetLatestStep implements UpgradeStep {
@@ -132,11 +133,8 @@ public class RepairVersionSetLatestStep implements UpgradeStep {
                   .filter(r -> r.containsKey(LAST_URN_KEY))
                   .map(r -> (Map<String, String>) r);
       final String resumeUrn = checkpoint.map(r -> r.get(LAST_URN_KEY)).orElse(null);
-      final Counters counters = new Counters();
-      // Sets that failed before the interruption keep failing the resumed run.
-      checkpoint
-          .map(r -> r.get(FAILED_KEY))
-          .ifPresent(failed -> counters.failed = Long.parseLong(failed));
+      // Counters continue the interrupted run's: sets that failed before it keep failing this run.
+      final Counters counters = Counters.from(checkpoint.orElse(Map.of()));
       if (resumeUrn != null) {
         log.info("{}: resuming after {}", id(), resumeUrn);
       }
@@ -146,6 +144,8 @@ public class RepairVersionSetLatestStep implements UpgradeStep {
               .aspectNames(List.of(VERSION_SET_PROPERTIES_ASPECT_NAME))
               .batchSize(batchSize)
               .lastUrn(resumeUrn)
+              // Start after the saved set: it was repaired and counted before the interruption.
+              .lastAspect(resumeUrn != null ? VERSION_SET_PROPERTIES_ASPECT_NAME : "")
               .urnBasedPagination(resumeUrn != null)
               .limit(limit)
               .urnLike(URN_LIKE);
@@ -164,6 +164,8 @@ public class RepairVersionSetLatestStep implements UpgradeStep {
                         counters.record(set, repairOne(set));
                       }
                       if (!rows.isEmpty()) {
+                        final Map<String, String> progress = counters.toMap();
+                        progress.put(LAST_URN_KEY, rows.get(rows.size() - 1).getUrn());
                         context
                             .upgrade()
                             .setUpgradeResult(
@@ -171,11 +173,7 @@ public class RepairVersionSetLatestStep implements UpgradeStep {
                                 getUpgradeIdUrn(),
                                 entityService,
                                 DataHubUpgradeState.IN_PROGRESS,
-                                Map.of(
-                                    LAST_URN_KEY,
-                                    rows.get(rows.size() - 1).getUrn(),
-                                    FAILED_KEY,
-                                    String.valueOf(counters.failed)));
+                                progress);
                       }
                       sleep();
                     });
@@ -241,6 +239,25 @@ public class RepairVersionSetLatestStep implements UpgradeStep {
     private long failed;
     private final List<String> failedSamples = new ArrayList<>();
     private final List<String> headSamples = new ArrayList<>();
+
+    /** Counters restored from a saved checkpoint; missing ones start at zero. */
+    static Counters from(@Nonnull Map<String, String> saved) {
+      final Counters counters = new Counters();
+      counters.scanned = count(saved, "scanned");
+      counters.repaired = count(saved, "repaired");
+      counters.pointerMoved = count(saved, "pointerMoved");
+      counters.flagsWritten = count(saved, "flagsWritten");
+      counters.healthy = count(saved, "healthy");
+      counters.emptySets = count(saved, "emptySets");
+      counters.headSetsSkipped = count(saved, "headSetsSkipped");
+      counters.failed = count(saved, FAILED_KEY);
+      return counters;
+    }
+
+    private static long count(@Nonnull Map<String, String> saved, @Nonnull String key) {
+      final String value = saved.get(key);
+      return value == null ? 0 : Long.parseLong(value);
+    }
 
     void record(@Nonnull Urn set, @Nonnull Result result) {
       scanned++;
