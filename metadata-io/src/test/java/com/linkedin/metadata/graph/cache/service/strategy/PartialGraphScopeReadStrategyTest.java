@@ -375,7 +375,8 @@ public class PartialGraphScopeReadStrategyTest {
     GraphReadBackend shared = mock(GraphReadBackend.class);
     GraphComponentContext component = childToRootComponent();
     when(partialBackend.shared()).thenReturn(shared);
-    when(shared.findCacheKeyForSeeds(DEFINITION.getGraphId(), SOURCE, Set.of(OTHER)))
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(OTHER), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key"));
     when(shared.walkMissFromFreshness(DEFINITION, "key", TraversalDirection.FORWARD))
         .thenReturn(null);
@@ -396,7 +397,8 @@ public class PartialGraphScopeReadStrategyTest {
     GraphReadBackend shared = mock(GraphReadBackend.class);
     GraphComponentContext component = childToRootComponent();
     when(partialBackend.shared()).thenReturn(shared);
-    when(shared.findCacheKeyForSeeds(DEFINITION.getGraphId(), SOURCE, Set.of(OTHER)))
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(OTHER), TraversalDirection.FORWARD))
         .thenReturn(Optional.of("key"));
     when(shared.isFresh(DEFINITION, "key", TraversalDirection.FORWARD)).thenReturn(true);
     when(shared.resolveComponent(DEFINITION, "key")).thenReturn(component);
@@ -416,7 +418,8 @@ public class PartialGraphScopeReadStrategyTest {
     PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
     GraphReadBackend shared = mock(GraphReadBackend.class);
     when(partialBackend.shared()).thenReturn(shared);
-    when(shared.findCacheKeyForSeeds(DEFINITION.getGraphId(), SOURCE, Set.of(OTHER)))
+    when(shared.findCacheKeyForSeeds(
+            DEFINITION.getGraphId(), SOURCE, Set.of(OTHER), TraversalDirection.FORWARD))
         .thenReturn(Optional.empty());
     when(partialBackend.buildPartialComponentAndWarm(
             DEFINITION, SOURCE, Set.of(OTHER), TraversalDirection.FORWARD))
