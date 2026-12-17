@@ -87,7 +87,11 @@ Azure Data Factory or Power BI recipes together.
   - **Azure Data Factory:** the per-pair sibling DataJobs for Databricks tables get new URNs. With
     stateful ingestion the old ones are removed; without it they stay as duplicates.
 - **Azure Analysis Services:** `metastore` in a `server_to_platform_instance` entry is ignored the
-  same way, with a warning. The source is not released yet, so no existing users are affected.
+  same way, with a warning. Azure Analysis Services is new in this release, so no existing recipes
+  are affected.
+- **Python code:** `DataBricksPlatformDetail` is removed, including its re-export from
+  `datahub.ingestion.source.powerbi.config`. Code that imports it must drop that import; Databricks
+  entries are plain `PlatformDetail`.
 
 ### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
 
