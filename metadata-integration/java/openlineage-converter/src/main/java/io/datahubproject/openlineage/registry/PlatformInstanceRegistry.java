@@ -21,6 +21,15 @@ public interface PlatformInstanceRegistry {
   Claim get(@Nonnull String platform, @Nonnull String connectionId);
 
   /**
+   * Why a connection with no claim does not resolve, when the registry knows: recipes disagree on
+   * its platform instance. Names the pipelines and the instance each uses. Null otherwise.
+   */
+  @Nullable
+  default String conflict(@Nonnull String platform, @Nonnull String connectionId) {
+    return null;
+  }
+
+  /**
    * Looks a connection up by the server it addresses. {@code namespace} is the OpenLineage
    * namespace (or Glue ARN) the dataset came with; the database in the dataset name does not
    * matter, since every database on a server belongs to its platform instance.
