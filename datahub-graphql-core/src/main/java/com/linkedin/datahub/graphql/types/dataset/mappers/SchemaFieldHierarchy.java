@@ -12,7 +12,7 @@ import javax.annotation.Nullable;
 /**
  * Derives the nested-field tree of a schema from its field paths (field path spec v2).
  *
- * <p>Ports getParentPath, getDottedNameParentPath, groupByFieldPath and countSchemaFields from
+ * <p>Ports getParentPath, groupByFieldPath and countSchemaFields from
  * datahub-web-react/src/app/entityV2/dataset/profile/schema/utils/utils.ts so the API and the
  * schema table agree. Change both together.
  */
@@ -55,21 +55,9 @@ public final class SchemaFieldHierarchy {
         continue;
       }
       final List<String> tokens = tokenize(path);
-      String parentPath = getParentPath(tokens);
-      Entry parent = parentPath == null ? null : entries.get(parentPath);
-      String name = getName(tokens, path);
-      final int nameStart = lastNameRunStart(tokens);
-      if (parent == null && nameStart > 0 && nameStart < tokens.size()) {
-        // A v2 name can itself contain dots (`a.b`): its name is every token after the last
-        // [type=...] token, and its parent is the path before that run of type tokens.
-        name = String.join(".", tokens.subList(nameStart, tokens.size()));
-        int typeStart = nameStart;
-        while (typeStart > 0 && tokens.get(typeStart - 1).startsWith("[")) {
-          typeStart--;
-        }
-        parentPath = typeStart == 0 ? null : String.join(".", tokens.subList(0, typeStart));
-        parent = parentPath == null ? null : entries.get(parentPath);
-      }
+      final String parentPath = getParentPath(tokens);
+      final Entry parent = parentPath == null ? null : entries.get(parentPath);
+      final String name = getName(tokens, path);
       final Entry entry =
           parent == null
               ? new Entry(null, 0, name)
@@ -97,6 +85,15 @@ public final class SchemaFieldHierarchy {
       parentTokens.remove(n - 2);
       return String.join(".", parentTokens);
     }
+    final int nameStart = dottedNameStart(tokens);
+    if (nameStart >= 0) {
+      // The parent is the path before the run of type tokens that precedes the dotted name.
+      int typeStart = nameStart;
+      while (typeStart > 0 && tokens.get(typeStart - 1).startsWith("[")) {
+        typeStart--;
+      }
+      return typeStart == 0 ? null : String.join(".", tokens.subList(0, typeStart));
+    }
     // For structs, arrays and maps: the rightmost name token to the left of the leaf.
     for (int i = n - 2; i >= 0; i--) {
       if (!tokens.get(i).startsWith("[")) {
@@ -106,18 +103,29 @@ public final class SchemaFieldHierarchy {
     return null;
   }
 
-  /** Index after the last bracket token, or 0 when the path has none (a v1 path). */
-  private static int lastNameRunStart(@Nonnull List<String> tokens) {
-    for (int i = tokens.size() - 1; i >= 0; i--) {
-      if (tokens.get(i).startsWith("[")) {
-        return i + 1;
-      }
+  /**
+   * v2 paths put a [type=...] token before every name, so two or more plain tokens after the last
+   * type token are one name that contains dots (`s.[type=int].a.b` is member `a.b` of `s`). Returns
+   * where that name starts, or -1 when the leaf is not such a name. Union variants are handled
+   * before this is called; v1 paths and tokens with an attached [..] suffix never match.
+   */
+  private static int dottedNameStart(@Nonnull List<String> tokens) {
+    int start = tokens.size();
+    while (start > 0 && !tokens.get(start - 1).contains("[")) {
+      start--;
     }
-    return 0;
+    final boolean afterTypeToken = start > 0 && tokens.get(start - 1).startsWith("[");
+    return afterTypeToken && tokens.size() - start >= 2 ? start : -1;
   }
 
   @Nonnull
   private static String getName(@Nonnull List<String> tokens, @Nonnull String fieldPath) {
+    final int n = tokens.size();
+    final boolean unionVariant = n >= 3 && UNION_TOKEN.equals(tokens.get(n - 3));
+    final int nameStart = unionVariant ? -1 : dottedNameStart(tokens);
+    if (nameStart >= 0) {
+      return String.join(".", tokens.subList(nameStart, n));
+    }
     for (int i = tokens.size() - 1; i >= 0; i--) {
       if (!tokens.get(i).startsWith("[")) {
         return tokens.get(i);

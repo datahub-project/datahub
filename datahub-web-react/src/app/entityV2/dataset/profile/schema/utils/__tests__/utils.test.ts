@@ -178,6 +178,14 @@ describe('groupByFieldPath', () => {
         expect(rows[1].children![0].fieldPath).toBe(hi);
     });
 
+    it('does not nest a dotted member under a sibling named like its prefix', () => {
+        const s = '[version=2.0].[type=struct].s';
+        const a = '[version=2.0].[type=struct].s.[type=int].a';
+        const ab = '[version=2.0].[type=struct].s.[type=int].a.b';
+        const rows = groupByFieldPath([field(s), field(a), field(ab)], { showKeySchema: false });
+        expect(rows[0].children!.map((r) => r.fieldPath)).toEqual([a, ab]);
+    });
+
     it('nests array element fields under the array parent', () => {
         const parent = '[version=2.0].[type=struct].items';
         const child = '[version=2.0].[type=struct].items.[type=array].[type=struct].sku';

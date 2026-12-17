@@ -172,4 +172,14 @@ public class SchemaFieldHierarchyTest {
     assertEquals(result.entries().get(hi), new Entry(dotted, 1, "h.i"));
     assertEquals(result.topLevelFieldCount(), 2);
   }
+
+  @Test
+  public void testDottedMemberIsNotNestedUnderSiblingWithItsPrefix() {
+    String s = V2 + "[type=struct].s";
+    String a = s + ".[type=int].a";
+    String ab = s + ".[type=int].a.b";
+    Result result = SchemaFieldHierarchy.compute(List.of(s, a, ab));
+
+    assertEquals(result.entries().get(ab), new Entry(s, 1, "a.b"));
+  }
 }
