@@ -320,7 +320,7 @@ class RedshiftSqlLineage(Closeable):
                 path = filename.strip()
                 if urlparse(path).scheme != "s3":
                     logger.warning(
-                        "Only s3 source supported with copy. The source was: {path}."
+                        f"Only s3 source supported with copy. The source was: {path}."
                     )
                     self.report.num_lineage_dropped_not_support_copy_path += 1
                     return [], None
