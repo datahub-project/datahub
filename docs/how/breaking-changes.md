@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Invite links now expire ([#PR_NUMBER](https://github.com/datahub-project/datahub/pull/PR_NUMBER))
+### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
 
 **Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
 
