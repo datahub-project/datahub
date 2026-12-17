@@ -48,9 +48,7 @@ class PlatformInstanceClaimsCleanupReport(SourceReport):
     # "<pipeline> from <claim urn>" for each deleted ingestion source taken off a claim.
     platform_instance_claims_released: LossyList[str] = field(default_factory=LossyList)
     # Claims whose recipes still disagree on the instance after the cleanup.
-    platform_instance_claims_disputed: LossyList[str] = field(
-        default_factory=LossyList
-    )
+    platform_instance_claims_disputed: LossyList[str] = field(default_factory=LossyList)
     # Those of them that do not resolve: they never resolved with every recipe agreeing.
     platform_instance_claims_conflicted: LossyList[str] = field(
         default_factory=LossyList
