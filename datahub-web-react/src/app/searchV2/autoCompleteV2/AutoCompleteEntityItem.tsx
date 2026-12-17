@@ -2,6 +2,8 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
+import SchemaFieldParentLine from '@app/entityV2/schemaField/preview/SchemaFieldParentLine';
+import { SchemaFieldParentName } from '@app/entityV2/schemaField/utils';
 import { HoverEntityTooltip } from '@app/recommendations/renderer/component/HoverEntityTooltip';
 import DisplayName from '@app/searchV2/autoCompleteV2/components/DisplayName';
 import EntityIcon from '@app/searchV2/autoCompleteV2/components/icon/EntityIcon';
@@ -11,9 +13,10 @@ import { VARIANT_STYLES } from '@app/searchV2/autoCompleteV2/constants';
 import { EntityItemVariant } from '@app/searchV2/autoCompleteV2/types';
 import { getEntityDisplayType } from '@app/searchV2/autoCompleteV2/utils';
 import { useGetModalLinkProps } from '@app/sharedV2/modals/useGetModalLinkProps';
+import { useShowSchemaFieldParentInSearch } from '@app/useAppConfig';
 import { Text } from '@src/alchemy-components';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
-import { Entity, MatchedField } from '@src/types.generated';
+import { Entity, EntityType, MatchedField, SchemaFieldEntity } from '@src/types.generated';
 
 const Container = styled.div<{
     $navigateOnlyOnNameClick?: boolean;
@@ -165,6 +168,7 @@ export default function AutoCompleteEntityItem({
 }: EntityAutocompleteItemProps) {
     const entityRegistry = useEntityRegistry();
     const linkProps = useGetModalLinkProps();
+    const showSchemaFieldParent = useShowSchemaFieldParentInSearch();
 
     const displayName = entityRegistry.getDisplayName(entity.type, entity);
     const displayType = getEntityDisplayType(entity, entityRegistry);
@@ -216,6 +220,21 @@ export default function AutoCompleteEntityItem({
                 fontSize={variantProps?.nameFontSize}
                 showNameTooltipIfTruncated
             />
+        );
+    }
+
+    if (showSchemaFieldParent && entity.type === EntityType.SchemaField) {
+        const field = entity as SchemaFieldEntity;
+        displayNameContent = (
+            <>
+                {displayNameContent}
+                <SchemaFieldParentLine
+                    fieldPath={displayName}
+                    rawFieldPath={field.fieldPath}
+                    parent={field.parent as SchemaFieldParentName}
+                    surface="autocomplete"
+                />
+            </>
         );
     }
 

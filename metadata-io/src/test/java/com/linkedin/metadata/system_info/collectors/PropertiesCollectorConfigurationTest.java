@@ -646,6 +646,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "featureFlags.productUpdatesJsonUrl",
           "featureFlags.productUpdatesJsonFallbackResource",
           "featureFlags.showStatsTabRedesign",
+          "featureFlags.showSchemaFieldParentInSearch",
           "featureFlags.showSearchBarAutocompleteRedesign",
           "featureFlags.showSearchFiltersV2",
           "featureFlags.showSeparateSiblings",

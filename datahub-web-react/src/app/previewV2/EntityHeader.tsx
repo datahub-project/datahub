@@ -27,6 +27,12 @@ const StyledLink = styled(Link)`
     min-width: 0;
 `;
 
+const TitleStack = styled.div`
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+`;
+
 const EntityTitle = styled.div<{ $titleSizePx?: number }>`
     &&& {
         font-size: ${(props) => props.$titleSizePx || 16}px;
@@ -48,6 +54,8 @@ const EntityTitle = styled.div<{ $titleSizePx?: number }>`
 
 interface EntityHeaderProps {
     name: string;
+    /** A second line under the title (e.g. which dataset a column belongs to). */
+    subtitle?: React.ReactNode;
     onClick?: () => void;
     titleSizePx?: number;
     url: string;
@@ -62,6 +70,7 @@ interface EntityHeaderProps {
 
 const EntityHeader: React.FC<EntityHeaderProps> = ({
     name,
+    subtitle,
     onClick,
     titleSizePx,
     url,
@@ -75,13 +84,24 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
 }) => {
     const linkProps = useEmbeddedProfileLinkProps();
 
+    const titleLink = (
+        <StyledLink to={`${url}/`} {...linkProps} onClick={() => onClick?.()}>
+            <EntityTitle title={name} $titleSizePx={titleSizePx} data-testid="entity-title">
+                <SearchTextHighlighter field="name" text={name || urn} />
+            </EntityTitle>
+        </StyledLink>
+    );
+
     return (
         <EntityTitleContainer>
-            <StyledLink to={`${url}/`} {...linkProps} onClick={() => onClick?.()}>
-                <EntityTitle title={name} $titleSizePx={titleSizePx} data-testid="entity-title">
-                    <SearchTextHighlighter field="name" text={name || urn} />
-                </EntityTitle>
-            </StyledLink>
+            {subtitle ? (
+                <TitleStack>
+                    {titleLink}
+                    {subtitle}
+                </TitleStack>
+            ) : (
+                titleLink
+            )}
             {degree !== undefined && <DegreeBadge degree={degree} connectionName={connectionName} />}
             {deprecation?.deprecated && (
                 <DeprecationIcon
