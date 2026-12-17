@@ -22,12 +22,15 @@ import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
 import com.linkedin.metadata.service.IncidentService;
 import com.linkedin.metadata.service.IncidentsSummaryUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -179,15 +182,11 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
 
       // 3. For each urn, resolve the entity incidents aspect and add to active or resolved
       // incidents.
-      // The summary is derived from the incident, so it is written under the incident's run. A
-      // RESTATE replays the incident with its original system metadata; it must not hand the
-      // summary to the run that first loaded the incident.
-      final String runId =
-          ChangeType.RESTATE.equals(event.getChangeType())
-              ? null
-              : IncidentService.runIdOf(event.getSystemMetadata());
+      final boolean isRestate = ChangeType.RESTATE.equals(event.getChangeType());
+      final String eventRunId = SystemMetadataUtils.runIdOf(event.getSystemMetadata());
       for (Urn entityUrn : incidentEntities) {
-        addIncidentToSummary(operationContext, incidentUrn, entityUrn, incidentInfo, runId);
+        addIncidentToSummary(
+            operationContext, incidentUrn, entityUrn, incidentInfo, isRestate, eventRunId);
       }
     } else {
       log.warn(
@@ -230,9 +229,12 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
       @Nonnull final Urn incidentUrn,
       @Nonnull final Urn entityUrn,
       @Nonnull final IncidentInfo info,
-      @Nullable final String runId) {
+      final boolean isRestate,
+      @Nullable final String eventRunId) {
     // 1. Fetch the latest incident summary for the entity
-    IncidentsSummary summary = getIncidentsSummary(operationContext, entityUrn);
+    final IncidentService.IncidentsSummaryWithRun current =
+        incidentService.getIncidentsSummaryWithRun(operationContext, entityUrn);
+    final IncidentsSummary summary = current == null ? emptySummary() : current.summary();
     IncidentStatus status = info.getStatus();
     IncidentSummaryDetails details = buildIncidentSummaryDetails(incidentUrn, info);
 
@@ -252,20 +254,62 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
       IncidentsSummaryUtils.addIncidentToResolvedSummary(details, summary, maxIncidentHistory);
     }
 
-    // 3. Emit the change back!
+    // 3. Emit the change back! A RESTATE replays the incident with the system metadata it was
+    // first written with, and a write with no run id would still re-own an unchanged summary, so
+    // a replay keeps the summary's current run.
+    final String runId =
+        isRestate
+            ? (current == null ? null : current.runId())
+            : summaryRunId(operationContext, incidentUrn, summary, eventRunId);
     updateIncidentSummary(operationContext, entityUrn, summary, runId);
   }
 
+  /**
+   * The run to write a summary under after an incident from {@code eventRunId} changed it. The
+   * summary belongs to that run only while every other incident it lists was last written by the
+   * same run. A summary that also lists a user's or another run's incident is written with no run,
+   * so rolling the run back keeps the entity those incidents point at. A failed read also falls
+   * back to no run, which keeps the entity.
+   */
+  @Nullable
+  private String summaryRunId(
+      @Nonnull OperationContext operationContext,
+      @Nonnull final Urn incidentUrn,
+      @Nonnull final IncidentsSummary summary,
+      @Nullable final String eventRunId) {
+    if (eventRunId == null) {
+      return null;
+    }
+    final Set<Urn> otherIncidents =
+        Stream.concat(
+                summary.getActiveIncidentDetails().stream(),
+                summary.getResolvedIncidentDetails().stream())
+            .map(IncidentSummaryDetails::getUrn)
+            .filter(urn -> !incidentUrn.equals(urn))
+            .collect(Collectors.toSet());
+    if (otherIncidents.isEmpty()) {
+      return eventRunId;
+    }
+    try {
+      final Map<Urn, String> runIds =
+          incidentService.getIncidentInfoRunIds(operationContext, otherIncidents);
+      return otherIncidents.stream().allMatch(urn -> eventRunId.equals(runIds.get(urn)))
+          ? eventRunId
+          : null;
+    } catch (Exception e) {
+      log.warn(
+          "Failed to read the runs of the incidents listed with {}; writing the summary with no run",
+          incidentUrn,
+          e);
+      return null;
+    }
+  }
+
   @Nonnull
-  private IncidentsSummary getIncidentsSummary(
-      @Nonnull OperationContext operationContext, @Nonnull final Urn entityUrn) {
-    IncidentsSummary maybeIncidentsSummary =
-        incidentService.getIncidentsSummary(operationContext, entityUrn);
-    return maybeIncidentsSummary == null
-        ? new IncidentsSummary()
-            .setResolvedIncidentDetails(new IncidentSummaryDetailsArray())
-            .setActiveIncidentDetails(new IncidentSummaryDetailsArray())
-        : maybeIncidentsSummary;
+  private static IncidentsSummary emptySummary() {
+    return new IncidentsSummary()
+        .setResolvedIncidentDetails(new IncidentSummaryDetailsArray())
+        .setActiveIncidentDetails(new IncidentSummaryDetailsArray());
   }
 
   @Nonnull

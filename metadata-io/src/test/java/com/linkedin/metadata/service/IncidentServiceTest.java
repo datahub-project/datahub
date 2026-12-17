@@ -165,12 +165,40 @@ public class IncidentServiceTest {
   }
 
   @Test
-  public void testRunIdOfIgnoresTheDefaultRunId() {
+  public void testGetIncidentInfoRunIds() throws Exception {
+    final SystemEntityClient mockClient = createMockEntityClient();
+    final IncidentService service = new IncidentService(mockClient);
+    final Urn uiIncident = UrnUtils.getUrn("urn:li:incident:ui");
+    when(mockClient.batchGetV2(
+            any(OperationContext.class),
+            Mockito.eq(INCIDENT_ENTITY_NAME),
+            Mockito.eq(ImmutableSet.of(TEST_INCIDENT_URN, uiIncident)),
+            Mockito.eq(ImmutableSet.of(INCIDENT_INFO_ASPECT_NAME))))
+        .thenReturn(
+            ImmutableMap.of(
+                TEST_INCIDENT_URN,
+                incidentInfoResponse(TEST_INCIDENT_URN, "load-run"),
+                uiIncident,
+                incidentInfoResponse(uiIncident, DEFAULT_RUN_ID)));
+
     Assert.assertEquals(
-        IncidentService.runIdOf(new SystemMetadata().setRunId("load-run")), "load-run");
-    Assert.assertNull(IncidentService.runIdOf(new SystemMetadata().setRunId(DEFAULT_RUN_ID)));
-    Assert.assertNull(IncidentService.runIdOf(new SystemMetadata()));
-    Assert.assertNull(IncidentService.runIdOf(null));
+        service.getIncidentInfoRunIds(
+            mockOperationContext(), ImmutableSet.of(TEST_INCIDENT_URN, uiIncident)),
+        ImmutableMap.of(TEST_INCIDENT_URN, "load-run"));
+  }
+
+  private static EntityResponse incidentInfoResponse(final Urn urn, final String runId)
+      throws Exception {
+    return new EntityResponse()
+        .setUrn(urn)
+        .setEntityName(INCIDENT_ENTITY_NAME)
+        .setAspects(
+            new EnvelopedAspectMap(
+                ImmutableMap.of(
+                    INCIDENT_INFO_ASPECT_NAME,
+                    new EnvelopedAspect()
+                        .setValue(new Aspect(mockIncidentInfo().data()))
+                        .setSystemMetadata(new SystemMetadata().setRunId(runId)))));
   }
 
   @Test

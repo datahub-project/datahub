@@ -5,7 +5,6 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.IncidentsSummary;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
@@ -23,10 +22,12 @@ import com.linkedin.metadata.key.IncidentKey;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
-import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -131,17 +132,40 @@ public class IncidentService extends BaseService {
     final EnvelopedAspect aspect =
         response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME);
     return new IncidentsSummaryWithRun(
-        new IncidentsSummary(aspect.getValue().data()), runIdOf(aspect.getSystemMetadata()));
+        new IncidentsSummary(aspect.getValue().data()),
+        SystemMetadataUtils.runIdOf(aspect.getSystemMetadata()));
   }
 
-  /** The run id of {@code systemMetadata}, or null when absent or the default for no run. */
-  @Nullable
-  public static String runIdOf(@Nullable final SystemMetadata systemMetadata) {
-    if (systemMetadata == null) {
-      return null;
+  /**
+   * The run that last wrote each incident's info, read in one batch. Incidents with no info, or
+   * whose info was not written by a run, are absent from the result.
+   *
+   * @throws Exception when the read fails, so callers can tell a failure from "no run"
+   */
+  @Nonnull
+  public Map<Urn, String> getIncidentInfoRunIds(
+      @Nonnull OperationContext opContext, @Nonnull final Set<Urn> incidentUrns) throws Exception {
+    if (incidentUrns.isEmpty()) {
+      return Map.of();
     }
-    final String runId = systemMetadata.getRunId(GetMode.NULL);
-    return runId == null || Constants.DEFAULT_RUN_ID.equals(runId) ? null : runId;
+    final Map<Urn, EntityResponse> responses =
+        this.entityClient.batchGetV2(
+            opContext,
+            Constants.INCIDENT_ENTITY_NAME,
+            incidentUrns,
+            ImmutableSet.of(Constants.INCIDENT_INFO_ASPECT_NAME));
+    final Map<Urn, String> runIds = new HashMap<>();
+    responses.forEach(
+        (urn, response) -> {
+          final EnvelopedAspect info =
+              response.getAspects().get(Constants.INCIDENT_INFO_ASPECT_NAME);
+          final String runId =
+              info == null ? null : SystemMetadataUtils.runIdOf(info.getSystemMetadata());
+          if (runId != null) {
+            runIds.put(urn, runId);
+          }
+        });
+    return runIds;
   }
 
   /**
