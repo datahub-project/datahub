@@ -222,7 +222,11 @@ def test_nested_field_docs_tags_and_terms(auth_session, nested_dataset, leaf):
         auth_session, dataset_urn, f"about {field_path}", field_path, "DATASET_FIELD"
     )
     add_tag(
-        auth_session, dataset_urn, nested_dataset["tag_urn"], field_path, "DATASET_FIELD"
+        auth_session,
+        dataset_urn,
+        nested_dataset["tag_urn"],
+        field_path,
+        "DATASET_FIELD",
     )
     add_term(
         auth_session,
