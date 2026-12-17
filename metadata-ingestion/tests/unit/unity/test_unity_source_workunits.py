@@ -61,6 +61,10 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
+from tests.test_helpers.platform_instance_helpers import (
+    assert_platform_instance_honoured,
+    proposals_of,
+)
 from tests.unit.unity.conftest import (
     WAREHOUSE_ID,
     WORKSPACE_URL,
@@ -69,6 +73,7 @@ from tests.unit.unity.conftest import (
     statement_response,
     unity_config,
     warning_messages,
+    with_browse_path_processor,
 )
 
 RunSource = Callable[..., SourceRun]
@@ -79,6 +84,7 @@ NOTEBOOK_ID = 42
 NOTEBOOK_PATH = "/Users/me/etl"
 SERVICE_PRINCIPAL_APP_ID = "app-1234"
 GROUP_NAME = "data-eng"
+INSTANCE = "my_instance"
 _ANALYZE_STATS = {
     "spark.sql.statistics.numRows": "100",
     "spark.sql.statistics.totalSize": "4096",
@@ -299,9 +305,8 @@ def _dataset_urn(run: SourceRun, name: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
-    config = _config(
+def _full_config(**extra: Any) -> UnityCatalogSourceConfig:
+    return _config(
         include_ownership=True,
         include_notebooks=True,
         include_table_lineage=True,
@@ -314,8 +319,59 @@ def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
         schema_pattern={"deny": [".*\\.denied"]},
         table_pattern={"deny": [".*internal_.*"]},
         notebook_pattern={"deny": ["/Shared/.*"]},
+        **extra,
     )
-    return run_source(ws, config, tag_rows=_tag_rows)
+
+
+@pytest.fixture
+def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
+    return run_source(ws, _full_config(), tag_rows=_tag_rows)
+
+
+def test_full_run_with_platform_instance_carries_it_on_every_entity(
+    ws: MagicMock, run_source: RunSource
+) -> None:
+    """Containers, tables, views, notebooks and tag platform resources, as a
+    pipeline emits them (browse paths built by the processor)."""
+    with patch.object(
+        UnityCatalogPlatformResourceRepository,
+        "get_entity_from_datahub",
+        side_effect=lambda entity_id, managed_by_datahub=False: (
+            UnityCatalogTagPlatformResource.create_default(
+                entity_id, managed_by_datahub
+            )
+        ),
+    ):
+        run = run_source(
+            ws,
+            _full_config(platform_instance=INSTANCE),
+            tag_rows=_tag_rows,
+            graph=MagicMock(spec=DataHubGraph),
+        )
+    proposals = proposals_of(with_browse_path_processor(run.source, run.workunits))
+
+    emitted = {p.entityUrn for p in proposals}
+    assert run.source.gen_notebook_urn(NOTEBOOK_ID) in emitted
+    # A platform resource URN hashes its key, so check it was keyed on the instance.
+    tag_ids = [
+        UnityCatalogTagPlatformResourceId(
+            tag_key=key, tag_value=value, platform_instance=INSTANCE
+        )
+        for key, value in [("tier", "gold"), ("domain", "sales"), ("pii", None)]
+    ]
+    for tag_id in tag_ids:
+        assert f"urn:li:platformResource:{tag_id.to_platform_resource_key().id}" in (
+            emitted
+        )
+    assert_platform_instance_honoured(
+        proposals,
+        platform="databricks",
+        instance=INSTANCE,
+        entity_types={"container", "dataset", "platformResource"},
+        hashed_urn={"platformResource"},
+        # The platformResource entity has no browsePathsV2 aspect.
+        without_browse_path={"platformResource"},
+    )
 
 
 def test_containers_are_nested_catalog_schema(full_run: SourceRun) -> None:

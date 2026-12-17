@@ -62,6 +62,17 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
+### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
+
+**(Ingestion / Databricks Unity Catalog)**
+
+- Notebooks are now browsed by the folders that hold them, under the platform instance when one is
+  set, such as `my_instance / Users / someone / etl`. They used to sit directly under the platform
+  instance, or at the top level when none was set. Browse paths include the platform instance only
+  when `generate_browse_path_v2` is on, which is the default.
+- ML model groups and versions now report the configured `platform_instance` (or none) in their
+  platform instance aspect, instead of their schema name. Their URNs do not change.
+
 ### Unity Catalog: `include_metastore`, `workspace_name` and `ingest_data_platform_instance_aspect` removed ([#22282](https://github.com/datahub-project/datahub/pull/22282))
 
 **(Ingestion / Databricks Unity Catalog)**

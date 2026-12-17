@@ -11,6 +11,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     Iterator,
     List,
     Optional,
@@ -35,6 +36,8 @@ from databricks.sdk.service.sql import (
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.api.workunit_processor import WorkunitProcessorContext
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.unity.config import (
     LineageDataSource,
     UnityCatalogSourceConfig,
@@ -48,6 +51,10 @@ from datahub.ingestion.source.unity.proxy_types import (
 )
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.source import UnityCatalogSource
+from datahub.ingestion.workunit_processors.auto_browse_path_v2 import (
+    AutoBrowsePathV2Processor,
+)
+from datahub.metadata.schema_classes import BrowsePathsV2Class
 
 WORKSPACE_URL = "https://my-workspace.cloud.databricks.com"
 WAREHOUSE_ID = "wh-1"
@@ -67,6 +74,14 @@ def unity_config(**extra: Any) -> UnityCatalogSourceConfig:
             **extra,
         }
     )
+
+
+def unity_source(**config: Any) -> UnityCatalogSource:
+    """A source over ``unity_config(**config)`` with no workspace client."""
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        return UnityCatalogSource(
+            ctx=PipelineContext(run_id="test-run"), config=unity_config(**config)
+        )
 
 
 def sa_rows(columns: List[str], values: List[Tuple[Any, ...]]) -> Rows:
@@ -281,6 +296,7 @@ def run_source() -> Callable[..., SourceRun]:
         ws: MagicMock,
         config: UnityCatalogSourceConfig,
         tag_rows: Optional[TagRows] = None,
+        graph: Optional[DataHubGraph] = None,
     ) -> SourceRun:
         fake_cursor = MagicMock()
         fake_cursor.fetchall.side_effect = lambda: (
@@ -301,9 +317,38 @@ def run_source() -> Callable[..., SourceRun]:
                 return_value=fake_connection,
             ),
         ):
-            source = UnityCatalogSource(ctx=PipelineContext(run_id="t"), config=config)
+            source = UnityCatalogSource(
+                ctx=PipelineContext(run_id="t", graph=graph), config=config
+            )
             workunits = list(source.get_workunits_internal())
             source.close()
         return SourceRun(source=source, workunits=workunits)
 
     return run
+
+
+def with_browse_path_processor(
+    source: UnityCatalogSource, workunits: Iterable[MetadataWorkUnit]
+) -> List[MetadataWorkUnit]:
+    """The source's work units as a pipeline emits them: through the processor
+    that builds browse paths and prepends the platform instance."""
+    processor = AutoBrowsePathV2Processor.create(
+        WorkunitProcessorContext(
+            source_report=source.report,
+            pipeline_context=source.ctx,
+            source_config=source.config,
+            platform=source.platform,
+        )
+    )
+    return list(processor.process(workunits))
+
+
+def final_browse_paths(
+    source: UnityCatalogSource, workunits: Iterable[MetadataWorkUnit]
+) -> Dict[str, BrowsePathsV2Class]:
+    paths: Dict[str, BrowsePathsV2Class] = {}
+    for wu in with_browse_path_processor(source, workunits):
+        aspect = wu.get_aspect_of_type(BrowsePathsV2Class)
+        if aspect is not None:
+            paths[wu.get_urn()] = aspect
+    return paths
