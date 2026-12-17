@@ -478,6 +478,77 @@ def test_formatting_object_fields_are_read() -> None:
     assert parsed.pages["s1"].field_refs == expected
 
 
+def test_visual_filter_target_by_alias_joins_the_visual_fields() -> None:
+    """A visual filter may name its target's table by an alias from the
+    filter's own From; the raw walk cannot resolve it, the parsed filter can."""
+    aliased_filter = {
+        "name": "f_region",
+        "field": _aliased_column("r", "Region"),
+        "type": "Categorical",
+        "filter": {
+            "Version": 2,
+            "From": [{"Name": "r", "Entity": "Regions", "Type": 0}],
+            "Where": [],
+        },
+    }
+    visual = json.dumps(
+        {
+            "name": "v1",
+            "visual": {
+                "visualType": "card",
+                "query": {
+                    "queryState": {
+                        "Values": {"projections": [{"field": _column("Sales", "Rev")}]}
+                    }
+                },
+            },
+            "filterConfig": {"filters": [aliased_filter]},
+        }
+    )
+    parsed = parse_report_definition(
+        [
+            DefinitionPart("definition/report.json", "{}"),
+            DefinitionPart("definition/pages/p1/page.json", '{"name": "p1"}'),
+            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual),
+        ]
+    )
+    assert parsed.pages["p1"].visuals[0].fields == [
+        PageFieldReference("Sales", "Rev", "column"),
+        PageFieldReference("Regions", "Region", "column"),
+    ]
+
+    # The same filter on a PBIR-Legacy visual container.
+    config = json.dumps(
+        {
+            "name": "v1",
+            "singleVisual": {
+                "visualType": "card",
+                "prototypeQuery": {
+                    "From": [{"Name": "s", "Entity": "Sales", "Type": 0}],
+                    "Select": [_aliased_column("s", "Rev")],
+                },
+            },
+        }
+    )
+    report_json = json.dumps(
+        {
+            "sections": [
+                {
+                    "name": "s1",
+                    "visualContainers": [
+                        {"config": config, "filters": json.dumps([aliased_filter])}
+                    ],
+                }
+            ]
+        }
+    )
+    parsed = parse_report_definition([DefinitionPart("report.json", report_json)])
+    assert parsed.pages["s1"].visuals[0].fields == [
+        PageFieldReference("Sales", "Rev", "column"),
+        PageFieldReference("Regions", "Region", "column"),
+    ]
+
+
 def test_json_of_the_wrong_shape_is_a_failed_part_not_a_crash() -> None:
     # Valid JSON that is not an object (a legacy config of "null", a PBIR
     # visual part holding a list) must be reported, not raise AttributeError

@@ -633,6 +633,16 @@ def _pbir_filters(
     return parse_filters(filter_config.get(KEY_FILTERS), scope, label, failed)
 
 
+def _add_filter_fields(
+    fields: List[PageFieldReference], filters: List[ReportFilter]
+) -> None:
+    """A filter's target may name its table by an alias declared in the
+    filter's own ``From``, which the raw walk of the filter block cannot see;
+    the parsed filter resolved it."""
+    for ref in filter_fields(filters):
+        _append_ref(fields, ref)
+
+
 def _parse_legacy(report_json: str) -> ParsedReportDefinition:
     parsed = ParsedReportDefinition()
     report = _loads_json(report_json, {}, LEGACY_REPORT_PATH, parsed.failed_parts)
@@ -682,18 +692,20 @@ def _parse_legacy(report_json: str) -> ParsedReportDefinition:
             if len(parsed.failed_parts) > failed_filter_json:
                 parsed.failed_visual_filters.append(label)
             _collect_field_refs(visual_filters, fields)
+            legacy_visual_filters = parse_filters(
+                visual_filters,
+                FILTER_SCOPE_VISUAL,
+                label,
+                parsed.failed_visual_filters,
+            )
+            _add_filter_fields(fields, legacy_visual_filters)
             page.visuals.append(
                 ParsedVisual(
                     name=config.get(KEY_NAME) or "",
                     visual_type=single_visual.get(KEY_VISUAL_TYPE),
                     fields=fields,
                     title=_visual_title(single_visual.get(KEY_LEGACY_VC_OBJECTS)),
-                    filters=parse_filters(
-                        visual_filters,
-                        FILTER_SCOPE_VISUAL,
-                        label,
-                        parsed.failed_visual_filters,
-                    ),
+                    filters=legacy_visual_filters,
                     definition_failed=definition_failed,
                     is_group=not definition_failed
                     and not single_visual
@@ -750,18 +762,20 @@ def _parse_pbir(parts: List[DefinitionPart]) -> ParsedReportDefinition:
         # Dynamic titles and conditional formatting bind fields here.
         for objects_key in (KEY_VISUAL_CONTAINER_OBJECTS, KEY_OBJECTS):
             _collect_field_refs(visual.get(objects_key), fields)
+        pbir_visual_filters = _pbir_filters(
+            visual_json,
+            FILTER_SCOPE_VISUAL,
+            part.path,
+            parsed.failed_visual_filters,
+        )
+        _add_filter_fields(fields, pbir_visual_filters)
         page.visuals.append(
             ParsedVisual(
                 name=visual_json.get(KEY_NAME) or match.group(2),
                 visual_type=visual.get(KEY_VISUAL_TYPE),
                 fields=fields,
                 title=_visual_title(visual.get(KEY_VISUAL_CONTAINER_OBJECTS)),
-                filters=_pbir_filters(
-                    visual_json,
-                    FILTER_SCOPE_VISUAL,
-                    part.path,
-                    parsed.failed_visual_filters,
-                ),
+                filters=pbir_visual_filters,
                 definition_failed=definition_failed,
                 is_group=not definition_failed
                 and not visual
