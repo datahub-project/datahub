@@ -166,6 +166,26 @@ describe('groupByFieldPath', () => {
         expect(rows[0].children![0].parent?.fieldPath).toBe(parent);
     });
 
+    it('nests members whose names contain dots under their struct', () => {
+        const s = '[version=2.0].[type=struct].s';
+        const ab = '[version=2.0].[type=struct].s.[type=int].a.b';
+        const dotted = '[version=2.0].[type=struct].dotted.struct';
+        const hi = '[version=2.0].[type=struct].dotted.struct.[type=string].h.i';
+        const rows = groupByFieldPath([field(s), field(ab), field(dotted), field(hi)], { showKeySchema: false });
+        expect(rows.map((r) => r.fieldPath)).toEqual([s, dotted]);
+        expect(rows[0].children![0].fieldPath).toBe(ab);
+        expect(rows[0].children![0].depth).toBe(1);
+        expect(rows[1].children![0].fieldPath).toBe(hi);
+    });
+
+    it('does not nest a dotted member under a sibling named like its prefix', () => {
+        const s = '[version=2.0].[type=struct].s';
+        const a = '[version=2.0].[type=struct].s.[type=int].a';
+        const ab = '[version=2.0].[type=struct].s.[type=int].a.b';
+        const rows = groupByFieldPath([field(s), field(a), field(ab)], { showKeySchema: false });
+        expect(rows[0].children!.map((r) => r.fieldPath)).toEqual([a, ab]);
+    });
+
     it('nests array element fields under the array parent', () => {
         const parent = '[version=2.0].[type=struct].items';
         const child = '[version=2.0].[type=struct].items.[type=array].[type=struct].sku';
@@ -237,7 +257,7 @@ describe('groupByFieldPath', () => {
 
 describe('hasNestedSchemaRows', () => {
     it('is false for a flat list of roots with no children', () => {
-        expect(hasNestedSchemaRows([field('a'), field('b')])).toBe(false);
+        expect(hasNestedSchemaRows([field('a'), field('b')] as ExtendedSchemaFields[])).toBe(false);
     });
 
     it('is true when a root has nested children', () => {

@@ -55,6 +55,14 @@ export function getParentPath(fieldPath: string): string | null {
         return parentTokens.join('.');
     }
 
+    const nameStart = dottedNameStart(tokens);
+    if (nameStart >= 0) {
+        // The parent is the path before the run of type tokens that precedes the dotted name.
+        let typeStart = nameStart;
+        while (typeStart > 0 && tokens[typeStart - 1][0] === '[') typeStart--;
+        return typeStart === 0 ? null : tokens.slice(0, typeStart).join('.');
+    }
+
     // For structs/arrays find the rightmost non-bracket token to the left of the leaf.
     for (let i = tokens.length - 2; i >= 0; i--) {
         if (tokens[i] && tokens[i][0] !== '[') {
@@ -62,6 +70,16 @@ export function getParentPath(fieldPath: string): string | null {
         }
     }
     return null;
+}
+
+// v2 paths put a [type=...] token before every name, so two or more plain tokens after the last
+// type token are one name that contains dots (`s.[type=int].a.b` is member `a.b` of `s`).
+// Returns where that name starts, or -1. v1 paths and tokens with an attached [..] suffix never match.
+function dottedNameStart(tokens: string[]): number {
+    let start = tokens.length;
+    while (start > 0 && !tokens[start - 1].includes('[')) start--;
+    const afterTypeToken = start > 0 && tokens[start - 1][0] === '[';
+    return afterTypeToken && tokens.length - start >= 2 ? start : -1;
 }
 
 // Number of top-level rows the schema table shows by default: the value schema, or the key schema
