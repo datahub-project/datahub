@@ -1495,6 +1495,66 @@ public class PoliciesConfig {
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
                       .build())
               .put(
+                  // Connection details hold an encrypted credentials blob. The GraphQL connection
+                  // APIs already require MANAGE_CONNECTIONS; without this entry the generic entity
+                  // APIs return the blob to any user with the default view privileges.
+                  Constants.DATAHUB_CONNECTION_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(ApiOperation.CREATE, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(ApiOperation.READ, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(ApiOperation.UPDATE, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(ApiOperation.DELETE, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
+                  // Retention configuration is platform-wide and is managed by GMS with system
+                  // authorization; only system operators may read or change it through the generic
+                  // entity APIs.
+                  Constants.DATAHUB_RETENTION_ENTITY,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
+                  // Upgrade requests and results drive system-update and bootstrap steps (a result
+                  // marks a step as done). They are written by system-update and GMS with system
+                  // authorization; only system operators may read or change them through the
+                  // generic
+                  // entity APIs.
+                  Constants.DATA_HUB_UPGRADE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
                   Constants.INVITE_TOKEN_ENTITY_NAME,
                   ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
                       .put(

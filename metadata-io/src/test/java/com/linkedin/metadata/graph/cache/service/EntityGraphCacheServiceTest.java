@@ -732,7 +732,8 @@ public class EntityGraphCacheServiceTest {
     EntityGraphDefinition partialDefinition = partialDefinition();
     when(registry.getDefinition(GRAPH_ID)).thenReturn(partialDefinition);
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.empty());
     when(distributedStore.getStatus(markerKey)).thenReturn(CacheStatus.ABSENT);
 
@@ -797,7 +798,8 @@ public class EntityGraphCacheServiceTest {
             .traversalCoverage(null)
             .build();
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(snapshot);
@@ -871,7 +873,8 @@ public class EntityGraphCacheServiceTest {
             .traversalCoverage(ancestorsOnly)
             .build();
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(snapshot);
@@ -914,7 +917,8 @@ public class EntityGraphCacheServiceTest {
     EntityGraphDefinition partialDefinition = partialDefinition();
     when(registry.getDefinition(GRAPH_ID)).thenReturn(partialDefinition);
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.empty());
     when(distributedStore.getStatus(markerKey)).thenReturn(CacheStatus.BUILDING);
 
@@ -1419,7 +1423,7 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(snapshot);
@@ -1502,7 +1506,7 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(staleSnapshot);
@@ -1604,7 +1608,7 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(freshSnapshot);
@@ -1731,10 +1735,10 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root1)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root1)), any(), any()))
         .thenReturn(Optional.of(key1));
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root2)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root2)), any(), any()))
         .thenReturn(Optional.of(key2));
     when(distributedStore.getStatus(key1)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getStatus(key2)).thenReturn(CacheStatus.ACTIVE);
