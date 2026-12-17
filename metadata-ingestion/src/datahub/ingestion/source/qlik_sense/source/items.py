@@ -64,7 +64,9 @@ logger = logging.getLogger(__name__)
 
 
 class ItemsMixin(OnPremBinaryMixin):
-    def _keep_previous_read(self, app_id: str) -> Optional[AppCheckpoint]:
+    def _keep_previous_read(
+        self, app_id: str, *, unread: bool = False
+    ) -> Optional[AppCheckpoint]:
         try:
             previous = self.app_state.previous(app_id)
         except Exception as e:
@@ -142,8 +144,11 @@ class ItemsMixin(OnPremBinaryMixin):
             self._apps_tables_known.add(app_id)
             if previous.graph_tables_unresolved:
                 self._apps_graph_tables_unresolved.add(app_id)
-        for urn in previous.urns:
-            self._keep_in_stale_state(urn)
+        if unread:
+            self._keep_unread(f"partly read app {app_id}", previous.urns)
+        else:
+            for urn in previous.urns:
+                self._keep_in_stale_state(urn)
         return previous
 
     def _storage_of_unmapped_store(
@@ -215,7 +220,7 @@ class ItemsMixin(OnPremBinaryMixin):
             return PartialRead.NOT_KEPT
         if previous.partial_reads >= self.config.max_partial_reads_kept:
             return PartialRead.LIMIT_REACHED
-        kept = self._keep_previous_read(app.id)
+        kept = self._keep_previous_read(app.id, unread=True)
         if kept is None or not kept.urns:
             return PartialRead.NOT_KEPT
         # Its QVD writes are from its last full read and may have changed, so

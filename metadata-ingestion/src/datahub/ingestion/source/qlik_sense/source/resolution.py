@@ -272,10 +272,9 @@ class SourceResolutionMixin(FileIdentityMixin):
             self._gen_qlik_dataset_urn(prefix).rpartition(",")[0]
             for prefix in UPSTREAM_RESOURCE_QRI_PREFIXES
         )
-        for urn in previous.urns:
-            if urn.startswith(prefixes):
-                self._app_end_of_run_urns[app_id].add(urn)
-                self._keep_in_stale_state(urn)
+        graph_named = [urn for urn in previous.urns if urn.startswith(prefixes)]
+        self._app_end_of_run_urns[app_id].update(graph_named)
+        self._keep_unread(f"lineage graph of app {app_id}", graph_named)
         # Datasets a run left out are in no URNs, but the app still reads them.
         self._app_read_graph_named[app_id].update(previous.read_graph_named_urns)
 

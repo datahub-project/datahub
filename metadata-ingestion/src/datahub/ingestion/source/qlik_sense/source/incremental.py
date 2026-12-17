@@ -2,7 +2,7 @@ import copy
 import hashlib
 import json
 import logging
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from datahub._version import __version__
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -59,6 +59,11 @@ class IncrementalMixin(DataConnectionMixin):
 
     def _keep_in_stale_state(self, urn: str) -> None:
         self.state_provider.mark_present([urn])
+
+    def _keep_unread(self, scope: str, urns: Iterable[str]) -> None:
+        # Not read this run, so a keep: left out of fail_safe_threshold and
+        # named in the run's warning, unlike an unchanged app's entities.
+        self.state_provider.keep_from_stale_removal(scope, urns=list(urns))
 
     def _load_checkpoint(
         self, app_id: str, failures: Optional[List[str]] = None
