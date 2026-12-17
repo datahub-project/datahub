@@ -37,7 +37,11 @@ export default function useSelectDropdown(
         close();
     }, [close]);
 
-    useClickOutside(handleOutsideClick, { wrappers: [selectRef, dropdownRef] });
+    useClickOutside(handleOutsideClick, {
+        wrappers: [selectRef, dropdownRef],
+        // A DatePicker in the dropdown, such as in its options footer, portals its calendar outside it
+        ignoreSelector: '.ant-picker-dropdown',
+    });
 
     useEffect(() => {
         if (isVisible) {

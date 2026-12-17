@@ -236,6 +236,12 @@ public class SearchTemplateLoader {
    */
   @Nullable
   public MergedSearchTemplate find(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    Snapshot current = published;
+    MergedSearchTemplate hit = fresh(current, urn);
+    if (hit != null) {
+      SearchTemplateMetrics.cache(opContext, age(current));
+      return hit;
+    }
     if (source == SearchTemplateSource.CLASSPATH) {
       if (shipped(urn) == null) {
         return null;
@@ -243,7 +249,18 @@ public class SearchTemplateLoader {
       SearchTemplateBootstrap.note(urn);
       return load(opContext, urn);
     }
-    if (stored(opContext, urn)) {
+    boolean isStored;
+    try {
+      isStored = stored(opContext, urn);
+    } catch (RuntimeException e) {
+      Snapshot kept = published;
+      if (kept != null && kept.templates.containsKey(urn)) {
+        log.warn("Search template storage probe failed for {}; keeping the previous cache", urn, e);
+        return kept.templates.get(urn);
+      }
+      throw e;
+    }
+    if (isStored) {
       return load(opContext, urn);
     }
     if (shipped(urn) == null) {
@@ -251,6 +268,27 @@ public class SearchTemplateLoader {
     }
     SearchTemplateBootstrap.note(urn);
     return load(opContext, urn);
+  }
+
+  /**
+   * The template's own properties, without its parents: the stored aspect, or the shipped copy when
+   * none is stored, or null when neither exists. Classpath mode reads only the shipped copy.
+   * Nothing is merged, so this cannot fail on a parent; a caller reads it to decide access before
+   * the template is merged and run.
+   */
+  @Nullable
+  public SearchTemplateProperties leaf(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    if (source != SearchTemplateSource.CLASSPATH) {
+      Aspect aspect =
+          opContext
+              .getAspectRetriever()
+              .getLatestAspectObject(
+                  opContext, UrnUtils.getUrn(urn), SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME);
+      if (aspect != null && aspect.data() != null) {
+        return new SearchTemplateProperties(aspect.data());
+      }
+    }
+    return shipped(urn);
   }
 
   /**

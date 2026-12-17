@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.indexbuilder;
 
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -83,6 +85,24 @@ public final class IncrementalReindexState {
 
   /** Resume cursor property. Keys are {@code index.lastUrn} and {@code index.entity.lastUrn}. */
   public static final String CATCH_UP_LAST_URN = "lastUrn";
+
+  /**
+   * Resume cursor aspect property. Keys are {@code index.lastAspect} and {@code
+   * index.entity.lastAspect}.
+   */
+  public static final String CATCH_UP_LAST_ASPECT = "lastAspect";
+
+  /**
+   * Resume cursor timestamp property (ISO-8601 instant). Keys are {@code index.lastCreatedOn} and
+   * {@code index.entity.lastCreatedOn}.
+   */
+  public static final String CATCH_UP_LAST_CREATED_ON = "lastCreatedOn";
+
+  private static final List<String> CATCH_UP_CURSOR_SUFFIXES =
+      List.of(
+          SEPARATOR + CATCH_UP_LAST_URN,
+          SEPARATOR + CATCH_UP_LAST_ASPECT,
+          SEPARATOR + CATCH_UP_LAST_CREATED_ON);
 
   /**
    * Entity index generation of this row. Absent on rows written before generations were tracked,
@@ -259,27 +279,37 @@ public final class IncrementalReindexState {
     // A cursor whose index no longer has a catch-up status was cleared from the in-memory map.
     // Drop it here too, so the previous result cannot copy it back. A cursor for an index whose
     // status is still carried stays, even when this map does not repeat the key.
-    String cursorSuffix = SEPARATOR + CATCH_UP_LAST_URN;
     merged
         .keySet()
         .removeIf(
-            key ->
-                key.endsWith(cursorSuffix)
-                    && !updated.containsKey(key)
-                    && !updated.containsKey(
-                        key(indexOwningResumeCursor(key, updated), CATCH_UP_STATUS)));
+            key -> {
+              String suffix = matchingCursorSuffix(key);
+              return suffix != null
+                  && !updated.containsKey(key)
+                  && !updated.containsKey(
+                      key(indexOwningResumeCursor(key, suffix, updated), CATCH_UP_STATUS));
+            });
     return merged;
   }
 
+  @Nullable
+  private static String matchingCursorSuffix(@Nonnull String key) {
+    for (String suffix : CATCH_UP_CURSOR_SUFFIXES) {
+      if (key.endsWith(suffix)) {
+        return suffix;
+      }
+    }
+    return null;
+  }
+
   /**
-   * Index that owns a resume cursor key. The key is {@code index.lastUrn} or {@code
-   * index.entity.lastUrn}. An index name may itself contain the separator, so a status still
+   * Index that owns a resume cursor key. Keys are {@code index.<cursor>} or {@code
+   * index.entity.<cursor>}. An index name may itself contain the separator, so a status still
    * carried for the longer name wins.
    */
   private static String indexOwningResumeCursor(
-      @Nonnull String cursorKey, @Nonnull Map<String, String> updated) {
-    String body =
-        cursorKey.substring(0, cursorKey.length() - (SEPARATOR + CATCH_UP_LAST_URN).length());
+      @Nonnull String cursorKey, @Nonnull String suffix, @Nonnull Map<String, String> updated) {
+    String body = cursorKey.substring(0, cursorKey.length() - suffix.length());
     int dot = body.lastIndexOf(SEPARATOR);
     if (dot < 0 || updated.containsKey(key(body, CATCH_UP_STATUS))) {
       return body;
@@ -287,12 +317,14 @@ public final class IncrementalReindexState {
     return body.substring(0, dot);
   }
 
-  /** Resume cursors for one index: {@code index.lastUrn} and {@code index.<entity>.lastUrn}. */
+  /**
+   * Resume cursors for one index: {@code index.<cursor>} and {@code index.<entity>.<cursor>} for
+   * each catch-up cursor property.
+   */
   private static void removeResumeCursors(
       @Nonnull Map<String, String> state, @Nonnull String indexName) {
     String prefix = indexName + SEPARATOR;
-    String cursorSuffix = SEPARATOR + CATCH_UP_LAST_URN;
-    state.keySet().removeIf(key -> key.startsWith(prefix) && key.endsWith(cursorSuffix));
+    state.keySet().removeIf(key -> key.startsWith(prefix) && matchingCursorSuffix(key) != null);
   }
 
   /** Read the entity index generation for an index; rows predating tracking are V2. */
@@ -302,6 +334,18 @@ public final class IncrementalReindexState {
     return get(resultMap, indexName, INDEX_VERSION)
         .map(EntityIndexVersion::valueOf)
         .orElse(EntityIndexVersion.V2);
+  }
+
+  /** Returns true when {@code version} is disabled in {@code entityIndexConfig}. */
+  public static boolean isIndexVersionDisabled(
+      @Nonnull EntityIndexVersion version, @Nullable EntityIndexConfiguration entityIndexConfig) {
+    if (entityIndexConfig == null) {
+      return false;
+    }
+    return switch (version) {
+      case V3 -> entityIndexConfig.getV3() == null || !entityIndexConfig.getV3().isEnabled();
+      case V2 -> entityIndexConfig.getV2() != null && !entityIndexConfig.getV2().isEnabled();
+    };
   }
 
   /** Marks {@code indexName}'s old backing index as holding documents under another id scheme. */
@@ -573,10 +617,24 @@ public final class IncrementalReindexState {
   /** Returns true when every index with a T0 gap has terminal catch-up status. */
   public static boolean isCatchUpCompleteForAllIndices(
       @Nullable Map<String, String> phase1State, @Nullable Map<String, String> catchUpState) {
+    return isCatchUpCompleteForAllIndices(phase1State, catchUpState, indexName -> true);
+  }
+
+  /**
+   * Returns true when every index matched by {@code includeIndex} with a T0 gap has terminal
+   * catch-up status.
+   */
+  public static boolean isCatchUpCompleteForAllIndices(
+      @Nullable Map<String, String> phase1State,
+      @Nullable Map<String, String> catchUpState,
+      @Nonnull Predicate<String> includeIndex) {
     if (phase1State == null || phase1State.isEmpty()) {
       return true;
     }
     for (Map.Entry<String, Map<String, String>> entry : getAllIndexStates(phase1State).entrySet()) {
+      if (!includeIndex.test(entry.getKey())) {
+        continue;
+      }
       if (hasEmptyCatchUpWindow(entry.getValue())) {
         continue;
       }
@@ -733,15 +791,18 @@ public final class IncrementalReindexState {
 
   /**
    * Merge for Phase 1 {@link DataHubUpgradeResult} after disabling dual-write for {@code
-   * indexName}.
+   * indexName}. Only transitions from {@link Status#COMPLETED}; if a concurrent Phase 1 rebuild or
+   * fill has already moved the row to another status, leaves the latest row untouched.
    */
   @Nonnull
   public static DataHubUpgradeResultConditionalPersist.Merge persistDualWriteDisabledMerge(
       @Nonnull String indexName, @Nullable DataHubUpgradeState phaseState) {
     return (map, existingState) -> {
-      Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
-      map.clear();
-      map.putAll(updated);
+      if (getStatus(map, indexName).orElse(null) == Status.COMPLETED) {
+        Map<String, String> updated = setDualWriteDisabled(new HashMap<>(map), indexName);
+        map.clear();
+        map.putAll(updated);
+      }
       return existingState != null ? existingState : phaseState;
     };
   }

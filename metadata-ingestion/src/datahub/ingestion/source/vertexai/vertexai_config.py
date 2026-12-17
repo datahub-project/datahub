@@ -138,8 +138,9 @@ class VertexAIConfig(
     max_training_jobs_per_type: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE,
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
-        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are ordered by update_time "
-        f"descending (most recently updated first). Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
+        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are read in the order Vertex AI "
+        f"returns them, because the connector requests no order, and the limit keeps the first ones of each type. "
+        f"Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
         f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "
         "Custom jobs that pipeline tasks ran count toward this limit, although with include_pipelines on they are written as job records, not Training Jobs.",
     )
@@ -171,14 +172,19 @@ class VertexAIConfig(
     rate_limit: bool = Field(
         default=False,
         description="Slow down ingestion to avoid hitting Vertex AI API quota limits. "
-        "Enable if you see '429 Quota Exceeded' errors during ingestion.",
+        "Enable if you see '429 Quota Exceeded' errors during ingestion, or the report lists quota waits. "
+        "When on, one budget of `requests_per_min` covers every Vertex AI request and "
+        "retry attempt across all projects and regions of the run. "
+        "When off, requests are not limited.",
     )
     requests_per_min: int = Field(
         default=600,
-        description="Max API requests per minute when rate_limit is enabled. "
-        "600 is Google's quota ceiling for resource management requests per project per region "
-        "(see https://cloud.google.com/vertex-ai/docs/quotas). Lower this only if you share "
-        "quota with other workloads running in the same project and region.",
+        description="Max Vertex AI API requests per minute when `rate_limit` is enabled. "
+        "This one budget covers every request and every retry attempt across all projects "
+        "and regions of the run, not each project or region on its own. "
+        "600 is Google's quota for resource management requests per project, per region "
+        "(see https://cloud.google.com/vertex-ai/docs/quotas). Lower this if other "
+        "workloads share that quota.",
     )
     # Optional multi-project / filter support
     project_ids: List[str] = Field(

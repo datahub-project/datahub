@@ -369,8 +369,10 @@ public class BatchMetadataChangeProposalsProcessor {
 
     // A batch holds unrelated queued proposals, so an invalid proposal must not fail the rest:
     // the entity client returns the proposals it rejected, and those alone are dead-lettered.
-    // Each call carries one entity-client group, which the client writes in one go, so any
-    // other failure leaves nothing of that group written and dead-letters just that group.
+    // Each call carries one entity-client group. The client writes its versioned aspects in one
+    // transaction, after any timeseries aspects. If a proposal in it adds a reference to an unknown
+    // entity type, the client rejects that proposal and writes the rest one at a time. Any other
+    // failure of the group write dead-letters just that group.
     for (List<MetadataChangeProposal> group :
         Lists.partition(batch, Math.max(1, entityClientConfig.getBatchIngestSize()))) {
       try {

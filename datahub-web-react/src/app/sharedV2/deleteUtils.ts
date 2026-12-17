@@ -41,7 +41,7 @@ export const getEntityProfileDeleteRedirectPath = (type: EntityType, entityData:
             if (domain) {
                 return `/domain/${domain.urn}/${EntityTabPath.DATA_PRODUCTS}`;
             }
-            return '/';
+            return PageRoutes.MARKETPLACE;
         case EntityType.BusinessAttribute:
             return `${PageRoutes.BUSINESS_ATTRIBUTE}`;
         default:

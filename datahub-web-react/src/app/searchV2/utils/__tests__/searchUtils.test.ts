@@ -1,5 +1,5 @@
 import { MAX_COUNT_VAL } from '@app/searchV2/utils/constants';
-import { getSearchCount } from '@app/searchV2/utils/searchUtils';
+import { getSearchCount, withSearchTemplate } from '@app/searchV2/utils/searchUtils';
 
 describe('getSearchCount', () => {
     it('should return numResultsPerPage when start + numResultsPerPage is less than MAX_COUNT_VAL', () => {
@@ -102,5 +102,28 @@ describe('getSearchCount', () => {
         const result = getSearchCount(start, numResultsPerPage);
 
         expect(result).toBe(1); // MAX_COUNT_VAL - (MAX_COUNT_VAL - 1) = 1
+    });
+});
+
+describe('withSearchTemplate', () => {
+    const input = { scrollId: null, query: 'orders', count: 100, viewUrn: 'urn:li:dataHubView:a' };
+
+    it('adds the override to the download request', () => {
+        expect(withSearchTemplate(input, 'urn:li:searchTemplate:t')).toEqual({
+            ...input,
+            searchFlags: { searchTemplate: 'urn:li:searchTemplate:t' },
+        });
+    });
+
+    it('keeps flags the request already has', () => {
+        const withFlags = { ...input, searchFlags: { skipCache: true } };
+        expect(withSearchTemplate(withFlags, 'urn:li:searchTemplate:t').searchFlags).toEqual({
+            skipCache: true,
+            searchTemplate: 'urn:li:searchTemplate:t',
+        });
+    });
+
+    it('leaves the request unchanged without an override', () => {
+        expect(withSearchTemplate(input, undefined)).toBe(input);
     });
 });
