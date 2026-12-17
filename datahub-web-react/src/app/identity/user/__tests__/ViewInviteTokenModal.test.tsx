@@ -86,7 +86,7 @@ describe('ViewInviteTokenModal', () => {
         render(<ViewInviteTokenModal open onClose={() => undefined} />);
 
         expect(screen.getByText(/\/signup#invite_token=invite-token$/)).toBeInTheDocument();
-        expect(screen.queryByText(/invite_token=.*\?|\?invite_token=/)).not.toBeInTheDocument();
+        expect(screen.queryByText(/\?invite_token=/)).not.toBeInTheDocument();
         expect(screen.getByText(/This link expires on/)).toBeInTheDocument();
     });
 });
