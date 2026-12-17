@@ -225,10 +225,12 @@ class TestProjectProcessing:
             )
 
         assert "denied_ds.*" in schema_gen.report.filtered
+        # Without stale removal nothing can be soft-deleted, so it is a warning.
+        assert not schema_gen.report.failures
         failed = [
-            f
-            for f in schema_gen.report.failures
-            if f.title == "Unable to get tables for dataset"
+            w
+            for w in schema_gen.report.warnings
+            if w.title == "Unable to get tables for dataset"
         ]
         assert len(failed) == 1
         assert f"{PROJECT}.broken" in str(failed[0].context)
