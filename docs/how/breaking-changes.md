@@ -33,6 +33,16 @@ Invite and password-reset links now carry the token after `#` instead of `?`
 (`/signup#invite_token=…`, `/reset#reset_token=…`), so browsers do not send it to the server
 or record it in access logs. Links in the old form still work.
 
+### Entity APIs: connections, retention and upgrade entities need platform privileges
+
+**Affected:** API clients that read or write `dataHubConnection`, `dataHubRetention` or `dataHubUpgrade` entities through the OpenAPI, Rest.li or GraphQL `patchEntity` entity APIs with a user token.
+
+**Before:** these entities used the default entity privileges, so **View Entity Page** or **Edit Entity** was enough.
+
+**Now:** `dataHubConnection` needs **Manage Connections** to create, read, update or delete, matching the GraphQL connection APIs. `dataHubRetention` and `dataHubUpgrade` need **Manage System Operations**. Existence checks are unchanged. GMS and system-update run as the system actor and are not affected. The default Admin role has **Manage System Operations** but not **Manage Connections**, which the GraphQL connection APIs already required.
+
+**Action:** grant **Manage Connections** to any principal, Admins included, that reads or writes connections through the entity APIs, and **Manage System Operations** to any non-admin principal that manages retention or upgrade entities through them.
+
 ### Power BI: M-Query lineage modules moved to a shared package ([#18610](https://github.com/datahub-project/datahub/pull/18610))
 
 **Affected:** only custom Python code that imports DataHub's M-Query parsing modules
