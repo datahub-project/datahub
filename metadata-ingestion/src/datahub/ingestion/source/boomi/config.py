@@ -106,7 +106,7 @@ class BoomiOperationDataset(_BoomiDatasetTarget):
     @field_validator("direction", mode="before")
     @classmethod
     def _lowercase_direction(cls, value: object) -> object:
-        return value.lower() if isinstance(value, str) else value
+        return value.strip().lower() if isinstance(value, str) else value
 
     @field_validator("direction")
     @classmethod

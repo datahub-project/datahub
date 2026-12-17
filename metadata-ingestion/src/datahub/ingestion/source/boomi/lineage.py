@@ -576,7 +576,7 @@ class BoomiLineageResolver:
 
     def _skip_non_dataset(self, connection_id: str, sub_type: str) -> bool:
         if (
-            connection_id in self.config.connection_to_platform
+            normalize_component_id(connection_id) in self.config.connection_to_platform
             or sub_type in self.config.connection_type_platform_map
             or sub_type not in NON_DATASET_SUBTYPES
         ):
