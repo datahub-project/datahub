@@ -7168,7 +7168,7 @@ def _get_mock_customsql_dm_api() -> Dict[str, Dict]:
                 "entries": [
                     {
                         "elementId": element_id,
-                        "name": "Custom SQL",
+                        "name": "Orders",
                         "type": "table",
                         "vizualizationType": None,
                         "columns": [],
@@ -7183,19 +7183,22 @@ def _get_mock_customsql_dm_api() -> Dict[str, Dict]:
             "status_code": 200,
             "json": {
                 "entries": [
+                    # Shaped like Sigma's documented /columns rows: opaque
+                    # columnId, and the formula prefix is the literal
+                    # "Custom SQL" whatever the element is named.
                     {
-                        "columnId": "col-order-id",
+                        "columnId": "KD62PqK5AL",
                         "elementId": element_id,
                         "name": "Order Id",
-                        "label": "Order Id",
                         "formula": "[Custom SQL/ORDER_ID]",
+                        "type": {"type": "number"},
                     },
                     {
-                        "columnId": "col-amount",
+                        "columnId": "Z6oWaYZzTx",
                         "elementId": element_id,
                         "name": "Amount",
-                        "label": "Amount",
                         "formula": "[Custom SQL/AMOUNT]",
+                        "type": {"type": "number"},
                     },
                 ],
                 "total": 2,
@@ -7231,15 +7234,8 @@ def _get_mock_customsql_dm_api() -> Dict[str, Dict]:
 
 @pytest.mark.integration
 def test_sigma_ingest_data_models_customsql(pytestconfig, tmp_path, requests_mock):
-    """DM customSQL element: UpstreamLineage + FGL emitted via SqlParsingAggregator.
-
-    Verifies:
-    - Entity-level UpstreamLineage emitted on the customSQL DM element Dataset.
-    - FGL downstream schemaField URNs use Sigma column display names (``Visit Id``,
-      ``Customer Id``), not SQL column names (``visit_id``, ``customer_id``).
-    - Counter shape: aggregator invocations == 1, upstream emitted == 1.
-    - Golden file captures the new UpstreamLineage + FineGrainedLineage aspects.
-    """
+    """DM customSQL element named other than "Custom SQL": UpstreamLineage plus
+    column lineage whose downstreams are the element's Sigma column names."""
     test_resources_dir = pytestconfig.rootpath / "tests/integration/sigma"
 
     register_mock_api(
@@ -7255,9 +7251,10 @@ def test_sigma_ingest_data_models_customsql(pytestconfig, tmp_path, requests_moc
     pipeline.raise_from_status()
 
     report = _sigma_report(pipeline)
-    assert report.dm_customsql_aggregator_invocations == 1
     assert report.dm_customsql_upstream_emitted == 1
     assert report.dm_customsql_column_lineage_emitted == 1
+    assert report.dm_customsql_columns_resolved == 2
+    assert report.dm_customsql_columns_unresolved == 0
 
     mce_helpers.check_golden_file(
         pytestconfig,
@@ -7917,13 +7914,16 @@ def test_sigma_chart_bfs_warehouse_entity_upstream(
 def _get_warehouse_dm_fgl_overrides() -> Dict[str, Dict]:
     """Extends the warehouse-upstream DM fixture with passthrough formula columns.
 
-    Four columns on element CUSTOMERS (byF6DckhFw):
+    Five columns on element CUSTOMERS (byF6DckhFw):
       - Customer Id  -> columnId=inode-<url_id>/CUSTOMER_ID  formula=[CUSTOMERS/Customer Id]
       - Email        -> columnId=inode-<url_id>/EMAIL         formula=[CUSTOMERS/Email]
       - First Name   -> columnId=inode-<url_id>/FIRST_NAME    formula=[CUSTOMERS/First Name]
       - Last Name    -> columnId=inode-<url_id>/LAST_NAME     formula=None
+      - Phone        -> columnId=<url_id>/PHONE               formula=[CUSTOMERS/Phone]
 
-    All four resolve to warehouse schemaField URNs via columnId-based FGL resolution.
+    The first four resolve via the inode columnId. The last is shaped like
+    the pass-through columns /columns returned on our dev tenant: the url_id
+    without the inode- prefix, and the native column name.
     """
     overrides = _get_warehouse_dm_overrides()
     # Replace the columns endpoint with passthrough formula columns.
@@ -7966,8 +7966,16 @@ def _get_warehouse_dm_fgl_overrides() -> Dict[str, Dict]:
                     "formula": None,
                     "type": {"type": "text"},
                 },
+                {
+                    "columnId": f"{_WH_URL_ID}/PHONE",
+                    "name": "Phone",
+                    "elementId": _WH_ELEMENT_ID,
+                    "label": "Phone",
+                    "formula": "[CUSTOMERS/Phone]",
+                    "type": {"type": "text"},
+                },
             ],
-            "total": 4,
+            "total": 5,
             "nextPage": None,
         },
     }
@@ -7985,10 +7993,11 @@ def test_sigma_ingest_data_models_dm_element_warehouse_fgl(
     the warehouse column identity (inode-<url_id>/<WAREHOUSE_COL>).
 
     Assertions:
-      - 4 FineGrainedLineage entries on the DM-element child Dataset, one
+      - 5 FineGrainedLineage entries on the DM-element child Dataset, one
         from a column with no formula
       - Upstream schemaField parent URN matches the entity-level warehouse URN
       - warehouse_resolved == 4; warehouse_passthrough_deferred == 0
+      - the <url_id>/PHONE column gets an exact edge to phone
       - No new entity-level Upstream entries (FGL-only)
     """
     test_resources_dir = pytestconfig.rootpath / "tests/integration/sigma"
@@ -8013,6 +8022,8 @@ def test_sigma_ingest_data_models_dm_element_warehouse_fgl(
         f"expected 4 warehouse FGL resolved; got {report.data_model_element_fgl_warehouse_resolved}"
     )
     assert report.data_model_element_fgl_warehouse_passthrough_deferred == 0
+    assert report.data_model_element_fgl_warehouse_table_name_resolved == 1
+    assert report.data_model_element_fgl_warehouse_table_name_declined == 0
 
     expected_warehouse_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
@@ -8031,7 +8042,11 @@ def test_sigma_ingest_data_models_dm_element_warehouse_fgl(
     ]
     assert len(ul_aspects) == 1
     fgls = ul_aspects[0]["aspect"]["json"].get("fineGrainedLineages", [])
-    assert len(fgls) == 4, f"expected 4 FGL entries; got {len(fgls)}: {fgls}"
+    assert len(fgls) == 5, f"expected 5 FGL entries; got {len(fgls)}: {fgls}"
+    phone = [f for f in fgls if f["downstreams"][0].endswith(",Phone)")]
+    assert [(f["upstreams"], f["confidenceScore"]) for f in phone] == [
+        ([f"urn:li:schemaField:({expected_warehouse_urn},phone)"], 1.0)
+    ]
     # Each FGL upstream must be a schemaField on the warehouse dataset.
     for fgl in fgls:
         for upstream in fgl.get("upstreams", []):
@@ -8273,7 +8288,6 @@ def test_sigma_ingest_workbook_customsql(pytestconfig, tmp_path, requests_mock):
     report = _sigma_report(pipeline)
     assert report.workbook_customsql_aggregator_invocations >= 1
     assert report.workbook_customsql_upstream_emitted >= 1
-    assert report.dm_customsql_aggregator_invocations == 0
     assert report.dm_customsql_upstream_emitted == 0
 
     mce_helpers.check_golden_file(

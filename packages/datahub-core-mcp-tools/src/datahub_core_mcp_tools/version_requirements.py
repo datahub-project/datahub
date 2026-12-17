@@ -1,8 +1,11 @@
 """Markers that tool functions carry into registration.
 
-``@min_version`` declares the oldest DataHub a tool works on; the version filter
-that reads it is added with the GMS compatibility work. ``@read_only``,
-``@destructive`` and ``@open_world`` become the tool's MCP annotations.
+``@min_version`` declares the oldest DataHub a tool works on, and
+``@requires_feature`` a GMS feature flag it needs; the version filter reads both.
+``@read_only``,
+``@destructive``, ``@idempotent`` and ``@open_world`` become the tool's MCP
+annotations. ``@pre_approval_validator`` names a check for hosts that ask a human
+to approve a call.
 
 Version schemes:
 - Cloud versions use 4 parts: 0.x.y.z (e.g. "0.3.16" or "0.3.16.1")
@@ -13,8 +16,9 @@ and OSS >= 1.4.0; omitting one side makes the tool unavailable there.
 """
 
 import dataclasses
+import enum
 import re
-from typing import Callable
+from typing import Callable, Optional
 
 from mcp.types import ToolAnnotations
 
@@ -64,6 +68,34 @@ def get_version_requirement(fn: Callable) -> VersionRequirement | None:
     return getattr(fn, "_version_requirement", None)
 
 
+class GmsFeature(enum.Enum):
+    """A GMS feature flag that tools can depend on.
+
+    Each names the service env var that overrides it and the ``GmsServerInfo``
+    field that holds what GMS reports for it.
+    """
+
+    ENTITY_VERSIONING = ("ENTITY_VERSIONING_ENABLED", "entity_versioning_enabled")
+
+    def __init__(self, env_var: str, info_field: str) -> None:
+        self.env_var = env_var
+        self.info_field = info_field
+
+
+def requires_feature(feature: GmsFeature) -> Callable:
+    """Declare that a tool works only while GMS has ``feature`` on."""
+
+    def decorator(fn: Callable) -> Callable:
+        fn._required_feature = feature  # type: ignore[attr-defined]
+        return fn
+
+    return decorator
+
+
+def get_required_feature(fn: Callable) -> GmsFeature | None:
+    return getattr(fn, "_required_feature", None)
+
+
 def read_only(fn: Callable) -> Callable:
     """Declare that a tool changes nothing (MCP ``readOnlyHint``)."""
     fn._read_only_hint = True  # type: ignore[attr-defined]
@@ -76,19 +108,49 @@ def destructive(fn: Callable) -> Callable:
     return fn
 
 
+def idempotent(fn: Callable) -> Callable:
+    """Declare that calling a write tool again with the same arguments changes
+    nothing more (MCP ``idempotentHint``)."""
+    fn._idempotent_hint = True  # type: ignore[attr-defined]
+    return fn
+
+
 def open_world(fn: Callable) -> Callable:
     """Declare that a tool may reach systems outside DataHub (MCP ``openWorldHint``)."""
     fn._open_world_hint = True  # type: ignore[attr-defined]
     return fn
 
 
+def pre_approval_validator(
+    validator: Callable[[dict], Optional[str]],
+) -> Callable[[Callable], Callable]:
+    """Declare a check to run before a human approves a call to the tool.
+
+    ``validator`` takes the call's arguments and returns an error message, or None
+    when the call may go ahead. Agent hosts that ask a human to approve writes run
+    it first, so a call the tool would refuse goes back to the model instead of
+    being approved and then failing. MCP clients never call it, so the tool runs
+    the same check itself.
+    """
+
+    def decorator(fn: Callable) -> Callable:
+        # The attribute name is the one such hosts read.
+        fn._tool_validator = validator  # type: ignore[attr-defined]
+        return fn
+
+    return decorator
+
+
 def tool_annotations(fn: Callable, *, read_only: bool | None = None) -> ToolAnnotations:
-    """Build a tool's MCP annotations from its @read_only/@destructive/@open_world markers.
+    """Build a tool's MCP annotations from its markers.
 
     All three hints are always explicit booleans: clients bucket tools without
     hints as unknown, and some client reviews reject tools that omit any of them.
     The MCP spec ignores destructiveHint on read-only tools, so False there is
     harmless. ``read_only`` overrides the @read_only marker.
+
+    A write tool also gets an explicit idempotentHint from @idempotent; the spec
+    gives it no meaning on read-only tools, so they leave it out.
     """
     if read_only is None:
         read_only = bool(getattr(fn, "_read_only_hint", False))
@@ -96,5 +158,8 @@ def tool_annotations(fn: Callable, *, read_only: bool | None = None) -> ToolAnno
         read_only_hint=read_only,
         destructive_hint=not read_only
         and bool(getattr(fn, "_destructive_hint", False)),
+        idempotent_hint=None
+        if read_only
+        else bool(getattr(fn, "_idempotent_hint", False)),
         open_world_hint=bool(getattr(fn, "_open_world_hint", False)),
     )

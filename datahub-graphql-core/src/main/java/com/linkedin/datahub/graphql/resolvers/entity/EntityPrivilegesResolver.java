@@ -212,6 +212,8 @@ public class EntityPrivilegesResolver implements DataFetcher<CompletableFuture<E
     final EntityPrivileges result = new EntityPrivileges();
     addCommonPrivileges(result, urn, context);
     result.setCanViewQueries(isQueryEntityViewable(urn, context));
+    result.setCanEditDescription(
+        DescriptionUtils.isAuthorizedToUpdateQueryDescription(context, urn));
     return result;
   }
 

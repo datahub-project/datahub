@@ -12,6 +12,7 @@ from datahub.emitter.mce_builder import (
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.qlik_sense.config import QlikSourceConfig
+from datahub.ingestion.source.qlik_sense.constants import QVD_PATH_PATTERNS_TITLE
 from datahub.ingestion.source.qlik_sense.data_classes import (
     App,
     DataModelTable,
@@ -92,6 +93,23 @@ def test_concatenate_after_a_preceding_load_adds_to_its_table() -> None:
     assert [(load.label, load.file.path) for load in parsed.qvd_loads] == [
         ("Orders", "a.qvd"),
         ("Orders", "b.qvd"),
+    ]
+
+
+def test_label_after_a_prefix_names_the_load() -> None:
+    parsed = parse_script(
+        """
+        NoConcatenate
+        Orders:
+        LOAD id FROM [lib://C/a.qvd] (qvd);
+        STORE Orders INTO [lib://C/b.qvd] (qvd);
+        """
+    )
+    assert [(load.label, load.file.path) for load in parsed.qvd_loads] == [
+        ("Orders", "a.qvd")
+    ]
+    assert [(store.label, store.file.path) for store in parsed.qvd_stores] == [
+        ("Orders", "b.qvd")
     ]
 
 
@@ -320,6 +338,12 @@ def _run(
                 aspects.setdefault(wu.get_urn(), {}).setdefault("patch", []).extend(
                     op["path"] for op in json.loads(wu.metadata.aspect.value)
                 )
+                if wu.metadata.aspectName == DatasetPropertiesClass.ASPECT_NAME:
+                    aspects[wu.get_urn()]["patched_name"] = next(
+                        op["value"]
+                        for op in json.loads(wu.metadata.aspect.value)
+                        if op["path"] == "/name"
+                    )
                 if wu.metadata.aspectName == UpstreamLineageClass.ASPECT_NAME:
                     aspects[wu.get_urn()].setdefault("lineage_ops", []).extend(
                         (op["op"], _pointer_parts(op["path"]))
@@ -404,9 +428,18 @@ def test_qvds_of_a_storage_connection_take_the_file_dataset_qlik_cloud_uses() ->
         u.dataset
         for u in aspects[_urn("report-app.sales")]["UpstreamLineageClass"].upstreams
     ] == [STORAGE_QVD]
-    # Another platform's dataset: only its lineage is written, and never as
-    # the source that could remove it when stale.
-    assert set(aspects[STORAGE_QVD]) == {"patch", "lineage_ops", "not_primary_source"}
+    # Another platform's dataset: only its lineage and, as no storage source
+    # ingests QVDs, its subtype and name are written, never as the source that
+    # could remove it when stale.
+    assert set(aspects[STORAGE_QVD]) == {
+        "patch",
+        "lineage_ops",
+        "patched_name",
+        "not_primary_source",
+        "SubTypesClass",
+    }
+    assert aspects[STORAGE_QVD]["SubTypesClass"].typeNames == ["QVD"]
+    assert aspects[STORAGE_QVD]["patched_name"] == "orders"
     assert not source.reporter.unresolved_qvd_paths
 
 
@@ -589,6 +622,30 @@ def test_qvd_writers_are_kept_when_data_connections_could_not_be_listed() -> Non
         "report-app": "data connections could not be listed"
     }
     assert not any(_upstreams(aspects, urn, "remove") for urn in aspects)
+
+
+def test_qvd_lineage_warning_says_why_an_apps_writes_are_unknown() -> None:
+    source, _ = _run(
+        [
+            _app(
+                "report-app",
+                REPORT_SCRIPT
+                + "Orders: LOAD 1 AS id AUTOGENERATE 1;\n"
+                + "STORE Orders INTO [lib://QVD Data/staged/orders.qvd] (qvd);\n"
+                + "STORE Orders INTO [lib://Unknown/x.qvd] (qvd);",
+            )
+        ]
+    )
+    contexts = [
+        context
+        for warning in source.reporter.warnings
+        if warning.title == "Lineage of Qlik QVDs only added to"
+        for context in warning.context
+    ]
+    assert any(
+        "report-app: a STORE path could not be resolved" in context
+        for context in contexts
+    )
 
 
 def test_storage_qvd_writes_are_added_when_data_connections_could_not_be_listed() -> (
@@ -1321,6 +1378,153 @@ ORDERS_MODEL = {"Orders": ["id", "amount"], "Regions": ["region"]}
 FRONT_MODEL = {**ORDERS_MODEL, "Calendar": ["day"]}
 APP_FILE = _urn("//nas/apps/sales model.qvf")
 MAPPED = {"binary_file_to_app": {"lib://Apps/sales model.qvf": "model-app"}}
+
+
+PATTERN_ETL_SCRIPT = """
+Items: LOAD id, amount FROM [lib://QVD Data/raw/items.qvd] (qvd);
+STORE Items INTO [lib://QVD Data/dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd] (qvd);
+"""
+ITEMS_PATTERN = _urn("//nas/qvd/dw/*/itemsaggr_*.qvd")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "lib://Shared QVDs/dw/$(vDir)/ItemsAggr_$(vPeriod).qvd",
+        "lib://Shared QVDs/dw/*/ItemsAggr_*.qvd",
+        "lib://Shared QVDs/dw/$(vDir)/ItemsAggr_??????.qvd",
+        "lib://Shared QVDs/dw/*/ItemsAggr_$(=Date(AddMonths(Today(), -1), 'YYYYMM')).qvd",
+    ],
+)
+def test_qvds_named_by_reload_variables_link_through_one_pattern_dataset(
+    path: str,
+) -> None:
+    report = f"Sales: LOAD id, amount AS revenue FROM [{path}] (qvd);"
+    source, aspects = _run(
+        [_app("etl-app", PATTERN_ETL_SCRIPT), _app("report-app", report)]
+    )
+    items, sales = _urn("etl-app.items"), _urn("report-app.sales")
+
+    assert _upstreams(aspects, ITEMS_PATTERN, "add") == [items]
+    assert [u.dataset for u in aspects[sales]["UpstreamLineageClass"].upstreams] == [
+        ITEMS_PATTERN
+    ]
+    assert [u.dataset for u in aspects[items]["UpstreamLineageClass"].upstreams] == [
+        _urn("//nas/qvd/raw/items.qvd")
+    ]
+    assert set(source.reporter.qvd_path_patterns) == {
+        "etl-app: lib://QVD Data/dw/*/ItemsAggr_*.qvd",
+        "report-app: lib://Shared QVDs/dw/*/ItemsAggr_*.qvd",
+    }
+    assert QVD_PATH_PATTERNS_TITLE in [info.title for info in source.reporter.infos]
+    assert not source.reporter.unresolved_qvd_paths
+    assert not source.reporter.warnings
+
+
+def test_qvd_path_pattern_keeps_the_variables_the_app_resolves() -> None:
+    app = _app(
+        "etl-app",
+        "Items: LOAD 1 AS id AUTOGENERATE 1;\n"
+        "STORE Items INTO [lib://QVD Data/dw/$(vArea)/Items_$(vYearMonth).qvd] (qvd);",
+    )
+    app.variables = {"vArea": "Sales"}
+    source, aspects = _run(
+        [app], on_prem={"qvd_folder_aliases": {"//nas/qvd": "//nas.example.com/qvd"}}
+    )
+
+    assert _upstreams(
+        aspects, _urn("//nas.example.com/qvd/dw/sales/items_*.qvd"), "add"
+    ) == [_urn("etl-app.items")]
+    assert list(source.reporter.qvd_path_patterns) == [
+        "etl-app: lib://QVD Data/dw/Sales/Items_*.qvd"
+    ]
+
+
+def test_qvd_path_on_a_named_share_is_a_pattern() -> None:
+    parsed = parse_script(
+        "T: LOAD * FROM [\\\\server\\share\\dw\\Items_$(vYearMonth).qvd] (qvd);",
+        qvd_path_patterns=True,
+    )
+
+    assert [load.file for load in parsed.qvd_loads] == [
+        QvdReference(path="\\\\server\\share\\dw\\Items_*.qvd", pattern=True)
+    ]
+
+
+@pytest.mark.parametrize(
+    "statement, unresolved",
+    [
+        (
+            "All: LOAD * FROM [lib://QVD Data/dw/*.qvd] (qvd);",
+            "lib://QVD Data/dw/*.qvd",
+        ),
+        (
+            "Var: LOAD * FROM [lib://QVD Data/dw/$(vFile)] (qvd);",
+            "lib://QVD Data/dw/$(vFile)",
+        ),
+        (
+            "Rel: LOAD * FROM [dw/Items_$(vYearMonth).qvd] (qvd);",
+            "dw/Items_$(vYearMonth).qvd",
+        ),
+        (
+            "FOR EACH vConn IN 'A', 'B'\n"
+            "T: LOAD * FROM [lib://$(vConn)/Items_$(vYearMonth).qvd] (qvd);\n"
+            "NEXT vConn",
+            "lib://$(vConn)/Items_$(vYearMonth).qvd",
+        ),
+        (
+            "Expr: LOAD * FROM [lib://$(=Upper('dev'))QVD Data/Items_$(vYearMonth).qvd] (qvd);",
+            "lib://$(=Upper('dev'))QVD Data/Items_$(vYearMonth).qvd",
+        ),
+        (
+            "Unc: LOAD * FROM [\\\\$(vServer)\\share\\dw\\Items_$(vYearMonth).qvd] (qvd);",
+            "\\\\$(vServer)\\share\\dw\\Items_$(vYearMonth).qvd",
+        ),
+    ],
+)
+def test_qvd_path_that_may_match_any_file_is_no_pattern(
+    statement: str, unresolved: str
+) -> None:
+    parsed = parse_script(statement, qvd_path_patterns=True)
+
+    assert not parsed.qvd_loads
+    assert parsed.unresolved_qvd_paths == [unresolved]
+
+
+def test_qvd_path_is_no_pattern_when_the_app_variables_were_not_read() -> None:
+    app = _app("etl-app", PATTERN_ETL_SCRIPT)
+    app.variables_read_failed = True
+    source, aspects = _run([app])
+
+    assert ITEMS_PATTERN not in aspects
+    assert not source.reporter.qvd_path_patterns
+    assert list(source.reporter.unresolved_qvd_paths) == [
+        "etl-app: lib://QVD Data/dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd"
+    ]
+
+
+def test_qvd_path_is_no_pattern_when_patterns_are_off() -> None:
+    source, aspects = _run(
+        [_app("etl-app", PATTERN_ETL_SCRIPT)], on_prem={"link_qvd_path_patterns": False}
+    )
+
+    assert ITEMS_PATTERN not in aspects
+    assert not source.reporter.qvd_path_patterns
+    assert list(source.reporter.unresolved_qvd_paths) == [
+        "etl-app: lib://QVD Data/dw/$(vFolder)/ItemsAggr_$(vYearMonth).qvd"
+    ]
+
+
+def test_qvd_path_pattern_on_a_storage_connection_stays_unresolved() -> None:
+    script = PATTERN_ETL_SCRIPT.replace("lib://QVD Data/dw", "lib://Lake - Azure/dw")
+    source, _ = _run(
+        [_app("etl-app", script)], file_connection_to_storage=STORAGE_MAPPING
+    )
+
+    assert not source.reporter.qvd_path_patterns
+    assert list(source.reporter.unresolved_qvd_paths) == [
+        "etl-app: lib://Lake - Azure/dw/*/ItemsAggr_*.qvd"
+    ]
 
 
 def _written_upstreams(aspects: Dict[str, Dict[str, Any]], urn: str) -> List[str]:

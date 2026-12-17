@@ -66,8 +66,11 @@ describe('sortRecommendationModuleIds', () => {
 });
 
 describe('collectHomeRecommendationModuleIds', () => {
-    it('returns only Domains for the default Home V3 template', () => {
-        expect(collectHomeRecommendationModuleIds(DEFAULT_TEMPLATE)).toEqual([RecommendationModuleId.Domains]);
+    it('returns Domains and Platforms for the default Home V3 template', () => {
+        expect(collectHomeRecommendationModuleIds(DEFAULT_TEMPLATE)).toEqual([
+            RecommendationModuleId.Domains,
+            RecommendationModuleId.Platforms,
+        ]);
     });
 
     it('includes Platforms when present, sorted independently of template order', () => {

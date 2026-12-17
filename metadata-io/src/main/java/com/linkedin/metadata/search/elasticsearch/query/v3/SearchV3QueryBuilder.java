@@ -2,6 +2,8 @@ package com.linkedin.metadata.search.elasticsearch.query.v3;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_FIELD;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.metadata.config.search.ExactMatchConfiguration;
 import com.linkedin.metadata.config.search.PartialConfiguration;
 import com.linkedin.metadata.config.search.SearchConfiguration;
@@ -58,6 +60,7 @@ import com.linkedin.search.template.StructuredPropertyOperator;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -70,6 +73,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.Operator;
@@ -81,7 +85,11 @@ import org.opensearch.search.rescore.QueryRescorerBuilder;
 import org.opensearch.search.sort.SortBuilder;
 
 /** Builds the Elasticsearch request for a resolved Search V3 template. */
+@Slf4j
 public class SearchV3QueryBuilder {
+  // Bounded, and each entry expires, so a template's warning repeats at most hourly.
+  private static final Cache<String, Boolean> UNMATCHABLE_MINIMUM_WARNED =
+      Caffeine.newBuilder().maximumSize(1_000).expireAfterWrite(Duration.ofHours(1)).build();
   private final SearchTemplateLoader loader;
   private final SearchConfiguration searchConfiguration;
   private final V3SearchQueryBuilder keywordQueryBuilder;
@@ -184,7 +192,22 @@ public class SearchV3QueryBuilder {
     String body = rewrite(template.getQuery(), opContext, template);
     String renderedQuery = body == null ? null : SearchTemplateMustache.render(body, context);
     Set<String> removed = removedFields(base, queried);
+    String renderedClauses =
+        template.getClauses() == null
+            ? null
+            : SearchTemplateFieldPruner.pruneRenderedClauses(
+                SearchTemplateMustache.render(
+                    rewrite(template.getClauses(), opContext, template), context),
+                removed);
+    SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
+    // Only the body and clauses search: a synonym that only a score function or the rescore read
+    // matched nothing
+    List<String> searchedSynonyms = builtContext.searchedSynonyms();
+    boolean mergesClauses = renderedClauses != null && !renderedClauses.isBlank();
+    boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
+    boolean emptiedShouldBody = false;
+    String parsedBody = null;
     if (renderedQuery == null || renderedQuery.isBlank()) {
       built = QueryBuilders.matchAllQuery();
     } else {
@@ -192,26 +215,54 @@ public class SearchV3QueryBuilder {
       // everything instead would return the whole index for any text.
       String prunedQuery = SearchTemplateFieldPruner.pruneRendered(renderedQuery, removed);
       SearchTemplateJson.rejectForbidden(prunedQuery, "query");
-      built =
-          prunedQuery == null
-              ? new MatchNoneQueryBuilder()
-              : SearchTemplateJson.parseQuery(prunedQuery);
-    }
-    built =
-        propertyClauses(
-            built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
-    if (template.getClauses() != null) {
-      String renderedClauses =
-          SearchTemplateFieldPruner.pruneRenderedClauses(
-              SearchTemplateMustache.render(
-                  rewrite(template.getClauses(), opContext, template), context),
-              removed);
-      SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
-      if (renderedClauses != null && !renderedClauses.isBlank()) {
-        built = SearchTemplateJson.mergeClauses(built, renderedClauses);
+      if (prunedQuery != null) {
+        built = SearchTemplateJson.parseQuery(prunedQuery);
+        parsedBody = prunedQuery;
+      } else {
+        built = new MatchNoneQueryBuilder();
+        emptiedShouldBody =
+            clausesMinimum
+                && SearchTemplateJson.shouldClausesOnly(renderedQuery)
+                && SearchTemplateJson.holdsMatchableShould(renderedClauses);
       }
     }
+    QueryBuilder composed =
+        propertyClauses(
+            built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
+    boolean wrapped = composed != built;
+    if (emptiedShouldBody && !wrapped) {
+      // A body of should clauses that pruning emptied adds no clause, so the clauses' own should
+      // clauses must meet the minimum, which keeps the requirement of the query the template wrote.
+      // When none of those can match, no clause of the query reads the text, so it still searches
+      // nothing. Beside structured-property clauses the body stays one should that never matches:
+      // an empty bool there would match every document.
+      composed = QueryBuilders.boolQuery();
+    } else if (clausesMinimum && !wrapped && parsedBody != null) {
+      // The clauses merge into the body itself, so their minimum counts its should clauses as the
+      // template wrote them. Beside structured-property clauses the body stays one should, parsed
+      // as every search parses it, so its own minimum counts what it always counted.
+      composed = SearchTemplateJson.parseQueryAsWritten(parsedBody);
+    }
+    built = composed;
+    if (mergesClauses) {
+      built = SearchTemplateJson.mergeClauses(built, renderedClauses);
+    }
     built = SearchTemplateFieldPruner.prune(built, removed);
+    // Pruning leaves fewer should clauses, but the minimum keeps requiring as many as it required
+    // of the query the template wrote. Beside structured-property clauses the body stays one
+    // should, so the count does not change, and the wrapper keeps requiring one of them.
+    if (clausesMinimum) {
+      built =
+          wrapped
+              ? SearchTemplateJson.keepTheWrapperRequirement(built)
+              : SearchTemplateJson.keepTheWrittenRequirement(
+                  built, SearchTemplateJson.writtenShouldCount(renderedQuery, renderedClauses));
+    }
+    // Only a minimum the clauses set is counted: one the body sets was never a clauses rule.
+    if (clausesMinimum && SearchTemplateJson.minimumUnmatchable(built)) {
+      unmatchableMinimum(
+          opContext, template.getUrn(), built, SearchTemplateJson.minimumOf(renderedClauses));
+    }
     String functionScore =
         template.getFunctionScore() == null
             ? null
@@ -295,7 +346,8 @@ public class SearchV3QueryBuilder {
         sourceFields,
         matchTierFields,
         queriedFieldSources(opContext, queriedRoots),
-        template.getSearchType());
+        template.getSearchType(),
+        searchedSynonyms);
   }
 
   /**
@@ -318,7 +370,28 @@ public class SearchV3QueryBuilder {
     return selected;
   }
 
-  private record TemplateContext(@Nonnull Map<String, Object> values, int estimatedClauses) {}
+  /**
+   * {@code synonyms} is the capped {@code synonyms} list when a section references it. Such a body
+   * searches each word's own synonyms, which the synonym graph skips for a word inside a longer
+   * phrase, so the matched-field scan takes the list as well.
+   */
+  /**
+   * @param offered the synonyms the context offers a body to loop over
+   * @param read the synonyms a render read so far, which a branch the query does not take never
+   *     reads
+   */
+  private record TemplateContext(
+      @Nonnull Map<String, Object> values,
+      int estimatedClauses,
+      @Nonnull List<String> offered,
+      @Nonnull Set<String> read) {
+
+    /** The offered synonyms the renders so far read, in the order offered. */
+    @Nonnull
+    List<String> searchedSynonyms() {
+      return offered.stream().filter(read::contains).toList();
+    }
+  }
 
   /**
    * The write-time sample cannot see every score function on the request schema. Count the DSL that
@@ -580,10 +653,8 @@ public class SearchV3QueryBuilder {
         SearchTemplateContextVariables.FOUR_GRAM_FACTOR, exactNumber(grams.getFourGramFactor()));
     context.put(SearchTemplateContextVariables.URN_FACTOR, exactNumber(partial.getUrnFactor()));
     context.put(SearchTemplateContextVariables.PARTIAL_FACTOR, exactNumber(partial.getFactor()));
-    putQueryShape(context, shape, normalization.synonymCap());
-    if (shape.nameOnly) {
-      context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
-    }
+    Set<String> readSynonyms = new LinkedHashSet<>();
+    shape.putContext(context, normalization.synonymCap(), readSynonyms);
     context.putAll(template.getParameters());
     if (template.isClasspathBridge()) {
       context.put(SearchTemplateViewer.URN, SearchTemplateViewer.urn(opContext));
@@ -608,14 +679,14 @@ public class SearchV3QueryBuilder {
               ? SearchTemplateViewer.domainListJson(opContext)
               : "[]");
     }
-    Map<String, Object> queryFlags = new LinkedHashMap<>();
-    queryFlags.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, shape.alphanumericSplit);
-    queryFlags.put(
-        SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT, shape.exactNameLetterDigit());
-    context.put(SearchTemplateContextVariables.FLAGS, queryFlags);
+    context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
     SearchTemplateContextVariables.requireProduced(
         context.keySet(), template.getParameters().keySet());
-    return new TemplateContext(context, estimatedClauses);
+    return new TemplateContext(
+        context,
+        estimatedClauses,
+        SearchTemplateQueryShape.capped(shape.synonyms, normalization.synonymCap()),
+        readSynonyms);
   }
 
   private static void putScoreFunctions(
@@ -803,115 +874,6 @@ public class SearchV3QueryBuilder {
         String.join("\n", template.getQueryFragments().values()));
   }
 
-  private static void putQueryShape(
-      @Nonnull Map<String, Object> context,
-      @Nonnull SearchTemplateQueryShape shape,
-      int synonymCap) {
-    List<String> synonyms = shape.synonyms;
-    if (synonymCap < synonyms.size()) {
-      synonyms = synonymCap <= 0 ? List.of() : synonyms.subList(0, synonymCap);
-    }
-    if (!synonyms.isEmpty()) {
-      context.put(SearchTemplateContextVariables.SYNONYM_QUERIES, synonyms);
-      context.put(
-          SearchTemplateContextVariables.SYNONYMS,
-          SearchTemplateMustache.synonymElements(synonyms));
-    }
-    if (shape.wildcardTerm != null) {
-      context.put(SearchTemplateContextVariables.WILDCARD_TERM, shape.wildcardTerm);
-    }
-    if (shape.multiWord) {
-      context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
-    }
-    if (shape.longQuery) {
-      context.put(SearchTemplateContextVariables.LONG_QUERY, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.LONG_PHRASE, Boolean.TRUE);
-    }
-    if (shape.dotted) {
-      context.put(SearchTemplateContextVariables.DOTTED_QUERY, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.DOTTED, Boolean.TRUE);
-    }
-    if (shape.fullyQualifiedName) {
-      context.put(SearchTemplateContextVariables.FULLY_QUALIFIED_NAME, Boolean.TRUE);
-    }
-    if (shape.deepPath) {
-      context.put(SearchTemplateContextVariables.DEEP_PATH, Boolean.TRUE);
-    }
-    if (shape.longExactName) {
-      context.put(SearchTemplateContextVariables.LONG_EXACT_NAME, Boolean.TRUE);
-    }
-    if (shape.operatorEscaped) {
-      context.put(SearchTemplateContextVariables.OPERATOR_ESCAPED, Boolean.TRUE);
-    }
-    if (SearchTemplateQueryShape.stopOnEmptyLight(shape.raw)) {
-      context.put(SearchTemplateContextVariables.SPACELESS_IDENTIFIER, Boolean.TRUE);
-    }
-    if (shape.wholeIdentifier != null) {
-      context.put(SearchTemplateContextVariables.WHOLE_IDENTIFIER, shape.wholeIdentifier);
-    }
-    if (shape.letterDigitQuery != null) {
-      context.put(SearchTemplateContextVariables.LETTER_DIGIT_PARTS, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.LETTER_DIGIT_QUERY, shape.letterDigitQuery);
-    }
-    if (shape.fqnQuery != null) {
-      context.put(SearchTemplateContextVariables.FQN_PARTS, Boolean.TRUE);
-      context.put(SearchTemplateContextVariables.FQN_QUERY, shape.fqnQuery);
-    }
-    putSpacelessDotted(context, shape);
-  }
-
-  /**
-   * Completeness tiers for a spaceless dotted query. The full path and the qualifier prefix are
-   * each one bounded keyword match, so a deeper name does not add clauses. Patterns treat {@code
-   * *}, {@code ?}, and {@code \} as literals. The name whole-identifier clause uses the full-path
-   * patterns as a filter: the dataset key is indexed on {@code name}, and a shorter key that merely
-   * contains the same tokens would otherwise outrank the bounded path. Patterns keep the written
-   * case. A keyword-root wildcard cannot set {@code case_insensitive}: OpenSearch 3 fails that
-   * shard. {@link SearchTemplateJson#parseQuery} drops the flag and adds the lowercase pattern.
-   */
-  private static void putSpacelessDotted(
-      @Nonnull Map<String, Object> context, @Nonnull SearchTemplateQueryShape shape) {
-    if (!shape.spacelessDotted) {
-      return;
-    }
-    String terminal = shape.terminalSegment;
-    List<String> qualifiers = new ArrayList<>(shape.qualifierSegments);
-    List<String> segments = new ArrayList<>(qualifiers);
-    segments.add(terminal);
-    context.put(SearchTemplateContextVariables.SPACELESS_DOTTED, Boolean.TRUE);
-    context.put(SearchTemplateContextVariables.TERMINAL_SEGMENT, terminal);
-    putBoundedPath(
-        context,
-        String.join(".", segments),
-        SearchTemplateContextVariables.DOTTED_PATH,
-        SearchTemplateContextVariables.DOTTED_PATH_PREFIX,
-        SearchTemplateContextVariables.DOTTED_PATH_SUFFIX,
-        SearchTemplateContextVariables.DOTTED_PATH_CONTAINS);
-    // One joined prefix, not one clause set per segment. The query size stays fixed as the path
-    // gets deeper, and a single shared segment is not enough context.
-    putBoundedPath(
-        context,
-        String.join(".", qualifiers),
-        SearchTemplateContextVariables.QUALIFIER_PATH,
-        SearchTemplateContextVariables.QUALIFIER_PATH_PREFIX,
-        SearchTemplateContextVariables.QUALIFIER_PATH_SUFFIX,
-        SearchTemplateContextVariables.QUALIFIER_PATH_CONTAINS);
-  }
-
-  private static void putBoundedPath(
-      @Nonnull Map<String, Object> context,
-      @Nonnull String path,
-      @Nonnull String exact,
-      @Nonnull String prefix,
-      @Nonnull String suffix,
-      @Nonnull String contains) {
-    String literal = SearchTemplateQueryShape.wildcardLiteral(path);
-    context.put(exact, path);
-    context.put(prefix, literal + ".*");
-    context.put(suffix, "*." + literal);
-    context.put(contains, "*." + literal + ".*");
-  }
-
   @Nonnull
   /**
    * Whether every queried entity that has a name field opted into {@code v3.lowercase}. An entity
@@ -1062,6 +1024,29 @@ public class SearchV3QueryBuilder {
       return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
     }
     return resolved.getPath();
+  }
+
+  /**
+   * The write checks reject a clauses minimum with no should clause to count, but a template stored
+   * before they did, or a should list this query's shape leaves empty, can still compose one. It
+   * matches no document, so it is counted, and logged at most once an hour per template.
+   */
+  private static void unmatchableMinimum(
+      @Nonnull OperationContext opContext,
+      @Nonnull String urn,
+      @Nonnull QueryBuilder built,
+      @Nullable String written) {
+    SearchTemplateMetrics.unmatchableMinimum(opContext, urn);
+    if (UNMATCHABLE_MINIMUM_WARNED.asMap().putIfAbsent(urn, Boolean.TRUE) == null) {
+      BoolQueryBuilder bool = (BoolQueryBuilder) built;
+      log.warn(
+          "Search template {} sets clauses minimum_should_match {}, which requires {} should"
+              + " clauses, and the search composes {} after pruning, so it matches no document",
+          urn,
+          written,
+          bool.minimumShouldMatch(),
+          bool.should().size());
+    }
   }
 
   /**

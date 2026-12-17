@@ -28,6 +28,10 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     UnchangedApp,
     UnreadItem,
 )
+from datahub.ingestion.source.qlik_sense.field_lineage import (
+    refs_of_field_sources,
+    schema_field_parent,
+)
 from datahub.ingestion.source.qlik_sense.file_lineage import qri_part_id
 from datahub.ingestion.source.qlik_sense.qlik_api import QlikAPI
 from datahub.ingestion.source.qlik_sense.qlik_base_api import (
@@ -35,11 +39,13 @@ from datahub.ingestion.source.qlik_sense.qlik_base_api import (
     UNREAD_SPACES,
     ReadErrors,
 )
-from datahub.ingestion.source.qlik_sense.qlik_sense import (
-    QlikSenseSource,
-    _refs_of_field_sources,
-)
+from datahub.ingestion.source.qlik_sense.qlik_sense import QlikSenseSource
 from datahub.ingestion.source.qlik_sense.script_lineage import ScriptTableLineage
+from datahub.ingestion.source.qlik_sense.source_models import (
+    ResolvedSource,
+    UntypedTable,
+)
+from datahub.ingestion.source.qlik_sense.table_matching import name_unknown_tables
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     DatasetPropertiesClass,
@@ -414,8 +420,8 @@ def test_app_table_lineage_is_only_added_to_when_the_app_it_loads_may_be_unread(
         if w.title == "Lineage of Qlik app tables only added to"
     ]
     assert context == [
-        "app=report-app, reason=the tables of source app other-app are not known "
-        "this run, tables=Curves, Prices"
+        "app=report-app, reason=the tables of a source app are not known "
+        "this run (other-app), tables=Curves, Prices"
     ]
 
 
@@ -562,6 +568,37 @@ def test_data_model_tables_get_their_lineage_graph_node(
     assert errors.unmatched_graph_tables == unmatched
 
 
+def test_data_model_table_without_a_table_qri_keeps_its_lineage_graph_node(
+    requests_mock: requests_mock_module.Mocker,
+) -> None:
+    requests_mock.get(f"{BASE_URL}/api-keys", json={})
+    api = QlikAPI(QlikSourceConfig.model_validate(CLOUD_CONFIG))
+    requests_mock.get(
+        _expand_url(DATA_MODEL_APP),
+        json={"graph": {"nodes": {f"{DATA_MODEL_APP}#Ord": {"label": "Orders"}}}},
+    )
+    requests_mock.get(
+        re.compile(r".*level=FIELD$"),
+        json={"graph": {"nodes": {f"{DATA_MODEL_APP}#Ord#F": {"label": "id"}}}},
+    )
+    requests_mock.post(
+        re.compile(r".*/overview$"),
+        json={
+            "resources": [
+                {"lineage": [{"tableLabel": "Other", "tableQRI": f"{SOURCE_QVD}#X"}]}
+            ]
+        },
+    )
+    table = _data_model_table()
+    errors = ReadErrors()
+
+    api._add_qri_of_tables([table], "dm-app", errors)
+
+    assert table.tableQri is None
+    assert table.graphQri == f"{DATA_MODEL_APP}#Ord"
+    assert errors.unmatched_graph_tables == []
+
+
 def _data_model_table() -> QlikTable:
     return QlikTable.model_validate(
         {
@@ -582,7 +619,7 @@ def _data_model_table() -> QlikTable:
 def _data_model_app(
     unmatched_graph_tables: Optional[List[str]] = None,
     lineage_graph_missing: bool = False,
-    table_qri: str = f"{SOURCE_QVD}#Orders",
+    table_qri: Optional[str] = f"{SOURCE_QVD}#Orders",
 ) -> App:
     data_model = _app("dm-app", [])
     table = _data_model_table()
@@ -732,6 +769,52 @@ def test_dataset_store_lineage_of_an_app_with_unmatched_graph_tables(
         assert not _removed_upstreams(ops.get(stored, []))
         [context] = only_added
         assert stored in context
+
+
+@pytest.mark.parametrize("script_table", ["data", "mapping", None])
+@patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
+def test_dataset_store_lineage_of_a_table_kept_after_its_store(
+    mock_api_cls: MagicMock, script_table: Optional[str]
+) -> None:
+    stored = _urn("space-1.stored.qvd")
+    source = _source(
+        mock_api_cls,
+        DATASETS,
+        items=[
+            _data_model_app(table_qri=None),
+            _dataset("stored.qvd", STORED_QVD, [f"{DATA_MODEL_APP}#Ord"]),
+        ],
+    )
+    script_tables = (
+        [
+            ScriptTableLineage(
+                label="Orders",
+                identifier="dm-app.orders",
+                upstream_urns=[make_dataset_urn("postgres", "db.sales.orders")],
+                mapping=script_table == "mapping",
+            )
+        ]
+        if script_table
+        else []
+    )
+
+    with patch.object(
+        QlikSenseSource,
+        "_build_script_tables",
+        lambda self, app, parsed=None: script_tables,
+    ):
+        workunits = list(source.get_workunits_internal())
+
+    unmatched = _warning_contexts(
+        source, "Qlik app tables not matched to their lineage graph"
+    )
+    if script_table == "data":
+        assert _lineage(workunits)[1][stored] == [_urn("dm-app.orders")]
+        assert not unmatched
+    else:
+        assert stored not in _lineage(workunits)[1]
+        [context] = unmatched
+        assert "dm-app" in context and "Orders" in context
 
 
 @pytest.mark.parametrize(
@@ -1779,9 +1862,12 @@ def test_kept_app_carries_whether_its_graph_tables_are_unresolved(
 
     source._keep_unchanged_app(UnchangedApp(id="dm-app", fingerprint="f"))
 
-    assert source._resolve_source(f"{DATA_MODEL_APP}#Ord", "x", None) == (orders, None)
+    assert source._resolve_source(f"{DATA_MODEL_APP}#Ord", "x", None) == ResolvedSource(
+        urn=orders, unknown_reason=None
+    )
     # A graph table its last read had no URN for may still be one of its tables.
-    urn, unknown = source._resolve_source(f"{DATA_MODEL_APP}#Cust", "x", None)
+    resolved = source._resolve_source(f"{DATA_MODEL_APP}#Cust", "x", None)
+    urn, unknown = resolved.urn, resolved.unknown_reason
     assert urn is None
     assert (unknown is not None) is graph_tables_unresolved
     recorded = source.app_state.record.call_args.args[1]
@@ -1984,7 +2070,7 @@ def test_unnamed_script_table_takes_its_data_model_name() -> None:
         column_upstreams={"sku": [], "price": []},
     )
 
-    QlikSenseSource._name_unknown_tables(app, [unnamed, unknown_columns, named])
+    name_unknown_tables(app, [unnamed, unknown_columns, named])
 
     assert (unnamed.label, unnamed.identifier) == ("Orders", "etl-app.orders")
     assert (unknown_columns.label, unknown_columns.identifier) == (
@@ -2249,9 +2335,9 @@ def test_untyped_graph_table_takes_types_from_the_dataset_it_stores(
     curve, curve_table = _urn("etl-app.curve"), f"{ETL_APP}#Curve"
     source._app_table_urns_by_qri = {curve_table: curve}
     source._untyped_tables = {
-        curve: (
-            "etl-app.curve",
-            [
+        curve: UntypedTable(
+            identifier="etl-app.curve",
+            schema_fields=[
                 SchemaField(name="Day"),
                 SchemaField(name="Year"),
                 SchemaField(name="Id"),
@@ -4144,8 +4230,8 @@ def test_field_source_never_picks_between_columns_differing_in_case() -> None:
     ]
     field_id = _field_qri("t", "ORDER_ID").rpartition("#")[2]
 
-    assert _refs_of_field_sources(refs, "ORDER_ID", {field_id}) == []
-    assert _refs_of_field_sources(refs[:1], "ORDER_ID", {field_id}) == refs[:1]
+    assert refs_of_field_sources(refs, "ORDER_ID", {field_id}) == []
+    assert refs_of_field_sources(refs[:1], "ORDER_ID", {field_id}) == refs[:1]
 
 
 @patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
@@ -4172,7 +4258,7 @@ def test_kept_reader_of_a_graph_named_dataset_counts_toward_its_path(
 
     assert apps_by_urn[prices].apps == {"report-app", "kept-app"}
     # The kept app may load another file of that name, so no path is certain.
-    path, _ = source._graph_named_path("prices.qvd", apps_by_urn[prices])
+    path = source._graph_named_path("prices.qvd", apps_by_urn[prices]).path
     assert path is None
 
 
@@ -4219,8 +4305,30 @@ def test_kept_reader_of_a_left_out_graph_named_dataset_counts_toward_its_path(
     apps_by_urn = source._read_graph_named_reloads()
 
     assert apps_by_urn[prices].apps == {"report-app", "kept-app"}
-    path, _ = source._graph_named_path("prices.qvd", apps_by_urn[prices])
+    path = source._graph_named_path("prices.qvd", apps_by_urn[prices]).path
     assert path is None
+
+
+@patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
+def test_kept_reader_whose_checkpoint_fails_to_load_is_reported(
+    mock_api_cls: MagicMock,
+) -> None:
+    source = _source(mock_api_cls, DATASETS)
+    prices = _urn(UNLISTED_QVD)
+    source._graph_named_resources = {prices: "prices.qvd"}
+    source._graph_resource_readers = {prices: {"report-app"}}
+    source._kept_app_ids = {"kept-app"}
+    source.app_state = MagicMock()
+    source.app_state.previous.side_effect = RuntimeError("checkpoint unavailable")
+    mock_api_cls.return_value.get_reload_statements.side_effect = lambda app_id: [
+        _load("lib://hidden:datafiles/prices.qvd")
+    ]
+
+    apps_by_urn = source._read_graph_named_reloads()
+
+    assert apps_by_urn[prices].apps == {"report-app"}
+    assert len(source._checkpoint_load_failures) == 1
+    assert source._checkpoint_load_failures[0].startswith("kept-app: ")
 
 
 @patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
@@ -4264,3 +4372,10 @@ def test_lib_path_spellings_follow_a_replaced_spelling(
     assert source._script_spelling("lib://finance:lake/orders.qvd").startswith(
         "lib://Finance:Lake/"
     )
+
+
+def test_schema_field_parent_returns_none_for_a_malformed_urn() -> None:
+    # Lineage another tool wrote may hold a URN DataHub cannot parse.
+    dataset = make_dataset_urn("qlik-sense", "orders", "PROD")
+    assert schema_field_parent(make_schema_field_urn(dataset, "id")) == dataset
+    assert schema_field_parent("urn:li:schemaField:(not-a-dataset") is None

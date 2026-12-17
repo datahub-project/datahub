@@ -380,6 +380,15 @@ class SigmaSourceReport(StaleEntityRemovalSourceReport):
     # warehouse table name rather than the element name, and a column with an
     # empty formula.
     data_model_element_fgl_warehouse_resolved: int = 0
+    # FGL emitted for a ref naming a warehouse table the element reads, for a
+    # column with no inode-<url_id>/<COL> columnId.
+    data_model_element_fgl_warehouse_table_name_resolved: int = 0
+    # Such refs left without that edge, once per column and ref: the name
+    # may mean something else (or a Data Model the element reads was not
+    # loaded), the ref has three parts, the connection is unmappable, or the
+    # column would be a guess on a case-preserving platform or no plain
+    # identifier. A declined ref may also count in cross_dm_deferred.
+    data_model_element_fgl_warehouse_table_name_declined: int = 0
     # Refs whose source element is in this DM but not listed as an upstream by
     # /lineage, whose cross-DM rescue (_try_emit_self_named_cross_dm_fgl) found
     # no match, and that orphan recovery declined (see
@@ -493,29 +502,20 @@ class SigmaSourceReport(StaleEntityRemovalSourceReport):
     element_dm_edge: ElementDmEdgeReport = field(default_factory=ElementDmEdgeReport)
 
     # DM customSQL element SQL parsing counters.
-    # Elements skipped before aggregator registration (no definition, missing /
-    # unknown connection, unsupported platform, duplicate source_id).
+    # Elements skipped: no definition, missing / unknown connection,
+    # unsupported platform, more than one customSQL source, or SQL that
+    # reads no warehouse table.
     dm_customsql_skipped: int = 0
-    dm_customsql_aggregator_invocations: int = 0
-    dm_customsql_aggregator_invocation_errors: int = 0
     dm_customsql_parse_failed: int = 0
     dm_customsql_upstream_emitted: int = 0
+    # Elements with at least one column lineage edge.
     dm_customsql_column_lineage_emitted: int = 0
-    # FGL downstream fields dropped because the SQL column name had no matching
-    # Sigma display column (formula ref absent or element name mismatch).
-    dm_customsql_fgl_downstream_unmapped: int = 0
-    # Elements whose col mapping was populated (at least partially) via the
-    # columnId path rather than formula bracket refs alone.  Non-zero confirms
-    # the passthrough-column bridge is active.
-    dm_customsql_col_mapping_via_columnid: int = 0
-    # columnIds that could not be used as SQL column names (per-column encounter).
-    # Fired for bare non-UPPER_SNAKE identifiers, non-inode slash-shaped IDs, and
-    # inode entries with an empty native part.  Non-zero on Snowflake means the DM
-    # has composition-formula columns (expected); non-zero on other warehouses may
-    # indicate unrecognised columnId formats.  Falls back to formula-ref path.
-    dm_customsql_col_mapping_columnid_rejected: int = 0
+    # Element columns reading the SQL that did / did not get column lineage;
+    # each unresolved column is also listed in a report warning with its reason.
+    dm_customsql_columns_resolved: int = 0
+    dm_customsql_columns_unresolved: int = 0
 
-    # Workbook customSQL chart SQL parsing counters (mirrors dm_customsql_* set).
+    # Workbook customSQL chart SQL parsing counters.
     workbook_customsql_skipped: int = 0
     workbook_customsql_aggregator_invocations: int = 0
     workbook_customsql_aggregator_invocation_errors: int = 0
@@ -730,10 +730,12 @@ class SigmaSourceConfig(
         default_factory=dict,
         description=(
             "Per-connection env / platform_instance overrides for warehouse URN "
-            "construction from DM element lineage. Keys are Sigma connectionIds "
+            "construction from DM element lineage and from custom SQL in Data "
+            "Models and workbooks. Keys are Sigma connectionIds "
             "(visible in the Sigma admin UI or /v2/connections response). "
             "When a connection is not listed, the Sigma source's own env is used "
-            "and platform_instance defaults to None, which is correct for "
+            "and platform_instance defaults to None (the Sigma recipe's own "
+            "platform_instance is never used), which is correct for "
             "single-env, single-instance deployments. For multi-env or "
             "multi-instance warehouse setups, add an entry here so the emitted "
             "UpstreamLineage edge points at the URN the warehouse connector "

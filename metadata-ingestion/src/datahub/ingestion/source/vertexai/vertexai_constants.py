@@ -1,7 +1,5 @@
 import re
-from typing import Dict, List, Literal, Set, Type
-
-from google.cloud import aiplatform
+from typing import Dict, List, Literal, Set
 
 # Platform identifier
 PLATFORM: Literal["vertexai"] = "vertexai"
@@ -9,9 +7,27 @@ PLATFORM: Literal["vertexai"] = "vertexai"
 # Progress logging configuration
 PROGRESS_LOG_INTERVAL = 100
 
+VERTEX_CALL_TIMEOUT_SECS: float = 60.0
+# One full quota minute: Vertex AI quotas are per minute, so a shorter wait meets the same 429.
+QUOTA_RETRY_WAIT_SECS: float = 60.0
+
 # Kubeflow Pipelines timestamp suffix pattern (appended to display_name for each run)
 # Example: "my-pipeline-20241107083959" -> extract "my-pipeline"
 KUBEFLOW_TIMESTAMP_SUFFIX_PATTERN = re.compile(r"-\d{14}$")
+
+# Label Vertex puts on a pipeline run and on every CustomJob it starts for that run.
+PIPELINE_BILLING_LABEL = "vertex-ai-pipelines-run-billing-id"
+# Display name of such a CustomJob: the run's billing id, then the task id (can be negative).
+PIPELINE_BACKING_JOB_NAME = re.compile(r"^caip_pipelines_(-?\d+)_(-?\d+)$")
+
+# Custom properties of a task run, naming the jobs that ran it (resource names and record URNs).
+TASK_RUN_MAIN_JOB = "main_job"
+TASK_RUN_MAIN_JOB_RECORD = "main_job_record"
+TASK_RUN_FAILED_JOBS = "failed_jobs"
+TASK_RUN_FAILED_JOB_RECORDS = "failed_job_records"
+TASK_RUN_JOB_SEPARATOR = ","
+# Custom property of a job record, naming the task run it belongs to.
+JOB_PIPELINE_TASK_RUN = "pipeline_task_run"
 
 # Field names for object attributes
 UPDATE_TIME_FIELD = "update_time"
@@ -93,6 +109,16 @@ DETAIL_SWITCHES: Dict[str, str] = {
 LINKS_LOST_ON_STOP = frozenset({DetailCalls.PIPELINE_LOOKUP})
 # Only the lost pipeline's own region is held back.
 PIPELINE_LINKS_ELSEWHERE = 'Models in other regions or projects used by these pipelines may lose their pipeline "used by" links until a run reads these pipelines again.'
+MODEL_ASPECT_READ_BATCH = 100
+STORED_MODEL_LINKS_NOT_READ_TITLE = "Stored model links not read"
+STORED_MODEL_LINKS_FILE_SINK = "This run has no DataHub connection to read from, because its sink does not write to DataHub, so the links DataHub already stores for models and model groups are not read. Loading the output of a `file` or `console` sink into DataHub later replaces the stored links of each model and model group with the links found in this run, and no lineage-only update is written for a model or model group this run did not write. To keep the stored links, ingest with a `datahub-rest` sink or set `datahub_api`."
+STORED_MODEL_LINKS_NO_CONNECTION = "The recipe has no DataHub connection the connector can read from, so the links DataHub already stores for models and model groups are not read. Each model and model group is written with only the links found in this run, which replace the stored links, and no lineage-only update is written for a model or model group this run did not write. Set `datahub_api` in the recipe, or `rest_fallback` on the `datahub-kafka` sink."
+NON_DATAHUB_SINK_TYPES = frozenset({"file", "console", "blackhole", "datahub-lite"})
+LINEAGE_ONLY_WRITE_SKIPPED_TITLE = "Model links not written"
+LINEAGE_ONLY_WRITE_SKIPPED = "This run found new links for a model, model group or training data, and no lineage-only update was written for them, because DataHub does not store the properties or training data they would be added to."
+DATAHUB_READ_ERROR_TITLE = "DataHub could not be read"
+DATAHUB_READ_ERROR = "DataHub refused the read of the links it stores for models and model groups, or has no such route at that address, and the error repeats on every run, so this region's models, model groups, deployments and evaluations are kept as they were. The token the recipe uses for DataHub (`datahub_api`, or the sink) needs read access to DataHub, and a 401 can also mean that it is missing or expired. Its server address must point at DataHub GMS, because a 404 can mean a wrong address."
+CHECKPOINT_READ_ERROR = "The state the last run saved could not be read from DataHub, so this project could not be read and its earlier entities are kept. Check that DataHub is reachable at the server address the recipe uses for it (`datahub_api`, or the sink) and that its token has read access to DataHub."
 REGION_DISCOVERY_FAILED = "Could not list regions, so only the listed regions (`regions`, else `region`) are read. Entity names do not carry their region, so every earlier entity of the project is kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project: stale-entity removal is paused for this project until discovery works again. A refusal needs aiplatform.locations.list; to skip discovery, set `discover_regions: false` and list `regions`."
 LOCATIONS_SKIPPED_TITLE = "Vertex AI locations skipped"
 LOCATIONS_SKIPPED = "These locations of the project are not read. `newer_regions` are Vertex AI regions the installed Google Cloud SDK (google-cloud-aiplatform) cannot read yet; `multi_regions` are multi-region locations and `unsupported` is the `global` location, which the connector does not read yet. Full coverage is planned for a later release."
@@ -117,12 +143,37 @@ LEGACY_RUN_EXECUTIONS = (
 UNSCOPED_KEPT_TITLE = "Pipelines and containers kept in every project"
 UNSCOPED_KEPT = "A read was lost in the project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses."
 UNSCOPED_KEPT_DISCOVERED = "A read was lost in the discovered project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses. If this repeats on every run, exclude the project with `project_id_pattern`, or restore its access."
+UNSCOPED_KEPT_DATAHUB = "DataHub could not be read in the project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses. If this repeats on every run, check that DataHub is reachable at the server address the recipe uses for it (`datahub_api`, or the sink), that the address points at DataHub GMS, and that its token has read access to DataHub."
 UNSCOPED_REMOVED_TITLE = "Experiment folders not kept while unreadable"
 UNSCOPED_REMOVED = "A read in the discovered project named in the context was refused, or failed in a way that repeats, so its earlier experiment folders are not kept for it this run, and stale-entity removal can soft-delete them. They come back on the first run that reads them. To stop this, exclude the project with `project_id_pattern`, or restore its access."
+QUOTA_WAITS_TITLE = "Vertex AI quota waits"
+QUOTA_WAITS_RATE_LIMIT_OFF = "Some Vertex AI requests hit the quota and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, turn on `rate_limit`."
+QUOTA_WAITS_RATE_LIMIT_ON = "Some Vertex AI requests hit the quota even with `rate_limit` on, and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, lower `requests_per_min` to leave room under the quota, which other workloads in the same project and region also use."
+TEMPORARY_RETRIES_TITLE = "Vertex AI retries after temporary errors"
+TEMPORARY_RETRIES_MESSAGE = "Some Vertex AI requests met a server error, a timeout, a dropped connection or a failed token refresh and were tried again. They are counted by call kind, project and region, `temporary_error_retries` shows the largest counts, and the call kinds are in the context."
+INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"
+INCREMENTAL_LINEAGE_IGNORED = "`incremental_lineage` has no effect for Vertex AI, because pipeline task lineage is always added. You can remove it from the recipe."
 UNEXPECTED_ERROR_TITLE = "Unexpected error while reading Vertex AI"
 UNEXPECTED_ERROR = "This looks like an error in the connector, not one from Google Cloud. Earlier entities are kept, because the error says nothing about what Vertex AI holds. Report it to DataHub with this entry and the ingestion log run with debug logging."
 UNEXPECTED_DETAIL_ERROR = "This looks like an error in the connector, not one from Google Cloud, so this detail was skipped. What depends on it is written without it, or kept as it was when it cannot be written without it. Report it to DataHub with this entry and the ingestion log run with debug logging."
 EVALUATIONS_KEPT_PROJECT_WIDE = "Earlier model evaluations in this project are kept until this model's evaluation list can be read, and evaluations deleted from other models are removed once it reads again. Evaluation names carry only the evaluation id, so they cannot be tied to one model."
+PIPELINE_LIST_LOST_JOBS = "Pipeline-backed custom jobs of pipeline runs that were not read get no job record in this run; their job records from earlier runs are kept."
+BACKING_JOBS_SKIPPED_TITLE = "Pipeline-backed jobs skipped"
+BACKING_JOBS_SKIPPED = "Pipeline-backed custom jobs were skipped because their pipeline runs were not read in this ingestion (the run was deleted, was not updated since the last ingestion, or could not be read), or because their run was read but has no task run for them. These jobs get no job record in this run."
+BACKING_JOBS_NOT_LINKED_TITLE = "Pipeline-backed jobs not linked"
+BACKING_JOBS_NOT_LINKED = "Linking pipeline-backed custom jobs to their task runs failed in a region whose training job listing had already failed, so the jobs held from that listing get no job record in this run."
+# The count is in pipeline_task_details_without_step; the context keeps only a sample.
+UNMATCHED_DETAILS_TITLE = "Pipeline task details match no step"
+UNMATCHED_DETAILS = "Some task details of a pipeline run match no step of its pipeline spec, so they get no task run."
+EXTRA_ROOT_DETAILS_TITLE = "Pipeline task details at the root were skipped"
+EXTRA_ROOT_DETAILS = "A pipeline run has more than one task detail at the root. Only the detail named after the run, if any, is used as its root; the others, and the details under them, get no task run and no task lineage."
+# The sample size of both warnings above.
+UNMATCHED_SAMPLE_SIZE = 10
+
+# Pending task lineage links: about 48 MB is held at the flush threshold.
+LINEAGE_FLUSH_PENDING_LINKS = 200_000
+# Links per add patch: about 391 KB per 1,000 links bounds the message size.
+LINEAGE_MAX_LINKS_PER_PATCH = 1_000
 
 # The switch that turns each read off, named when a read is lost for good.
 READ_SWITCHES: Dict[str, str] = {
@@ -147,6 +198,21 @@ class ResourceKinds:
     PIPELINE_RUN = "pipeline_run"
     PIPELINE_TASK_RUN = "pipeline_task_run"
     MODEL_EVALUATION = "model_evaluation"
+
+
+class PipelineSpecKeys:
+    """Keys of the compiled pipeline spec that the step tree reads."""
+
+    ROOT = "root"
+    DAG = "dag"
+    TASKS = "tasks"
+    COMPONENTS = "components"
+    COMPONENT_REF = "componentRef"
+    NAME = "name"
+    DEPENDENT_TASKS = "dependentTasks"
+    TASK_INFO = "taskInfo"
+    PARAMETER_ITERATOR = "parameterIterator"
+    ARTIFACT_ITERATOR = "artifactIterator"
 
 
 # Type for external data platforms referenced in Vertex AI lineage
@@ -444,25 +510,6 @@ class MLMetadataDefaults:
         "projects/{project_id}/locations/{region}/metadataStores/{metadata_store}"
     )
 
-    RETRY_INITIAL_WAIT_SECS = 10.0
-    RETRY_MAXIMUM_WAIT_SECS = 60.0
-    RETRY_MULTIPLIER = 2.0
-    RETRY_DEADLINE_SECS = 120.0
-
-
-SDK_CLASSES_TO_PATCH_FOR_RETRY: List[Type] = [
-    aiplatform.Model,
-    aiplatform.Experiment,
-    aiplatform.ExperimentRun,
-    aiplatform.PipelineJob,
-    aiplatform.Endpoint,
-    aiplatform.TabularDataset,
-    aiplatform.ImageDataset,
-    aiplatform.TextDataset,
-    aiplatform.VideoDataset,
-    aiplatform.TimeSeriesDataset,
-]
-
 
 class IngestionLimits:
     """Safety limits for ingestion to prevent resource exhaustion."""
@@ -491,13 +538,6 @@ class DurationUnit:
     MINUTES = "m"
     SECONDS = "s"
     MILLISECONDS = "ms"
-
-
-# Date/time format strings
-class DateTimeFormat:
-    """Standard date/time format strings used across the connector."""
-
-    TIMESTAMP = "%Y-%m-%d %H:%M:%S"
 
 
 # Label formatting constants

@@ -1,9 +1,19 @@
+import posixpath
 import re
 from collections import Counter
 from typing import AbstractSet, Callable, Dict, List, Optional, Set
 
 from pydantic import BaseModel, Field
 
+from datahub.ingestion.source.qlik_sense.constants import (
+    ABSOLUTE_PATH_ROOT_RE,
+    DOLLAR_EXPANSION,
+    PATH_SEPARATOR_RE,
+    PATH_WILDCARD,
+    QLIK_WILDCARD_RE,
+    QVD_EXTENSION,
+    UNRESOLVED_PATH_PART_RE,
+)
 from datahub.ingestion.source.qlik_sense.file_lineage import (
     FilePlatform,
     FileStorage,
@@ -71,7 +81,7 @@ VARIABLE_RE = re.compile(
     r"^(?P<kind>SET|LET)\s+(?P<name>[^\s=]+)\s*=(?P<value>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
-EXPRESSION_NAME_RE = re.compile(r"[^\W\d]\w*")
+BARE_NAME_RE = re.compile(r"[^\W\d]\w*")
 STRING_LITERAL_RE = re.compile(r"'(?P<single>[^']*)'|\"(?P<double>[^\"]*)\"")
 VARIABLE_REFERENCE_RE = re.compile(r"\$\((?P<name>[^()=]+)\)")
 # A label can be a variable the parser can't expand, kept as `$(name)`.
@@ -153,7 +163,6 @@ LIB_PATH_RE = re.compile(
 )
 # A file system path, which only legacy mode allows: C:\..., \\server\... or //server/...
 ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|//)")
-QVD_EXTENSION = ".qvd"
 # STORE formats other than QVD, which write files storage sources ingest.
 STORED_FILE_FORMATS = ("txt", "parquet")
 LOAD_FIELDS_RE = re.compile(
@@ -389,6 +398,9 @@ class QvdReference(BaseModel):
 
     connection: Optional[str] = None
     path: str
+    # The path holds a PATH_WILDCARD for each part the connector can't
+    # resolve, so it names every file that matches rather than one.
+    pattern: bool = False
 
     @property
     def as_written(self) -> str:
@@ -477,6 +489,7 @@ class FileLoad(BaseModel):
     # The path uses a variable the script makes unknown, such as a FOR EACH
     # variable over a FileList, so the app's last value names only one file.
     uses_unknown_variable: bool = False
+    qvd: bool = False
 
 
 class ParsedScript(BaseModel):
@@ -883,7 +896,7 @@ class _ControlFlowTracker(BaseModel):
         }
         if is_expression:
             # A LET expression can read a variable by its bare name.
-            names.update(EXPRESSION_NAME_RE.findall(STRING_LITERAL_RE.sub("", value)))
+            names.update(BARE_NAME_RE.findall(STRING_LITERAL_RE.sub("", value)))
         return not names.isdisjoint(self.state.unknown)
 
 
@@ -1105,6 +1118,42 @@ def _script_pieces(script: str) -> _Script:
     return parsed
 
 
+class _StatementHead(BaseModel):
+    label: Optional[str] = None
+    variable_label: bool = False
+    prefix: str = ""
+    body: str
+
+
+def _take_label(statement: str) -> _StatementHead:
+    match = LABEL_RE.match(statement)
+    if not match:
+        return _StatementHead(body=statement)
+    return _StatementHead(
+        label=_first_group(match).strip(),
+        variable_label=match.group("variable") is not None,
+        body=statement[match.end() :].lstrip(),
+    )
+
+
+def _statement_head(statement: str) -> _StatementHead:
+    """A statement's label and prefixes, and the rest of it. Qlik takes the
+    label after the prefixes too, as in `NoConcatenate Orders: LOAD ...`."""
+    head = _take_label(statement)
+    prefix_match = PREFIX_RE.match(head.body)
+    prefix = prefix_match.group(0) if prefix_match else ""
+    body = head.body[len(prefix) :]
+    if head.label is None and prefix:
+        head = _take_label(body)
+        body = head.body
+    return _StatementHead(
+        label=head.label,
+        variable_label=head.variable_label,
+        prefix=prefix,
+        body=body,
+    )
+
+
 def _format_name(spec: Optional[str]) -> str:
     return (spec or "").split(",")[0].strip().lower()
 
@@ -1114,6 +1163,9 @@ class _ScriptParser(BaseModel):
     # The app's variables from the Engine, for paths the script builds from
     # variables it can't evaluate.
     app_variables: Dict[str, str] = {}
+    # Whether a QVD path with parts the connector can't resolve is kept as a
+    # pattern rather than left unresolved.
+    qvd_path_patterns: bool = False
     tables: List[ScriptTable] = []
     qvd_loads: List[QvdLoad] = []
     qvd_stores: List[QvdStore] = []
@@ -1255,21 +1307,16 @@ class _ScriptParser(BaseModel):
             self._clear_pending()
             return
 
-        label: Optional[str] = None
-        label_match = LABEL_RE.match(statement)
-        if label_match:
-            label = _first_group(label_match).strip()
-            statement = statement[label_match.end() :].lstrip()
-        prefix = PREFIX_RE.match(statement)
-        merge = MERGE_PREFIX_RE.search(prefix.group(0)) if prefix else None
+        head = _statement_head(statement)
+        label = head.label
+        statement = head.body
+        merge = MERGE_PREFIX_RE.search(head.prefix)
         # Only the prefix keywords, not arguments such as Concatenate ([Mapping]).
-        keywords = re.sub(_PREFIX_ARGS, "", prefix.group(0)) if prefix else ""
+        keywords = re.sub(_PREFIX_ARGS, "", head.prefix)
         mapping = bool(MAPPING_PREFIX_RE.search(keywords))
         reshaped = bool(RESHAPE_PREFIX_RE.search(keywords))
         generic = bool(GENERIC_PREFIX_RE.search(keywords))
         replace = bool(REPLACE_PREFIX_RE.search(keywords))
-        if prefix:
-            statement = statement[prefix.end() :]
         skip = False
         if merge:
             target = merge.group("target")
@@ -1289,7 +1336,7 @@ class _ScriptParser(BaseModel):
                 )
             else:
                 if not self.pending_loads:
-                    crosstable = _crosstable(prefix.group(0) if prefix else "")
+                    crosstable = _crosstable(head.prefix)
                 else:
                     # A reshaping under the preceding loads hides the fields.
                     crosstable = None if reshaped else self.pending_crosstable
@@ -1341,7 +1388,7 @@ class _ScriptParser(BaseModel):
                 self.pending_merge = bool(merge)
                 self.pending_replace = replace
                 self.pending_mapping = mapping
-                self.pending_crosstable = _crosstable(prefix.group(0) if prefix else "")
+                self.pending_crosstable = _crosstable(head.prefix)
             elif reshaped:
                 # Reshaped below the top, so the top's fields are not known.
                 self.pending_crosstable = None
@@ -1436,7 +1483,60 @@ class _ScriptParser(BaseModel):
             is_qvd = default_qvd or path.lower().endswith(QVD_EXTENSION)
         if not is_qvd:
             return None
-        return self._file_reference(path, self.unresolved_qvd_paths)
+        return self._qvd_reference(path)
+
+    def _qvd_reference(self, path: str) -> Optional[QvdReference]:
+        """The QVD an expanded path names, or the pattern of the QVDs it may
+        name, or None, added to the unresolved paths, when it names neither."""
+        unresolved: List[str] = []
+        file = self._file_reference(path, unresolved)
+        if file is None and self.qvd_path_patterns:
+            file = self._qvd_pattern(path)
+        if file is None:
+            self.unresolved_qvd_paths.extend(unresolved)
+        return file
+
+    def _qvd_pattern(self, path: str) -> Optional[QvdReference]:
+        """The files a path may name when variables set at reload, such as a
+        period, or a wildcard pick them: a STORE writing one file per period
+        and the LOADs reading them name the same pattern, whatever their
+        variables are called. The connection and the file's stem must be
+        known, as a pattern that matches any file joins unrelated ones."""
+        connection: Optional[str] = None
+        lib_path = LIB_PATH_RE.match(path)
+        if lib_path:
+            connection = lib_path.group("connection")
+            path = lib_path.group("path")
+            if (
+                self._reads_unknown_variable(connection)
+                or QLIK_WILDCARD_RE.search(connection)
+                # An expression such as $(=...) can't be resolved to a
+                # connection, and stripping it would name another one.
+                or DOLLAR_EXPANSION in VARIABLE_REFERENCE_RE.sub("", connection)
+            ):
+                return None
+        else:
+            root = ABSOLUTE_PATH_ROOT_RE.match(path)
+            if (
+                not ABSOLUTE_PATH_RE.match(path)
+                or not root
+                or DOLLAR_EXPANSION in root.group()
+                or QLIK_WILDCARD_RE.search(root.group())
+            ):
+                # A variable host or share would join files on different
+                # machines.
+                return None
+        pattern = UNRESOLVED_PATH_PART_RE.sub(PATH_WILDCARD, path)
+        stem = posixpath.splitext(PATH_SEPARATOR_RE.split(pattern)[-1])[0]
+        if DOLLAR_EXPANSION in pattern or not stem.replace(PATH_WILDCARD, ""):
+            return None
+        return QvdReference(connection=connection, path=pattern, pattern=True)
+
+    def _reads_unknown_variable(self, text: str) -> bool:
+        return any(
+            reference.group("name").strip() in self.flow.state.unknown
+            for reference in VARIABLE_REFERENCE_RE.finditer(text)
+        )
 
     def _expanded_file_path(self, path: str) -> str:
         path = _unquote(path.strip()).strip()
@@ -1448,10 +1548,7 @@ class _ScriptParser(BaseModel):
     ) -> Optional[QvdReference]:
         """The file an expanded path names, or None, added to `unresolved`, when
         it names no single resolvable file."""
-        if any(
-            reference.group("name").strip() in self.flow.state.unknown
-            for reference in VARIABLE_REFERENCE_RE.finditer(path)
-        ):
+        if self._reads_unknown_variable(path):
             # Such as a connection prefix that varies in a loop: it is not an
             # unset prefix that expands to nothing.
             unresolved.append(path)
@@ -1521,24 +1618,18 @@ class _ScriptParser(BaseModel):
             self.dropped_tables.append(name)
 
     def _variable_labelled(self, statement: str) -> bool:
-        label = LABEL_RE.match(statement)
-        if label is None or label.group("variable") is None:
+        head = _statement_head(statement)
+        if not head.variable_label:
             return False
         # Only noted as a table it can't name: as before such labels were read,
         # the statement gets no lineage, so later tables keep their table_<n>.
-        statement = statement[label.end() :].lstrip()
-        prefix = PREFIX_RE.match(statement)
-        if prefix:
-            keywords = re.sub(_PREFIX_ARGS, "", prefix.group(0))
-            statement = statement[prefix.end() :]
-        else:
-            keywords = ""
-        if SQL_RE.match(statement) or LOAD_RE.match(statement):
+        keywords = re.sub(_PREFIX_ARGS, "", head.prefix)
+        if SQL_RE.match(head.body) or LOAD_RE.match(head.body):
             # Kept until recorded, as a preceding load's Replace or Generic
             # applies to this table; the caller clears them.
             self._record_table(
                 None,
-                merged=bool(prefix and MERGE_PREFIX_RE.search(prefix.group(0))),
+                merged=bool(MERGE_PREFIX_RE.search(head.prefix)),
                 mapping=bool(MAPPING_PREFIX_RE.search(keywords)),
                 generic=bool(GENERIC_PREFIX_RE.search(keywords)),
                 replace=bool(REPLACE_PREFIX_RE.search(keywords)),
@@ -1554,9 +1645,14 @@ class _ScriptParser(BaseModel):
         if expanded is None:
             return
         as_written = _load_path(self.raw_statement) or expanded
+        source = _load_source(statement)
+        format_name = _format_name(source.group("spec") if source else None)
         load = FileLoad(
             expanded=expanded,
             as_written=as_written,
+            qvd=format_name == "qvd"
+            if format_name
+            else expanded.lower().endswith(QVD_EXTENSION),
             uses_unknown_variable=any(
                 reference.group("name").strip() in self.flow.state.unknown
                 for reference in VARIABLE_REFERENCE_RE.finditer(as_written)
@@ -1589,15 +1685,15 @@ class _ScriptParser(BaseModel):
         format_name = _format_name(store.group("spec")) or "qvd"
         if format_name != "qvd" and format_name not in STORED_FILE_FORMATS:
             return
-        unresolved: List[str] = []
-        file = self._file_reference(
-            self._expanded_file_path(store.group("path")), unresolved
-        )
+        path = self._expanded_file_path(store.group("path"))
         if format_name == "qvd":
-            self.unresolved_qvd_paths.extend(unresolved)
-            self.has_unresolved_store |= bool(unresolved)
+            file = self._qvd_reference(path)
+            self.has_unresolved_store = self.has_unresolved_store or file is None
         else:
-            self.has_unresolved_file_store |= bool(unresolved)
+            file = self._file_reference(path, [])
+            self.has_unresolved_file_store = (
+                self.has_unresolved_file_store or file is None
+            )
         if file is None:
             return
         what = store.group("what")
@@ -1762,6 +1858,7 @@ def parse_script(
     script: str,
     app_variables: Optional[Dict[str, str]] = None,
     app_variable_names: Optional[AbstractSet[str]] = None,
+    qvd_path_patterns: bool = False,
 ) -> ParsedScript:
     """`app_variables` may include recipe values; `app_variable_names` are the
     ones the app itself holds, all of `app_variables` when not given."""
@@ -1770,7 +1867,11 @@ def parse_script(
     # comments, SUBs it never calls and anything after EXIT SCRIPT.
     first = _ScriptParser(subs=parsed.subs, app_variables=app_variables or {})
     first.run(parsed.pieces)
-    parser = _ScriptParser(subs=parsed.subs, app_variables=app_variables or {})
+    parser = _ScriptParser(
+        subs=parsed.subs,
+        app_variables=app_variables or {},
+        qvd_path_patterns=qvd_path_patterns,
+    )
     parser.flow.total_assignments = first.flow.assignments
     parser.flow.app_variable_names = set(
         (app_variables or {}) if app_variable_names is None else app_variable_names

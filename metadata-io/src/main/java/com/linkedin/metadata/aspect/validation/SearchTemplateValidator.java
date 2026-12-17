@@ -1,12 +1,14 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.Constants.OWNERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SYSTEM_IDS;
 import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 import static com.linkedin.metadata.utils.CriterionUtils.buildConjunctiveCriterion;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
+import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -34,6 +36,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateE
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateHoles;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRoutes;
+import com.linkedin.metadata.service.SearchTemplateWriteRules;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateProperties;
@@ -42,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,7 +59,11 @@ import lombok.experimental.Accessors;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 
-/** Protects system templates and rejects bodies that will not render. */
+/**
+ * Protects system templates, rejects bodies that will not render, and decides who may write a
+ * template and which templates it may reference: see {@link SearchTemplateAuthorization} and {@link
+ * SearchTemplateIntegrity}.
+ */
 @Slf4j
 @Setter
 @Getter
@@ -125,6 +133,16 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
   }
 
   @Override
+  protected Stream<AspectValidationException> validateProposedAspectsWithAuth(
+      OperationFingerprint operationContext,
+      @Nonnull Collection<? extends BatchItem> mcpItems,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nullable AuthorizationSession session) {
+    return SearchTemplateAuthorization.check(operationContext, mcpItems, retrieverContext, session)
+        .stream();
+  }
+
+  @Override
   protected Stream<AspectValidationException> validatePreCommitAspects(
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
@@ -142,6 +160,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         exceptions.addException(AspectValidationException.forItem(item, e.getMessage()));
       }
     }
+    SearchTemplateIntegrity.check(operationContext, changeMCPs, retrieverContext)
+        .forEach(exceptions::addException);
     return exceptions.streamAllExceptions();
   }
 
@@ -152,14 +172,23 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       @Nonnull Map<String, SearchTemplateProperties> batch,
       @Nonnull Set<String> deleted) {
     boolean systemActor = isSystemActor(item);
-    boolean systemId = isSystemId(item.getUrn());
-    if (ChangeType.DELETE.equals(item.getChangeType())) {
-      if (systemId) {
-        throw new SearchTemplateException("System search templates cannot be deleted");
+    // A system template is one stored with editable false, which only the system actor may write.
+    // No name is reserved: a shipped template is written by the blocking bootstrap before GMS
+    // serves, so it is stored, and so protected, from the first request. A create that races a
+    // rolling upgrade at a URN the new release ships is overwritten by that release's bootstrap.
+    SearchTemplateProperties stored = read(operationContext, item.getUrn(), retrieverContext);
+    boolean lockedForCaller = SearchTemplateWriteRules.isSystem(stored) && !systemActor;
+    if (ChangeType.DELETE.equals(item.getChangeType())
+        && OWNERSHIP_ASPECT_NAME.equals(item.getAspectName())) {
+      // Removing owners does not remove the template; SearchTemplateAuthorization decides it.
+      if (lockedForCaller) {
+        throw new SearchTemplateException("System search templates cannot be modified");
       }
-      SearchTemplateProperties stored = read(operationContext, item.getUrn(), retrieverContext);
-      if (stored != null && !stored.isEditable() && !systemActor) {
-        throw new SearchTemplateException("Search template is not editable");
+      return;
+    }
+    if (ChangeType.DELETE.equals(item.getChangeType())) {
+      if (lockedForCaller) {
+        throw new SearchTemplateException("System search templates cannot be deleted");
       }
       // A child keeps this URN as parent. Deleting it fails the child's next load.
       for (Urn child : childrenOf(item.getUrn(), retrieverContext)) {
@@ -182,14 +211,11 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
           }
         }
       }
+      validateNoReferrers(operationContext, item.getUrn(), retrieverContext, batch, deleted);
       return;
     }
-    if (systemId && !systemActor) {
+    if (lockedForCaller) {
       throw new SearchTemplateException("System search templates cannot be modified");
-    }
-    SearchTemplateProperties stored = read(operationContext, item.getUrn(), retrieverContext);
-    if (stored != null && !stored.isEditable() && !systemActor) {
-      throw new SearchTemplateException("Search template is not editable");
     }
     if (!(item.getRecordTemplate() instanceof SearchTemplateProperties properties)) {
       return;
@@ -212,6 +238,62 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         entitySpecs.isEmpty() ? null : entitySpecs,
         registry);
     warnDeprecatedNames(item.getUrn(), properties);
+  }
+
+  /**
+   * A delete is refused while any template or View still references the template, through any
+   * reference field, whoever owns the referrer. A template deleted in this batch, or one whose
+   * proposed body here no longer references it, does not block. A template created in this batch is
+   * not in the index yet and is checked from the batch.
+   */
+  private static void validateNoReferrers(
+      OperationFingerprint operationContext,
+      Urn urn,
+      RetrieverContext retrieverContext,
+      @Nonnull Map<String, SearchTemplateProperties> batch,
+      @Nonnull Set<String> deleted) {
+    // A body in this batch replaces the delete, so the template stays.
+    if (batch.containsKey(urn.toString())) {
+      return;
+    }
+    SearchTemplateReferrers.Found templates =
+        SearchTemplateReferrers.templates(urn, retrieverContext);
+    Set<Urn> blockingTemplates = new LinkedHashSet<>();
+    for (Urn referrer : templates.urns()) {
+      String key = referrer.toString();
+      if (deleted.contains(key)
+          || (batch.containsKey(key) && !SearchTemplateReferrers.references(batch.get(key), urn))) {
+        continue;
+      }
+      blockingTemplates.add(referrer);
+    }
+    for (Map.Entry<String, SearchTemplateProperties> proposed : batch.entrySet()) {
+      if (!deleted.contains(proposed.getKey())
+          && !proposed.getKey().equals(urn.toString())
+          && SearchTemplateReferrers.references(proposed.getValue(), urn)) {
+        blockingTemplates.add(UrnUtils.getUrn(proposed.getKey()));
+      }
+    }
+    SearchTemplateReferrers.Found views = SearchTemplateReferrers.views(urn, retrieverContext);
+    // Referrers past the page are not read, so they cannot be cleared and block
+    long unread = templates.unread() + views.unread();
+    if (blockingTemplates.isEmpty() && views.urns().isEmpty() && unread == 0) {
+      return;
+    }
+    List<SearchTemplateReferrers.Referrer> referrers =
+        new ArrayList<>(
+            SearchTemplateReferrers.describeTemplates(
+                operationContext,
+                retrieverContext.getAspectRetriever(),
+                new ArrayList<>(blockingTemplates)));
+    SearchTemplateReferrers.viewInfos(
+            operationContext, retrieverContext.getAspectRetriever(), views.urns())
+        .forEach((view, info) -> referrers.add(SearchTemplateReferrers.view(view, info)));
+    if (referrers.isEmpty() && unread == 0) {
+      return;
+    }
+    throw new SearchTemplateException(
+        SearchTemplateReferrers.describe("delete", urn, referrers, referrers.size() + unread));
   }
 
   /**
@@ -278,7 +360,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
    * inherited {@code combine}, similarity rejects an inherited {@code knn} or {@code next}, and a
    * keyword rung rejects inherited {@code profiles}. Every write, including a new parent or a
    * removed section, runs those rules on every inheriting child, so the parent cannot break a child
-   * that was valid. Other child checks are unchanged; the hole walk keeps its own stop rule.
+   * that was valid. A child whose clauses set a minimum also has that minimum rechecked against the
+   * body it inherits. The hole walk keeps its own stop rule.
    */
   private void validateInheritedSections(
       OperationFingerprint operationContext,
@@ -319,12 +402,46 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
               overrides);
       try {
         SearchTemplateChecks.checkInheritedSections(merged);
+        // A child's clauses minimum counts the should clauses of the body it composes, which a
+        // parent can change through its query, its clauses, a query fragment or the
+        // structured-property clauses it turns on. Only the minimum rules are rechecked, and only
+        // when this write causes a break: a child already broken under its stored parents, or for
+        // any other reason, does not block the parent.
+        String problem =
+            SearchTemplateChecks.clausesMinimumProblem(
+                merged, operationContext, retrieverContext.getAspectRetriever());
+        if (problem != null
+            && !problem.equals(minimumProblemBefore(operationContext, child, retrieverContext))) {
+          throw new SearchTemplateException(problem);
+        }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
             "Search template change makes child " + child + " invalid: " + e.getMessage(), e);
       }
       revalidateChildren(
           operationContext, child, overrides, deleted, retrieverContext, visited, depth + 1);
+    }
+  }
+
+  /**
+   * The minimum rule the stored child, under its stored parents, already broke, or null. A write is
+   * blocked only when it causes a new break, not when the child already had the same one.
+   */
+  @Nullable
+  private String minimumProblemBefore(
+      OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
+    SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
+    if (stored == null) {
+      return null;
+    }
+    try {
+      return SearchTemplateChecks.clausesMinimumProblem(
+          loader.preview(
+              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
+          operationContext,
+          retrieverContext.getAspectRetriever());
+    } catch (RuntimeException e) {
+      return null;
     }
   }
 
@@ -697,11 +814,17 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     return !proposed.hasParent() || !parent.equals(proposed.getParent());
   }
 
+  /**
+   * The templates deleted in this batch. Only a delete of the key or the properties removes a
+   * template; deleting another aspect, such as its ownership, leaves it in place.
+   */
   @Nonnull
   private static Set<String> deleted(@Nonnull Collection<? extends BatchItem> items) {
     Set<String> deleted = new HashSet<>();
     for (BatchItem item : items) {
-      if (ChangeType.DELETE.equals(item.getChangeType())) {
+      if (ChangeType.DELETE.equals(item.getChangeType())
+          && (SEARCH_TEMPLATE_KEY_ASPECT_NAME.equals(item.getAspectName())
+              || SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME.equals(item.getAspectName()))) {
         deleted.add(item.getUrn().toString());
       }
     }
@@ -718,12 +841,6 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       }
     }
     return batch;
-  }
-
-  private static boolean isSystemId(Urn urn) {
-    return SEARCH_TEMPLATE_ENTITY_NAME.equals(urn.getEntityType())
-        && urn.getEntityKey().size() == 1
-        && SEARCH_TEMPLATE_SYSTEM_IDS.contains(urn.getEntityKey().get(0));
   }
 
   private static boolean isSystemActor(BatchItem item) {

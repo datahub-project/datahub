@@ -72,6 +72,10 @@ import com.linkedin.datahub.graphql.resolvers.config.ProductUpdateResolver;
 import com.linkedin.datahub.graphql.resolvers.connection.UpsertConnectionResolver;
 import com.linkedin.datahub.graphql.resolvers.container.ContainerEntitiesResolver;
 import com.linkedin.datahub.graphql.resolvers.container.ParentContainersResolver;
+import com.linkedin.datahub.graphql.resolvers.customfabrictype.CreateCustomFabricTypeResolver;
+import com.linkedin.datahub.graphql.resolvers.customfabrictype.DeleteCustomFabricTypeResolver;
+import com.linkedin.datahub.graphql.resolvers.customfabrictype.ListCustomFabricTypesResolver;
+import com.linkedin.datahub.graphql.resolvers.customfabrictype.UpdateCustomFabricTypeResolver;
 import com.linkedin.datahub.graphql.resolvers.dashboard.DashboardStatsSummaryResolver;
 import com.linkedin.datahub.graphql.resolvers.dashboard.DashboardUsageStatsResolver;
 import com.linkedin.datahub.graphql.resolvers.datacontract.EntityDataContractResolver;
@@ -169,6 +173,7 @@ import com.linkedin.datahub.graphql.resolvers.load.EntityTypeResolver;
 import com.linkedin.datahub.graphql.resolvers.load.GlossaryNodeChildrenCountBatchLoader;
 import com.linkedin.datahub.graphql.resolvers.load.LoadableTypeBatchResolver;
 import com.linkedin.datahub.graphql.resolvers.load.LoadableTypeResolver;
+import com.linkedin.datahub.graphql.resolvers.load.OmitUnrepresentableEntities;
 import com.linkedin.datahub.graphql.resolvers.load.OwnerTypeBatchResolver;
 import com.linkedin.datahub.graphql.resolvers.load.OwnerTypeResolver;
 import com.linkedin.datahub.graphql.resolvers.load.TimeSeriesAspectResolver;
@@ -254,11 +259,18 @@ import com.linkedin.datahub.graphql.resolvers.search.SearchAcrossEntitiesResolve
 import com.linkedin.datahub.graphql.resolvers.search.SearchAcrossLineageCountsResolver;
 import com.linkedin.datahub.graphql.resolvers.search.SearchAcrossLineageResolver;
 import com.linkedin.datahub.graphql.resolvers.search.SearchResolver;
+import com.linkedin.datahub.graphql.resolvers.search.template.CreateSearchTemplateResolver;
+import com.linkedin.datahub.graphql.resolvers.search.template.DeleteSearchTemplateResolver;
+import com.linkedin.datahub.graphql.resolvers.search.template.GetSearchTemplateResolver;
+import com.linkedin.datahub.graphql.resolvers.search.template.ListSearchTemplatesResolver;
+import com.linkedin.datahub.graphql.resolvers.search.template.UpdateSearchTemplateResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.applications.UpdateApplicationsSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.asset.UpdateAssetSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.docPropagation.DocPropagationSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.docPropagation.UpdateDocPropagationSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.homePage.GlobalHomePageSettingsResolver;
+import com.linkedin.datahub.graphql.resolvers.settings.mcp.McpSettingsResolver;
+import com.linkedin.datahub.graphql.resolvers.settings.mcp.UpdateMcpSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.user.UpdateCorpUserLocaleSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.user.UpdateCorpUserViewsSettingsResolver;
 import com.linkedin.datahub.graphql.resolvers.settings.user.UpdateUserHomePageSettingsResolver;
@@ -318,12 +330,14 @@ import com.linkedin.datahub.graphql.types.assertion.AssertionType;
 import com.linkedin.datahub.graphql.types.auth.AccessTokenMetadataType;
 import com.linkedin.datahub.graphql.types.businessattribute.BusinessAttributeType;
 import com.linkedin.datahub.graphql.types.chart.ChartType;
+import com.linkedin.datahub.graphql.types.common.mappers.FabricTypeMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.OperationMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.datahub.graphql.types.connection.DataHubConnectionType;
 import com.linkedin.datahub.graphql.types.container.ContainerType;
 import com.linkedin.datahub.graphql.types.corpgroup.CorpGroupType;
 import com.linkedin.datahub.graphql.types.corpuser.CorpUserType;
+import com.linkedin.datahub.graphql.types.customfabrictype.CustomFabricTypeType;
 import com.linkedin.datahub.graphql.types.dashboard.DashboardType;
 import com.linkedin.datahub.graphql.types.dataflow.DataFlowType;
 import com.linkedin.datahub.graphql.types.datajob.DataJobType;
@@ -343,6 +357,7 @@ import com.linkedin.datahub.graphql.types.ermodelrelationship.ERModelRelationshi
 import com.linkedin.datahub.graphql.types.ermodelrelationship.UpdateERModelRelationshipResolver;
 import com.linkedin.datahub.graphql.types.file.DataHubFileType;
 import com.linkedin.datahub.graphql.types.form.FormType;
+import com.linkedin.datahub.graphql.types.generic.GenericEntityType;
 import com.linkedin.datahub.graphql.types.glossary.GlossaryNodeType;
 import com.linkedin.datahub.graphql.types.glossary.GlossaryTermType;
 import com.linkedin.datahub.graphql.types.incident.IncidentType;
@@ -408,6 +423,7 @@ import com.linkedin.metadata.service.PageModuleService;
 import com.linkedin.metadata.service.PageTemplateService;
 import com.linkedin.metadata.service.ProductUpdateService;
 import com.linkedin.metadata.service.QueryService;
+import com.linkedin.metadata.service.SearchTemplateService;
 import com.linkedin.metadata.service.SettingsService;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.timeline.TimelineService;
@@ -490,6 +506,7 @@ public class GmsGraphQLEngine {
   private final SettingsService settingsService;
   private final ProductUpdateService productUpdateService;
   private final ViewService viewService;
+  private final SearchTemplateService searchTemplateService;
   private final OwnershipTypeService ownershipTypeService;
   private final LineageService lineageService;
   private final QueryService queryService;
@@ -527,6 +544,7 @@ public class GmsGraphQLEngine {
   private final ChromeExtensionConfiguration chromeExtensionConfiguration;
   private final SemanticSearchConfiguration semanticSearchConfiguration;
   private final boolean entityIndexV3Enabled;
+  private final boolean searchTemplatesEnabled;
   @Nullable private final EntityIndexConfiguration entityIndexConfiguration;
 
   private final DatasetType datasetType;
@@ -573,6 +591,7 @@ public class GmsGraphQLEngine {
   private final RepositoryType repositoryType;
   private final OwnershipType ownershipType;
   private final StructuredPropertyType structuredPropertyType;
+  private final CustomFabricTypeType customFabricTypeType;
   private final DataTypeType dataTypeType;
   private final EntityTypeType entityTypeType;
   private final FormType formType;
@@ -586,6 +605,7 @@ public class GmsGraphQLEngine {
   private final PageTemplateType dataHubPageTemplateType;
   private final PageModuleType dataHubPageModuleType;
   private final DataHubFileType dataHubFileType;
+  private final GenericEntityType genericEntityType;
 
   private final GraphQLConfiguration graphQLConfiguration;
   private final MetricUtils metricUtils;
@@ -643,6 +663,7 @@ public class GmsGraphQLEngine {
     this.inviteTokenService = args.inviteTokenService;
     this.postService = args.postService;
     this.viewService = args.viewService;
+    this.searchTemplateService = args.searchTemplateService;
     this.ownershipTypeService = args.ownershipTypeService;
     this.settingsService = args.settingsService;
     this.productUpdateService =
@@ -684,6 +705,7 @@ public class GmsGraphQLEngine {
     this.chromeExtensionConfiguration = args.chromeExtensionConfiguration;
     this.semanticSearchConfiguration = args.semanticSearchConfiguration;
     this.entityIndexV3Enabled = args.entityIndexV3Enabled;
+    this.searchTemplatesEnabled = args.searchTemplatesEnabled;
     this.entityIndexConfiguration = args.entityIndexConfiguration;
 
     this.datasetType = new DatasetType(entityClient);
@@ -728,6 +750,7 @@ public class GmsGraphQLEngine {
     this.repositoryType = new RepositoryType(entityClient);
     this.ownershipType = new OwnershipType(entityClient);
     this.structuredPropertyType = new StructuredPropertyType(entityClient);
+    this.customFabricTypeType = new CustomFabricTypeType(entityClient);
     this.dataTypeType = new DataTypeType(entityClient);
     this.entityTypeType = new EntityTypeType(entityClient);
     this.formType = new FormType(entityClient);
@@ -741,6 +764,7 @@ public class GmsGraphQLEngine {
     this.dataHubPageTemplateType = new PageTemplateType(entityClient);
     this.dataHubPageModuleType = new PageModuleType(entityClient);
     this.dataHubFileType = new DataHubFileType(entityClient);
+    this.genericEntityType = new GenericEntityType(entityClient);
     this.graphQLConfiguration = args.graphQLConfiguration;
     this.metricUtils = args.metricUtils;
     this.objectStorageClient = args.objectStorageClient;
@@ -789,6 +813,7 @@ public class GmsGraphQLEngine {
                 dataProductType,
                 ownershipType,
                 structuredPropertyType,
+                customFabricTypeType,
                 dataTypeType,
                 entityTypeType,
                 formType,
@@ -804,7 +829,8 @@ public class GmsGraphQLEngine {
                 executionRequestType,
                 dataHubPageTemplateType,
                 dataHubPageModuleType,
-                dataHubFileType));
+                dataHubFileType,
+                genericEntityType));
     this.loadableTypes = new ArrayList<>(entityTypes);
     this.loadableTypes.add(ingestionSourceType);
     this.loadableTypes.add(lifecycleStageGraphType);
@@ -856,6 +882,7 @@ public class GmsGraphQLEngine {
     configureQueryResolvers(builder);
     configureMutationResolvers(builder);
     configureLifecycleResolvers(builder);
+    configureCustomFabricTypeResolvers(builder);
     configureGenericEntityResolvers(builder);
     configureDatasetResolvers(builder);
     configureCorpUserResolvers(builder);
@@ -908,6 +935,14 @@ public class GmsGraphQLEngine {
     configureIncidentResolvers(builder);
     configureRestrictedResolvers(builder);
     configureRoleResolvers(builder);
+    builder.type(
+        "GenericEntity",
+        typeWiring ->
+            typeWiring
+                .dataFetcher(
+                    "relationships",
+                    new EntityRelationshipsResultResolver(graphClient, entityService))
+                .dataFetcher("aspects", new WeaklyTypedAspectsResolver()));
     configureBusinessAttributeResolver(builder);
     configureBusinessAttributeAssociationResolver(builder);
     configureConnectionResolvers(builder);
@@ -917,6 +952,7 @@ public class GmsGraphQLEngine {
     configureVersionSetResolvers(builder);
     configureGenericRelationshipsResolvers(builder);
     configureGlobalHomePageSettingsResolvers(builder);
+    configureMcpSettingsResolvers(builder);
     configurePageTemplateResolvers(builder);
     configureDataHubFileResolvers(builder);
     configureAssetSettingsResolver(builder);
@@ -987,12 +1023,14 @@ public class GmsGraphQLEngine {
         .addSchema(fileBasedSchema(MODULE_SCHEMA_FILE))
         .addSchema(fileBasedSchema(PATCH_SCHEMA_FILE))
         .addSchema(fileBasedSchema(SETTINGS_SCHEMA_FILE))
+        .addSchema(fileBasedSchema(MCP_SCHEMA_FILE))
         .addSchema(fileBasedSchema(FILES_SCHEMA_FILE))
         .addSchema(fileBasedSchema(DOCUMENTS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(METRICS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(DATA_PRODUCT_MARKETPLACE_SCHEMA_FILE))
         .addSchema(fileBasedSchema(RUNS_SCHEMA_FILE))
         .addSchema(fileBasedSchema(LIFECYCLE_SCHEMA_FILE))
+        .addSchema(fileBasedSchema(CUSTOM_FABRIC_TYPE_SCHEMA_FILE))
         .addSchema(fileBasedSchema(GLOSSARY_VERSION_SCHEMA_FILE))
         .addSchema(fileBasedSchema(DATA_PRODUCT_SCHEMA_FILE))
         .addSchema(fileBasedSchema(API_SCHEMA_FILE))
@@ -1234,7 +1272,8 @@ public class GmsGraphQLEngine {
                             && this.objectStorageClient.isConfigured()
                             && this.objectStorageClient.supportsPresignedUrls(),
                         this.semanticSearchConfiguration,
-                        this.entityIndexV3Enabled))
+                        this.entityIndexV3Enabled,
+                        this.searchTemplatesEnabled))
                 .dataFetcher(
                     "latestProductUpdate",
                     new ProductUpdateResolver(
@@ -1264,7 +1303,8 @@ public class GmsGraphQLEngine {
                 .dataFetcher("autoComplete", new AutoCompleteResolver(searchableTypes))
                 .dataFetcher(
                     "autoCompleteForMultiple",
-                    new AutoCompleteForMultipleResolver(searchableTypes, this.viewService))
+                    new AutoCompleteForMultipleResolver(
+                        searchableTypes, this.viewService, this.entityClient))
                 .dataFetcher("browse", new BrowseResolver(browsableTypes))
                 .dataFetcher("browsePaths", new BrowsePathsResolver(browsableTypes))
                 .dataFetcher("dataset", getResolver(datasetType))
@@ -1379,6 +1419,13 @@ public class GmsGraphQLEngine {
                     "listGlobalViews",
                     new ListGlobalViewsResolver(this.entityClient, this.entityIndexConfiguration))
                 .dataFetcher(
+                    "listSearchTemplates",
+                    new ListSearchTemplatesResolver(this.entityClient, this.systemOperationContext))
+                .dataFetcher(
+                    "searchTemplate",
+                    new GetSearchTemplateResolver(
+                        this.searchTemplateService, this.systemOperationContext))
+                .dataFetcher(
                     "globalViewsSettings", new GlobalViewsSettingsResolver(this.settingsService))
                 .dataFetcher(
                     "listQueries",
@@ -1409,6 +1456,7 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "globalHomePageSettings",
                     new GlobalHomePageSettingsResolver(this.settingsService))
+                .dataFetcher("mcpSettings", new McpSettingsResolver(this.settingsService))
                 .dataFetcher(
                     "getPresignedUploadUrl",
                     new GetPresignedUploadUrlResolver(
@@ -1481,6 +1529,84 @@ public class GmsGraphQLEngine {
 
   private static String getUrnField(DataFetchingEnvironment env) {
     return env.getArgument(URN_FIELD_NAME);
+  }
+
+  /**
+   * Custom environments: the CustomFabricType entity, its list and CRUD operations, and the
+   * customFabricType field of entities whose env is a custom value.
+   */
+  private void configureCustomFabricTypeResolvers(final RuntimeWiring.Builder builder) {
+    builder.type(
+        "Query",
+        typeWiring ->
+            typeWiring
+                .dataFetcher("customFabricType", getResolver(customFabricTypeType))
+                .dataFetcher(
+                    "listCustomFabricTypes", new ListCustomFabricTypesResolver(entityClient)));
+    builder.type(
+        "Mutation",
+        typeWiring ->
+            typeWiring
+                .dataFetcher(
+                    "createCustomFabricType", new CreateCustomFabricTypeResolver(entityClient))
+                .dataFetcher(
+                    "updateCustomFabricType", new UpdateCustomFabricTypeResolver(entityClient))
+                .dataFetcher(
+                    "deleteCustomFabricType", new DeleteCustomFabricTypeResolver(entityClient)));
+    builder.type(
+        "CustomFabricType",
+        typeWiring ->
+            typeWiring
+                .dataFetcher(
+                    "relationships",
+                    new EntityRelationshipsResultResolver(graphClient, entityService))
+                .dataFetcher("exists", new EntityExistsResolver(entityService, featureFlags)));
+    builder.type(
+        "Dataset",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "customFabricType",
+                customFabricTypeResolver(
+                    env ->
+                        ((com.linkedin.datahub.graphql.generated.Dataset) env.getSource())
+                            .getEnv())));
+    builder.type(
+        "VersionedDataset",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "customFabricType",
+                customFabricTypeResolver(
+                    env ->
+                        ((com.linkedin.datahub.graphql.generated.VersionedDataset) env.getSource())
+                            .getEnv())));
+    builder.type(
+        "MLModel",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "customFabricType",
+                customFabricTypeResolver(
+                    env ->
+                        ((com.linkedin.datahub.graphql.generated.MLModel) env.getSource())
+                            .getEnv())));
+    builder.type(
+        "MLModelGroup",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "customFabricType",
+                customFabricTypeResolver(
+                    env ->
+                        ((com.linkedin.datahub.graphql.generated.MLModelGroup) env.getSource())
+                            .getEnv())));
+  }
+
+  /**
+   * Loads the CustomFabricType of a custom env; null, with no I/O, for a built-in or absent env.
+   */
+  private LoadableTypeResolver<com.linkedin.datahub.graphql.generated.CustomFabricType, String>
+      customFabricTypeResolver(
+          java.util.function.Function<DataFetchingEnvironment, String> envOfSource) {
+    return new LoadableTypeResolver<>(
+        customFabricTypeType, env -> FabricTypeMapper.customFabricTypeUrn(envOfSource.apply(env)));
   }
 
   private void configureLifecycleResolvers(final RuntimeWiring.Builder builder) {
@@ -1706,6 +1832,17 @@ public class GmsGraphQLEngine {
               .dataFetcher("updateView", new UpdateViewResolver(this.viewService))
               .dataFetcher("deleteView", new DeleteViewResolver(this.viewService))
               .dataFetcher(
+                  "createSearchTemplate",
+                  new CreateSearchTemplateResolver(this.searchTemplateService))
+              .dataFetcher(
+                  "updateSearchTemplate",
+                  new UpdateSearchTemplateResolver(
+                      this.searchTemplateService, this.systemOperationContext))
+              .dataFetcher(
+                  "deleteSearchTemplate",
+                  new DeleteSearchTemplateResolver(
+                      this.searchTemplateService, this.systemOperationContext))
+              .dataFetcher(
                   "updateGlobalViewsSettings",
                   new UpdateGlobalViewsSettingsResolver(this.settingsService))
               .dataFetcher(
@@ -1812,6 +1949,9 @@ public class GmsGraphQLEngine {
               .dataFetcher(
                   "updateDocPropagationSettings",
                   new UpdateDocPropagationSettingsResolver(this.settingsService))
+              .dataFetcher(
+                  "updateMcpSettings",
+                  new UpdateMcpSettingsResolver(this.settingsService, this.featureFlags))
               .dataFetcher(
                   "updateApplicationsSettings",
                   new UpdateApplicationsSettingsResolver(this.settingsService))
@@ -3750,6 +3890,26 @@ public class GmsGraphQLEngine {
                     new EntityRelationshipsResultResolver(graphClient, entityService))
                 .dataFetcher("exists", new EntityExistsResolver(entityService, featureFlags))
                 .dataFetcher(
+                    "platform",
+                    new LoadableTypeResolver<>(
+                        this.dataPlatformType,
+                        (env) -> {
+                          final com.linkedin.datahub.graphql.generated.Api api = env.getSource();
+                          return api.getPlatform() != null ? api.getPlatform().getUrn() : null;
+                        }))
+                // The mapper only sets the instance stub when the aspect has an instance; this
+                // hydrates its non-null fields (instanceId) and resolves to null when absent.
+                .dataFetcher(
+                    "dataPlatformInstance",
+                    new LoadableTypeResolver<>(
+                        this.dataPlatformInstanceType,
+                        (env) -> {
+                          final com.linkedin.datahub.graphql.generated.Api api = env.getSource();
+                          return api.getDataPlatformInstance() != null
+                              ? api.getDataPlatformInstance().getUrn()
+                              : null;
+                        }))
+                .dataFetcher(
                     "lineage",
                     new EntityLineageResultResolver(
                         siblingGraphService,
@@ -3999,13 +4159,14 @@ public class GmsGraphQLEngine {
             typeWiring ->
                 typeWiring.dataFetcher(
                     "views",
-                    new LoadableTypeBatchResolver<>(
-                        dataHubViewType,
-                        (env) ->
-                            ((ListViewsResult) env.getSource())
-                                .getViews().stream()
-                                    .map(DataHubView::getUrn)
-                                    .collect(Collectors.toList()))))
+                    OmitUnrepresentableEntities.from(
+                        new LoadableTypeBatchResolver<>(
+                            dataHubViewType,
+                            (env) ->
+                                ((ListViewsResult) env.getSource())
+                                    .getViews().stream()
+                                        .map(DataHubView::getUrn)
+                                        .collect(Collectors.toList())))))
         .type(
             "CorpUserViewsSettings",
             typeWiring ->
@@ -4277,15 +4438,16 @@ public class GmsGraphQLEngine {
             typeWiring ->
                 typeWiring.dataFetcher(
                     "ingestionSources",
-                    new LoadableTypeBatchResolver<>(
-                        ingestionSourceType,
-                        (env) -> {
-                          final ListIngestionSourcesResult listIngestionSourcesResult =
-                              env.getSource();
-                          return listIngestionSourcesResult.getIngestionSources().stream()
-                              .map(IngestionSource::getUrn)
-                              .collect(Collectors.toList());
-                        })));
+                    OmitUnrepresentableEntities.from(
+                        new LoadableTypeBatchResolver<>(
+                            ingestionSourceType,
+                            (env) -> {
+                              final ListIngestionSourcesResult listIngestionSourcesResult =
+                                  env.getSource();
+                              return listIngestionSourcesResult.getIngestionSources().stream()
+                                  .map(IngestionSource::getUrn)
+                                  .collect(Collectors.toList());
+                            }))));
   }
 
   private void configureExecutionRequestResolvers(final RuntimeWiring.Builder builder) {
@@ -4554,6 +4716,19 @@ public class GmsGraphQLEngine {
                     new VersionsSearchResolver(this.entityClient, this.viewService)));
   }
 
+  private void configureMcpSettingsResolvers(final RuntimeWiring.Builder builder) {
+    builder.type(
+        "McpServerConfig",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "view",
+                new LoadableTypeResolver<>(
+                    dataHubViewType,
+                    (env) ->
+                        ((com.linkedin.datahub.graphql.generated.McpServerConfig) env.getSource())
+                            .getViewUrn())));
+  }
+
   private void configureGlobalHomePageSettingsResolvers(final RuntimeWiring.Builder builder) {
     builder.type(
         "GlobalHomePageSettings",
@@ -4717,7 +4892,11 @@ public class GmsGraphQLEngine {
                         siblingGraphService,
                         restrictedService,
                         this.authorizationConfiguration,
-                        this.featureFlags)));
+                        this.featureFlags))
+                .dataFetcher(
+                    "relatedDocuments",
+                    new com.linkedin.datahub.graphql.resolvers.knowledge.RelatedDocumentsResolver(
+                        documentService, entityClient, entityIndexConfiguration)));
   }
 
   private void configureSemanticModelResolvers(final RuntimeWiring.Builder builder) {
@@ -4751,7 +4930,11 @@ public class GmsGraphQLEngine {
                         siblingGraphService,
                         restrictedService,
                         this.authorizationConfiguration,
-                        this.featureFlags)));
+                        this.featureFlags))
+                .dataFetcher(
+                    "relatedDocuments",
+                    new com.linkedin.datahub.graphql.resolvers.knowledge.RelatedDocumentsResolver(
+                        documentService, entityClient, entityIndexConfiguration)));
     builder.type(
         "SemanticModelProperties",
         typeWiring ->

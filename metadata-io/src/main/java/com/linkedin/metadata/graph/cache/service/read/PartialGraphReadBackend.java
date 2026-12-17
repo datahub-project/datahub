@@ -58,7 +58,7 @@ public class PartialGraphReadBackend {
       @Nonnull TraversalDirection direction) {
     Set<String> rootSet = Set.of(root);
     Optional<String> existing =
-        shared.findCacheKeyForSeeds(definition.getGraphId(), source, rootSet);
+        shared.findCacheKeyForSeeds(definition.getGraphId(), source, rootSet, direction);
     if (existing.isPresent()) {
       rebuilder.ensureFreshKey(definition, source, existing.get(), rootSet, direction);
       return;
@@ -82,7 +82,7 @@ public class PartialGraphReadBackend {
       @Nonnull Set<String> roots) {
     for (String root : roots) {
       Optional<String> cacheKey =
-          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root));
+          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
       if (cacheKey.isEmpty()
           || !freshnessEvaluator.isFresh(definition, cacheKey.get(), direction)) {
         return false;
@@ -105,7 +105,7 @@ public class PartialGraphReadBackend {
       @Nonnull Set<String> roots) {
     for (String root : roots) {
       Optional<String> cacheKey =
-          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root));
+          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
       if (cacheKey.isEmpty()) {
         return Optional.of(ReadMissReason.ABSENT);
       }
@@ -132,12 +132,13 @@ public class PartialGraphReadBackend {
   public List<GraphComponentContext> resolveComponentContexts(
       @Nonnull EntityGraphDefinition definition,
       @Nonnull GraphSnapshotSource source,
+      @Nonnull TraversalDirection direction,
       @Nonnull Set<String> roots) {
     List<GraphComponentContext> contexts = new ArrayList<>();
     Set<String> seenKeys = new LinkedHashSet<>();
     for (String root : roots) {
       Optional<String> cacheKey =
-          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root));
+          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
       if (cacheKey.isEmpty() || !seenKeys.add(cacheKey.get())) {
         if (cacheKey.isEmpty()) {
           return List.of();
@@ -162,7 +163,7 @@ public class PartialGraphReadBackend {
       @Nonnull Set<String> roots) {
     for (String root : roots) {
       Optional<String> cacheKey =
-          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root));
+          shared.findCacheKeyForSeeds(definition.getGraphId(), source, Set.of(root), direction);
       if (cacheKey.isEmpty()) {
         return ReadMissReason.ABSENT;
       }

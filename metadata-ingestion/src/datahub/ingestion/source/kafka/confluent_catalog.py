@@ -9,8 +9,12 @@ from datahub.ingestion.source.confluent.models import CatalogEntity, CatalogMode
 from datahub.ingestion.source.kafka.confluent_catalog_constants import (
     MIRROR_FIELDS_PLACEHOLDER,
     TOPIC_CATALOG_QUERY,
+    TOPIC_DESCRIPTION_FIELDS,
+    TOPIC_FIELDS_PLACEHOLDER,
     TOPIC_MIRROR_FIELDS,
+    TOPIC_OWNER_FIELDS,
     TOPIC_ROOT_KEY,
+    TOPIC_TIMESTAMP_FIELDS,
 )
 from datahub.ingestion.source.kafka.kafka_config import KafkaConfluentCatalogConfig
 from datahub.ingestion.source.kafka.kafka_report import KafkaSourceReport
@@ -18,9 +22,14 @@ from datahub.ingestion.source.kafka.kafka_report import KafkaSourceReport
 logger = logging.getLogger(__name__)
 
 
-def build_topic_catalog_query(include_lineage: bool) -> str:
-    return TOPIC_CATALOG_QUERY.replace(
-        MIRROR_FIELDS_PLACEHOLDER, TOPIC_MIRROR_FIELDS if include_lineage else ""
+def build_topic_catalog_query(config: KafkaConfluentCatalogConfig) -> str:
+    topic_fields = (
+        (TOPIC_OWNER_FIELDS if config.include_owners else "")
+        + (TOPIC_DESCRIPTION_FIELDS if config.include_descriptions else "")
+        + (TOPIC_TIMESTAMP_FIELDS if config.include_timestamps else "")
+    )
+    return TOPIC_CATALOG_QUERY.replace(TOPIC_FIELDS_PLACEHOLDER, topic_fields).replace(
+        MIRROR_FIELDS_PLACEHOLDER, TOPIC_MIRROR_FIELDS if config.include_lineage else ""
     )
 
 
@@ -67,7 +76,7 @@ class KafkaTopicCatalog(
         super().__init__(
             config,
             report,
-            query=build_topic_catalog_query(config.include_lineage),
+            query=build_topic_catalog_query(config),
             root_key=TOPIC_ROOT_KEY,
             model=CatalogKafkaTopic,
             entity_label="topic",

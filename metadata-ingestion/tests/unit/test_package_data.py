@@ -22,7 +22,10 @@ SRC_DIR = METADATA_INGESTION_DIR / "src"
 # Keys are POSIX paths relative to src/.
 NOT_SHIPPED: Dict[str, str] = {
     # Developer-facing docs, read on GitHub rather than at runtime.
+    "datahub/ingestion/source/AGENTS.md": "developer docs",
+    "datahub/ingestion/source/CLAUDE.md": "developer docs",
     "datahub/ingestion/recording/README.md": "developer docs",
+    "datahub/ingestion/source/microstrategy/dataset_identity.md": "developer docs",
     "datahub/ingestion/source/odcs/odcs_schema/README.md": "developer docs",
     "datahub/ingestion/source/rdf/README.md": "developer docs",
     "datahub/ingestion/source/rdf/docs/ENTITY_PLUGIN_CONTRACT.md": "developer docs",
@@ -49,12 +52,12 @@ NOT_SHIPPED: Dict[str, str] = {
     "datahub/ingestion/source/datahub_documents/connector.yaml": "build-time only",
     "datahub/ingestion/source/hightouch/connector.yaml": "build-time only",
     # Sources for bundle.js.gz, which is what actually ships.
-    "datahub/ingestion/source/powerbi/m_query/mquery_bridge/.gitignore": "build input",
-    "datahub/ingestion/source/powerbi/m_query/mquery_bridge/build.sh": "build input",
-    "datahub/ingestion/source/powerbi/m_query/mquery_bridge/index.ts": "build input",
-    "datahub/ingestion/source/powerbi/m_query/mquery_bridge/package-lock.json": "build input",
-    "datahub/ingestion/source/powerbi/m_query/mquery_bridge/package.json": "build input",
-    "datahub/ingestion/source/powerbi/m_query/mquery_bridge/tsconfig.json": "build input",
+    "datahub/ingestion/source/common/m_query/mquery_bridge/.gitignore": "build input",
+    "datahub/ingestion/source/common/m_query/mquery_bridge/build.sh": "build input",
+    "datahub/ingestion/source/common/m_query/mquery_bridge/index.ts": "build input",
+    "datahub/ingestion/source/common/m_query/mquery_bridge/package-lock.json": "build input",
+    "datahub/ingestion/source/common/m_query/mquery_bridge/package.json": "build input",
+    "datahub/ingestion/source/common/m_query/mquery_bridge/tsconfig.json": "build input",
     # Referenced by a user-facing log message ("datahub properties upsert -f
     # snowplow_field_structured_properties.yaml"). Shipping it may well be the
     # right call, but that is a separate decision from fixing the crash.

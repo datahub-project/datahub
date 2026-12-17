@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.codec.JacksonDataCodec;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
@@ -51,7 +52,11 @@ public class WeaklyTypedAspectsResolver implements DataFetcher<CompletableFuture
   public CompletableFuture<List<RawAspect>> get(DataFetchingEnvironment environment) {
     final String urnStr = ((Entity) environment.getSource()).getUrn();
     final EntityType entityType = ((Entity) environment.getSource()).getType();
-    final String entityTypeName = EntityTypeMapper.getName(entityType);
+    // OTHER (a GenericEntity) has no enum mapping; its urn names the registry type.
+    final String entityTypeName =
+        entityType == EntityType.OTHER
+            ? UrnUtils.getUrn(urnStr).getEntityType()
+            : EntityTypeMapper.getName(entityType);
     final AspectParams input = bindArgument(environment.getArgument("input"), AspectParams.class);
     final DataLoader<AspectsKey, List<RawAspect>> loader =
         environment.getDataLoaderRegistry().getDataLoader(LOADER_NAME);

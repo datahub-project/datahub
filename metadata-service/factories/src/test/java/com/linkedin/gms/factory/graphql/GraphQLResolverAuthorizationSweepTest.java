@@ -67,6 +67,8 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.metadata.utils.objectstorage.ObjectStorageClient;
 import com.linkedin.metadata.version.GitVersion;
+import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateType;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import graphql.schema.GraphQLEnumType;
@@ -246,6 +248,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("connection", Outcome.RETURNED),
               Map.entry("corpGroup", Outcome.RETURNED),
               Map.entry("corpUser", Outcome.RETURNED),
+              Map.entry("customFabricType", Outcome.RETURNED),
               Map.entry("dataPlatform", Outcome.RETURNED),
               Map.entry("dataPlatformInstance", Outcome.RETURNED),
               Map.entry("docPropagationSettings", Outcome.RETURNED),
@@ -256,6 +259,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("globalViewsSettings", Outcome.RETURNED),
               Map.entry("isAnalyticsEnabled", Outcome.RETURNED),
               Map.entry("latestProductUpdate", Outcome.RETURNED),
+              Map.entry("listCustomFabricTypes", Outcome.RETURNED),
               Map.entry("listLifecycleStages", Outcome.RETURNED),
               Map.entry("role", Outcome.RETURNED),
               Map.entry("structuredProperty", Outcome.RETURNED),
@@ -284,6 +288,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("listPosts", Outcome.FAILED),
               Map.entry("listRecommendations", Outcome.RETURNED),
               Map.entry("listRoles", Outcome.FAILED),
+              Map.entry("listSearchTemplates", Outcome.FAILED),
               Map.entry("scrollAcrossEntities", Outcome.RETURNED),
               Map.entry("scrollAcrossLineage", Outcome.FAILED),
               Map.entry("search", Outcome.FAILED),
@@ -373,6 +378,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
           Map.entry("connection", "urn:li:dataHubConnection:sweep"),
           Map.entry("pagemodule", "urn:li:dataHubPageModule:sweep"),
           Map.entry("module", "urn:li:dataHubPageModule:sweep"),
+          Map.entry("searchtemplate", "urn:li:searchTemplate:sweep"),
           Map.entry("pagetemplate", "urn:li:dataHubPageTemplate:sweep"),
           Map.entry("template", "urn:li:dataHubPageTemplate:sweep"),
           Map.entry("document", "urn:li:document:sweep"),
@@ -520,6 +526,10 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
   @MockitoBean
   @Qualifier("viewService")
   private ViewService viewService;
+
+  @MockitoBean
+  @Qualifier("searchTemplateService")
+  private SearchTemplateService searchTemplateService;
 
   @MockitoBean
   @Qualifier("ownerShipTypeService")
@@ -851,6 +861,10 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
     // Services that gate on their own existence lookup.
     when(dataProductService.verifyEntityExists(any(), any())).thenReturn(true);
     when(applicationService.verifyEntityExists(any(), any())).thenReturn(true);
+    // Every search template is a stored global template the sweep actor does not own.
+    when(searchTemplateService.getSearchTemplateProperties(any(), any()))
+        .thenReturn(
+            new SearchTemplateProperties().setName("sweep").setType(SearchTemplateType.GLOBAL));
     for (EntityClient client : List.of(entityClient, systemEntityClient)) {
       when(client.exists(any(), any(Urn.class))).thenReturn(true);
       when(client.exists(any(), any(Urn.class), any(Boolean.class))).thenReturn(true);

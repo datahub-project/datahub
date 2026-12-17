@@ -8,6 +8,7 @@ import posixpath
 import re
 import time
 from datetime import datetime
+from enum import Enum
 from pathlib import PurePath
 from typing import (
     IO,
@@ -18,8 +19,11 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Set,
     Tuple,
+    TypeVar,
 )
+from urllib.parse import urlparse
 
 import smart_open.compression as so_compression
 from botocore.exceptions import BotoCoreError, ClientError
@@ -42,10 +46,20 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.aws.aws_common import (
+    aws_error_code,
+    is_skippable_aws_request_error,
+)
 from datahub.ingestion.source.aws.s3_boto_utils import (
+    DirEntry,
+    S3TagReadState,
     get_s3_tags,
     list_folders_path,
     list_objects_recursive_path,
+)
+from datahub.ingestion.source.aws.s3_listing import (
+    S3FolderLister,
+    simple_listing_roots,
 )
 from datahub.ingestion.source.aws.s3_util import (
     get_bucket_name,
@@ -59,11 +73,13 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
+    report_skipped_listing,
 )
 from datahub.ingestion.source.data_lake_common.object_store import (
     create_object_store_adapter,
 )
 from datahub.ingestion.source.data_lake_common.path_listing import (
+    ListingPrefix,
     get_prefix,
     listing_prefix,
     resolve_templated_folders,
@@ -103,7 +119,14 @@ from datahub.telemetry import stats, telemetry
 from datahub.utilities.perf_timer import PerfTimer
 
 if TYPE_CHECKING:
-    from mypy_boto3_s3 import S3Client
+    from mypy_boto3_s3 import S3Client, S3ServiceResource
+
+# Botocore errors a listing call can raise; which are skipped is decided per error.
+_AWS_LISTING_ERRORS = (BotoCoreError, ClientError)
+# A bucket segment with any of these is a pattern (wildcard or named variable), the
+# same two the listing walk expands.
+_BUCKET_PATTERN_CHARS = ("*", "{")
+_T = TypeVar("_T")
 
 # hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -210,6 +233,27 @@ class TableData:
     content_type: Optional[str] = None
 
 
+class S3EndpointKind(Enum):
+    AWS = "aws"
+    GCS = "gcs"
+    EMULATOR = "emulator"
+    OTHER = "other"
+
+
+def classify_s3_endpoint(endpoint_url: Optional[str]) -> S3EndpointKind:
+    """Classify aws_endpoint_url once, by hostname, for region, adapter and console-link choices."""
+    if not endpoint_url:
+        return S3EndpointKind.AWS
+    host = (urlparse(endpoint_url).hostname or "").lower()
+    if host.endswith("storage.googleapis.com"):
+        return S3EndpointKind.GCS
+    if "localstack" in host or host in ("localhost", "127.0.0.1"):
+        return S3EndpointKind.EMULATOR
+    if host.endswith(".amazonaws.com"):
+        return S3EndpointKind.AWS
+    return S3EndpointKind.OTHER
+
+
 @platform_name("S3 / Local Files", id="s3")
 @config_class(DataLakeSourceConfig)
 @support_status(SupportStatus.GA)
@@ -234,6 +278,7 @@ class TableData:
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class S3Source(StatefulIngestionSourceBase):
     source_config: DataLakeSourceConfig
     report: DataLakeSourceReport
@@ -247,35 +292,41 @@ class S3Source(StatefulIngestionSourceBase):
         self.report = DataLakeSourceReport()
         self.profiling_times_taken = []
         self.container_WU_creator = self._new_container_wu_creator()
+        # Set while one AWS account is being read, so listing errors name it.
+        self._listing_error_account: Optional[str] = None
+        self._bucket_list_failures = 0
+        # Buckets that answered NoSuchBucket, buckets with any other failed listing,
+        # and buckets a listing returned an entry for or completed on. Only the last
+        # shows the endpoint is right: a bucket can be in all three.
+        self._missing_buckets: Set[str] = set()
+        self._unread_buckets: Set[str] = set()
+        self._read_buckets: Set[str] = set()
+
+        self.tag_read_state = S3TagReadState()
+        self.endpoint_kind = classify_s3_endpoint(
+            self.source_config.aws_config.aws_endpoint_url
+            if self.source_config.aws_config
+            else None
+        )
 
         # Create an object store adapter for handling external URLs and paths
         if self.is_s3_platform():
-            # Get the AWS region from config, if available
             aws_region = None
             if self.source_config.aws_config:
                 aws_region = self.source_config.aws_config.aws_region
-
-                # For backward compatibility with tests: if we're using a test endpoint, use us-east-1
-                if self.source_config.aws_config.aws_endpoint_url and (
-                    "localstack"
-                    in self.source_config.aws_config.aws_endpoint_url.lower()
-                    or "storage.googleapis.com"
-                    in self.source_config.aws_config.aws_endpoint_url.lower()
+                # Emulator and GCS console links use the us-east-1 default region.
+                if self.endpoint_kind in (
+                    S3EndpointKind.EMULATOR,
+                    S3EndpointKind.GCS,
                 ):
                     aws_region = "us-east-1"
 
-            # Create an S3 adapter with the configured region
             self.object_store_adapter = create_object_store_adapter(
                 "s3", aws_region=aws_region
             )
 
             # Special handling for GCS via S3 (via boto compatibility layer)
-            if (
-                self.source_config.aws_config
-                and self.source_config.aws_config.aws_endpoint_url
-                and "storage.googleapis.com"
-                in self.source_config.aws_config.aws_endpoint_url.lower()
-            ):
+            if self.endpoint_kind == S3EndpointKind.GCS:
                 # We need to preserve the S3-style paths but use GCS external URL generation
                 self.object_store_adapter = create_object_store_adapter("gcs")
                 # Override create_s3_path to maintain S3 compatibility
@@ -532,6 +583,8 @@ class S3Source(StatefulIngestionSourceBase):
         Returns:
             An external URL or None if not applicable
         """
+        if self.endpoint_kind == S3EndpointKind.OTHER:
+            return None
         # The adapter handles all the URL generation with proper region handling
         return self.object_store_adapter.get_external_url(table_data)
 
@@ -664,6 +717,7 @@ class S3Source(StatefulIngestionSourceBase):
                 else None
             )
             self.report.tables_tagged += 1
+            object_tagging_supported = self.tag_read_state.object_tagging_supported
             s3_tags = get_s3_tags(
                 bucket,
                 key_prefix,
@@ -673,7 +727,17 @@ class S3Source(StatefulIngestionSourceBase):
                 self.source_config.use_s3_bucket_tags,
                 self.source_config.use_s3_object_tags,
                 self.source_config.verify_ssl,
+                tag_read_state=self.tag_read_state,
             )
+            if (
+                object_tagging_supported
+                and not self.tag_read_state.object_tagging_supported
+            ):
+                self.report.warning(
+                    message="Object storage does not support object tagging; skipping object tags for the rest of this run",
+                    context=bucket,
+                    log=False,
+                )
             if s3_tags:
                 aspects.append(s3_tags)
 
@@ -751,7 +815,109 @@ class S3Source(StatefulIngestionSourceBase):
         )
 
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
-        return resolve_templated_folders(prefix, self.source_config.aws_config)
+        listed: List[str] = []
+        failed: Set[str] = set()
+
+        def on_listing_error(uri: str, e: Exception) -> None:
+            failed.add(uri)
+            self._report_listing_error(uri, e)
+
+        try:
+            yield from resolve_templated_folders(
+                prefix,
+                S3FolderLister(self.source_config.aws_config),
+                on_listing=listed.append,
+                on_listing_error=on_listing_error,
+            )
+        finally:
+            # A listing of the walk's own that worked shows the store holds the
+            # bucket, even when nothing under it matched or every deeper one failed.
+            # A prefix without a wildcard is never listed here, so it proves nothing.
+            if self.is_s3_platform():
+                for uri in listed:
+                    if uri not in failed and get_bucket_name(uri):
+                        self._read_buckets.add(get_bucket_name(uri))
+
+    def _record_read(self, uri: str, entries: Iterable[_T]) -> Iterator[_T]:
+        # An entry that came back, or an empty listing that completed, shows the
+        # store holds this bucket, even when a later page then fails.
+        bucket = get_bucket_name(uri)
+        for entry in entries:
+            self._read_buckets.add(bucket)
+            yield entry
+        self._read_buckets.add(bucket)
+
+    def _report_listing_error(self, uri: str, e: Exception) -> None:
+        # A rejected credential or a configuration error fails every path the same
+        # way, so it stops the walk and is reported once for the account or path spec.
+        if not is_skippable_aws_request_error(e):
+            raise e
+        account = self._listing_error_account
+        context = f"account={account}, path={uri}" if account else uri
+        if not get_bucket_name(uri):
+            self._bucket_list_failures += 1
+            # Listing the buckets themselves failed: nothing of the path spec was read,
+            # and the cause (a missing ListAllMyBuckets permission) will not go away.
+            self.report.failure(
+                title="Failed to list S3 buckets",
+                message="Listing the buckets that match this path spec failed, so the "
+                "path spec was skipped.",
+                context=context,
+                exc=e,
+            )
+            return
+        self.report.paths_skipped_on_listing_error += 1
+        if isinstance(e, ClientError) and aws_error_code(e) == "NoSuchBucket":
+            # Not kept, so stale removal cleans up a bucket that was deleted. An
+            # endpoint pointed at the wrong store answers NoSuchBucket for every
+            # bucket instead; _no_named_bucket_read turns that into a failure.
+            self._missing_buckets.add(get_bucket_name(uri))
+            self.report.warning(
+                title="Missing bucket",
+                message="The bucket does not exist, so it was skipped. Its datasets "
+                "from the previous run are left to stale-metadata removal.",
+                context=context,
+            )
+            return
+        self._unread_buckets.add(get_bucket_name(uri))
+        report_skipped_listing(
+            self.report,
+            title="Failed to list S3 path",
+            message="Listing this path failed, so it was skipped and its datasets from "
+            "the previous run were kept from stale-metadata removal.",
+            scope=context,
+            platform=self.source_config.platform,
+            platform_instance=self.source_config.platform_instance,
+            dataset_name_prefix=re.sub(URI_SCHEME_REGEX, "", uri).strip("/"),
+            exc=e,
+        )
+
+    def _no_named_bucket_read(self) -> bool:
+        # Only a named bucket that was read shows the endpoint is the right one: on a
+        # wrong store a name someone else owns answers AccessDenied, not NoSuchBucket.
+        # A bucket wildcard is taken as read, since the store listed its buckets; that
+        # cannot catch credentials for the wrong account, which list their own.
+        # aws_accounts requires bucket wildcards, so this never fires per account.
+        if not self._missing_buckets or not self.is_s3_platform():
+            return False
+        named: Set[str] = set()
+        for path_spec in self.source_config.path_specs:
+            bucket = get_bucket_name(path_spec.include)
+            if not bucket or any(char in bucket for char in _BUCKET_PATTERN_CHARS):
+                return False
+            named.add(bucket)
+        if named & self._read_buckets:
+            return False
+        return bool(named) and named <= self._missing_buckets | self._unread_buckets
+
+    def _report_no_named_bucket_read(self) -> None:
+        self.report.failure(
+            title="None of the named buckets could be read",
+            message="Every bucket the path specs name was missing or could not be "
+            "listed, so the endpoint, region, tenant or credentials most likely point "
+            "at a different object store. Nothing was soft-deleted.",
+            context=f"missing: {', '.join(sorted(self._missing_buckets))}",
+        )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         """Emit folder Containers for a folders-only path spec, to the depth defined by
@@ -790,10 +956,13 @@ class S3Source(StatefulIngestionSourceBase):
             return [uri]
 
         logger.debug(f"get_dir_to_process listing folders {uri=} {prefix=}")
-        iterator = list_folders_path(
-            s3_uri=uri,
-            startswith=prefix,
-            aws_config=self.source_config.aws_config,
+        iterator = self._record_read(
+            uri,
+            list_folders_path(
+                s3_uri=uri,
+                startswith=prefix,
+                aws_config=self.source_config.aws_config,
+            ),
         )
         sorted_dirs = sorted(
             iterator,
@@ -867,8 +1036,11 @@ class S3Source(StatefulIngestionSourceBase):
 
         with PerfTimer() as listing_timer:
             try:
-                for obj in list_objects_recursive_path(
-                    uri, startswith=prefix, aws_config=self.source_config.aws_config
+                for obj in self._record_read(
+                    uri,
+                    list_objects_recursive_path(
+                        uri, startswith=prefix, aws_config=self.source_config.aws_config
+                    ),
                 ):
                     self.report.objects_listed += 1
                     s3_path = self.create_s3_path(obj.bucket_name, obj.key)
@@ -988,9 +1160,6 @@ class S3Source(StatefulIngestionSourceBase):
 
         if self.source_config.aws_config is None:
             raise ValueError("aws_config not set. Cannot browse s3")
-        s3 = self.source_config.aws_config.get_s3_resource(
-            self.source_config.verify_ssl
-        )
 
         # Find the part before {table}
         table_marker = "{table}"
@@ -1001,130 +1170,89 @@ class S3Source(StatefulIngestionSourceBase):
         prefix_before_table = table_marker_prefix(path_spec.include)
         logger.info(f"Prefix before table: {prefix_before_table}")
 
-        try:
-            # STEP 2: Resolve ALL wildcards in the path up to {table}
-            # This converts patterns like "s3://data/*/logs/" to actual paths like ["s3://data/2023/logs/", "s3://data/2024/logs/"]
-            resolved_prefixes = list(
-                self.resolve_templated_folders(prefix_before_table)
+        resolved_prefixes = list(self.resolve_templated_folders(prefix_before_table))
+        logger.info(f"Resolved prefixes: {resolved_prefixes}")
+
+        # One unreadable bucket or prefix must not stop the rest of the path spec.
+        for resolved_prefix in resolved_prefixes:
+            try:
+                yield from self._templated_prefix_browse_paths(
+                    path_spec, resolved_prefix
+                )
+            except _AWS_LISTING_ERRORS as e:
+                self._report_listing_error(resolved_prefix, e)
+
+    def _templated_prefix_browse_paths(
+        self, path_spec: PathSpec, resolved_prefix: str
+    ) -> Iterable[BrowsePath]:
+        logger.info(f"Processing resolved prefix: {resolved_prefix}")
+
+        table_folders = list(
+            self._record_read(
+                resolved_prefix,
+                list_folders_path(
+                    resolved_prefix, aws_config=self.source_config.aws_config
+                ),
             )
-            logger.info(f"Resolved prefixes: {resolved_prefixes}")
+        )
+        logger.debug(
+            f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
+        )
 
-            # STEP 3: Process each resolved prefix to find table folders
-            for resolved_prefix in resolved_prefixes:
-                logger.info(f"Processing resolved prefix: {resolved_prefix}")
+        for folder in table_folders:
+            try:
+                browse_path = self._table_folder_browse_path(path_spec, folder)
+            except _AWS_LISTING_ERRORS as e:
+                self._report_listing_error(folder.path, e)
+                continue
+            if browse_path:
+                yield browse_path
 
-                # Get all folders that could be tables under this resolved prefix
-                # These are the actual table names (e.g., "users", "events", "logs")
-                table_folders = list(
-                    list_folders_path(
-                        resolved_prefix, aws_config=self.source_config.aws_config
-                    )
+    def _table_folder_browse_path(
+        self, path_spec: PathSpec, folder: DirEntry
+    ) -> Optional[BrowsePath]:
+        logger.info(f"Processing table path: {folder.path}")
+
+        # Matched against the original include, not the widened prefix that was listed.
+        table_name, _ = self.extract_table_name_and_path(path_spec, folder.path)
+
+        if not path_spec.tables_filter_pattern.allowed(table_name):
+            logger.debug(f"Table '{table_name}' not allowed and skipping")
+            return None
+
+        traversal = path_spec.traversal_method
+        if traversal == FolderTraversalMethod.ALL:
+            logger.debug(f"Processing ALL partition folders under: {folder.path}")
+            dirs_to_process = [folder.path]
+        else:
+            dirs_to_process = self.get_dir_to_process(
+                uri=folder.path, path_spec=path_spec, min=False
+            )
+            if traversal == FolderTraversalMethod.MIN_MAX:
+                dirs_to_process += self.get_dir_to_process(
+                    uri=folder.path, path_spec=path_spec, min=True
                 )
-                logger.debug(
-                    f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
-                )
 
-                # STEP 4: Process each table folder to create a table-level dataset
-                for folder in table_folders:
-                    logger.info(f"Processing table path: {folder.path}")
+        all_folders: List[Folder] = []
+        for partition_path in dirs_to_process:
+            logger.info(f"Scanning files in partition: {partition_path}")
+            all_folders.extend(self.get_folder_info(path_spec, partition_path))
 
-                    # Extract table name using the ORIGINAL path spec pattern matching (not the modified one)
-                    # This uses the compiled regex pattern to extract the table name from the full path
-                    table_name, _ = self.extract_table_name_and_path(
-                        path_spec, folder.path
-                    )
+        if not all_folders:
+            logger.warning(
+                f"No files found in processed partitions for table {table_name}"
+            )
+            return None
 
-                    # Apply table name filtering if configured
-                    if not path_spec.tables_filter_pattern.allowed(table_name):
-                        logger.debug(f"Table '{table_name}' not allowed and skipping")
-                        continue
-
-                    # STEP 5: Handle partition traversal based on configuration
-                    dirs_to_process = []
-
-                    if path_spec.traversal_method == FolderTraversalMethod.ALL:
-                        # Process ALL partitions (original behavior)
-                        dirs_to_process = [folder.path]
-                        logger.debug(
-                            f"Processing ALL partition folders under: {folder.path}"
-                        )
-
-                    else:
-                        # Use the original get_dir_to_process logic for MIN/MAX
-                        if (
-                            path_spec.traversal_method == FolderTraversalMethod.MIN_MAX
-                            or path_spec.traversal_method == FolderTraversalMethod.MAX
-                        ):
-                            # Get MAX partition using original logic
-                            dirs_to_process_max = self.get_dir_to_process(
-                                uri=folder.path,
-                                path_spec=path_spec,
-                                min=False,
-                            )
-                            if dirs_to_process_max:
-                                dirs_to_process.extend(dirs_to_process_max)
-                                logger.debug(
-                                    f"Added MAX partition: {dirs_to_process_max}"
-                                )
-
-                        if path_spec.traversal_method == FolderTraversalMethod.MIN_MAX:
-                            # Get MIN partition using original logic
-                            dirs_to_process_min = self.get_dir_to_process(
-                                uri=folder.path,
-                                path_spec=path_spec,
-                                min=True,
-                            )
-                            if dirs_to_process_min:
-                                dirs_to_process.extend(dirs_to_process_min)
-                                logger.debug(
-                                    f"Added MIN partition: {dirs_to_process_min}"
-                                )
-
-                    # Process the selected partitions
-                    all_folders = []
-                    for partition_path in dirs_to_process:
-                        logger.info(f"Scanning files in partition: {partition_path}")
-                        partition_files = list(
-                            self.get_folder_info(path_spec, partition_path)
-                        )
-                        all_folders.extend(partition_files)
-
-                    if all_folders:
-                        # Use the most recent file across all processed partitions
-                        latest_file = max(
-                            all_folders, key=lambda x: x.modification_time
-                        )
-
-                        # Get partition information
-                        partitions = [f for f in all_folders if f.is_partition]
-
-                        # Calculate total size of processed partitions
-                        total_size = sum(f.size for f in all_folders)
-
-                        # Create ONE BrowsePath per table
-                        # The key insight: we need to provide the sample file for schema inference
-                        # but the table path should be extracted correctly by extract_table_name_and_path
-                        yield BrowsePath(
-                            file=latest_file.sample_file,  # Sample file for schema inference
-                            timestamp=latest_file.modification_time,  # Latest timestamp
-                            size=total_size,  # Size of processed partitions
-                            partitions=partitions,  # Partition metadata
-                        )
-                    else:
-                        logger.warning(
-                            f"No files found in processed partitions for table {table_name}"
-                        )
-
-        except Exception as e:
-            if isinstance(e, s3.meta.client.exceptions.NoSuchBucket):
-                self.get_report().warning(
-                    "Missing bucket",
-                    f"No bucket found {e.response['Error'].get('BucketName')}",
-                    log=False,
-                )
-                return
-            logger.error(f"Error in _process_templated_path: {e}")
-            raise e
+        latest_file = max(all_folders, key=lambda x: x.modification_time)
+        # The file is only the schema-inference sample; the table path comes from
+        # extract_table_name_and_path.
+        return BrowsePath(
+            file=latest_file.sample_file,
+            timestamp=latest_file.modification_time,
+            size=sum(f.size for f in all_folders),
+            partitions=[f for f in all_folders if f.is_partition],
+        )
 
     def _process_simple_path(self, path_spec: PathSpec) -> Iterable[BrowsePath]:
         """
@@ -1159,21 +1287,36 @@ class S3Source(StatefulIngestionSourceBase):
 
         path_spec.sample_files = False  # Disable sampling for simple paths
 
-        # Extract the prefix from the path spec (stops at first wildcard)
-        dirname, basename_startswith = listing_prefix(path_spec.include)
+        try:
+            roots = list(
+                simple_listing_roots(path_spec.include, self.source_config.aws_config)
+            )
+        except _AWS_LISTING_ERRORS as e:
+            self._report_listing_error(listing_prefix(path_spec.include).prefix, e)
+            return
+        for root in roots:
+            try:
+                yield from self._simple_prefix_browse_paths(root, s3)
+            except _AWS_LISTING_ERRORS as e:
+                self._report_listing_error(root.prefix, e)
 
-        # Iterate through all objects in the bucket matching the prefix
-        for obj in list_objects_recursive_path(
-            dirname,
-            startswith=basename_startswith,
-            aws_config=self.source_config.aws_config,
+    def _simple_prefix_browse_paths(
+        self, root: ListingPrefix, s3: "S3ServiceResource"
+    ) -> Iterable[BrowsePath]:
+        for obj in self._record_read(
+            root.prefix,
+            list_objects_recursive_path(
+                root.prefix,
+                startswith=root.startswith,
+                aws_config=self.source_config.aws_config,
+            ),
         ):
             s3_path = self.create_s3_path(obj.bucket_name, obj.key)
 
             # Get content type if configured
             content_type = None
             if self.source_config.use_s3_content_type:
-                content_type = s3.Object(obj.bucket_name, obj.key).content_type
+                content_type = self._content_type(s3, obj.bucket_name, obj.key)
 
             # Create one BrowsePath per file
             yield BrowsePath(
@@ -1183,6 +1326,25 @@ class S3Source(StatefulIngestionSourceBase):
                 partitions=[],  # No partitions in simple mode
                 content_type=content_type,
             )
+
+    def _content_type(
+        self, s3: "S3ServiceResource", bucket_name: str, key: str
+    ) -> Optional[str]:
+        # A denied HeadObject on one object must not stop the listing it is part of.
+        try:
+            return s3.Object(bucket_name, key).content_type
+        except _AWS_LISTING_ERRORS as e:
+            if not is_skippable_aws_request_error(e):
+                raise
+            # Warning contexts are capped, so the counter shows the full scale.
+            self.report.num_content_type_lookups_failed += 1
+            self.report.warning(
+                title="Failed to read S3 object content type",
+                message="The object's schema is inferred from its file extension.",
+                context=self.create_s3_path(bucket_name, key),
+                exc=e,
+            )
+            return None
 
     def local_browser(self, path_spec: PathSpec) -> Iterable[BrowsePath]:
         prefix = self.get_prefix(path_spec.include)
@@ -1235,12 +1397,14 @@ class S3Source(StatefulIngestionSourceBase):
             self.container_WU_creator = self._new_container_wu_creator(
                 bucket_parent_key=self._account_key(account)
             )
+            self._listing_error_account = account.account_id
             if profiling:
                 self.profiler.aws_config = account_aws_config
             yield
         finally:
             account_aws_config.close_cached_s3_clients()
             self.source_config = recipe_config
+            self._listing_error_account = None
             self.container_WU_creator = recipe_container_wu_creator
             if profiling:
                 self.profiler.aws_config = recipe_profiler_aws_config
@@ -1252,10 +1416,14 @@ class S3Source(StatefulIngestionSourceBase):
         context = f"account={account.account_id}, role={account.aws_role.RoleArn}"
         failed = False
         emitted = 0
+        unreadable_specs = 0
+        bucket_list_failures_before = self._bucket_list_failures
         try:
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
                     spec_context = f"{context}, path_spec={path_spec.include}"
+                    skipped_before = self.report.paths_skipped_on_listing_error
+                    spec_emitted = 0
                     try:
                         for wu in self._ingest_path_spec(path_spec):
                             if not emitted:
@@ -1263,13 +1431,15 @@ class S3Source(StatefulIngestionSourceBase):
                                 # does not appear as an empty container.
                                 yield from self._account_container(account)
                             emitted += 1
+                            spec_emitted += 1
                             yield wu
                     except (BotoCoreError, ClientError) as e:
                         failed = True
                         self.report.failure(
                             title="Failed to read an AWS account",
-                            message="Could not assume the account's role or list its "
-                            "S3 data. Check the role's trust policy and S3 permissions.",
+                            message="Could not read the account with its role. Check "
+                            "the role's trust policy, its S3 permissions and the "
+                            "connection settings.",
                             context=spec_context,
                             exc=e,
                         )
@@ -1281,6 +1451,11 @@ class S3Source(StatefulIngestionSourceBase):
                             context=spec_context,
                             exc=e,
                         )
+                    if (
+                        not spec_emitted
+                        and self.report.paths_skipped_on_listing_error > skipped_before
+                    ):
+                        unreadable_specs += 1
         except Exception as e:
             failed = True
             self.report.failure(
@@ -1290,6 +1465,17 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
 
+        if self._bucket_list_failures > bucket_list_failures_before:
+            failed = True
+        elif not failed and unreadable_specs == len(self.source_config.path_specs):
+            failed = True
+            self.report.failure(
+                title="Nothing ingested from an AWS account after failed listings",
+                message="No path spec ingested anything for the account, and each one "
+                "had a failed listing. Check the role's S3 permissions and the "
+                "connection settings.",
+                context=context,
+            )
         if failed:
             self.report.aws_accounts_failed.append(account.account_id)
             stateful = self.source_config.stateful_ingestion
@@ -1307,8 +1493,31 @@ class S3Source(StatefulIngestionSourceBase):
 
     def _ingest_path_specs(self) -> Iterable[MetadataWorkUnit]:
         assert self.source_config.path_specs
+        unreadable_specs = 0
         for path_spec in self.source_config.path_specs:
-            yield from self._ingest_path_spec(path_spec)
+            skipped_before = self.report.paths_skipped_on_listing_error
+            emitted = 0
+            for wu in self._ingest_path_spec(path_spec):
+                emitted += 1
+                yield wu
+            # Counts a missing bucket too: it is not kept, so it is as unread as a
+            # failed listing, even when an earlier path spec already recorded it.
+            if (
+                not emitted
+                and self.report.paths_skipped_on_listing_error > skipped_before
+            ):
+                unreadable_specs += 1
+        if self._no_named_bucket_read():
+            self._report_no_named_bucket_read()
+        elif unreadable_specs == len(self.source_config.path_specs):
+            # One failed listing is a warning, but when no path spec ingested anything
+            # and each had one fail, the cause (endpoint, network, permissions) is
+            # almost certainly the setup.
+            self.report.failure(
+                title="Nothing ingested after failed listings",
+                message="No path spec ingested anything, and each one had a failed "
+                "listing. Check the S3 permissions and the connection settings.",
+            )
 
     def _ingest_path_spec(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         if path_spec.emit_folders_only:

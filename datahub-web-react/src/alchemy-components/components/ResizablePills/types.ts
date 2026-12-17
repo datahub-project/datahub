@@ -1,3 +1,5 @@
+import type { PillVariantOptions } from '@components/theme/config';
+
 export interface ResizablePillsProps<T> {
     // Core
     items: T[];
@@ -5,8 +7,14 @@ export interface ResizablePillsProps<T> {
     getItemWidth: (item: T) => number;
 
     // Overflow handling (handled inside component)
-    overflowTooltipContent?: (hiddenItems: T[]) => React.ReactNode;
+    /** `hiddenCount` includes the items beyond `items` when `totalCount` is larger. */
+    overflowTooltipContent?: (hiddenItems: T[], hiddenCount: number) => React.ReactNode;
     overflowLabel?: (count: number) => string;
+    /** The "+N" pill's style; match it to the pills it stands in for. Defaults to outline. */
+    overflowVariant?: PillVariantOptions;
+
+    /** The full count when `items` is only the first few (a page of results): the rest count toward "+N". */
+    totalCount?: number;
 
     // Customization
     gap?: number;
