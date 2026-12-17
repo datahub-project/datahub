@@ -354,5 +354,8 @@ class MapSkipReason(StrEnum):
     COMPONENT_UNREADABLE = "component_unreadable"
     NO_MATCHING_READ = "no_matching_read"
     NO_MATCHING_WRITE = "no_matching_write"
+    # A connector next to the map is mapped with operation_to_dataset, which
+    # gives table lineage only.
+    MAPPED_OPERATION = "mapped_operation"
     UNSUPPORTED_SOURCE = "unsupported_source"
     UNSUPPORTED_TARGET = "unsupported_target"

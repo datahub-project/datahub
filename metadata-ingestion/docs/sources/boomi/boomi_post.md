@@ -82,7 +82,7 @@ connection_to_platform:
 
 ##### Mapping operations
 
-Use `operation_to_dataset` for operations whose target cannot be read from the connection or operation, such as HTTP Client, REST or application connectors whose endpoints are not tables. Keys are operation component IDs. Each entry names the dataset the operation reads or writes, and wins over everything read from the connection and operation, including the skips described below. The direction comes from the operation; set `direction` (`read` or `write`) when the operation type does not say. Mapped operations get table lineage only, no column lineage. Entries that match no connector shape in the ingested processes are listed in one warning at the end of the run.
+Use `operation_to_dataset` for operations whose target cannot be read from the connection or operation, such as HTTP Client, REST or application connectors whose endpoints are not tables. Keys are operation component IDs. Each entry names the dataset the operation reads or writes, and wins over everything read from the connection and operation, including the skips described below. The direction comes from the operation; set `direction` (`read` or `write`) when the operation type does not say. Mapped operations get table lineage only; a Map next to one is counted as `mapped_operation` in `column_lineage_maps_skipped`. Keys of `operation_to_dataset` and `connection_to_platform` match component IDs ignoring case and surrounding whitespace, and platforms are lowercased. Entries that match no connector shape in the processes read are listed in one warning at the end of the run.
 
 ```yaml
 operation_to_dataset:

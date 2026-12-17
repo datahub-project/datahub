@@ -911,7 +911,7 @@ def test_lineage_error_keeps_process_without_lineage(
     ]
 
 
-def test_unused_operation_mappings_are_warned_once() -> None:
+def test_unused_operation_mappings_are_warned() -> None:
     source = _source(
         include_undeployed_processes=True,
         include_execution_history=False,
@@ -927,3 +927,14 @@ def test_unused_operation_mappings_are_warned_once() -> None:
     warnings = source.get_report().warnings
     assert [w.title for w in warnings] == ["Unused operation_to_dataset entries"]
     assert "op-missing" in str(warnings[0].context)
+
+
+def test_operation_to_dataset_without_lineage_is_warned() -> None:
+    source = _source(
+        include_lineage=False,
+        operation_to_dataset={"op-1": {"platform": "hubspot", "name": "contacts"}},
+    )
+
+    assert [w.title for w in source.get_report().warnings] == [
+        "operation_to_dataset is ignored"
+    ]

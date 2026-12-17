@@ -24,6 +24,7 @@ from datahub.emitter.mce_builder import (
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.boomi.client import BoomiApiError, BoomiClient
 from datahub.ingestion.source.boomi.component_parser import (
+    normalize_component_id,
     parse_connection_component,
     parse_map_component,
     parse_operation_component,
@@ -32,7 +33,6 @@ from datahub.ingestion.source.boomi.component_parser import (
 from datahub.ingestion.source.boomi.config import (
     BoomiOperationDataset,
     BoomiSourceConfig,
-    normalize_component_id,
 )
 from datahub.ingestion.source.boomi.constants import (
     ACTION_TYPE_LISTEN,
@@ -370,6 +370,13 @@ class _ProcessEdges:
     # not known, such as INSERT ... SELECT * or a UNION. Any target column may
     # come from the SQL, so no map edge is drawn into them.
     sql_owned_writes: Set[str] = field(default_factory=set)
+    # Connector shapes resolved through operation_to_dataset.
+    mapped_shapes: Set[str] = field(default_factory=set)
+
+    def add_datasets(self, direction: OperationDirection, urns: Iterable[str]) -> None:
+        (self.inputs if direction == OperationDirection.READ else self.outputs).update(
+            urns
+        )
 
     def add_column_edge(
         self, upstreams: Iterable[str], downstream: str, transform: str
@@ -423,15 +430,29 @@ class BoomiLineageResolver:
             incomplete=edges.incomplete,
         )
 
+    def report_unused_operation_mappings(self) -> None:
+        unused = sorted(
+            set(self.config.operation_to_dataset) - self._mapped_operations_seen
+        )
+        if unused:
+            self.report.warning(
+                title="Unused operation_to_dataset entries",
+                message="These operation IDs matched no connector shape in the processes read this run. Check the IDs, or whether their processes were filtered out or could not be read.",
+                context=", ".join(unused),
+            )
+
     def _resolve_shape(self, shape: ConnectorActionShape, edges: _ProcessEdges) -> None:
         # A mapped operation wins over everything read from its connection,
         # including the listen and non-dataset connector skips below.
-        mapped_id = normalize_component_id(shape.operation_id or "")
-        mapped = self.config.operation_to_dataset.get(mapped_id)
-        if mapped is not None and shape.operation_id:
-            self._mapped_operations_seen.add(mapped_id)
-            self._resolve_mapped_operation(shape.operation_id, mapped, edges)
-            return
+        if shape.operation_id:
+            mapped_id = normalize_component_id(shape.operation_id)
+            mapped = self.config.operation_to_dataset.get(mapped_id)
+            if mapped is not None:
+                self._mapped_operations_seen.add(mapped_id)
+                if shape.shape_name:
+                    edges.mapped_shapes.add(shape.shape_name)
+                self._resolve_mapped_operation(shape.operation_id, mapped, edges)
+                return
         # Listen shapes receive documents pushed to the runtime, so there is no
         # operation that names a dataset.
         if (shape.action_type or "").lower() == ACTION_TYPE_LISTEN:
@@ -489,12 +510,7 @@ class BoomiLineageResolver:
         if not datasets.urns:
             self._unresolved(UnresolvedReason.NO_TABLE)
             return
-        destination = (
-            edges.inputs
-            if operation.direction == OperationDirection.READ
-            else edges.outputs
-        )
-        destination.update(datasets.urns)
+        edges.add_datasets(operation.direction, datasets.urns)
         edges.inputs.update(datasets.read_urns)
         self.report.lineage_edges_resolved += len(datasets.urns) + len(
             datasets.read_urns
@@ -523,11 +539,6 @@ class BoomiLineageResolver:
                 edges,
             )
 
-    def unused_operation_mappings(self) -> List[str]:
-        return sorted(
-            set(self.config.operation_to_dataset) - self._mapped_operations_seen
-        )
-
     def _resolve_mapped_operation(
         self, operation_id: str, mapped: BoomiOperationDataset, edges: _ProcessEdges
     ) -> None:
@@ -536,6 +547,12 @@ class BoomiLineageResolver:
             operation = self._get_operation(operation_id)
             if operation is None:
                 self._component_unreadable(edges)
+                self._warn_once(
+                    f"mapped-unreadable:{operation_id}",
+                    title="Cannot read a mapped Boomi operation",
+                    message="Its direction could not be read, so the process's lineage is left out of this run. Set `direction` on its operation_to_dataset entry to skip reading the operation.",
+                    context=f"operationId={operation_id}",
+                )
                 return
             direction = operation.direction
         if direction == OperationDirection.UNKNOWN:
@@ -553,10 +570,7 @@ class BoomiLineageResolver:
             platform_instance=mapped.platform_instance,
             env=mapped.env or self.config.env,
         )
-        if direction == OperationDirection.READ:
-            edges.inputs.add(urn)
-        else:
-            edges.outputs.add(urn)
+        edges.add_datasets(direction, [urn])
         self.report.lineage_edges_resolved += 1
         self.report.lineage_operations_mapped += 1
 
@@ -583,7 +597,9 @@ class BoomiLineageResolver:
                 message="The connection holds more than one JDBC URL, so its platform and database are not read from it.",
                 context=f"subType={sub_type}, connectionId={connection_id}, urls={len(connection.jdbc_urls)}",
             )
-        mapping = self.config.connection_to_platform.get(connection_id)
+        mapping = self.config.connection_to_platform.get(
+            normalize_component_id(connection_id)
+        )
         if mapping is not None:
             if generic and location.platform not in (None, mapping.platform):
                 location = JdbcLocation()
@@ -869,10 +885,18 @@ class BoomiLineageResolver:
             and to_profile_id in shape.operation.profile_ids
         ]
         if not reads or from_profile_id is None:
-            self._skip_map(MapSkipReason.NO_MATCHING_READ)
+            self._skip_map(
+                self._unmatched_map_reason(
+                    info, map_shape, edges, False, MapSkipReason.NO_MATCHING_READ
+                )
+            )
             return
         if not writes or to_profile_id is None:
-            self._skip_map(MapSkipReason.NO_MATCHING_WRITE)
+            self._skip_map(
+                self._unmatched_map_reason(
+                    info, map_shape, edges, True, MapSkipReason.NO_MATCHING_WRITE
+                )
+            )
             return
         from_profile = self._get_profile(from_profile_id)
         to_profile = self._get_profile(to_profile_id)
@@ -925,6 +949,21 @@ class BoomiLineageResolver:
                     continue
                 edges.add_column_edge(upstreams, downstream, field_edge.transform)
 
+    def _unmatched_map_reason(
+        self,
+        info: ProcessComponentInfo,
+        map_shape: MapShape,
+        edges: _ProcessEdges,
+        forward: bool,
+        default: MapSkipReason,
+    ) -> MapSkipReason:
+        neighbours = self._neighbour_names(info, map_shape.shape_name, forward)
+        return (
+            MapSkipReason.MAPPED_OPERATION
+            if edges.mapped_shapes.intersection(neighbours)
+            else default
+        )
+
     def _neighbour_operations(
         self,
         info: ProcessComponentInfo,
@@ -932,6 +971,16 @@ class BoomiLineageResolver:
         edges: _ProcessEdges,
         forward: bool,
     ) -> List[_ResolvedShape]:
+        return [
+            edges.resolved[name]
+            for name in self._neighbour_names(info, start, forward)
+            if name in edges.resolved
+        ]
+
+    @staticmethod
+    def _neighbour_names(
+        info: ProcessComponentInfo, start: str, forward: bool
+    ) -> List[str]:
         # The connector shapes whose documents reach the map, or that the map's
         # documents reach, without passing another connector or map shape or a
         # shape that hands the documents off. A dragpoint to an unknown shape,
@@ -960,9 +1009,7 @@ class BoomiLineageResolver:
                     found.append(name)
                 elif name not in barriers:
                     pending.append(name)
-        return [
-            edges.resolved[name] for name in sorted(found) if name in edges.resolved
-        ]
+        return sorted(found)
 
     def _source_columns(
         self, read: _ResolvedShape, profile: ProfileComponent

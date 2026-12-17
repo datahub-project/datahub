@@ -1,4 +1,4 @@
-from typing import Dict, Optional
+from typing import Dict, Optional, TypeVar
 from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator
@@ -7,8 +7,9 @@ from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
+    validate_env,
 )
-from datahub.emitter.mce_builder import ALL_ENV_TYPES
+from datahub.ingestion.source.boomi.component_parser import normalize_component_id
 from datahub.ingestion.source.boomi.constants import (
     DEFAULT_API_URL,
     DEFAULT_EXECUTION_HISTORY_DAYS,
@@ -28,23 +29,9 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 )
 
 
-def normalize_component_id(component_id: str) -> str:
-    return component_id.strip().lower()
-
-
-def _normalize_env(value: Optional[str]) -> Optional[str]:
-    # Same rule as EnvConfigMixin, so `dev` and the source's `DEV` give the
-    # same dataset URNs.
-    if value is None:
-        return None
-    if value.upper() not in ALL_ENV_TYPES:
-        raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {value}")
-    return value.upper()
-
-
-class BoomiConnectionMapping(ConfigModel):
+class _BoomiDatasetTarget(ConfigModel):
     platform: str = Field(
-        description="DataHub platform of the system behind the connection, for example `mssql` or `snowflake`.",
+        description="DataHub platform, for example `mssql` or `hubspot`.",
     )
     platform_instance: Optional[str] = Field(
         default=None,
@@ -54,6 +41,25 @@ class BoomiConnectionMapping(ConfigModel):
         default=None,
         description="Environment of the datasets. Defaults to the source's `env`.",
     )
+
+    @field_validator("platform")
+    @classmethod
+    def _validate_platform(cls, value: str) -> str:
+        # Platform ids are lowercase, so `HubSpot` would never join.
+        platform = value.strip().lower()
+        if not platform:
+            raise ValueError("platform must not be empty")
+        return platform
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
+        # Same rule as EnvConfigMixin, so `dev` and the source's `DEV` give the
+        # same dataset URNs.
+        return None if value is None else validate_env(value)
+
+
+class BoomiConnectionMapping(_BoomiDatasetTarget):
     database: Optional[str] = Field(
         default=None,
         description=(
@@ -76,26 +82,10 @@ class BoomiConnectionMapping(ConfigModel):
         ),
     )
 
-    @field_validator("env")
-    @classmethod
-    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
-        return _normalize_env(value)
 
-
-class BoomiOperationDataset(ConfigModel):
-    platform: str = Field(
-        description="DataHub platform of the system the operation reads or writes, for example `hubspot`.",
-    )
+class BoomiOperationDataset(_BoomiDatasetTarget):
     name: str = Field(
-        description="Dataset name, for example `contacts`.",
-    )
-    platform_instance: Optional[str] = Field(
-        default=None,
-        description="Platform instance of the dataset.",
-    )
-    env: Optional[str] = Field(
-        default=None,
-        description="Environment of the dataset. Defaults to the source's `env`.",
+        description="Dataset name as it appears in the dataset URN, for example `contacts`.",
     )
     direction: Optional[OperationDirection] = Field(
         default=None,
@@ -105,25 +95,46 @@ class BoomiOperationDataset(ConfigModel):
         ),
     )
 
-    @field_validator("env")
+    @field_validator("name")
     @classmethod
-    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
-        return _normalize_env(value)
-
-    @field_validator("platform", "name")
-    @classmethod
-    def _validate_not_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be empty")
-        return value.strip()
+    def _validate_name(cls, value: str) -> str:
+        name = value.strip()
+        if not name:
+            raise ValueError("name must not be empty")
+        return name
 
     @field_validator("direction", mode="before")
     @classmethod
-    def _validate_direction(cls, value: object) -> object:
-        normalized = value.lower() if isinstance(value, str) else value
-        if normalized == OperationDirection.UNKNOWN:
+    def _lowercase_direction(cls, value: object) -> object:
+        return value.lower() if isinstance(value, str) else value
+
+    @field_validator("direction")
+    @classmethod
+    def _validate_direction(
+        cls, value: Optional[OperationDirection]
+    ) -> Optional[OperationDirection]:
+        if value == OperationDirection.UNKNOWN:
             raise ValueError("direction must be read or write")
-        return normalized
+        return value
+
+
+_MappingT = TypeVar("_MappingT", BoomiConnectionMapping, BoomiOperationDataset)
+
+
+def _normalize_component_keys(
+    field_name: str, value: Dict[str, _MappingT]
+) -> Dict[str, _MappingT]:
+    # Component IDs are lowercase GUIDs; keys pasted with other casing or
+    # stray whitespace would otherwise never match.
+    normalized: Dict[str, _MappingT] = {}
+    for component_id, mapping in value.items():
+        key = normalize_component_id(component_id)
+        if not key:
+            raise ValueError(f"{field_name} keys must not be empty")
+        if key in normalized:
+            raise ValueError(f"{field_name} has {key} more than once")
+        normalized[key] = mapping
+    return normalized
 
 
 class BoomiSourceConfig(
@@ -281,22 +292,19 @@ class BoomiSourceConfig(
         description="Stateful ingestion and stale entity removal.",
     )
 
+    @field_validator("connection_to_platform")
+    @classmethod
+    def _normalize_connection_ids(
+        cls, value: Dict[str, BoomiConnectionMapping]
+    ) -> Dict[str, BoomiConnectionMapping]:
+        return _normalize_component_keys("connection_to_platform", value)
+
     @field_validator("operation_to_dataset")
     @classmethod
     def _normalize_operation_ids(
         cls, value: Dict[str, BoomiOperationDataset]
     ) -> Dict[str, BoomiOperationDataset]:
-        # Component IDs are lowercase GUIDs; keys pasted with other casing or
-        # stray whitespace would otherwise never match.
-        normalized: Dict[str, BoomiOperationDataset] = {}
-        for operation_id, dataset in value.items():
-            key = normalize_component_id(operation_id)
-            if not key:
-                raise ValueError("operation_to_dataset keys must not be empty")
-            if key in normalized:
-                raise ValueError(f"operation_to_dataset has {key} more than once")
-            normalized[key] = dataset
-        return normalized
+        return _normalize_component_keys("operation_to_dataset", value)
 
     @field_validator("api_url")
     @classmethod

@@ -1077,7 +1077,10 @@ def test_connection_mapping_env_is_normalised() -> None:
 def test_connection_mapping_rejects_unknown_env() -> None:
     with pytest.raises(ValidationError):
         _resolver(
-            {}, connection_to_platform={"conn-1": {"platform": "mssql", "env": "nope"}}
+            {},
+            connection_to_platform={
+                "conn-1": {"platform": "mssql", "env": "not-an-env!"}
+            },
         )
 
 
@@ -1180,7 +1183,8 @@ def test_operation_to_dataset_unknown_direction_is_unresolved() -> None:
 
     lineage = resolver.resolve_process(_info(_shape("conn-http", "op-listen")))
 
-    assert lineage.input_datasets == [] and lineage.output_datasets == []
+    assert lineage.input_datasets == []
+    assert lineage.output_datasets == []
     assert dict(report.lineage_edges_unresolved) == {"unknown_direction": 1}
     assert [w.title for w in report.warnings] == [
         "Unknown direction for a mapped Boomi operation"
@@ -1197,53 +1201,65 @@ def test_operation_to_dataset_unreadable_operation_marks_incomplete() -> None:
 
     assert lineage.incomplete
     assert dict(report.lineage_edges_unresolved) == {"component_unreadable": 1}
+    assert [w.title for w in report.warnings] == [
+        "Failed to read Boomi component for lineage",
+        "Cannot read a mapped Boomi operation",
+    ]
 
 
-@pytest.mark.parametrize(
-    "mapping",
-    [
-        pytest.param(
-            {"platform": "hubspot", "name": "c", "direction": "unknown"},
-            id="unknown_direction",
-        ),
-        pytest.param(
-            {"platform": "hubspot", "name": "c", "direction": "sideways"},
-            id="bad_direction",
-        ),
-        pytest.param({"platform": "hubspot"}, id="missing_name"),
-    ],
-)
-def test_operation_to_dataset_rejects_invalid_entries(mapping: Dict[str, str]) -> None:
-    with pytest.raises(ValidationError):
-        _resolver({}, operation_to_dataset={"op-1": mapping})
-
-
-def test_operation_to_dataset_keys_match_ignoring_case_and_whitespace() -> None:
+def test_operation_to_dataset_matches_ids_and_names_loosely() -> None:
     resolver, _, report = _resolver(
         {},
         operation_to_dataset={
             " OP-HTTP ": {
-                "platform": "hubspot",
-                "name": "contacts",
+                "platform": " HubSpot ",
+                "name": " contacts ",
                 "direction": "READ",
             },
             "op-unused": {"platform": "hubspot", "name": "deals", "direction": "write"},
         },
     )
 
-    lineage = resolver.resolve_process(_info(_shape("conn-http", "op-http")))
+    lineage = resolver.resolve_process(_info(_shape("conn-http", "Op-Http")))
+    resolver.report_unused_operation_mappings()
 
     assert lineage.input_datasets == [
         "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
     ]
-    assert resolver.unused_operation_mappings() == ["op-unused"]
+    assert [(w.title, list(w.context or [])) for w in report.warnings] == [
+        ("Unused operation_to_dataset entries", ["op-unused"])
+    ]
+
+
+def test_connection_to_platform_keys_match_ignoring_case() -> None:
+    resolver, _, _ = _resolver(
+        {
+            "conn-1": _v2_connection("jdbc:postgresql://pg.example.com/app"),
+            "op-1": _generic_operation(DB_V2, "QUERY", object_type_id="orders"),
+        },
+        connection_to_platform={" CONN-1 ": {"platform": "mssql", "database": "erp"}},
+    )
+
+    lineage = resolver.resolve_process(_info(_shape("conn-1", "op-1")))
+
+    assert [urn.split(",")[0] for urn in lineage.input_datasets] == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql"
+    ]
 
 
 @pytest.mark.parametrize(
     "operation_to_dataset",
     [
+        pytest.param(
+            {"op-1": {"platform": "hubspot", "name": "c", "direction": "unknown"}},
+            id="unknown_direction",
+        ),
         pytest.param({"op-1": {"platform": " ", "name": "c"}}, id="blank_platform"),
         pytest.param({"op-1": {"platform": "hubspot", "name": ""}}, id="blank_name"),
+        pytest.param(
+            {"op-1": {"platform": "hubspot", "name": "c", "env": "not-an-env!"}},
+            id="bad_env",
+        ),
         pytest.param({" ": {"platform": "hubspot", "name": "c"}}, id="blank_key"),
         pytest.param(
             {
@@ -1254,7 +1270,7 @@ def test_operation_to_dataset_keys_match_ignoring_case_and_whitespace() -> None:
         ),
     ],
 )
-def test_operation_to_dataset_rejects_blank_and_duplicate_entries(
+def test_operation_to_dataset_rejects_invalid_entries(
     operation_to_dataset: Dict[str, Dict[str, str]],
 ) -> None:
     with pytest.raises(ValidationError):
