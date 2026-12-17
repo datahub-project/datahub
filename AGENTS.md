@@ -95,7 +95,7 @@ See [docs/lsp-setup.md](docs/lsp-setup.md) for installation and configuration.
 - `./gradlew :metadata-ingestion:lint` validates: `ruff check`, `ruff format --check` and mypy, as CI runs them. Run it before calling a change done; `lintFix` alone catches neither type errors nor what ruff cannot fix.
 - Not `python3 -m py_compile`: it misses style issues and type errors.
 - Not `ruff` or `mypy` directly: the Gradle tasks use the project's venv and config.
-- Other Python modules have their own `lint`/`lintFix` tasks; `./gradlew lintCheck` runs them all.
+- `./gradlew lintCheck` covers only the Python lint tasks listed in its dependencies in the root `build.gradle`. `metadata-service/iceberg-catalog` defines only `lintFix` (Ruff) and has no `lint` task, so `lintCheck` skips it.
 
 ## Code Formatting and Linting
 

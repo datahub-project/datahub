@@ -75,7 +75,8 @@ chore, not a merge blocker.
 
 - Top-level folders: `app` (application components, one folder per top-level nav page;
   nested pages live inside their parent's folder), `graphql` (GraphQL files and generated
-  types), `images` (custom images), `alchemy-components`, `i18n`, `conf`, `fonts`, `providers`, `utils`.
+  types), `__mocks__` (shared mocks), `__tests__` (top-level tests), `images` (custom images),
+  `alchemy-components`, `i18n`, `conf`, `fonts`, `providers`, `utils`.
 - Do not create `index.ts(x)` barrel files.
 - Tests: in `__tests__/` next to the file under test, named `OriginalFile.test.ts(x)`.
 - Utils: used by one file → `SourceFile.utils.ts`; used across a folder →
