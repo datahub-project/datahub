@@ -122,17 +122,16 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Checks a caller's change of {@code latest}. On a set with a HEAD it is refused (the snapshot
-   * service manages it), except off a stored latest that no longer exists and onto the value the
-   * latest rule computes (the server's repair after a hard delete). On any other set the new latest
-   * must be a version of this set, either as stored or as this batch leaves it (a link, a patch or
-   * an unlink); otherwise the side effects would mark a version of another set latest and leave
-   * this set with none. It must also be the newest visible version ({@link #ruleLatestProblem}):
-   * latest is never a pin. Checked on the proposal, not before commit: the versioning side effects
-   * move {@code latest} themselves under the caller's context (for example when the latest snapshot
-   * is soft-deleted), and their writes only exist from the pre-commit phase on. A patch (including
-   * a generic JSON patch) is applied to the stored set first; one that cannot be applied is
-   * rejected.
+   * Checks a caller's change of {@code latest}: it must be a version of this set, either as stored
+   * or as this batch leaves it (a link, a patch or an unlink), otherwise the side effects would
+   * mark a version of another set latest and leave this set with none; and it must be the newest
+   * visible version, the latest rule's pick ({@link #ruleLatestProblem}): latest is never a pin. On
+   * a set with a HEAD (the snapshot service manages it) that allows only the server's own repair
+   * off a stored latest that is gone or hidden. Checked on the proposal, not before commit: the
+   * versioning side effects move {@code latest} themselves under the caller's context (for example
+   * when the latest snapshot is soft-deleted), and their writes only exist from the pre-commit
+   * phase on. A patch (including a generic JSON patch) is applied to the stored set first; one that
+   * cannot be applied is rejected.
    *
    * @param operationFingerprint the write's context; the snapshot service marks it exempt
    * @param mcpItems the batch's proposed versionSetProperties and versionProperties writes
@@ -221,8 +220,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
 
   /**
    * Why a write's change of {@code latest} is refused, or empty when it is allowed: on a set with a
-   * HEAD see {@link #headSetLatestProblem}, elsewhere the new latest must be a version of this set
-   * and the latest rule's pick ({@link #ruleLatestProblem}).
+   * HEAD or without, the new latest must be a version of this set and the latest rule's pick
+   * ({@link #ruleLatestProblem}).
    */
   @Nonnull
   private static Optional<String> latestProblem(
@@ -251,68 +250,75 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     if (!latestMoved) {
       return Optional.empty();
     }
-    final Urn proposedLatest = latestOf(proposed);
-    if (setHasHead) {
-      return headSetLatestProblem(
-          operationFingerprint,
-          item.getUrn(),
-          stored,
-          proposedLatest,
-          pendingMembers,
-          retrieverContext);
-    }
-    final boolean isMember =
-        proposedLatest != null
-            && isMemberOf(
-                operationFingerprint,
-                item.getUrn(),
-                proposedLatest,
-                pendingMembers,
-                aspectRetriever);
-    if (!isMember) {
-      return Optional.of(
-          String.format(
-              "latest must be a version of %s, but %s is not linked to it.",
-              item.getUrn(), proposedLatest));
-    }
     return ruleLatestProblem(
         operationFingerprint,
         item.getUrn(),
         stored,
-        proposedLatest,
+        latestOf(proposed),
         pendingMembers,
         retrieverContext);
   }
 
   /**
-   * Latest is never a pin: it is the newest visible version, and a caller may only name that. While
-   * the stored latest is still a visible member and ranks at least as high as the proposed one, the
-   * change is refused from those two reads alone, without a search. Otherwise (the stored latest is
-   * gone, left the set, is hidden or soft-deleted, or the proposed member ranks above it) the
-   * proposed value must be the rule's pick ({@link #ruleLatest}), what the side effects and the
-   * server's own repairs write. Members written in the same batch count as this batch leaves them.
+   * Latest is never a pin: it is the newest visible version, and a caller may only name the value
+   * the latest rule computes, what the side effects and the server's own repairs after a delete or
+   * a restore write. Cheapest check first: a non-member (HEAD counts as one of a HEAD set), then a
+   * stored latest that is still a visible member (refused without a search), then a value other
+   * than the rule's pick ({@link VersioningSideEffectSupport#decideLatest}).
+   *
+   * <p>A set without a HEAD may also move up, to the rule's pick, from a visible stored latest that
+   * ranks below the proposed member (a link of a newer version in the same batch, or a repair of an
+   * inconsistent pointer); only then is the set searched while its stored latest is visible. On a
+   * set with a HEAD a visible stored latest is always kept, and any refusal says that the snapshot
+   * service manages latest. Members written in the same batch count as this batch leaves them, on
+   * sets without a HEAD.
    */
   @Nonnull
   private static Optional<String> ruleLatestProblem(
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Urn set,
       @Nullable VersionSetProperties stored,
-      @Nonnull Urn proposedLatest,
+      @Nullable Urn proposedLatest,
       @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
       @Nonnull RetrieverContext retrieverContext) {
+    final Urn head = stored != null && stored.hasHead() ? stored.getHead() : null;
+    final Optional<String> headRefused =
+        Optional.of(
+            "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
+                + " changed; send the stored value.");
+    final boolean isMember =
+        proposedLatest != null
+            && (proposedLatest.equals(head)
+                || isMemberOf(
+                    operationFingerprint,
+                    set,
+                    proposedLatest,
+                    pendingMembers,
+                    retrieverContext.getAspectRetriever()));
+    if (!isMember) {
+      return head != null
+          ? headRefused
+          : Optional.of(
+              String.format(
+                  "latest must be a version of %s, but %s is not linked to it.",
+                  set, proposedLatest));
+    }
     final OperationFingerprint ctx =
         operationFingerprint == null ? OperationFingerprint.EMPTY : operationFingerprint;
+    final Map<Urn, Optional<VersionProperties>> batch = head == null ? pendingMembers : Map.of();
     final Map<Urn, Boolean> stageCache = new HashMap<>();
     final Urn storedLatest = latestOf(stored);
     final Member current =
-        storedLatest == null
+        storedLatest == null || storedLatest.equals(head)
             ? null
-            : memberAsBatchLeavesIt(
-                ctx, set, storedLatest, pendingMembers, retrieverContext, stageCache);
-    if (current != null && current.visible()) {
+            : memberAsBatchLeavesIt(ctx, set, storedLatest, batch, retrieverContext, stageCache);
+    final boolean currentVisible = current != null && current.visible();
+    if (currentVisible) {
+      if (head != null) {
+        return headRefused;
+      }
       final Member candidate =
-          memberAsBatchLeavesIt(
-              ctx, set, proposedLatest, pendingMembers, retrieverContext, stageCache);
+          memberAsBatchLeavesIt(ctx, set, proposedLatest, batch, retrieverContext, stageCache);
       final boolean ranksAboveCurrent =
           candidate != null
               && VersioningSideEffectSupport.LATEST_FIRST.compare(candidate, current) < 0;
@@ -324,57 +330,40 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
                 storedLatest, set, proposedLatest));
       }
     }
+    final Map<Urn, Member> decided = new LinkedHashMap<>();
+    final Set<Urn> gone = new HashSet<>();
+    for (Urn urn : batch.keySet()) {
+      final Member member =
+          memberAsBatchLeavesIt(ctx, set, urn, batch, retrieverContext, stageCache);
+      if (member != null) {
+        decided.put(urn, member);
+      } else {
+        gone.add(urn);
+      }
+    }
     final Urn expected =
-        ruleLatest(
-            ctx,
-            set,
-            current,
-            proposedLatest.getEntityType(),
-            pendingMembers,
-            retrieverContext,
-            stageCache);
-    return proposedLatest.equals(expected)
-        ? Optional.empty()
+        VersioningSideEffectSupport.decideLatest(
+                ctx,
+                set,
+                stored != null ? stored : new VersionSetProperties(),
+                proposedLatest.getEntityType(),
+                decided,
+                gone,
+                currentVisible,
+                Map.of(),
+                retrieverContext,
+                stageCache)
+            .map(VersioningSideEffectSupport.LatestDecision::target)
+            .orElse(storedLatest);
+    if (proposedLatest.equals(expected)) {
+      return Optional.empty();
+    }
+    return head != null
+        ? headRefused
         : Optional.of(
             String.format(
                 "latest is decided by DataHub: the newest visible version of %s is %s, not %s.",
                 set, expected, proposedLatest));
-  }
-
-  /**
-   * The member of a set without a HEAD that the latest rule ranks first ({@link
-   * VersioningSideEffectSupport#LATEST_FIRST}): the stored pointer's member, the members this batch
-   * writes into the set, and the best indexed member, each confirmed from the primary store. With
-   * nothing visible it is the highest member overall. Null when the set has no member.
-   */
-  @Nullable
-  private static Urn ruleLatest(
-      @Nonnull OperationFingerprint ctx,
-      @Nonnull Urn set,
-      @Nullable Member current,
-      @Nonnull String entityType,
-      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
-      @Nonnull RetrieverContext retrieverContext,
-      @Nonnull Map<Urn, Boolean> stageCache) {
-    final Map<Urn, Member> candidates = new LinkedHashMap<>();
-    pendingMembers.keySet().stream()
-        .map(
-            urn ->
-                memberAsBatchLeavesIt(ctx, set, urn, pendingMembers, retrieverContext, stageCache))
-        .filter(Objects::nonNull)
-        .forEach(m -> candidates.put(m.urn(), m));
-    if (current != null) {
-      candidates.putIfAbsent(current.urn(), current);
-    }
-    final Set<Urn> excluded = new HashSet<>(pendingMembers.keySet());
-    excluded.addAll(candidates.keySet());
-    VersioningSideEffectSupport.findLatest(
-            ctx, set, entityType, excluded, Map.of(), retrieverContext, stageCache, true)
-        .ifPresent(m -> candidates.putIfAbsent(m.urn(), m));
-    return candidates.values().stream()
-        .min(VersioningSideEffectSupport.LATEST_FIRST)
-        .map(Member::urn)
-        .orElse(null);
   }
 
   /**
@@ -406,52 +395,6 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
         pending,
         VersioningSideEffectSupport.isVisible(
             ctx, status == null ? null : new Status(status.data()), retrieverContext, stageCache));
-  }
-
-  /**
-   * On a set with a HEAD, a caller may change {@code latest} only off a stored latest that no
-   * longer exists (it was hard-deleted, or left the set), and only to the value the latest rule
-   * computes from storage: what the server's own repair after a delete writes. Anything else is
-   * refused, cheapest check first: a non-member, then a stored latest that still exists (no
-   * search), then a value other than the rule's.
-   */
-  @Nonnull
-  private static Optional<String> headSetLatestProblem(
-      @Nullable OperationFingerprint operationFingerprint,
-      @Nonnull Urn set,
-      @Nonnull VersionSetProperties stored,
-      @Nullable Urn proposedLatest,
-      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
-      @Nonnull RetrieverContext retrieverContext) {
-    final Optional<String> refused =
-        Optional.of(
-            "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
-                + " changed; send the stored value.");
-    final Urn head = stored.getHead();
-    if (proposedLatest == null
-        || (!proposedLatest.equals(head)
-            && !isMemberOf(
-                operationFingerprint,
-                set,
-                proposedLatest,
-                pendingMembers,
-                retrieverContext.getAspectRetriever()))) {
-      return refused;
-    }
-    final OperationFingerprint ctx =
-        operationFingerprint == null ? OperationFingerprint.EMPTY : operationFingerprint;
-    final Urn storedLatest = latestOf(stored);
-    if (storedLatest != null
-        && !storedLatest.equals(head)
-        && VersioningSideEffectSupport.readMember(
-                ctx, set, storedLatest, Map.of(), retrieverContext, new HashMap<>())
-            != null) {
-      return refused;
-    }
-    final Urn expected =
-        VersioningSideEffectSupport.ruleLatest(
-            ctx, set, stored, head.getEntityType(), retrieverContext);
-    return proposedLatest.equals(expected) ? Optional.empty() : refused;
   }
 
   @Nullable

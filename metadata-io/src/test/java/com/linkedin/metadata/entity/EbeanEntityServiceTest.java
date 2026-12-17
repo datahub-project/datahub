@@ -1643,4 +1643,54 @@ public class EbeanEntityServiceTest
         restored,
         softDeleteAndRestoreLatestOfClassicSet(!entitySnapshotting, List.of("delete", "restore")));
   }
+
+  private ClassicOutcome directLatestWriteOnClassicSet(boolean entitySnapshotting, int target)
+      throws CloneNotSupportedException {
+    final String id = "parity-pin-" + entitySnapshotting + "-" + PARITY_RUNS.incrementAndGet();
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final List<Urn> members =
+        List.of(
+            versionedDataset(id + "-v1"),
+            versionedDataset(id + "-v2"),
+            versionedDataset(id + "-v3"));
+    final EntityServiceImpl service = serviceWithSnapshotting(entitySnapshotting);
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, entitySnapshotting, List.of()),
+            versionSetIndex(Map.of(set, List.of(members.get(2), members.get(1), members.get(0)))));
+    for (int i = 0; i < 3; i++) {
+      ingestWith(service, ctx, members.get(i), versionOf(set, String.valueOf(i + 1)), null);
+    }
+    consumeProduced(service, ctx);
+    final com.linkedin.versionset.VersionSetProperties pinned =
+        ((com.linkedin.versionset.VersionSetProperties)
+                service.getLatestAspect(
+                    ctx, set, com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME))
+            .copy()
+            .setLatest(members.get(target - 1));
+    try {
+      ingestWith(service, ctx, set, pinned, null);
+    } catch (RuntimeException e) {
+      // Refused; the outcome below shows nothing changed.
+    }
+    return outcome(service, ctx, set, members, consumeProduced(service, ctx));
+  }
+
+  /**
+   * A direct write naming an older visible version latest is refused: the pointer and every flag
+   * stay as the rule left them, with entity snapshotting on and off.
+   */
+  @Test(dataProvider = "entitySnapshotting")
+  public void testDirectLatestWriteBelowAVisibleLatest_isRefused_classic(boolean entitySnapshotting)
+      throws Exception {
+    final ClassicOutcome outcome = directLatestWriteOnClassicSet(entitySnapshotting, 1);
+
+    assertEquals(outcome.latest(), "v3", outcome.toString());
+    assertEquals(outcome.flags().get("v3"), Boolean.TRUE, outcome.toString());
+    assertEquals(outcome.flags().get("v2"), Boolean.FALSE, outcome.toString());
+    assertEquals(outcome.flags().get("v1"), Boolean.FALSE, outcome.toString());
+    assertEquals(outcome.producedAspects(), List.of(), outcome.toString());
+    assertEquals(outcome, directLatestWriteOnClassicSet(!entitySnapshotting, 1));
+  }
 }

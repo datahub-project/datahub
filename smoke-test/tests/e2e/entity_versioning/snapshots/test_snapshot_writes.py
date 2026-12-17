@@ -177,14 +177,18 @@ def test_restore_snapshot_by_status_delete(
     auth_session: TestSessionWrapper, two_snapshots: dict
 ) -> None:
     """
-    Deleting a soft-deleted snapshot's status restores it, but latest stays where it
-    is: on a set with a HEAD, latest moves off a stored latest only when that latest no
-    longer exists. (A status upsert with removed=false moves it back.)
+    Soft-delete both snapshots: latest moves to S1, then stays there (nothing is
+    visible). Deleting S2's status restores it, and the background repair moves
+    latest off the hidden S1 to S2.
     """
-    response = sh.upsert(
-        auth_session, "dataset", two_snapshots["s2"], {"status": {"removed": True}}
-    )
-    assert response.status_code == 200, response.text
+    for snapshot in ("s2", "s1"):
+        response = sh.upsert(
+            auth_session,
+            "dataset",
+            two_snapshots[snapshot],
+            {"status": {"removed": True}},
+        )
+        assert response.status_code == 200, response.text
 
     @with_test_retry(max_attempts=12)
     def _s1_latest() -> None:
@@ -202,18 +206,15 @@ def test_restore_snapshot_by_status_delete(
     assert deleted.status_code < 300, deleted.text
 
     @with_test_retry(max_attempts=12)
-    def _s2_restored() -> None:
-        entity = sh.get_entity(
-            auth_session, "dataset", two_snapshots["s2"], aspects=["status"]
+    def _s2_latest_again() -> None:
+        assert (
+            _set_latest(auth_session, two_snapshots["versionSet"])
+            == two_snapshots["s2"]
         )
-        assert not sh.aspect_value(entity, "status").get("removed")
+        assert _is_latest(auth_session, two_snapshots["s2"]) is True
+        assert _is_latest(auth_session, two_snapshots["s1"]) is False
 
-    _s2_restored()
-
-    # The pointer stays on S1, and the flags agree with it.
-    assert _set_latest(auth_session, two_snapshots["versionSet"]) == two_snapshots["s1"]
-    assert _is_latest(auth_session, two_snapshots["s1"]) is True
-    assert _is_latest(auth_session, two_snapshots["s2"]) is False
+    _s2_latest_again()
 
 
 def test_user_cannot_move_latest_to_older_snapshot(

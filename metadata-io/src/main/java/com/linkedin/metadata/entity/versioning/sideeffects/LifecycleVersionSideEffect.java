@@ -55,9 +55,10 @@ import lombok.extern.slf4j.Slf4j;
  * versionProperties read.
  *
  * <p>After a commit that deleted a version's status (a restore), the pointer of its set is repaired
- * ({@link VersioningSideEffectSupport#postCommitRepair}); a set with a HEAD keeps its pointer (its
- * guard refuses the move), and a snapshot is restored with a status upsert instead. After a
- * rollback restored a version's status, the version is re-sent so the rule re-decides its set.
+ * ({@link VersioningSideEffectSupport#postCommitRepair}); a set with a HEAD moves it only off a
+ * hidden pointer (its guard refuses any other move), so a snapshot restored above a visible latest
+ * is restored with a status upsert instead. After a rollback restored a version's status, the
+ * version is re-sent so the rule re-decides its set.
  */
 @Slf4j
 @Getter
@@ -288,10 +289,10 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
   }
 
   /**
-   * After a commit that deleted a hidden version's status (a restore), re-decides its set's pointer
-   * (sets without a HEAD only). After a rollback restored a version's status, its visibility may
-   * have changed: the version's versionProperties are re-sent so the latest rule re-decides its set
-   * (sets without a HEAD only). Upserts were decided in their transaction and pay nothing here.
+   * After a commit that deleted a hidden version's status (a restore), re-decides its set's
+   * pointer. After a rollback restored a version's status, its visibility may have changed: the
+   * version's versionProperties are re-sent so the latest rule re-decides its set (sets without a
+   * HEAD only). Upserts were decided in their transaction and pay nothing here.
    */
   @Override
   protected Stream<MCPItem> postMCPSideEffect(
