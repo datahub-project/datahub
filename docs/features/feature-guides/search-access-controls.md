@@ -355,10 +355,6 @@ These are not counted: the total size of the glossary, the number of assets tagg
 - **Keep lists of individual URNs short.** Each URN counts toward the same per-filter limit.
 - **Count before a large import.** Before adding a large glossary section, count the nodes and terms under each granted section and compare them with the limits above.
 
-### Combined totals
-
-The limits above apply to each filter, not to the total across a user's policies. Request size and latency still grow with that total. [TBD: planning figure for one user's combined expanded total, from load testing.]
-
 ## FAQ
 
 **What happens if an entity has no domain assigned?**
