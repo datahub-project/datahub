@@ -5,9 +5,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.sink.file import write_metadata_file
 from datahub.ingestion.source.redash import RedashConfig, RedashSource
 from datahub.testing import mce_helpers
+from tests.test_helpers.state_helpers import mock_datahub_graph  # noqa: F401
 
 RESOURCES = pathlib.Path(__file__).parent
 CONNECT_URI = "http://localhost:5000"
@@ -97,7 +99,7 @@ def _page(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"count": len(items), "results": items}
 
 
-def _mock_client() -> MagicMock:
+def _mock_client(dashboard_list: List[Dict[str, Any]] = DASHBOARD_LIST) -> MagicMock:
     # Dashboards are processed in list order (parallelism=1): the first reads the Redash
     # version (>= 10, URL by id), the second fails to and falls back to < 10 (URL by slug).
     status_responses: Iterator[MagicMock] = iter(
@@ -123,7 +125,7 @@ def _mock_client() -> MagicMock:
 
     client = MagicMock()
     client._get.side_effect = get
-    client.dashboards.side_effect = lambda *args, **kwargs: _page(DASHBOARD_LIST)
+    client.dashboards.side_effect = lambda *args, **kwargs: _page(dashboard_list)
     client.queries.side_effect = lambda *args, **kwargs: _page(QUERY_LIST)
     return client
 
@@ -163,3 +165,61 @@ def test_redash_golden(
         golden_path=RESOURCES / golden,
         fail_on_output_mces=True,
     )
+
+
+def _run_stateful(
+    graph: MagicMock, run_id: str, dashboard_list: List[Dict[str, Any]]
+) -> List[MetadataWorkUnit]:
+    ctx = PipelineContext(
+        run_id=run_id, pipeline_name="redash-stateful-test", graph=graph
+    )
+    source = RedashSource(
+        ctx=ctx,
+        config=RedashConfig.model_validate(
+            {
+                "connect_uri": CONNECT_URI,
+                "parallelism": 1,
+                "stateful_ingestion": {"enabled": True},
+            }
+        ),
+    )
+    source.client = _mock_client(dashboard_list)
+    workunits = list(source.get_workunits())
+    source.close()
+    for _, committable in ctx.get_committables():
+        committable.commit()
+
+    assert not source.get_report().failures
+    return workunits
+
+
+def test_redash_stale_entity_removal(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    _run_stateful(mock_datahub_graph, "run-1", DASHBOARD_LIST)
+    second_run = _run_stateful(
+        mock_datahub_graph,
+        "run-2",
+        [dashboard for dashboard in DASHBOARD_LIST if dashboard["id"] != 2],
+    )
+
+    soft_deleted = {
+        wu.get_urn() for wu in second_run if wu.id.startswith("soft-delete-")
+    }
+    assert soft_deleted == {"urn:li:dashboard:(redash,2)"}
+
+
+def test_redash_stateful_config_accepts_stale_removal_fields() -> None:
+    config = RedashConfig.model_validate(
+        {
+            "connect_uri": CONNECT_URI,
+            "stateful_ingestion": {
+                "enabled": True,
+                "remove_stale_metadata": False,
+                "fail_safe_threshold": 100.0,
+            },
+        }
+    )
+    assert config.stateful_ingestion is not None
+    assert config.stateful_ingestion.remove_stale_metadata is False
+    assert config.stateful_ingestion.fail_safe_threshold == 100.0
