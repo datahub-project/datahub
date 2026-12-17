@@ -12,7 +12,7 @@ import javax.annotation.Nullable;
 /**
  * Derives the nested-field tree of a schema from its field paths (field path spec v2).
  *
- * <p>Ports getParentPath, groupByFieldPath and countSchemaFields from
+ * <p>Ports getParentPath, getDottedNameParentPath, groupByFieldPath and countSchemaFields from
  * datahub-web-react/src/app/entityV2/dataset/profile/schema/utils/utils.ts so the API and the
  * schema table agree. Change both together.
  */
@@ -55,12 +55,25 @@ public final class SchemaFieldHierarchy {
         continue;
       }
       final List<String> tokens = tokenize(path);
-      final String parentPath = getParentPath(tokens);
-      final Entry parent = parentPath == null ? null : entries.get(parentPath);
+      String parentPath = getParentPath(tokens);
+      Entry parent = parentPath == null ? null : entries.get(parentPath);
+      String name = getName(tokens, path);
+      final int nameStart = lastNameRunStart(tokens);
+      if (parent == null && nameStart > 0 && nameStart < tokens.size()) {
+        // A v2 name can itself contain dots (`a.b`): its name is every token after the last
+        // [type=...] token, and its parent is the path before that run of type tokens.
+        name = String.join(".", tokens.subList(nameStart, tokens.size()));
+        int typeStart = nameStart;
+        while (typeStart > 0 && tokens.get(typeStart - 1).startsWith("[")) {
+          typeStart--;
+        }
+        parentPath = typeStart == 0 ? null : String.join(".", tokens.subList(0, typeStart));
+        parent = parentPath == null ? null : entries.get(parentPath);
+      }
       final Entry entry =
           parent == null
-              ? new Entry(null, 0, getName(tokens, path))
-              : new Entry(parentPath, parent.depth() + 1, getName(tokens, path));
+              ? new Entry(null, 0, name)
+              : new Entry(parentPath, parent.depth() + 1, name);
       entries.put(path, entry);
       final boolean shown = path.contains(KEY_SCHEMA_PREFIX) != hasValueSchema;
       if (entry.parentFieldPath() == null && shown) {
@@ -91,6 +104,16 @@ public final class SchemaFieldHierarchy {
       }
     }
     return null;
+  }
+
+  /** Index after the last bracket token, or 0 when the path has none (a v1 path). */
+  private static int lastNameRunStart(@Nonnull List<String> tokens) {
+    for (int i = tokens.size() - 1; i >= 0; i--) {
+      if (tokens.get(i).startsWith("[")) {
+        return i + 1;
+      }
+    }
+    return 0;
   }
 
   @Nonnull

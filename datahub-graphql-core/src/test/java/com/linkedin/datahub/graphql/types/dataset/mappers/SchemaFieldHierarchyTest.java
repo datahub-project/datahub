@@ -156,4 +156,20 @@ public class SchemaFieldHierarchyTest {
     assertEquals(result.topLevelFieldCount(), 1000);
     assertEquals(result.entries().get(V2 + "[type=struct].s499.[type=long].c18").depth(), 1);
   }
+
+  @Test
+  public void testDottedMemberNamesNestUnderTheirStruct() {
+    // Member names can contain dots (Hive/Spark `a.b`); the naive parent `s.[type=int].a` is
+    // absent.
+    String s = V2 + "[type=struct].s";
+    String ab = s + ".[type=int].a.b";
+    String dotted = V2 + "[type=struct].dotted.struct";
+    String hi = dotted + ".[type=string].h.i";
+    Result result = SchemaFieldHierarchy.compute(List.of(s, ab, dotted, hi));
+
+    assertEquals(result.entries().get(ab), new Entry(s, 1, "a.b"));
+    assertEquals(result.entries().get(dotted), new Entry(null, 0, "dotted.struct"));
+    assertEquals(result.entries().get(hi), new Entry(dotted, 1, "h.i"));
+    assertEquals(result.topLevelFieldCount(), 2);
+  }
 }

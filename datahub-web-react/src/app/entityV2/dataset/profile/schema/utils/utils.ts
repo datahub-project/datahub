@@ -64,6 +64,19 @@ export function getParentPath(fieldPath: string): string | null {
     return null;
 }
 
+// A v2 name can itself contain dots (`s.[type=int].a.b` is member `a.b` of `s`), so when the
+// parent from getParentPath is missing, the parent is the path before the leaf's run of type tokens.
+// Returns null for v1 paths and for top-level fields.
+export function getDottedNameParentPath(fieldPath: string): string | null {
+    const tokens = splitFieldPathTokens(fieldPath);
+    let nameStart = tokens.length;
+    while (nameStart > 0 && tokens[nameStart - 1][0] !== '[') nameStart--;
+    if (nameStart === 0 || nameStart === tokens.length) return null;
+    let typeStart = nameStart;
+    while (typeStart > 0 && tokens[typeStart - 1][0] === '[') typeStart--;
+    return typeStart === 0 ? null : tokens.slice(0, typeStart).join('.');
+}
+
 // Number of top-level rows the schema table shows by default: the value schema, or the key schema
 // when there is no value schema. Nested struct/array members are rows under their parent.
 export function countTopLevelFields(fields: Array<SchemaField>): number {
@@ -90,7 +103,11 @@ export function groupByFieldPath(
         const row = { children: undefined, ...rows[rowIndex], depth: 0 };
 
         const parentPath = getParentPath(row.fieldPath);
-        const parentRow = parentPath ? (outputRowByPath.get(parentPath) ?? null) : null;
+        let parentRow = parentPath ? (outputRowByPath.get(parentPath) ?? null) : null;
+        if (!parentRow) {
+            const dottedParentPath = getDottedNameParentPath(row.fieldPath);
+            parentRow = dottedParentPath ? (outputRowByPath.get(dottedParentPath) ?? null) : null;
+        }
 
         // if the parent field exists in the output, add the current row as a child
         if (parentRow) {
