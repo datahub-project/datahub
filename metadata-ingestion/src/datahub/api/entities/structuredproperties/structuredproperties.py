@@ -17,8 +17,14 @@ from datahub.metadata.schema_classes import (
     StructuredPropertyDefinitionClass,
     StructuredPropertySettingsClass,
 )
-from datahub.metadata.urns import DataTypeUrn, StructuredPropertyUrn, Urn
+from datahub.metadata.urns import (
+    DataTypeUrn,
+    RelationshipTypeUrn,
+    StructuredPropertyUrn,
+    Urn,
+)
 from datahub.utilities.urns._urn_base import URN_TYPES
+from datahub.utilities.urns.error import InvalidUrnError
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -78,6 +84,39 @@ class StructuredPropertySettings(ConfigModel):
     show_in_asset_summary: bool = False
     show_in_columns_table: bool = False
     show_in_search_filters: bool = False
+    # Relationship settings. Left unset, an upsert keeps the property's current values:
+    # the server doesn't allow them to change once the property has settings.
+    is_relationship: Optional[bool] = None
+    relationship_type: Optional[str] = Field(
+        None,
+        description="The relationshipType this property realizes, as an id or a "
+        "urn:li:relationshipType:* urn. Required when is_relationship is true.",
+    )
+
+    @field_validator("relationship_type", mode="after")
+    @classmethod
+    def _make_relationship_type_urn(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        # Takes an id or a urn.
+        try:
+            return RelationshipTypeUrn(v).urn()
+        except InvalidUrnError as e:
+            raise ValueError(
+                f"relationship_type must be an id or a urn:li:relationshipType:* urn: {e}"
+            ) from e
+
+    @model_validator(mode="after")
+    def _check_relationship_settings(self) -> "StructuredPropertySettings":
+        if self.is_relationship and self.relationship_type is None:
+            raise ValueError(
+                "is_relationship: true requires relationship_type to be set"
+            )
+        if self.relationship_type is not None and not self.is_relationship:
+            raise ValueError(
+                "relationship_type can only be set together with is_relationship: true"
+            )
+        return self
 
 
 class StructuredProperties(ConfigModel):
@@ -168,7 +207,24 @@ class StructuredProperties(ConfigModel):
             result.append(StructuredProperties.model_validate(structuredproperty_raw))
         return result
 
-    def generate_mcps(self) -> List[MetadataChangeProposalWrapper]:
+    def needs_existing_settings(self) -> bool:
+        """Whether generate_mcps needs the property's current settings to avoid
+        overwriting its relationship fields, which this YAML leaves unset."""
+        return (
+            self.structured_property_settings is not None
+            and self.structured_property_settings.is_relationship is None
+        )
+
+    def generate_mcps(
+        self,
+        existing_settings: Optional[StructuredPropertySettingsClass] = None,
+    ) -> List[MetadataChangeProposalWrapper]:
+        """
+        Args:
+            existing_settings: the property's current settings aspect, if any. When the
+                YAML leaves the relationship fields unset, their current values are kept,
+                since the server rejects any change to them once the property has settings.
+        """
         mcps = []
         mcp = MetadataChangeProposalWrapper(
             entityUrn=self.urn,
@@ -202,6 +258,15 @@ class StructuredProperties(ConfigModel):
         mcps.append(mcp)
         if self.structured_property_settings:
             settings = self.structured_property_settings
+            is_relationship = settings.is_relationship
+            relationship_type = settings.relationship_type
+            if is_relationship is None:
+                is_relationship = bool(
+                    existing_settings and existing_settings.isRelationship
+                )
+                relationship_type = (
+                    existing_settings.relationshipType if existing_settings else None
+                )
             mcp_settings = MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
                 aspect=StructuredPropertySettingsClass(
@@ -210,6 +275,8 @@ class StructuredProperties(ConfigModel):
                     showInAssetSummary=settings.show_in_asset_summary,
                     showInColumnsTable=settings.show_in_columns_table,
                     showInSearchFilters=settings.show_in_search_filters,
+                    isRelationship=is_relationship,
+                    relationshipType=relationship_type,
                     lastModified=AuditStampClass(
                         time=int(time.time() * 1000.0), actor="urn:li:corpuser:datahub"
                     ),
@@ -223,7 +290,13 @@ class StructuredProperties(ConfigModel):
         # TODO: Deprecate this method.
         structuredproperties = StructuredProperties.from_yaml(file)
         for structuredproperty in structuredproperties:
-            for mcp in structuredproperty.generate_mcps():
+            existing_settings = None
+            if structuredproperty.needs_existing_settings():
+                assert structuredproperty.urn is not None
+                existing_settings = graph.get_aspect(
+                    structuredproperty.urn, StructuredPropertySettingsClass
+                )
+            for mcp in structuredproperty.generate_mcps(existing_settings):
                 graph.emit_mcp(mcp)
 
             logger.info(f"Created structured property {structuredproperty.urn}")
@@ -237,6 +310,9 @@ class StructuredProperties(ConfigModel):
             raise Exception(
                 "StructuredPropertyDefinition aspect is None. Unable to create structured property."
             )
+        settings: Optional[StructuredPropertySettingsClass] = graph.get_aspect(
+            urn, StructuredPropertySettingsClass
+        )
         return StructuredProperties(
             urn=urn,
             qualified_name=structured_property.qualifiedName,
@@ -260,6 +336,23 @@ class StructuredProperties(ConfigModel):
             type_qualifier=(
                 {"allowed_types": structured_property.typeQualifier.get("allowedTypes")}
                 if structured_property.typeQualifier
+                else None
+            ),
+            structured_property_settings=(
+                StructuredPropertySettings(
+                    is_hidden=settings.isHidden,
+                    show_as_asset_badge=settings.showAsAssetBadge,
+                    show_in_asset_summary=settings.showInAssetSummary,
+                    show_in_columns_table=settings.showInColumnsTable,
+                    show_in_search_filters=settings.showInSearchFilters,
+                    # Left unset for other properties, which keeps their YAML free of
+                    # relationship fields.
+                    is_relationship=True if settings.isRelationship else None,
+                    relationship_type=(
+                        settings.relationshipType if settings.isRelationship else None
+                    ),
+                )
+                if settings is not None
                 else None
             ),
         )

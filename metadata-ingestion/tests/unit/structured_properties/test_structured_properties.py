@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock
 
+import pydantic
 import pytest
 import yaml
 
@@ -15,6 +16,7 @@ from datahub.metadata.schema_classes import (
     GenericAspectClass,
     PropertyValueClass,
     StructuredPropertyDefinitionClass,
+    StructuredPropertySettingsClass,
 )
 from datahub.specific.structured_property import StructuredPropertyPatchBuilder
 
@@ -66,6 +68,22 @@ def sample_yaml_file(tmp_path, sample_yaml_content):
 @pytest.fixture
 def mock_graph():
     return Mock(spec=DataHubGraph)
+
+
+def _aspects_by_class(*aspects):
+    """A get_aspect side_effect that returns the given aspect of the requested class."""
+    by_class = {type(aspect): aspect for aspect in aspects}
+    return lambda urn, aspect_type: by_class.get(aspect_type)
+
+
+def _emitted_settings(graph: Mock) -> StructuredPropertySettingsClass:
+    emitted = [
+        call.args[0].aspect
+        for call in graph.emit_mcp.call_args_list
+        if isinstance(call.args[0].aspect, StructuredPropertySettingsClass)
+    ]
+    assert len(emitted) == 1
+    return emitted[0]
 
 
 def test_structured_properties_basic_creation():
@@ -168,7 +186,7 @@ def test_structured_properties_from_datahub(mock_graph):
         ],
     )
 
-    mock_graph.get_aspect.return_value = mock_aspect
+    mock_graph.get_aspect.side_effect = _aspects_by_class(mock_aspect)
 
     props = StructuredProperties.from_datahub(
         mock_graph, "urn:li:structuredProperty:test_prop"
@@ -243,7 +261,7 @@ def test_structured_properties_list(mock_graph):
         valueType="urn:li:dataType:string",
         entityTypes=["urn:li:entityType:datahub.dataset"],
     )
-    mock_graph.get_aspect.return_value = mock_aspect
+    mock_graph.get_aspect.side_effect = _aspects_by_class(mock_aspect)
 
     props = list(StructuredProperties.list(mock_graph))
 
@@ -350,7 +368,7 @@ def test_structured_properties_version_from_datahub(mock_graph):
         version="v2",
     )
 
-    mock_graph.get_aspect.return_value = mock_aspect
+    mock_graph.get_aspect.side_effect = _aspects_by_class(mock_aspect)
 
     props = StructuredProperties.from_datahub(
         mock_graph, "urn:li:structuredProperty:test_prop_versioned"
@@ -503,3 +521,174 @@ def test_structured_property_patch_builder_combined_operations():
     # Verify version value
     version_op = next(op for op in patch_ops if op["path"] == "/version")
     assert version_op["value"] == "v2"
+
+
+@pytest.mark.parametrize(
+    "relationship_type",
+    ["reportsTo", "urn:li:relationshipType:reportsTo"],
+)
+def test_relationship_settings_in_generate_mcps(relationship_type):
+    props = StructuredProperties.model_validate(
+        {
+            "id": "manager",
+            "type": "urn",
+            "entity_types": ["corpuser"],
+            "structured_property_settings": {
+                "is_relationship": True,
+                "relationship_type": relationship_type,
+            },
+        }
+    )
+
+    settings_aspect = props.generate_mcps()[1].aspect
+    assert isinstance(settings_aspect, StructuredPropertySettingsClass)
+    assert settings_aspect.isRelationship is True
+    assert settings_aspect.relationshipType == "urn:li:relationshipType:reportsTo"
+
+
+def test_relationship_settings_default_to_not_a_relationship():
+    props = StructuredProperties(
+        id="plain",
+        type="string",
+        structured_property_settings=StructuredPropertySettings(is_hidden=True),
+    )
+
+    settings_aspect = props.generate_mcps()[1].aspect
+    assert isinstance(settings_aspect, StructuredPropertySettingsClass)
+    assert settings_aspect.isRelationship is False
+    assert settings_aspect.relationshipType is None
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"is_relationship": True},
+        {"relationship_type": "reportsTo"},
+        {"is_relationship": False, "relationship_type": "reportsTo"},
+        {"is_relationship": True, "relationship_type": "urn:li:corpuser:reportsTo"},
+    ],
+)
+def test_relationship_settings_validation(settings):
+    with pytest.raises(pydantic.ValidationError):
+        StructuredPropertySettings.model_validate(settings)
+
+
+def test_upsert_keeps_existing_relationship_settings(tmp_path, mock_graph):
+    """A YAML that omits the relationship fields must not flip a relationship property
+    to isRelationship=false: the server rejects that change."""
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: manager
+  type: urn
+  description: Updated description
+  entity_types:
+    - corpuser
+  structured_property_settings:
+    show_in_asset_summary: true
+"""
+    )
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertySettingsClass(
+            isRelationship=True,
+            relationshipType="urn:li:relationshipType:reportsTo",
+            isHidden=True,
+        )
+    )
+
+    StructuredProperties.create(str(yaml_file), mock_graph)
+
+    emitted = _emitted_settings(mock_graph)
+    assert emitted.isRelationship is True
+    assert emitted.relationshipType == "urn:li:relationshipType:reportsTo"
+    # Display settings still come from the YAML alone.
+    assert emitted.showInAssetSummary is True
+    assert emitted.isHidden is False
+
+
+def test_upsert_relationship_settings_from_yaml(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: manager
+  type: urn
+  entity_types:
+    - corpuser
+  structured_property_settings:
+    is_relationship: true
+    relationship_type: reportsTo
+"""
+    )
+
+    StructuredProperties.create(str(yaml_file), mock_graph)
+
+    # The YAML sets the relationship fields, so nothing needs to be read back.
+    mock_graph.get_aspect.assert_not_called()
+    emitted = _emitted_settings(mock_graph)
+    assert emitted.isRelationship is True
+    assert emitted.relationshipType == "urn:li:relationshipType:reportsTo"
+
+
+def test_upsert_new_property_without_relationship_fields(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: plain
+  type: string
+  structured_property_settings:
+    is_hidden: true
+"""
+    )
+    mock_graph.get_aspect.return_value = None
+
+    StructuredProperties.create(str(yaml_file), mock_graph)
+
+    emitted = _emitted_settings(mock_graph)
+    assert emitted.isRelationship is False
+    assert emitted.relationshipType is None
+    assert emitted.isHidden is True
+
+
+def test_relationship_settings_round_trip_through_datahub(tmp_path, mock_graph):
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertyDefinitionClass(
+            qualifiedName="manager",
+            valueType="urn:li:dataType:datahub.urn",
+            entityTypes=["urn:li:entityType:datahub.corpuser"],
+        ),
+        StructuredPropertySettingsClass(
+            isRelationship=True,
+            relationshipType="urn:li:relationshipType:reportsTo",
+            showInAssetSummary=True,
+        ),
+    )
+
+    props = StructuredProperties.from_datahub(
+        mock_graph, "urn:li:structuredProperty:manager"
+    )
+    yaml_file = tmp_path / "manager.yaml"
+    props.to_yaml(yaml_file)
+    with open(yaml_file) as f:
+        reloaded = StructuredProperties.model_validate(yaml.safe_load(f))
+
+    settings_aspect = reloaded.generate_mcps()[1].aspect
+    assert isinstance(settings_aspect, StructuredPropertySettingsClass)
+    assert settings_aspect.isRelationship is True
+    assert settings_aspect.relationshipType == "urn:li:relationshipType:reportsTo"
+    assert settings_aspect.showInAssetSummary is True
+
+
+def test_from_datahub_without_settings(mock_graph):
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertyDefinitionClass(
+            qualifiedName="plain",
+            valueType="urn:li:dataType:datahub.string",
+            entityTypes=["urn:li:entityType:datahub.dataset"],
+        )
+    )
+
+    props = StructuredProperties.from_datahub(
+        mock_graph, "urn:li:structuredProperty:plain"
+    )
+
+    assert props.structured_property_settings is None
