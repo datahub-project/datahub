@@ -232,4 +232,22 @@ public class PlatformInstanceRegistryTest {
 
     assertTrue(parsed.lookup(PG, null).isEmpty());
   }
+
+  @Test
+  public void testSnapshotJsonNamesTheRecipesOfAConflictedClaim() {
+    String key = ConnectionKeys.connectionKey(PG, null).id();
+    SnapshotPlatformInstanceRegistry parsed =
+        SnapshotPlatformInstanceRegistry.fromJson(
+            "{\"normalizerVersion\":1,\"entries\":[],\"conflicted\":["
+                + "{\"platform\":\"postgres\",\"key\":\""
+                + key
+                + "\",\"instance\":\"pg_c\",\"claimedBy\":[\"analytics\"],"
+                + "\"conflicts\":[{\"pipeline\":\"reporting\",\"instance\":null}]}]}");
+
+    // Not a hit, but the job can say why it did not resolve.
+    assertTrue(parsed.lookup(PG, null).isEmpty());
+    String reason = parsed.conflict("postgres", key);
+    assertTrue(reason.contains("analytics uses pg_c"), reason);
+    assertTrue(reason.contains("reporting uses no instance"), reason);
+  }
 }

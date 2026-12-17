@@ -1,7 +1,9 @@
 package io.datahubproject.openlineage.registry;
 
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -15,8 +17,18 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
 
   private final Map<String, Claim> claims;
 
+  // Connections whose claim does not resolve because recipes disagree, with who uses which.
+  private final Map<String, String> conflicts;
+
   public SnapshotPlatformInstanceRegistry(@Nonnull Map<String, Claim> claimsByPlatformAndKey) {
+    this(claimsByPlatformAndKey, Map.of());
+  }
+
+  public SnapshotPlatformInstanceRegistry(
+      @Nonnull Map<String, Claim> claimsByPlatformAndKey,
+      @Nonnull Map<String, String> conflictsByPlatformAndKey) {
     this.claims = Map.copyOf(claimsByPlatformAndKey);
+    this.conflicts = Map.copyOf(conflictsByPlatformAndKey);
   }
 
   /** Parses a snapshot response body. */
@@ -60,7 +72,37 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
           otherVersion,
           ConnectionKeys.NORMALIZER_VERSION);
     }
-    return new SnapshotPlatformInstanceRegistry(claims);
+    Map<String, String> conflicts = new HashMap<>();
+    JSONArray conflicted = snapshot.optJSONArray("conflicted");
+    for (int i = 0; conflicted != null && i < conflicted.length(); i++) {
+      JSONObject entry = conflicted.getJSONObject(i);
+      String platform = entry.optString("platform", null);
+      String key = entry.optString("key", null);
+      if (platform != null && key != null) {
+        conflicts.put(index(platform, key), describeConflict(entry));
+      }
+    }
+    return new SnapshotPlatformInstanceRegistry(claims, conflicts);
+  }
+
+  /** Who uses which instance on a claim recipes disagree on. The address is not part of it. */
+  private static String describeConflict(JSONObject entry) {
+    List<String> uses = new ArrayList<>();
+    String instance = nullableString(entry, "instance");
+    JSONArray claimedBy = entry.optJSONArray("claimedBy");
+    for (int i = 0; claimedBy != null && i < claimedBy.length(); i++) {
+      uses.add(claimedBy.getString(i) + " uses " + (instance == null ? "no instance" : instance));
+    }
+    JSONArray others = entry.optJSONArray("conflicts");
+    for (int i = 0; others != null && i < others.length(); i++) {
+      JSONObject other = others.getJSONObject(i);
+      String otherInstance = nullableString(other, "instance");
+      uses.add(
+          other.optString("pipeline", "?")
+              + " uses "
+              + (otherInstance == null ? "no instance" : otherInstance));
+    }
+    return "recipes disagree on its platform instance (" + String.join("; ", uses) + ")";
   }
 
   /**
@@ -87,7 +129,13 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
   }
 
   @Nullable
+  @Override
+  public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
+    return conflicts.get(index(platform, connectionId));
+  }
+
+  @Nullable
   private static String nullableString(JSONObject object, String field) {
-    return object.isNull(field) ? null : object.getString(field);
+    return !object.has(field) || object.isNull(field) ? null : object.getString(field);
   }
 }
