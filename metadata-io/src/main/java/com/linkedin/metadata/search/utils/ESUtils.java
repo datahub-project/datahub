@@ -13,6 +13,7 @@ import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.opensearch.core.rest.RestStatus.TOO_MANY_REQUESTS;
 
 import com.datahub.context.OperationFingerprint;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.MapDataSchema;
@@ -535,6 +536,30 @@ public class ESUtils {
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
       @Nullable SearchFieldResolver v3FieldResolver,
       @Nonnull List<String> entityNames) {
+    return buildFilterQuery(
+        filter,
+        isTimeseries,
+        searchableFieldTypes,
+        opContext,
+        queryFilterRewriteChain,
+        v3FieldResolver,
+        resolveNonLatestAdmittedStageUrns(opContext, entityNames));
+  }
+
+  /**
+   * Builds the filter query with the hidden stages already resolved for the searched entity types.
+   * Superseded versions in these stages are admitted only when the caller asks for hidden stages.
+   */
+  @VisibleForTesting
+  @Nonnull
+  static BoolQueryBuilder buildFilterQuery(
+      @Nullable Filter filter,
+      boolean isTimeseries,
+      final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
+      @Nonnull OperationContext opContext,
+      @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
+      @Nullable SearchFieldResolver v3FieldResolver,
+      @Nonnull Set<String> hiddenLifecycleStageUrns) {
     BoolQueryBuilder finalQueryBuilder = QueryBuilders.boolQuery();
     // No early return on a null filter: unfiltered searches still need the latest-version clause.
     if (filter != null) {
@@ -586,7 +611,13 @@ public class ESUtils {
               opContext,
               queryFilterRewriteChain,
               searchableFieldTypes,
-              resolveNonLatestAdmittedStageUrns(opContext, entityNames),
+              Boolean.TRUE.equals(
+                      opContext
+                          .getSearchContext()
+                          .getSearchFlags()
+                          .isIncludeHiddenLifecycleStages())
+                  ? hiddenLifecycleStageUrns
+                  : Collections.emptySet(),
               v3FieldResolver != null);
       finalQueryBuilder.must(filterNonLatestVersions);
     }
@@ -1951,7 +1982,12 @@ public class ESUtils {
       @Nullable Filter filter,
       @Nonnull BoolQueryBuilder filterQuery) {
     return applyDefaultSearchFilters(
-        opContext, entityNames, filter, filterQuery, resolveHiddenStageUrns(entityNames), null);
+        opContext,
+        entityNames,
+        filter,
+        filterQuery,
+        resolveExcludedHiddenStageUrns(opContext, entityNames),
+        null);
   }
 
   @Nonnull
@@ -1966,8 +2002,21 @@ public class ESUtils {
         entityNames,
         filter,
         filterQuery,
-        resolveHiddenStageUrns(entityNames),
+        resolveExcludedHiddenStageUrns(opContext, entityNames),
         entityIndexConfiguration);
+  }
+
+  /**
+   * Hidden stages the default filters exclude. Callers that ask for hidden stages exclude none, so
+   * the lookup is skipped for them; only the non-latest clause needs the set, and resolves it.
+   */
+  @Nonnull
+  private static Set<String> resolveExcludedHiddenStageUrns(
+      @Nonnull OperationContext opContext, @Nonnull List<String> entityNames) {
+    return Boolean.TRUE.equals(
+            opContext.getSearchContext().getSearchFlags().isIncludeHiddenLifecycleStages())
+        ? Collections.emptySet()
+        : resolveHiddenStageUrns(entityNames);
   }
 
   @Nonnull
