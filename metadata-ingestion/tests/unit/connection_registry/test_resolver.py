@@ -118,6 +118,39 @@ def test_a_conflicted_connection_is_raised_once_as_a_warning() -> None:
     assert resolver.report.conflicted == 2
 
 
+def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    results = [
+        resolver.resolve("postgres", "pg.internal:5432", label=label)
+        for label in ("orders view", "invoices view")
+    ]
+
+    assert all(r.instance == "billing_prod" for r in results)
+    # Not a warning: lineage resolved. Noted once per server for whoever owns it.
+    assert list(source_report.warnings) == []
+    [note] = list(source_report.infos)
+    assert note.title == "Platform instance resolved while recipes disagree"
+    assert resolver.report.resolved_disputed == 2
+
+
 def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
     source_report = SourceReport()
     resolver = PlatformInstanceResolver.from_snapshot(

@@ -206,6 +206,7 @@ class PlatformInstanceResolver:
         self._warned_drift: Set[Tuple[str, str, Optional[str]]] = set()
         # So are servers that do not resolve because their recipes disagree.
         self._warned_conflicts: Set[str] = set()
+        self._noted_disputes: Set[str] = set()
 
     @classmethod
     def empty(
@@ -354,13 +355,13 @@ class PlatformInstanceResolver:
                 self._report_drift(key, label, configured_instance, found)
                 if self.registry_overrides_config:
                     self.report.resolved_from_registry += 1
-                    self._note_disputed(label, found)
+                    self._note_disputed(key, label, found)
                     return found
             return Resolution(resolved=True, instance=configured_instance)
 
         if found.resolved:
             self.report.resolved_from_registry += 1
-            self._note_disputed(label, found)
+            self._note_disputed(key, label, found)
             return found
         reason = self._conflicted.get((key.platform, key.id)) if key else None
         if reason is not None:
@@ -372,10 +373,32 @@ class PlatformInstanceResolver:
             self.report.unresolved_connections.add(label)
         return UNRESOLVED
 
-    def _note_disputed(self, label: str, found: Resolution) -> None:
-        if found.disputed is not None:
-            self.report.resolved_disputed += 1
-            self.report.disputed_connections.add(f"{label}: {found.disputed}")
+    def _note_disputed(
+        self, key: Optional[ConnectionKey], label: str, found: Resolution
+    ) -> None:
+        if found.disputed is not None and key is not None:
+            self._report_disputed(key, label, found.disputed)
+
+    def _report_disputed(self, key: ConnectionKey, label: str, reason: str) -> None:
+        self.report.resolved_disputed += 1
+        self.report.disputed_connections.add(f"{label}: {reason}")
+        if self.source_report is None or key.id in self._noted_disputes:
+            return
+        self._noted_disputes.add(key.id)
+        # Info, not a warning: the connection resolved, and lineage that worked before
+        # still does. Whoever owns it can still see that it follows the first recipe.
+        self.source_report.info(
+            title="Platform instance resolved while recipes disagree",
+            message=(
+                "This connection resolved through a claim that the recipes ingesting "
+                "its server disagree on. The claim keeps the instance it resolved to "
+                "before they disagreed, so tables the other recipes ingest may not "
+                "match. Give those recipes the same platform_instance, or pin the "
+                "server with a manual claim. See "
+                "https://docs.datahub.com/docs/platform-instances/"
+            ),
+            context=f"{label}: {reason}",
+        )
 
     def _report_conflict(self, key: ConnectionKey, label: str, reason: str) -> None:
         self.report.conflicted += 1
