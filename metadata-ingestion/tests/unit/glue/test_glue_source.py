@@ -1935,6 +1935,35 @@ def test_database_resource_link_marked_as_shared_copy() -> None:
     assert custom_properties["shared_copy_origin_table"] == "transactions"
 
 
+def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
+    # A table parameter named like a shared copy key must not survive: on this unmapped link it
+    # would put back the origin URN ingestion withheld, and on any table it would show the badge.
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["Parameters"] = {
+        "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,other.table,PROD)",
+        "shared_copy_origin_account": "999999999999",
+        "classification": "parquet",
+    }
+    source, _, wus = _ingest_database_resource_link({}, tables_response)
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.resource-link-test-database.transactions,PROD)"
+    )
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert custom_properties["classification"] == "parquet"
+    assert source.report.num_table_reserved_parameters_dropped == 1
+    assert [
+        w.title
+        for w in source.report.warnings
+        if w.title == "Glue table parameter uses a reserved key"
+    ] == ["Glue table parameter uses a reserved key"]
+
+
 def test_resource_link_with_unmapped_owner_omits_target_urn() -> None:
     # The owner resolves to the link's own URN, so pointing at it would be a self-link; the raw
     # identifiers still say which catalog the table is shared from.

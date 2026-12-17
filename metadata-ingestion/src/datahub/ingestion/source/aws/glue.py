@@ -205,11 +205,14 @@ LAKE_FORMATION_TAG_ORIGIN = "lake-formation"
 # Custom properties naming the shared table a Lake Formation resource link points at, so the UI
 # can tell a shared copy from its origin and link back to it. The UI reads these keys by name
 # (datahub-web-react/src/app/sharedV2/sharedCopy/sharedCopy.utils.ts): rename them in both places.
-SHARED_COPY_ORIGIN_URN_PROP = "shared_copy_origin_urn"
-SHARED_COPY_ORIGIN_ACCOUNT_PROP = "shared_copy_origin_account"
-SHARED_COPY_ORIGIN_DATABASE_PROP = "shared_copy_origin_database"
-SHARED_COPY_ORIGIN_TABLE_PROP = "shared_copy_origin_table"
-SHARED_COPY_ORIGIN_REGION_PROP = "shared_copy_origin_region"
+# Only ingestion may write keys with this prefix: a Glue table parameter of the same name would
+# otherwise make any table look like a shared copy, or link one to an arbitrary URN.
+SHARED_COPY_ORIGIN_PROP_PREFIX = "shared_copy_origin_"
+SHARED_COPY_ORIGIN_URN_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}urn"
+SHARED_COPY_ORIGIN_ACCOUNT_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}account"
+SHARED_COPY_ORIGIN_DATABASE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}database"
+SHARED_COPY_ORIGIN_TABLE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}table"
+SHARED_COPY_ORIGIN_REGION_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}region"
 
 
 def _resource_link_target(table: Mapping[str, Any]) -> Optional[Dict]:
@@ -819,6 +822,7 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
     num_resource_link_origin_unlinked: int = 0
+    num_table_reserved_parameters_dropped: int = 0
     # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
     num_storage_lineage_folded: int = 0
     num_storage_lineage_raw_location: int = 0
@@ -3114,6 +3118,9 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
         dataset_properties = self._get_dataset_properties(table)
+        self._drop_reserved_custom_properties(
+            dataset_properties.customProperties, dataset_urn
+        )
         dataset_properties.customProperties.update(
             self._resource_link_properties(table, resource_link_owner_urn)
         )
@@ -3258,6 +3265,28 @@ class GlueSource(StatefulIngestionSourceBase):
                 context=f"Table: {dataset_urn}",
                 exc=e,
             )
+
+    def _drop_reserved_custom_properties(
+        self, custom_properties: Dict[str, str], dataset_urn: str
+    ) -> None:
+        """Remove Glue table parameters that use the shared copy keys only ingestion may write."""
+        reserved = sorted(
+            key
+            for key in custom_properties
+            if key.startswith(SHARED_COPY_ORIGIN_PROP_PREFIX)
+        )
+        if not reserved:
+            return
+        for key in reserved:
+            del custom_properties[key]
+        self.report.num_table_reserved_parameters_dropped += 1
+        self.report.warning(
+            title="Glue table parameter uses a reserved key",
+            message=f"A Glue table parameter starts with '{SHARED_COPY_ORIGIN_PROP_PREFIX}', "
+            "which DataHub reserves for marking Lake Formation resource links as shared copies. "
+            "The parameter was not ingested as a custom property. Rename it in Glue to keep it.",
+            context=f"{dataset_urn}: {', '.join(reserved)}",
+        )
 
     def _get_dataset_properties(self, table: Dict) -> DatasetPropertiesClass:
         """Extract dataset properties from Glue table."""
