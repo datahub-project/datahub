@@ -23,6 +23,8 @@ type VersionSet implements Entity {
   """
   Executes a search on all versioned entities linked to this version set
   By default sorts by sortId in descending order
+  Searches the types and entityTypeNames given; when neither is given, the version set's own
+  entity type, including a type a model plugin defines.
   """
   versionsSearch(input: SearchAcrossEntitiesInput!): SearchResults @noAspects
 }

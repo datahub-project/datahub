@@ -247,6 +247,34 @@ class TestSafePrefixes:
         assert d.run_all_integration is False
         assert d.test_matrix == []
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "metadata-ingestion/adding-source.md",
+            "metadata-ingestion/sink_docs/datahub.md",
+            "metadata-ingestion/src/datahub/sdk/README.md",
+            "metadata-models/docs/entities/dataset.md",
+        ],
+    )
+    def test_markdown_outside_source_is_ignored(self, repo_root, path):
+        d = classify([path], repo_root)
+        assert d.run_all_integration is False
+        assert d.test_matrix == []
+
+    def test_non_markdown_docs_file_still_runs_all(self, repo_root):
+        d = classify(["metadata-models/docs/entity_descriptions.yaml"], repo_root)
+        assert d.run_all_integration is True
+
+    def test_markdown_does_not_mask_a_code_change(self, repo_root):
+        d = classify(
+            [
+                "metadata-ingestion/sink_docs/datahub.md",
+                "metadata-ingestion/src/datahub/emitter/rest_emitter.py",
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is True
+
 
 class TestMixedChanges:
     """Multiple changed files are handled correctly."""
@@ -325,6 +353,114 @@ class TestExtraSourcePaths:
         connectors = {e["connector"] for e in d.test_matrix}
         assert "powerbi" in connectors
         assert "powerbi_report_server" in connectors
+
+    def test_extra_source_path_inside_shared_dir_wins(self, repo_root):
+        src = (
+            repo_root
+            / "metadata-ingestion"
+            / "src"
+            / "datahub"
+            / "ingestion"
+            / "source"
+        )
+        # source/common/ is a shared dir that other connectors import; powerbi
+        # claims only its m_query/ subdirectory.
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "shared.py").write_text("class Shared: pass\n")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.shared import Shared\n"
+            "class KafkaSource(Shared): pass\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py"
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} == {"powerbi"}
+
+        # The rest of source/common/ still reaches its importers.
+        d = classify(
+            ["metadata-ingestion/src/datahub/ingestion/source/common/shared.py"],
+            repo_root,
+        )
+        assert "kafka" in {e["connector"] for e in d.test_matrix}
+
+    def test_importer_of_extra_source_path_is_triggered(self, repo_root):
+        src = (
+            repo_root
+            / "metadata-ingestion"
+            / "src"
+            / "datahub"
+            / "ingestion"
+            / "source"
+        )
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "parser.py").write_text("def parse(): pass\n")
+        # kafka stands in for a second connector built on the shared engine.
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.m_query.parser import parse\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py"
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
+
+    def test_extra_source_path_change_survives_entry_point_narrowing(self, repo_root):
+        mi = repo_root / "metadata-ingestion"
+        src = mi / "src" / "datahub" / "ingestion" / "source"
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "parser.py").write_text("def parse(): pass\n")
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.m_query.parser import parse\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+        # An entry point makes source/powerbi/ narrowable, so a change to
+        # powerbi.py alone would narrow it to the powerbi tests.
+        (mi / "setup.py").write_text(
+            "entry_points = {\n"
+            '    "datahub.ingestion.source.plugins": [\n'
+            '        "powerbi = datahub.ingestion.source.powerbi.powerbi:PowerBISource",\n'
+            "    ]\n"
+            "}\n"
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/powerbi/powerbi.py",
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py",
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
 
 
 class TestExtraTestPaths:

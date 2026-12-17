@@ -190,9 +190,20 @@ public class AuthorizationUtils {
     return AuthUtil.isAuthorized(context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_VIEWS);
   }
 
+  public static boolean canManageGlobalSearchTemplates(@Nonnull QueryContext context) {
+    return AuthUtil.isAuthorized(
+        context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_SEARCH_TEMPLATES);
+  }
+
   public static boolean canManageGlobalSettings(@Nonnull QueryContext context) {
     return AuthUtil.isAuthorized(
         context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_SETTINGS);
+  }
+
+  /** Whether the actor holds the platform Manage Environments privilege. */
+  public static boolean canManageCustomFabricTypes(@Nonnull QueryContext context) {
+    return AuthUtil.isAuthorized(
+        context.getOperationContext(), PoliciesConfig.MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE);
   }
 
   public static boolean canManageOwnershipTypes(@Nonnull QueryContext context) {
@@ -469,7 +480,11 @@ public class AuthorizationUtils {
                                   if (nestedEntity == null) {
                                     return null;
                                   } else {
-                                    return restrictEntity(nestedEntity, getter.getReturnType());
+                                    // Not getter.getReturnType(): a field typed as an
+                                    // interface (Entity, e.g. SchemaFieldEntity.parent or
+                                    // Incident.entity) returns the interface, which has no
+                                    // constructor.
+                                    return restrictEntity(nestedEntity, nestedEntity.getClass());
                                   }
                                 }
                                 log.error(
@@ -499,6 +514,18 @@ public class AuthorizationUtils {
   public static boolean canManageStructuredProperties(@Nonnull QueryContext context) {
     return AuthUtil.isAuthorizedEntityType(
         context.getOperationContext(), MANAGE, List.of(STRUCTURED_PROPERTY_ENTITY_NAME));
+  }
+
+  /**
+   * Whether the actor may perform an operation on one custom environment (customFabricType): with
+   * the entity privilege for that operation, or Manage Environments once the entity privilege map
+   * grants it.
+   */
+  public static boolean canManageCustomFabricType(
+      @Nonnull QueryContext context, @Nonnull ApiOperation operation, @Nonnull Urn urn) {
+    // isAuthorizedEntityUrns, not isAPIAuthorized*: the latter allows everything when REST API
+    // authorization is disabled, and GraphQL must always enforce.
+    return AuthUtil.isAuthorizedEntityUrns(context.getOperationContext(), operation, List.of(urn));
   }
 
   public static boolean canViewStructuredPropertiesPage(@Nonnull QueryContext context) {

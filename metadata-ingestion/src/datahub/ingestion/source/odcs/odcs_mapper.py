@@ -17,6 +17,7 @@ from typing import (
 )
 from urllib.parse import urlparse
 
+from datahub.configuration.source_common import is_env_name
 from datahub.emitter.mce_builder import (
     ALL_ENV_TYPES,
     datahub_guid,
@@ -46,6 +47,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     ASSERTION_SLA_LATENCY,
     AUTHDEF_TYPE_BUSINESS_DEFINITION,
     CLASSIFICATION_TERM_PREFIX,
+    CONTRACT_LIFECYCLE_STAGES,
     CONTRACT_STATUS_ACTIVE,
     CONTRACT_STATUS_DEPRECATED,
     CONTRACT_STATUS_RETIRED,
@@ -581,12 +583,14 @@ def _override_binding(
                 RefusalKind.INVALID_OVERRIDE,
                 f"physical_urn_overrides value '{override_urn}' is not a dataset URN",
             )
-        # GMS only stores the FabricType spelling, so `prod` names no dataset.
-        elif urn.env not in ALL_ENV_TYPES:
+        # GMS stores envs upper-cased (a FabricType value or a custom env id), so
+        # a spelling such as `prod` names no dataset.
+        elif not is_env_name(urn.env):
             refusal = BindingRefusal(
                 RefusalKind.INVALID_OVERRIDE,
                 f"physical_urn_overrides value '{override_urn}' has env '{urn.env}', "
-                f"not one of {', '.join(sorted(ALL_ENV_TYPES))}",
+                f"which is neither one of {', '.join(sorted(ALL_ENV_TYPES))} nor a "
+                "custom environment id (uppercase letters, digits and underscores)",
             )
         else:
             return PhysicalBinding(
@@ -909,6 +913,15 @@ def _field_description(prop: ODCSProperty) -> Optional[str]:
             + "\n".join(_enum_value_line(entry) for entry in prop.enum)
         )
     return "\n\n".join(p for p in parts if p) or None
+
+
+def field_description_with_synonyms(
+    description: Optional[str], synonyms: List[str]
+) -> str:
+    """A field's description followed by its synonyms, for a column whose AI
+    context another source wrote."""
+    line = f"**Synonyms:** {', '.join(synonyms)}"
+    return f"{description}\n\n{line}" if description else line
 
 
 def _alphanumeric(text: str) -> str:
@@ -1292,6 +1305,12 @@ def is_contract_active(contract: ODCSContract) -> bool:
     return _contract_status(contract) == CONTRACT_STATUS_ACTIVE
 
 
+def contract_lifecycle_stage(contract: ODCSContract) -> Optional[str]:
+    """The DataHub lifecycle stage urn a contract's ODCS `status` maps to, or
+    None for an `active` contract or any status without one."""
+    return CONTRACT_LIFECYCLE_STAGES.get(_contract_status(contract))
+
+
 def is_contract_retired(contract: ODCSContract) -> bool:
     return _contract_status(contract) == CONTRACT_STATUS_RETIRED
 
@@ -1386,10 +1405,13 @@ def _field_aspect_mcps(
     return mcps
 
 
-def _dataset_description(
-    contract: ODCSContract, schema_entry: ODCSSchemaObject
+def dataset_description(
+    contract: ODCSContract,
+    schema_entry: ODCSSchemaObject,
+    include_context: bool = True,
 ) -> Optional[str]:
-    """Table description, then its grain, then the contract description.
+    """Table description, then its grain, then the contract description, then
+    the v3.2 `context` unless it goes to the dataset's AI context instead.
 
     A multi-table contract repeats the contract description on every table:
     each logical dataset is read on its own, by people and by Ask DataHub.
@@ -1399,47 +1421,80 @@ def _dataset_description(
         _description_to_str(schema_entry.description),
         f"**Grain:** {grain}" if grain else None,
         _description_to_str(contract.description),
-        _context_section([contract.context, schema_entry.context]),
+        _context_section([contract.context, schema_entry.context])
+        if include_context
+        else None,
     ]
     return "\n\n".join(p for p in parts if p) or None
 
 
-def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
-    """v3.2 `context`, contract level first, as one description section.
+@dataclass
+class _ContextParts:
+    instructions: List[str]
+    constraints: List[str]
+    # (question, answer or None)
+    statements: List[Tuple[str, Optional[str]]]
 
-    Datasets have no aiContext aspect, so the guidance goes where people and
-    Ask DataHub both read it. `${VAR}` in it is prose and kept verbatim.
-    """
-    instructions: List[str] = []
-    constraints: List[str] = []
-    statements: List[str] = []
+
+def _context_parts(contexts: List[Optional[ODCSContext]]) -> _ContextParts:
+    """v3.2 `context` entries, contract level first, as one-line pieces.
+    `${VAR}` in them is prose and kept verbatim."""
+    parts = _ContextParts(instructions=[], constraints=[], statements=[])
     for context in contexts:
         if context is None:
             continue
         text = _description_to_str(context.instructions)
         if text:
-            instructions.append(text)
+            parts.instructions.append(text)
         for c in context.constraints or []:
             constraint = _one_line(c.constraint)
             if constraint:
-                constraints.append(f"- {constraint}")
+                parts.constraints.append(constraint)
         for v in context.verifiedStatements or []:
             question = _one_line(v.question)
-            if not question:
-                continue
-            statement = f"- Q: {question}"
-            answer = _one_line(v.answer)
-            if answer:
-                statement += f" A: {answer}"
-            statements.append(statement)
-    parts = list(instructions)
-    if constraints:
-        parts.append("**Constraints:**\n" + "\n".join(constraints))
-    if statements:
-        parts.append("**Verified Q&A:**\n" + "\n".join(statements))
+            if question:
+                parts.statements.append((question, _one_line(v.answer)))
+    return parts
+
+
+def _context_section(contexts: List[Optional[ODCSContext]]) -> Optional[str]:
+    """v3.2 `context` as one description section, for servers whose datasets
+    have no AI context aspect, and for a table whose AI context belongs to
+    another source: there people and Ask DataHub read it in the description."""
+    context = _context_parts(contexts)
+    parts = list(context.instructions)
+    if context.constraints:
+        parts.append(
+            "**Constraints:**\n" + "\n".join(f"- {c}" for c in context.constraints)
+        )
+    if context.statements:
+        parts.append(
+            "**Verified Q&A:**\n"
+            + "\n".join(f"- {_qa_line(q, a)}" for q, a in context.statements)
+        )
     if not parts:
         return None
     return "\n\n".join(["**Guidance for AI and analysts:**", *parts])
+
+
+def _qa_line(question: str, answer: Optional[str]) -> str:
+    return f"Q: {question} A: {answer}" if answer else f"Q: {question}"
+
+
+def dataset_ai_context(
+    contract: ODCSContract, schema_entry: ODCSSchemaObject
+) -> Optional[AiContextClass]:
+    """The v3.2 `context` of a table, contract level first, as the dataset's AI
+    context: instructions, constraints as custom instructions, and verified
+    statements as examples. None when the contract gives no context."""
+    context = _context_parts([contract.context, schema_entry.context])
+    if not (context.instructions or context.constraints or context.statements):
+        return None
+    return AiContextClass(
+        instructions="\n\n".join(context.instructions) or None,
+        customInstructions="\n".join(f"- {c}" for c in context.constraints) or None,
+        examples=[_qa_line(q, a) for q, a in context.statements] or None,
+    )
 
 
 def _sla_label(sla: ODCSSlaProperty, element: Optional[str]) -> str:
@@ -1662,15 +1717,20 @@ def odcs_to_logical_dataset_mcps(
     strip_owner_email_domain: bool = False,
     owner_email_domain: Optional[str] = None,
     classification_terms: Optional[Mapping[str, str]] = None,
+    context_in_description: bool = True,
 ) -> Tuple[List[MetadataChangeProposalWrapper], List[str]]:
     """Emit the aspects ODCS owns on the logical `odcs` dataset.
 
     Returns `(mcps, unmapped_types)` — the MCPs to emit and any field types that
-    fell back to NullType (for SourceReport telemetry).
+    fell back to NullType (for SourceReport telemetry). Without
+    `context_in_description` the v3.2 `context` is left out of the description,
+    for the caller to write as the dataset's AI context.
     """
     mcps: List[MetadataChangeProposalWrapper] = []
 
-    description = _dataset_description(contract, schema_entry)
+    description = dataset_description(
+        contract, schema_entry, include_context=context_in_description
+    )
     custom_props: Dict[str, str] = {
         PROP_ID: contract.id,
         PROP_SCHEMA_NAME: schema_entry.name,
@@ -1788,6 +1848,12 @@ class _RuleContext:
     entity_urn: str
     contract_id: str
     index: int
+    # For a rule without an `id` on a physically bound entry: what it checks,
+    # so the urn survives a rename or reorder (see `rule_content_key`).
+    content_key: Optional[str] = None
+    # The 2nd, 3rd... rule in the entry with the same content key, so identical
+    # checks keep separate urns. 1 for the first, which leaves its urn unchanged.
+    content_occurrence: int = 1
     # The contract's own column path. Rules without an id are keyed on it, so
     # the urn doesn't move when the table's column casing is read or not.
     logical_column: Optional[str] = None
@@ -1930,6 +1996,14 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "odcs_rule_id": ctx.rule.id,
             "dataset": ctx.entity_urn,
         }
+    elif ctx.content_key is not None:
+        guid_dict = {
+            "contract": ctx.contract_id,
+            "rule_content": ctx.content_key,
+            "dataset": ctx.entity_urn,
+        }
+        if ctx.content_occurrence > 1:
+            guid_dict["occurrence"] = str(ctx.content_occurrence)
     else:
         guid_dict = {
             "contract": ctx.contract_id,
@@ -1939,6 +2013,101 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "field": ctx.logical_column or ctx.column or "",
         }
     return make_assertion_urn(datahub_guid(guid_dict))
+
+
+# Wording and annotations that do not change what a rule checks.
+_RULE_TEXT_FIELDS = frozenset(
+    (
+        "name",
+        "description",
+        "businessImpact",
+        "dimension",
+        "severity",
+        "schedule",
+        "scheduler",
+        "method",
+        "tags",
+        "customProperties",
+        "authoritativeDefinitions",
+    )
+)
+
+
+def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
+    """Whether the rule's unit leaves what it checks unchanged, so it stays out
+    of the content key. The unit counts only where it picks the native metric
+    or threshold type, or shows in a library rule's custom-assertion logic."""
+    if not rule.effective_metric:
+        # No metric: the logic is the query, implementation or description.
+        return True
+    rule_type = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if rule_type != RULE_TYPE_LIBRARY:
+        # SQL, custom and text rules show their query or implementation when
+        # they have one; otherwise their logic is the library rendition, unit
+        # included.
+        return bool(rule.query or _has_implementation(rule))
+    if column is None:
+        return False
+    metric = rule.effective_metric
+    if metric in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT):
+        # No nulls, or a single column without duplicates, whatever the unit.
+        return _must_be_zero(rule) and not (
+            metric != METRIC_NULL_VALUES
+            and rule.arguments is not None
+            and bool(rule.arguments.properties)
+        )
+    if metric in (METRIC_INVALID_VALUES, METRIC_VALID_VALUES):
+        # Natively a per-row check; with no failing rows tolerated the unit
+        # does not pick the threshold type.
+        args = rule.arguments
+        valid_values = (args.validValues if args is not None else None) or (
+            rule.validValues
+        )
+        pattern = args.pattern if args is not None else None
+        native = bool(valid_values) != bool(isinstance(pattern, str) and pattern)
+        return native and (not _has_any_threshold(rule) or _must_be_zero(rule))
+    return False
+
+
+def _has_implementation(rule: ODCSQualityRule) -> bool:
+    # A blank implementation string is skipped by `_custom_logic_for_rule`.
+    if isinstance(rule.implementation, str):
+        return bool(rule.implementation.strip())
+    return rule.implementation is not None
+
+
+def rule_content_key(
+    rule: ODCSQualityRule, schema_name: str, column: Optional[str]
+) -> str:
+    """A stable key for what a rule checks: the schema entry, the column as the
+    contract names it, and the rule without its wording. Renaming or
+    reordering the rule keeps the key; changing its check gives a new one.
+    Spellings the router treats alike (`rule` for `metric`, an omitted
+    `type: library`, the case of `type` and `unit`) key alike."""
+    body = rule.model_dump(
+        mode="json",
+        exclude_none=True,
+        exclude=set(_RULE_TEXT_FIELDS | {"metric", "rule", "type", "unit"}),
+    )
+    body["metric"] = rule.effective_metric
+    body["type"] = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
+    if not _has_implementation(rule):
+        body.pop("implementation", None)
+    if not _unit_ignored(rule, column):
+        body["unit"] = (rule.unit or UNIT_ROWS).strip().lower()
+    for name in _THRESHOLD_FIELD_NAMES:
+        # 0 and 0.0 are the same threshold, as `_num` renders them.
+        value = body.get(name)
+        if _is_plain_number(value):
+            body[name] = float(value)
+        elif isinstance(value, list):
+            body[name] = [float(v) if _is_plain_number(v) else v for v in value]
+    if not (rule.query or _has_implementation(rule) or _library_rule_logic(rule)):
+        # A text rule's wording is its check.
+        body["text"] = _description_to_str(rule.description) or rule.name
+    return json.dumps(
+        {"schema": schema_name, "column": column or "", "rule": body}, sort_keys=True
+    )
 
 
 def _render_thresholds(rule: ODCSQualityRule) -> List[str]:
@@ -2248,6 +2417,8 @@ class AssertionRoutingTrace:
     skipped_no_column: List[str] = field(default_factory=list)
     routed_to_custom: List[str] = field(default_factory=list)
     deprecated_rule_key: List[str] = field(default_factory=list)
+    # Id-less rules that check the same thing as an earlier rule in the entry.
+    repeated_rule_checks: List[str] = field(default_factory=list)
 
 
 def _custom_or_skip(
@@ -2447,8 +2618,17 @@ def odcs_to_assertion_mcps(
     mcps: List[MetadataChangeProposalWrapper] = []
     trace = AssertionRoutingTrace()
     api_version = (contract.apiVersion or "").lstrip("v")
+    # Content key -> (rules seen with it, the first one's label).
+    seen_checks: Dict[str, Tuple[int, str]] = {}
 
     for index, (rule, column, scope) in enumerate(iter_schema_rules(schema_entry)):
+        # Keyed before the table is substituted into the query, so the key
+        # does not move with the table.
+        content_key = (
+            rule_content_key(rule, schema_entry.name, column)
+            if column_paths is not None and not rule.id
+            else None
+        )
         if bound_table and rule.query:
             # Before routing, so the SQL assertion and the custom-assertion
             # fallback show the same query.
@@ -2466,8 +2646,15 @@ def odcs_to_assertion_mcps(
             entity_urn=entity_urn,
             contract_id=contract.id,
             index=index,
+            content_key=content_key,
             logical_column=column,
         )
+        if content_key is not None:
+            count, first_label = seen_checks.get(content_key, (0, ctx.label))
+            seen_checks[content_key] = (count + 1, first_label)
+            if count:
+                ctx.content_occurrence = count + 1
+                trace.repeated_rule_checks.append(f"{ctx.label} (as {first_label})")
         built = _route_and_build(ctx, trace, api_version)
         if built is None:
             continue
@@ -2719,6 +2906,8 @@ def odcs_to_data_contract_mcps(
     freshness_assertion_urns: List[str],
     contract_urn: Optional[str] = None,
     raw_contract: Optional[str] = None,
+    lifecycle_stage: Optional[str] = None,
+    write_status: bool = True,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2729,7 +2918,11 @@ def odcs_to_data_contract_mcps(
     mirrors ODCS `status` (`active` and `deprecated` -> ACTIVE, otherwise
     PENDING); the caller emits no contract for a `retired` one. Returns
     (None, []) when the entry produced no assertions worth pinning a contract to.
-    `contract_urn` defaults to the urn keyed on `entity_urn`.
+    `contract_urn` defaults to the urn keyed on `entity_urn`. `lifecycle_stage`
+    is the stage the caller found the server accepts for the contract's status;
+    the `status` aspect is written whole, so None clears an earlier stage;
+    `write_status=False` leaves the `status` aspect out, keeping whatever stage
+    it has.
     """
     schema_contracts = (
         [SchemaContractClass(assertion=schema_assertion_urn)]
@@ -2747,7 +2940,7 @@ def odcs_to_data_contract_mcps(
 
     contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
     # A deprecated contract is still in force until it is retired, so it is
-    # active; DataHub has no deprecated contract state.
+    # active; its Deprecated lifecycle stage says it is on its way out.
     state = (
         DataContractStateClass.ACTIVE
         if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
@@ -2764,7 +2957,11 @@ def odcs_to_data_contract_mcps(
                     freshness=freshness_contracts or None,
                     rawContract=raw_contract,
                 ),
-                StatusClass(removed=False),
+                *(
+                    [StatusClass(removed=False, lifecycleStage=lifecycle_stage)]
+                    if write_status
+                    else []
+                ),
                 DataContractStatusClass(state=state),
             ],
         )

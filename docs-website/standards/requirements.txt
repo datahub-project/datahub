@@ -1,0 +1,4 @@
+jsonschema==4.26.0
+pyyaml==6.0.4
+rdflib==7.6.0
+pyshacl==0.40.2

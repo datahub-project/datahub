@@ -65,6 +65,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateB
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCapabilities;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateContextVariables;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateDialects;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFields;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateJson;
@@ -74,6 +75,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateM
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateMustache;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQueryShape;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
 import com.linkedin.metadata.search.embedding.EmbeddingThrottledException;
 import com.linkedin.metadata.search.embedding.VectorStore;
 import com.linkedin.metadata.search.hybrid.HybridQueryEmbeddingService;
@@ -1728,9 +1730,10 @@ public class ESSearchDAO {
   }
 
   /**
-   * Renders {@code urn:li:searchTemplate:autocomplete} for one entity. The template owns the prefix
-   * clause. This request sets the field, the limit, the caller and authorization filters, and skips
-   * aggregations and the total-hit count. It does not follow the search-surface rollout.
+   * Renders the configured autocomplete template ({@code
+   * elasticsearch.search.v3.templates.defaults.autocomplete}) for one entity. The template owns the
+   * prefix clause. This request sets the field, the limit, the caller and authorization filters,
+   * and skips aggregations and the total-hit count. It does not follow the search-surface rollout.
    */
   @VisibleForTesting
   public SearchRequest buildV3AutocompleteRequest(
@@ -1790,19 +1793,62 @@ public class ESSearchDAO {
 
   @Nonnull
   private String autocompleteQuery(@Nonnull OperationContext opContext) {
+    SearchClientShim.SearchEngineType engineType = SearchTemplateSeeds.engineType(opContext);
+    List<String> urns =
+        SearchTemplateSeeds.candidates(
+            SearchTemplateSeeds.templates(searchConfiguration),
+            SearchTemplateSeeds.AUTOCOMPLETE,
+            engineType);
+    if (urns.isEmpty()) {
+      throw new SearchTemplateException(
+          "No search template for seed "
+              + SearchTemplateSeeds.AUTOCOMPLETE
+              + ": set elasticsearch.search.v3.templates.defaults."
+              + SearchTemplateSeeds.AUTOCOMPLETE
+              + "."
+              + SearchTemplateSeeds.DEFAULT_SLOT);
+    }
     SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
-    if (coordinator != null) {
-      MergedSearchTemplate template =
-          coordinator.load(opContext, Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
-      if (template.getQuery() != null && !template.getQuery().isBlank()) {
-        return template.getQuery();
+    String dialect = SearchTemplateDialects.requestDialect(engineType);
+    for (String urn : urns) {
+      String query = autocompleteQuery(opContext, coordinator, dialect, urn);
+      if (query != null) {
+        return query;
       }
     }
-    SearchTemplateProperties shipped =
-        SearchTemplateBootstrap.get(Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
+    throw new SearchTemplateException(
+        "No search template for seed "
+            + SearchTemplateSeeds.AUTOCOMPLETE
+            + " on dialect "
+            + dialect
+            + ": tried "
+            + String.join(", ", urns));
+  }
+
+  /**
+   * The query of one candidate, or null when it is missing, not in the request's dialect, or has no
+   * query.
+   */
+  @Nullable
+  private static String autocompleteQuery(
+      @Nonnull OperationContext opContext,
+      @Nullable SearchTemplateCoordinator coordinator,
+      @Nonnull String dialect,
+      @Nonnull String urn) {
+    if (coordinator != null) {
+      MergedSearchTemplate template = coordinator.find(opContext, urn);
+      if (template != null) {
+        if (!SearchTemplateDialects.matches(template.getDialect(), dialect)) {
+          return null;
+        }
+        if (template.getQuery() != null && !template.getQuery().isBlank()) {
+          return template.getQuery();
+        }
+      }
+    }
+    SearchTemplateProperties shipped = SearchTemplateBootstrap.get(urn);
     if (shipped == null || !shipped.hasQuery() || shipped.getQuery() == null) {
-      throw new SearchTemplateException(
-          "Search template not found: " + Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
+      return null;
     }
     return shipped.getQuery();
   }

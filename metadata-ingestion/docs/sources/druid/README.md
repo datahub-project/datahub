@@ -6,12 +6,13 @@ The DataHub integration for Apache Druid covers core metadata entities such as d
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
+| Source Concept                      | DataHub Concept                                                          | Notes                                                                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Druid SQL endpoint                  | [Container](../../metamodel/entities/container.md) (subtype: `Database`) | A single container named after the SQLAlchemy URL path, `druid/v2/sql/`.                                                  |
+| Schema (for example `druid`, `sys`) | [Container](../../metamodel/entities/container.md) (subtype: `Schema`)   | Child of the database container; schemas matching `^(lookup\|sysgit\|view).*` are denied by the default `schema_pattern`. |
+| Datasource / system table           | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Table`)        | Requires `include_tables` (default `true`). The dataset name is the table name only, without the schema.                  |
+| Column                              | SchemaField                                                              | Column names, types and nullability from `INFORMATION_SCHEMA.COLUMNS`; Druid reports no primary or foreign keys.          |
+| Table statistics                    | `datasetProfile` aspect                                                  | Requires `profiling.enabled` (default `false`); uses the generic SQLAlchemy profiler.                                     |
+| Column classification               | `glossaryTerms` on SchemaField                                           | Requires `classification.enabled` (default `false`).                                                                      |
 
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+The pydruid dialect lists no views, so no `View` datasets or view lineage are emitted.

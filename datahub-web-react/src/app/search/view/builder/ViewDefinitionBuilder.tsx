@@ -130,6 +130,7 @@ export const ViewDefinitionBuilder = ({ mode, state, updateState }: Props) => {
                 operator: operatorType,
                 filters: (filteredFilters.length > 0 ? filteredFilters : []) as FacetFilter[],
             },
+            searchTemplate: state.definition?.searchTemplate,
         };
         updateState({
             ...state,
