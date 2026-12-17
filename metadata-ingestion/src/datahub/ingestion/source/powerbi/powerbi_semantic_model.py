@@ -7,7 +7,6 @@ from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.common.semantic_model_urns import escape_percent
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.powerbi.config import (
-    Constant,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
@@ -131,15 +130,15 @@ class PowerBiSemanticModelMapper:
         except Exception as e:
             if self._first_seen(f"failed:model:{dataset.id}"):
                 self._report.semantic_model_datasets_failed += len(dataset.tables)
-            # A failure, not a warning: the entities are not emitted, and only
-            # report.failures keeps stale removal from deleting them.
-            self._report.failure(
-                title="Semantic Model Not Built",
-                message="A Power BI dataset could not be mapped to a semanticModel; "
-                "none of its tables or measures are emitted.",
-                context=f"dataset={dataset.name} id={dataset.id}",
-                exc=e,
-            )
+                # A failure, not a warning: the entities are not emitted, and only
+                # report.failures keeps stale removal from deleting them.
+                self._report.failure(
+                    title="Semantic Model Not Built",
+                    message="A Power BI dataset could not be mapped to a semanticModel; "
+                    "none of its tables or measures are emitted.",
+                    context=f"dataset={dataset.name} id={dataset.id}",
+                    exc=e,
+                )
             return []
         model_urn = str(model.urn)
         self._queue(model)
@@ -163,13 +162,13 @@ class PowerBiSemanticModelMapper:
             except Exception as e:
                 if self._first_seen(f"failed:table:{dataset.id}:{table.name}"):
                     self._report.semantic_model_datasets_failed += 1
-                self._report.failure(
-                    title="Semantic Model Dataset Not Built",
-                    message="A table of a Power BI dataset could not be mapped; it "
-                    "and its measures are not emitted.",
-                    context=f"dataset={dataset.name} table={table.name}",
-                    exc=e,
-                )
+                    self._report.failure(
+                        title="Semantic Model Dataset Not Built",
+                        message="A table of a Power BI dataset could not be mapped; it "
+                        "and its measures are not emitted.",
+                        context=f"dataset={dataset.name} table={table.name}",
+                        exc=e,
+                    )
                 continue
             for measure in table.measures or []:
                 self._metric(dataset, table, measure, ds_urn, model_urn)
@@ -189,12 +188,13 @@ class PowerBiSemanticModelMapper:
             # The first model keeps the table. This model still returns the
             # URN, which chart inputs and report lineage are built from, with
             # an aspect that overwrites nothing the first model writes.
-            self._report.semantic_model_tables_skipped += 1
-            self._report.warning(
-                title=_TABLE_CLAIMED_TITLE,
-                message=_TABLE_CLAIMED_MESSAGE,
-                context=f"table={ds_urn}, kept_model={claimed_by}, skipped_model={model_urn}",
-            )
+            if self._first_seen(f"skipped:{ds_urn}:{model_urn}"):
+                self._report.semantic_model_tables_skipped += 1
+                self._report.warning(
+                    title=_TABLE_CLAIMED_TITLE,
+                    message=_TABLE_CLAIMED_MESSAGE,
+                    context=f"table={ds_urn}, kept_model={claimed_by}, skipped_model={model_urn}",
+                )
             return [
                 MetadataChangeProposalWrapper(
                     entityUrn=ds_urn, aspect=StatusClass(removed=False)
@@ -300,7 +300,7 @@ class PowerBiSemanticModelMapper:
         workspace_container_key: Optional[ContainerKey],
     ) -> SemanticModel:
         return SemanticModel(
-            platform=Constant.PLATFORM_NAME,
+            platform=self._config.platform_name,
             path=self._model_path(dataset),
             id=self._urn_part(dataset.id),
             platform_instance=self._config.platform_instance,
@@ -327,13 +327,13 @@ class PowerBiSemanticModelMapper:
                 f"failed:metric:{dataset.id}:{table.name}:{measure.name}"
             ):
                 self._report.metrics_failed += 1
-            self._report.failure(
-                title="Metric Not Built",
-                message="A Power BI measure could not be mapped to a metric; it is "
-                "still a field of its table.",
-                context=f"dataset={dataset.name} table={table.name} measure={measure.name}",
-                exc=e,
-            )
+                self._report.failure(
+                    title="Metric Not Built",
+                    message="A Power BI measure could not be mapped to a metric; it is "
+                    "still a field of its table.",
+                    context=f"dataset={dataset.name} table={table.name} measure={measure.name}",
+                    exc=e,
+                )
             return
         self._queue(metric)
         if self._first_seen(str(metric.urn)):
@@ -358,7 +358,7 @@ class PowerBiSemanticModelMapper:
             else None
         )
         return Metric(
-            platform=Constant.PLATFORM_NAME,
+            platform=self._config.platform_name,
             path=f"{self._model_path(dataset)}.{self._urn_part(dataset.id)}."
             f"{self._urn_part(table.name)}",
             id=self._urn_part(measure.name),

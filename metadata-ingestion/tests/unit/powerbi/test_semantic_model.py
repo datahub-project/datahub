@@ -428,6 +428,8 @@ def test_same_named_datasets_in_one_workspace_keep_the_first_model() -> None:
 
     first = setup.emit(_dataset())
     second = setup.emit(twin)
+    # A dataset is mapped once per report or tile that uses it.
+    setup.emit(twin)
 
     assert _table_aspects(first, _DS_URN, SemanticModelPropertiesClass)
     # The second model returns the table URN (chart inputs are built from it)
@@ -438,7 +440,9 @@ def test_same_named_datasets_in_one_workspace_keep_the_first_model() -> None:
     }
     assert _aspects_of(second, MetricInfoClass)
     assert setup.report.semantic_model_tables_skipped == 1
-    assert setup.report.warnings
+    # Warnings group by title; each repeat would add a context.
+    (warning,) = setup.report.warnings
+    assert len(warning.context) == 1
 
 
 def test_a_table_that_fails_does_not_stop_the_others(
@@ -460,8 +464,10 @@ def test_a_table_that_fails_does_not_stop_the_others(
     assert _urns_with(mcps, SemanticModelPropertiesClass) == {_ZONES_URN}
     # The failed table's measures are not emitted either.
     assert not _aspects_of(mcps, MetricInfoClass)
+    setup.emit(dataset)
     assert setup.report.semantic_model_datasets_failed == 1
-    assert setup.report.failures
+    (failure,) = setup.report.failures
+    assert len(failure.context) == 1
 
 
 def test_a_metric_that_fails_does_not_stop_its_table(
@@ -609,6 +615,18 @@ def test_lowercased_urns_keep_tables_with_a_mixed_case_instance() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:powerbi,my_instance.testworkspace.testdataset.green_tripdata_2017,PROD)"
     }
     assert not setup.report.failures
+
+
+def test_model_and_metric_follow_the_configured_platform() -> None:
+    # Tables use platform_name, so the model and metric must too or the
+    # membership and lineage links point at another platform.
+    mcps = _setup(platform_name="my_powerbi").emit(_dataset())
+    model_urn, metric_urn = _model_and_metric_urns(mcps)
+    assert model_urn is not None and "urn:li:dataPlatform:my_powerbi" in model_urn
+    assert metric_urn is not None and "urn:li:dataPlatform:my_powerbi" in metric_urn
+    assert _urns_with(mcps, SemanticModelPropertiesClass) == {
+        _DS_URN.replace("dataPlatform:powerbi", "dataPlatform:my_powerbi")
+    }
 
 
 def test_explicit_true_requires_workspace_in_table_urns() -> None:
