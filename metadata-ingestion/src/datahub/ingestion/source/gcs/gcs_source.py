@@ -449,11 +449,6 @@ class GCSSource(StatefulIngestionSourceBase):
         self.report: GCSSourceReport = GCSSourceReport()
         self.platform: str = PLATFORM_GCS
         self.s3_source = self.create_equivalent_s3_source(ctx)
-        # The inner source has no checkpoint of its own: stale removal runs on
-        # this source's, so the containers of skipped folders are placed from it.
-        self.s3_source.skipped_paths.previous_urns = (
-            self.state_provider.previous_stale_urns
-        )
 
     @classmethod
     def create(cls, config_dict: dict, ctx: PipelineContext) -> "GCSSource":
@@ -487,7 +482,9 @@ class GCSSource(StatefulIngestionSourceBase):
         config = self.create_equivalent_s3_config()
         # Create a new context for S3 source without graph to avoid duplicate checkpointer registration
         s3_ctx = PipelineContext(run_id=ctx.run_id, pipeline_name=ctx.pipeline_name)
-        s3_source = S3Source(config, s3_ctx)
+        # Stale removal runs on this source's state, so the inner source keeps
+        # what it skipped there and reads the last run from there.
+        s3_source = S3Source(config, s3_ctx, state_provider=self.state_provider)
         return self.s3_source_overrides(s3_source)
 
     def s3_source_overrides(self, source: S3Source) -> S3Source:
@@ -501,9 +498,9 @@ class GCSSource(StatefulIngestionSourceBase):
             self._copy_inner_report()
 
     def _copy_inner_report(self) -> None:
-        # Stale-entity removal reads this source's report and state provider, not
-        # the inner S3Source's, so what S3Source reported and kept is copied here;
-        # a keep left behind would be soft-deleted.
+        # Stale-entity removal reads this source's report, not the inner
+        # S3Source's, so what S3Source reported is copied here. Its keeps already
+        # went to this source's state provider, which the two share.
         # Contexts already carry the exception text, so exc is not passed again.
         inner = self.s3_source.report
         for entry in inner.failures:
@@ -523,9 +520,6 @@ class GCSSource(StatefulIngestionSourceBase):
                 )
         self.report.paths_skipped_on_listing_error += (
             inner.paths_skipped_on_listing_error
-        )
-        self.state_provider.stale_removal_keeps.extend(
-            self.s3_source.state_provider.stale_removal_keeps
         )
 
     def get_report(self) -> GCSSourceReport:

@@ -855,15 +855,22 @@ def test_a_skipped_folder_keeps_only_the_containers_its_tables_sit_in(
             raise ConnectionClosedError(endpoint_url="https://bkt")
         return get_folder_info(spec, uri)
 
-    second_run.skipped_paths.previous_urns = lambda: frozenset(first_run)
-    with patch.object(second_run, "get_folder_info", side_effect=fail_events):
+    with (
+        patch.object(second_run, "get_folder_info", side_effect=fail_events),
+        patch.object(
+            second_run.state_provider,
+            "previous_stale_urns",
+            return_value=frozenset(first_run),
+        ),
+    ):
         list(second_run.get_workunits_internal())
 
-    keeps = second_run.state_provider.stale_removal_keeps
-    assert keeps.covers(containers["bkt"])
-    assert keeps.covers(containers["Data"])
-    # Only `Logs` sat in `Other`, and it is gone.
-    assert not keeps.covers(containers["Other"])
+        # Stale removal asks while the last run's state is readable.
+        keeps = second_run.state_provider.stale_removal_keeps
+        assert keeps.covers(containers["bkt"])
+        assert keeps.covers(containers["Data"])
+        # Only `Logs` sat in `Other`, and it is gone.
+        assert not keeps.covers(containers["Other"])
 
 
 def test_listing_error_in_one_table_skips_only_that_table(s3_client: S3Client) -> None:

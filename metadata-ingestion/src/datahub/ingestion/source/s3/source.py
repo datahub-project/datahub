@@ -101,6 +101,7 @@ from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parqu
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
+    StateProviderWrapper,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import TimeStamp
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
@@ -287,8 +288,17 @@ class S3Source(StatefulIngestionSourceBase):
     container_WU_creator: ContainerWUCreator
     object_store_adapter: Any
 
-    def __init__(self, config: DataLakeSourceConfig, ctx: PipelineContext):
+    def __init__(
+        self,
+        config: DataLakeSourceConfig,
+        ctx: PipelineContext,
+        state_provider: Optional[StateProviderWrapper] = None,
+    ):
         super().__init__(config, ctx)
+        if state_provider is not None:
+            # A source wrapping this one (GCS) runs stale removal on its own state,
+            # so skipped listings keep and read from that.
+            self.state_provider = state_provider
         self.source_config = config
         self.report = DataLakeSourceReport()
         self.profiling_times_taken = []
@@ -305,7 +315,8 @@ class S3Source(StatefulIngestionSourceBase):
             self.source_config.platform,
             self.source_config.platform_instance,
             self.source_config.env,
-            self.state_provider.previous_stale_urns,
+            # Looked up on each call, so a state provider passed in is the one read.
+            lambda: self.state_provider.previous_stale_urns(),
         )
         self._read_buckets: Set[str] = set()
 

@@ -316,6 +316,35 @@ def _container(path: str, instance: Optional[str] = None) -> str:
     return key.as_urn()
 
 
+@pytest.mark.parametrize(
+    "platform, table_path, dataset_name",
+    [
+        ("s3", "s3://bkt/a/b/t.csv", "bkt/a/b/t.csv"),
+        ("s3", "s3://bkt/t.csv", "bkt/t.csv"),
+        ("gcs", "gs://bkt/a/t", "bkt/a/t"),
+        (
+            "abs",
+            "https://acct.blob.core.windows.net/cont/a/b/t.csv",
+            "cont/a/b/t.csv",
+        ),
+    ],
+)
+def test_container_keys_match_the_containers_emitted_for_a_dataset(
+    platform: str, table_path: str, dataset_name: str
+) -> None:
+    # Stale removal rebuilds a dataset's containers from its name; they must be
+    # the ones emitted for it.
+    keys = ContainerWUCreator(platform, None, "PROD")
+    emitted = {
+        wu.get_urn()
+        for wu in keys.create_container_hierarchy(table_path, "urn:li:dataset:x")
+        if wu.get_urn().startswith("urn:li:container:")
+    }
+    folder = dataset_name.rsplit("/", 1)[0]
+
+    assert emitted == {key.as_urn() for key in keys.container_keys(folder)}
+
+
 def test_skipped_paths_keep_only_containers_that_hold_a_kept_dataset() -> None:
     previous = frozenset(
         {
