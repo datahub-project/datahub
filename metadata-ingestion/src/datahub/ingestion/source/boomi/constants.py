@@ -335,6 +335,9 @@ class ColumnSkipReason(StrEnum):
     NOT_IN_SELECT = "not_in_select"
     NO_SOURCE_COLUMN = "no_source_column"
     NOT_IN_INSERT_COLUMNS = "not_in_insert_columns"
+    # Boomi binds profile fields to SELECT outputs and `?` parameters in
+    # order; when the counts differ, which field lands where is not known.
+    FIELD_COUNT_MISMATCH = "field_count_mismatch"
     NESTED_FIELD = "nested_field"
     UNKNOWN_FIELD_KEY = "unknown_field_key"
     NOT_IN_SCHEMA = "not_in_schema"

@@ -1064,10 +1064,7 @@ class BoomiLineageResolver:
         # Field names are the columns: database profiles list a table's
         # columns, and XML or JSON profiles a record's fields under the root.
         columns = _FieldColumns()
-        for key, profile_field in profile.fields.items():
-            if not self._is_record_field(profile, profile_field):
-                columns.skipped[key] = ColumnSkipReason.NESTED_FIELD
-                continue
+        for key, profile_field in self._record_fields(profile, columns):
             self._set_column(columns, key, [profile_field.name], shape, dataset_urn)
         return columns
 
@@ -1109,10 +1106,17 @@ class BoomiLineageResolver:
             outputs = [profile_field.name for _, profile_field in record_fields]
             for name in outputs:
                 by_output.setdefault(name.lower(), [name])
-        for index, (key, _) in enumerate(record_fields):
-            # Boomi fills the profile's fields from the outputs in order.
-            output = outputs[index] if outputs and index < len(outputs) else None
-            sources = by_output.get(output.lower()) if output else None
+        if outputs is None:
+            for key, _ in record_fields:
+                columns.skipped[key] = ColumnSkipReason.NOT_IN_SELECT
+            return columns
+        if len(outputs) != len(record_fields):
+            for key, _ in record_fields:
+                columns.skipped[key] = ColumnSkipReason.FIELD_COUNT_MISMATCH
+            return columns
+        # Boomi fills the profile's fields from the outputs in order.
+        for (key, _), output in zip(record_fields, outputs, strict=True):
+            sources = by_output.get(output.lower())
             if sources is None:
                 columns.skipped[key] = ColumnSkipReason.NOT_IN_SELECT
             elif not sources:
@@ -1134,8 +1138,11 @@ class BoomiLineageResolver:
         columns = _FieldColumns()
         record_fields = self._record_fields(profile, columns)
         targets = parameter_columns(sql, shape.target.platform)
-        for index, (key, _) in enumerate(record_fields):
-            column = targets[index] if index < len(targets) else None
+        if len(targets) != len(record_fields):
+            for key, _ in record_fields:
+                columns.skipped[key] = ColumnSkipReason.FIELD_COUNT_MISMATCH
+            return columns
+        for (key, _), column in zip(record_fields, targets, strict=True):
             if column is None:
                 columns.skipped[key] = ColumnSkipReason.NOT_IN_INSERT_COLUMNS
             else:
