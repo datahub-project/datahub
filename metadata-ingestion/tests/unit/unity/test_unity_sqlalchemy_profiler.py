@@ -35,15 +35,25 @@ def _table(
     data_source_format: DataSourceFormat = DataSourceFormat.DELTA,
     column_count: int = 2,
     updated_at: Optional[datetime] = None,
+    catalog_name: str = "main",
 ) -> Table:
     catalog = Catalog(
-        id="main", name="main", comment=None, metastore=None, owner=None, type=None
+        id=catalog_name,
+        name=catalog_name,
+        comment=None,
+        metastore=None,
+        owner=None,
+        type=None,
     )
     schema = Schema(
-        id="main.sales", name="sales", catalog=catalog, comment=None, owner=None
+        id=f"{catalog_name}.sales",
+        name="sales",
+        catalog=catalog,
+        comment=None,
+        owner=None,
     )
     return Table(
-        id=f"main.sales.{name}",
+        id=f"{catalog_name}.sales.{name}",
         name=name,
         comment=None,
         schema=schema,
@@ -254,3 +264,62 @@ def test_get_workunits_only_forwards_tables_that_produced_requests() -> None:
         generate.reset_mock()
         assert list(profiler.get_workunits([_table("c", column_count=0)])) == []
         generate.assert_not_called()
+
+
+def test_get_workunits_groups_profile_requests_by_catalog() -> None:
+    """Tables from different catalogs must be profiled with their own catalog
+    as db_name so reflection stays scoped to that catalog."""
+    profiler = _profiler(max_workers=2)
+    engine = FakeSqlEngine(size_in_bytes=10)
+
+    with (
+        patch(
+            "datahub.ingestion.source.unity.profiler.create_engine",
+            return_value=engine.engine,
+        ),
+        patch.object(
+            profiler, "generate_profile_workunits", autospec=True, return_value=[]
+        ) as generate,
+    ):
+        list(
+            profiler.get_workunits(
+                [
+                    _table("orders", catalog_name="cat_a"),
+                    _table("events", catalog_name="cat_b"),
+                    _table("items", catalog_name="cat_a"),
+                ]
+            )
+        )
+
+    calls_by_catalog = {
+        call.kwargs["db_name"]: sorted(r.pretty_name for r in call.args[0])
+        for call in generate.call_args_list
+    }
+    assert calls_by_catalog == {
+        "cat_a": ["cat_a.sales.items", "cat_a.sales.orders"],
+        "cat_b": ["cat_b.sales.events"],
+    }
+
+
+def test_get_profiler_instance_scopes_sqlalchemy_url_to_catalog() -> None:
+    """get_profiler_instance must pass db_name into get_sql_alchemy_url so
+    DatabricksDialect.catalog is set from ?catalog=<db_name>."""
+    profiler = _profiler()
+    fake_inspector = MagicMock()
+
+    with (
+        patch(
+            "datahub.ingestion.source.unity.profiler.create_engine"
+        ) as mock_create_engine,
+        patch(
+            "datahub.ingestion.source.unity.profiler.inspect",
+            return_value=fake_inspector,
+        ),
+        patch(
+            "datahub.ingestion.source.sqlalchemy_profiler.sqlalchemy_profiler.SQLAlchemyProfiler"
+        ),
+    ):
+        profiler.get_profiler_instance(db_name="my_catalog")
+
+    url = mock_create_engine.call_args.args[0]
+    assert "catalog=my_catalog" in url
