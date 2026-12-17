@@ -188,23 +188,61 @@ def select_has_star(sql: str, platform: str) -> bool:
     return isinstance(statement, sqlglot.exp.Select) and statement.is_star
 
 
-def write_column_list(sql: str, platform: str) -> Dict[str, str]:
-    # Lowercased name -> column, for each column an INSERT lists or an UPDATE
-    # sets from a parameter. Those are the columns a document field can fill.
+def select_output_names(sql: str, platform: str) -> Optional[List[str]]:
+    # The SELECT's output names in order; None when the order is unknown, as
+    # with `*` or a statement that is not a plain SELECT.
     statement = _parse_sql(sql, platform)
-    if isinstance(statement, sqlglot.exp.Update):
-        return {
-            assignment.this.name.lower(): assignment.this.name
-            for assignment in statement.expressions
-            if isinstance(assignment, sqlglot.exp.EQ)
-            and isinstance(assignment.this, sqlglot.exp.Column)
-            and isinstance(assignment.expression, sqlglot.exp.Placeholder)
-        }
-    if not isinstance(statement, sqlglot.exp.Insert) or not isinstance(
-        statement.this, sqlglot.exp.Schema
-    ):
-        return {}
-    return {column.name.lower(): column.name for column in statement.this.expressions}
+    if not isinstance(statement, sqlglot.exp.Select) or statement.is_star:
+        return None
+    return [expression.alias_or_name for expression in statement.selects]
+
+
+def parameter_columns(sql: str, platform: str) -> List[Optional[str]]:
+    # The column each `?` fills, in statement order. Boomi binds the profile's
+    # fields to the parameters in that order; a parameter that only filters,
+    # such as one in a WHERE clause, fills no column.
+    statement = _parse_sql(sql, platform)
+    if not isinstance(statement, (sqlglot.exp.Insert, sqlglot.exp.Update)):
+        return []
+    insert_columns = (
+        [column.name for column in statement.this.expressions]
+        if isinstance(statement, sqlglot.exp.Insert)
+        and isinstance(statement.this, sqlglot.exp.Schema)
+        else []
+    )
+    columns: List[Optional[str]] = []
+    for placeholder in statement.find_all(sqlglot.exp.Placeholder, bfs=False):
+        parent = placeholder.parent
+        position = placeholder.index
+        # A VALUES row or an INSERT's SELECT list lines up with the column
+        # list only when both have the same length.
+        fills_insert_column = (
+            position is not None
+            and len(insert_columns) > 0
+            and (
+                (
+                    isinstance(parent, sqlglot.exp.Tuple)
+                    and isinstance(parent.parent, sqlglot.exp.Values)
+                )
+                or (
+                    isinstance(parent, sqlglot.exp.Select)
+                    and parent is statement.expression
+                )
+            )
+            and len(parent.expressions) == len(insert_columns)
+        )
+        column: Optional[str] = None
+        if (
+            isinstance(parent, sqlglot.exp.EQ)
+            and parent.parent is statement
+            and parent.expression is placeholder
+            and isinstance(parent.this, sqlglot.exp.Column)
+        ):
+            column = parent.this.name
+        elif fills_insert_column and position is not None:
+            column = insert_columns[position]
+        columns.append(column)
+    return columns
 
 
 def insert_columns(sql: str, platform: str) -> InsertColumns:
@@ -965,14 +1003,19 @@ class BoomiLineageResolver:
             by_output[info.downstream.column.lower()] = [
                 ref.column for ref in info.upstreams if ref.column
             ]
-        has_star = select_has_star(sql, target.platform)
-        for key, profile_field in profile.fields.items():
-            if not self._is_record_field(profile, profile_field):
-                columns.skipped[key] = ColumnSkipReason.NESTED_FIELD
-                continue
-            sources = by_output.get(profile_field.name.lower())
-            if sources is None and has_star:
-                sources = [profile_field.name]
+        record_fields = self._record_fields(profile, columns)
+        outputs = select_output_names(sql, target.platform)
+        if outputs is None and select_has_star(sql, target.platform):
+            # `*` returns the table's columns in the table's order, which is not
+            # known here, so a field is only taken as the column it is named
+            # after.
+            outputs = [profile_field.name for _, profile_field in record_fields]
+            for name in outputs:
+                by_output.setdefault(name.lower(), [name])
+        for index, (key, _) in enumerate(record_fields):
+            # Boomi fills the profile's fields from the outputs in order.
+            output = outputs[index] if outputs and index < len(outputs) else None
+            sources = by_output.get(output.lower()) if output else None
             if sources is None:
                 columns.skipped[key] = ColumnSkipReason.NOT_IN_SELECT
             elif not sources:
@@ -992,17 +1035,30 @@ class BoomiLineageResolver:
         # field named in the INSERT's column list, or set from a parameter by
         # an UPDATE, is taken as that column.
         columns = _FieldColumns()
-        listed = write_column_list(sql, shape.target.platform)
-        for key, profile_field in profile.fields.items():
-            if not self._is_record_field(profile, profile_field):
-                columns.skipped[key] = ColumnSkipReason.NESTED_FIELD
-                continue
-            column = listed.get(profile_field.name.lower())
+        record_fields = self._record_fields(profile, columns)
+        targets = parameter_columns(sql, shape.target.platform)
+        for index, (key, _) in enumerate(record_fields):
+            column = targets[index] if index < len(targets) else None
             if column is None:
                 columns.skipped[key] = ColumnSkipReason.NOT_IN_INSERT_COLUMNS
             else:
                 self._set_column(columns, key, [column], shape, dataset_urn)
         return columns
+
+    def _record_fields(
+        self, profile: ProfileComponent, columns: _FieldColumns
+    ) -> List[Tuple[str, ProfileField]]:
+        # Profile fields in document order, which is the order Boomi binds
+        # them in. Statement parameters are inputs, not columns.
+        record_fields: List[Tuple[str, ProfileField]] = []
+        for key, profile_field in profile.fields.items():
+            if profile_field.is_parameter:
+                continue
+            if self._is_record_field(profile, profile_field):
+                record_fields.append((key, profile_field))
+            else:
+                columns.skipped[key] = ColumnSkipReason.NESTED_FIELD
+        return record_fields
 
     @staticmethod
     def _is_record_field(

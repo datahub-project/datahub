@@ -170,6 +170,8 @@ class ProfileField(BaseModel):
     # sit at depth 1, under the root element; deeper ones belong to related
     # records or sub-objects.
     depth: int
+    # A database statement's input parameter rather than a result column.
+    is_parameter: bool = False
 
 
 class ProfileComponent(BaseModel):

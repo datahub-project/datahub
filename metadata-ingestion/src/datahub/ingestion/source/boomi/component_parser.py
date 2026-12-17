@@ -65,6 +65,7 @@ from datahub.ingestion.source.boomi.constants import (
     XML_ELEMENT_CONNECTOR_ACTION,
     XML_ELEMENT_DATA_ELEMENTS,
     XML_ELEMENT_DB_CONNECTION_SETTINGS,
+    XML_ELEMENT_DB_PARAMETERS,
     XML_ELEMENT_DB_STATEMENT,
     XML_ELEMENT_DESCRIPTION,
     XML_ELEMENT_DRAGPOINT,
@@ -72,6 +73,7 @@ from datahub.ingestion.source.boomi.constants import (
     XML_ELEMENT_FUNCTION_STEP,
     XML_ELEMENT_GENERIC_CONNECTION_CONFIG,
     XML_ELEMENT_GENERIC_OPERATION_CONFIG,
+    XML_ELEMENT_JSON_ARRAY_ELEMENT,
     XML_ELEMENT_MAP,
     XML_ELEMENT_MAP_SHAPE,
     XML_ELEMENT_MAPPING,
@@ -312,22 +314,32 @@ def _profile_fields(
     path: List[str],
     depth: int,
     fields: Dict[str, ProfileField],
+    is_parameter: bool = False,
 ) -> None:
     for child in children:
+        tag = local_name(child.tag)
         name = _attr(child, XML_ATTR_NAME)
         key = _attr(child, XML_ATTR_KEY)
         child_path = path + [name] if name else path
         child_depth = depth
-        if local_name(child.tag) in PROFILE_FIELD_ELEMENTS and name and key:
-            child_depth += 1
+        if tag in PROFILE_FIELD_ELEMENTS and name and key:
+            if tag != XML_ELEMENT_JSON_ARRAY_ELEMENT:
+                child_depth += 1
             # Elements without isMappable, such as database fields, are values.
             if (_attr(child, XML_ATTR_IS_MAPPABLE) or "").lower() != VALUE_FALSE:
                 fields[key] = ProfileField(
                     name=name,
                     path=PROFILE_PATH_SEPARATOR.join(child_path),
                     depth=depth,
+                    is_parameter=is_parameter,
                 )
-        _profile_fields(child, child_path, child_depth, fields)
+        _profile_fields(
+            child,
+            child_path,
+            child_depth,
+            fields,
+            is_parameter or tag == XML_ELEMENT_DB_PARAMETERS,
+        )
 
 
 def parse_profile_component(xml_text: str) -> ProfileComponent:
