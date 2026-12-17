@@ -1,7 +1,6 @@
 namespace com.linkedin.dataplatformconnection
 
 import com.linkedin.common.Urn
-import com.linkedin.common.FabricTypeName
 
 /**
  * An ingestion pipeline that reaches a claimed connection with a different platform instance
@@ -21,7 +20,8 @@ record DataPlatformConnectionConflict {
   /**
    * The env that pipeline uses. When the claim moves to this pipeline's instance and the
    * pipeline joins it, an env that differs from the claim's clears the claim's env. Absent when
-   * unknown, which clears it too.
+   * unknown, which clears it too. A plain string holding the env name, as in the claim's env:
+   * an env typed FabricTypeName is only supported as a top-level aspect field.
    */
-  env: optional FabricTypeName
+  env: optional string
 }
