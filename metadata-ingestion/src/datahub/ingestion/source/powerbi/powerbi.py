@@ -3148,9 +3148,12 @@ class Mapper:
         self, report: powerbi_data_classes.Report
     ) -> List[str]:
         """Tables the report's pages read, from their resolved field references,
-        in first-seen order; empty when no definition was fetched or nothing
-        resolved. Memoised per report id and counter-free: the page pass
-        already counts these references, and every tile of the report asks."""
+        in first-seen order; empty when no definition was fetched, nothing
+        resolved, or a page has references that name no table of the model
+        (that page keeps the whole model, so a tile that may show one of its
+        visuals must too). Memoised per report id and counter-free: the page
+        pass already counts these references, and every tile of the report
+        asks."""
         cached = self.__report_used_dataset_urns.get(report.id)
         if cached is not None:
             return list(cached)
@@ -3161,7 +3164,11 @@ class Mapper:
             self.__report_used_dataset_urns[report.id] = dataset_urns
             return []
         for page in report.pages:
-            for dataset_urn in self._resolve_page_fields(page, report).dataset_urns:
+            page_urns = self._resolve_page_fields(page, report).dataset_urns
+            if page.field_references and not page_urns:
+                dataset_urns = []
+                break
+            for dataset_urn in page_urns:
                 if dataset_urn not in dataset_urns:
                     dataset_urns.append(dataset_urn)
         self.__report_used_dataset_urns[report.id] = dataset_urns

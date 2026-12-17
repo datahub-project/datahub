@@ -1,5 +1,6 @@
 """Mapper behaviour added for metadata_api_mode: workspace_apis."""
 
+import dataclasses
 import json
 from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
@@ -2516,6 +2517,28 @@ def test_report_tile_inputs_stay_the_whole_model_without_narrowing(
     report = _three_table_report(with_field_references=False)
     report.pages[0].field_references = field_references
     report.pages[0].field_usage_complete = extract_report_field_usage
+    assert report.dataset is not None
+    infos = _tile_chart_infos(
+        mapper, [_tile("t1", report.dataset, report, "From report")]
+    )
+    assert infos["urn:li:chart:(powerbi,prod.charts.t1)"].inputs == [
+        _urn(mapper, t) for t in report.dataset.tables
+    ]
+
+
+def test_report_tile_keeps_the_whole_model_when_a_page_falls_back() -> None:
+    """A page whose references name no table of the model keeps the whole
+    model, so a tile that may show one of its visuals keeps it too, even
+    when another page of the report resolves."""
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    report.pages.append(
+        dataclasses.replace(
+            report.pages[0],
+            name="p2",
+            field_references=[PageFieldReference("Other", "Gone", "column")],
+        )
+    )
     assert report.dataset is not None
     infos = _tile_chart_infos(
         mapper, [_tile("t1", report.dataset, report, "From report")]
