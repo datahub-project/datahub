@@ -1887,7 +1887,7 @@ module.exports = {
           },
           items: [
             "docs/rfcs/active/15918-cli-profile-management",
-            "docs/rfcs/active/000-semantic-model-member-reuse",
+            "docs/rfcs/active/22305-semantic-model-member-reuse",
           ],
         },
         "SECURITY",

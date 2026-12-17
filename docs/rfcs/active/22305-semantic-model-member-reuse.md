@@ -1,5 +1,5 @@
 - Start Date: 2026-12-16
-- RFC PR: (after opening the RFC PR, update this with a link to it and update the file name)
+- RFC PR: [#22305](https://github.com/datahub-project/datahub/pull/22305)
 - Discussion Issue: (none)
 - Implementation PR(s): (leave this empty)
 
@@ -149,7 +149,7 @@ Importing is decided by the importing model's owner, so it belongs with the seco
 
 ## Non-Requirements
 
-- Lineage between semantic models. A separate RFC, "Lineage Between Semantic Models", covers it.
+- Lineage between semantic models. A separate RFC, [Lineage Between Semantic Models](https://github.com/datahub-project/datahub/pull/22304), covers it.
 - Derived metrics (a new metric calculated from existing ones), which `metricRelationships.derivedFrom` already supports.
 - Importing a whole model, including members it gains later (see Future Work).
 - Letting a member's owners approve or block imports (see Future Work).
