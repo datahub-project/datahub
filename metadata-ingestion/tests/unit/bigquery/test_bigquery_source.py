@@ -3173,14 +3173,19 @@ def test_bigquery_off_project_never_ingested_is_skipped_with_warning(
     assert "off-proj" in str(warnings[0].context)
 
 
-def test_bigquery_off_project_ingested_before_stays_a_failure(tmp_path: Path) -> None:
-    # Its entities are in the last checkpoint, so a warning would let stale-entity
-    # removal soft-delete them.
+def test_bigquery_off_project_ingested_before_is_kept_with_warning(
+    tmp_path: Path,
+) -> None:
     source, _ = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON, ingested_before=True)
 
-    failures = list(source.report.failures)
-    assert [f.title for f in failures] == ["Unable to get datasets for project"]
-    assert "project_id_pattern" in (failures[0].message or "")
+    assert not source.report.failures
+    warnings = [
+        w
+        for w in source.report.warnings
+        if w.title == "Unable to get datasets for project"
+    ]
+    assert len(warnings) == 1
+    assert "project_id_pattern" in (warnings[0].message or "")
 
 
 @pytest.mark.parametrize(
@@ -3193,7 +3198,10 @@ def test_bigquery_off_project_ingested_before_detected_by_dataset_urn(
     urn = f"urn:li:dataset:(urn:li:dataPlatform:bigquery,{dataset_name},PROD)"
     source, _ = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON, last_state_urns=[urn])
 
-    assert bool(source.report.failures) is ingested_before
+    assert not source.report.failures
+    titles = {w.title for w in source.report.warnings}
+    assert ("Unable to get datasets for project" in titles) is ingested_before
+    assert ("BigQuery API not enabled for project" in titles) is not ingested_before
 
 
 def test_bigquery_off_named_project_stays_a_failure(tmp_path: Path) -> None:
@@ -3204,21 +3212,27 @@ def test_bigquery_off_named_project_stays_a_failure(tmp_path: Path) -> None:
     assert "mistype" in (failures[0].message or "")
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        Forbidden("Access Denied: Project off-proj: User does not have permission"),
-        # Activation is checked on the calling project, so every project hits this.
-        Forbidden(
-            "BigQuery API has not been used in project 123 before or it is disabled.",
-            error_info=ErrorInfo(reason="SERVICE_DISABLED", domain="googleapis.com"),
+def test_dataset_listing_denied_is_a_warning(tmp_path: Path) -> None:
+    source, _ = _run_off_project(
+        tmp_path,
+        stateful=_CLEAN_UP_ON,
+        error=Forbidden(
+            "Access Denied: Project off-proj: User does not have permission"
         ),
-    ],
-    ids=["permission-denied", "api-off-in-calling-project"],
-)
-def test_dataset_listing_other_errors_stay_a_failure(
-    tmp_path: Path, error: Exception
-) -> None:
+    )
+
+    assert not source.report.failures
+    assert "Unable to get datasets for project" in {
+        w.title for w in source.report.warnings
+    }
+
+
+def test_bigquery_api_off_in_calling_project_stays_a_failure(tmp_path: Path) -> None:
+    # Activation is checked on the calling project, so every project hits this.
+    error = Forbidden(
+        "BigQuery API has not been used in project 123 before or it is disabled.",
+        error_info=ErrorInfo(reason="SERVICE_DISABLED", domain="googleapis.com"),
+    )
     source, _ = _run_off_project(tmp_path, stateful=_CLEAN_UP_ON, error=error)
 
     assert [f.title for f in source.report.failures] == [
@@ -3345,7 +3359,8 @@ def _run_whole_source(
     "project_ids, ingested_before, failure_titles",
     [
         (None, False, []),
-        (None, True, ["Unable to get datasets for project"]),
+        # ok-proj has no datasets, so no dataset was read at all.
+        (None, True, ["No BigQuery dataset could be read"]),
         (["ok-proj", "off-proj"], False, ["Unable to get datasets for project"]),
     ],
 )

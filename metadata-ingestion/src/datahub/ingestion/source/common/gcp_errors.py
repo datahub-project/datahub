@@ -1,6 +1,6 @@
 from typing import Mapping, Optional
 
-from google.api_core.exceptions import Forbidden, GoogleAPICallError
+from google.api_core.exceptions import GoogleAPICallError
 
 _ERROR_INFO = "type.googleapis.com/google.rpc.ErrorInfo"
 
@@ -53,12 +53,20 @@ def error_info_permission(exc: GoogleAPICallError) -> Optional[str]:
     return _error_info_metadata(exc).get("permission")
 
 
-def is_service_disabled(exc: Forbidden) -> bool:
+def is_service_disabled(
+    exc: GoogleAPICallError, *, match_message: bool = False
+) -> bool:
     """True if the error means the target GCP API is not enabled for the project.
 
-    Keys on the ErrorInfo reason, not the message text (which GCP rewords).
+    Keys on the ErrorInfo reason, not the message text (which GCP rewords). With
+    `match_message`, an error that carries no reason at all, as some REST
+    responses do, is also matched on the message GCP sends for a disabled API.
     """
-    return error_info_reason(exc) == "SERVICE_DISABLED"
+    reason = error_info_reason(exc)
+    if reason is not None or not match_message:
+        return reason == "SERVICE_DISABLED"
+    detail = str(exc)
+    return "SERVICE_DISABLED" in detail or "has not been used in project" in detail
 
 
 def gcp_error_code(exc: BaseException) -> Optional[str]:

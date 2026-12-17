@@ -16,6 +16,7 @@ from typing import (
     cast,
 )
 
+from google.api_core.exceptions import GoogleAPICallError
 from google.cloud.bigquery.table import TableListItem
 
 from datahub.api.entities.platformresource.platform_resource import PlatformResource
@@ -62,6 +63,9 @@ from datahub.ingestion.source.bigquery_v2.bigquery_schema import (
 from datahub.ingestion.source.bigquery_v2.bigquery_sharing import (
     BigQuerySharingHandler,
 )
+from datahub.ingestion.source.bigquery_v2.bigquery_unread_parts import (
+    UnreadPartOutcome,
+)
 from datahub.ingestion.source.bigquery_v2.common import (
     BQ_EXTERNAL_DATASET_URL_TEMPLATE,
     BQ_EXTERNAL_TABLE_URL_TEMPLATE,
@@ -70,6 +74,7 @@ from datahub.ingestion.source.bigquery_v2.common import (
 )
 from datahub.ingestion.source.bigquery_v2.profiling.profiler import BigqueryProfiler
 from datahub.ingestion.source.bigquery_v2.queries import BigqueryTableType
+from datahub.ingestion.source.common.gcp_errors import is_service_disabled
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -258,6 +263,11 @@ class BigQuerySchemaGenerator:
         *,
         # Default: every project counts as ingested before, so the failure stays.
         project_in_last_state: Callable[[str], bool] = lambda _: True,
+        # Keeps an unread project, or a dataset in it, from stale removal. UNSAFE
+        # (the default) keeps the failure.
+        keep_unread_part: Callable[
+            [str, Optional[str]], UnreadPartOutcome
+        ] = lambda _p, _d: UnreadPartOutcome.UNSAFE,
     ):
         self.config = config
         self.report = report
@@ -271,8 +281,13 @@ class BigQuerySchemaGenerator:
         self.graph = graph
         self.sharing_handler = sharing_handler
         self.project_in_last_state = project_in_last_state
+        self.keep_unread_part = keep_unread_part
         # Read by queries extraction, which starts after every project is processed.
         self.projects_without_bigquery: Set[str] = set()
+        # Datasets whose tables were listed, and the projects and datasets skipped
+        # without failing the run; together they tell whether the run read anything.
+        self.datasets_read: Set[str] = set()
+        self.parts_skipped: Set[str] = set()
 
         self.classification_handler = ClassificationHandler(self.config, self.report)
         self.data_reader: Optional[BigQueryDataReader] = None
@@ -463,6 +478,12 @@ class BigQuerySchemaGenerator:
             last_modified=last_modified,
         )
 
+    def _skip_unread_project(self, project_id: str) -> UnreadPartOutcome:
+        outcome = self.keep_unread_part(project_id, None)
+        if outcome is not UnreadPartOutcome.UNSAFE:
+            self.parts_skipped.add(project_id)
+        return outcome
+
     def _process_project(
         self, bigquery_project: BigqueryProject
     ) -> Iterable[MetadataWorkUnit]:
@@ -494,21 +515,73 @@ class BigQuerySchemaGenerator:
                     exc=e,
                 )
                 return None
+            elif isinstance(e, GoogleAPICallError) and is_service_disabled(
+                e, match_message=True
+            ):
+                # Activation is checked on the calling project, so every project
+                # fails the same way: a recipe mistake, not an unread project.
+                action_mesage = (
+                    "The BigQuery API is disabled in the project that runs the "
+                    "queries. Enable it, or use credentials of a project that has it."
+                )
             elif bigquery_off:
-                # A warning would let stale-entity removal soft-delete its old entities.
+                outcome = self._skip_unread_project(project_id)
+                if outcome is UnreadPartOutcome.KEPT:
+                    self.report.warning(
+                        title="Unable to get datasets for project",
+                        message="The BigQuery API is not enabled in this project, but "
+                        "its metadata was ingested before, so its entities are kept. "
+                        "Add the project to `project_id_pattern.deny` to retire it, "
+                        "or enable the BigQuery API again.",
+                        context=project_id,
+                        exc=e,
+                    )
+                    return None
+                if outcome is UnreadPartOutcome.NOTHING_TO_DELETE:
+                    self.report.warning(
+                        title="Unable to get datasets for project",
+                        message="The BigQuery API is not enabled in this project. Add "
+                        "the project to `project_id_pattern.deny`, or enable the "
+                        "BigQuery API again.",
+                        context=project_id,
+                        exc=e,
+                    )
+                    return None
                 action_mesage = (
                     "The BigQuery API is not enabled in this project, but its metadata "
                     "was ingested before. Add the project to `project_id_pattern.deny` "
                     "to retire it, or enable the BigQuery API again."
                 )
             else:
+                outcome = self._skip_unread_project(project_id)
+                if outcome is UnreadPartOutcome.KEPT:
+                    self.report.warning(
+                        title="Unable to get datasets for project",
+                        message="Its entities from the last run are kept. Does your "
+                        "service account have `bigquery.datasets.get` and "
+                        "INFORMATION_SCHEMA query permissions? Assign predefined role "
+                        "`roles/bigquery.metadataViewer` and ensure "
+                        "`bigquery.jobs.create` permission is granted.",
+                        context=project_id,
+                        exc=e,
+                    )
+                    return None
                 action_mesage = (
                     "Does your service account have `bigquery.datasets.get` and "
                     "INFORMATION_SCHEMA query permissions? "
                     "Assign predefined role `roles/bigquery.metadataViewer` and ensure "
                     "`bigquery.jobs.create` permission is granted."
                 )
+                if outcome is UnreadPartOutcome.NOTHING_TO_DELETE:
+                    self.report.warning(
+                        title="Unable to get datasets for project",
+                        message=action_mesage,
+                        context=project_id,
+                        exc=e,
+                    )
+                    return None
 
+            # Stale-entity removal is skipped for the whole run.
             self.report.failure(
                 title="Unable to get datasets for project",
                 message=action_mesage,
@@ -583,6 +656,7 @@ class BigQuerySchemaGenerator:
                     project_id, bigquery_dataset, db_tables, db_views, db_snapshots
                 ):
                     yield wu
+                self.datasets_read.add(f"{project_id}.{bigquery_dataset.name}")
             except Exception as e:
                 # If configuration indicates we need table data access (for profiling or use_tables_list_query_v2),
                 # include bigquery.tables.getData in the error message since that's likely the missing permission
@@ -591,7 +665,15 @@ class BigQuerySchemaGenerator:
                 else:
                     action_mesage = "Does your service account have bigquery.tables.list, bigquery.routines.get, bigquery.routines.list permissions?"
 
-                self.report.failure(
+                # A kept dataset is named again in the stale-removal "kept
+                # entities" warning; without a keep, stale removal is skipped.
+                outcome = self.keep_unread_part(project_id, bigquery_dataset.name)
+                if outcome is UnreadPartOutcome.UNSAFE:
+                    report = self.report.failure
+                else:
+                    report = self.report.warning
+                    self.parts_skipped.add(f"{project_id}.{bigquery_dataset.name}")
+                report(
                     title="Unable to get tables for dataset",
                     message=action_mesage,
                     context=f"{project_id}.{bigquery_dataset.name}",

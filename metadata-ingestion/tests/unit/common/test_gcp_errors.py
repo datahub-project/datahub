@@ -30,6 +30,16 @@ def test_is_service_disabled_false_for_missing_reason() -> None:
     assert not is_service_disabled(PermissionDenied("denied"))
 
 
+def test_is_service_disabled_matches_message_only_when_asked() -> None:
+    # A REST 403 can arrive without an ErrorInfo reason.
+    disabled = PermissionDenied(
+        "BigQuery API has not been used in project 123 before or it is disabled."
+    )
+    assert not is_service_disabled(disabled)
+    assert is_service_disabled(disabled, match_message=True)
+    assert not is_service_disabled(PermissionDenied("denied"), match_message=True)
+
+
 def test_error_info_permission_reads_grpc_and_rest_errors() -> None:
     grpc = PermissionDenied(
         "denied",

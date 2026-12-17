@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import Iterable, Optional
 
 from datahub.ingestion.api.common import PipelineContext
@@ -36,6 +37,10 @@ from datahub.ingestion.source.bigquery_v2.bigquery_sharing import (
 )
 from datahub.ingestion.source.bigquery_v2.bigquery_test_connection import (
     BigQueryTestConnection,
+)
+from datahub.ingestion.source.bigquery_v2.bigquery_unread_parts import (
+    BigQueryUnreadParts,
+    UnreadPartOutcome,
 )
 from datahub.ingestion.source.bigquery_v2.common import (
     BigQueryFilter,
@@ -219,7 +224,15 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
             self.ctx.graph,
             self.sharing_handler,
             project_in_last_state=self._project_in_last_state,
+            keep_unread_part=self._keep_unread_part,
         )
+        self._unread_parts = BigQueryUnreadParts(
+            platform=self.platform,
+            project_key=self.bq_schema_extractor.gen_project_id_key,
+            dataset_key=self.bq_schema_extractor.gen_dataset_key,
+            previous_urns=self.state_provider.previous_stale_urns,
+        )
+        self._unread_parts_lock = threading.Lock()
 
         self.add_config_to_report()
 
@@ -385,6 +398,47 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
             for urn in previous
         )
 
+    def _keep_unread_part(
+        self, project_id: str, dataset: Optional[str]
+    ) -> UnreadPartOutcome:
+        """Keep the last run's entities of an unread project, or of a dataset in
+        it, from stale removal."""
+        part = project_id if dataset is None else f"{project_id}.{dataset}"
+        # Datasets are read on worker threads, and the first read caches the
+        # checkpoint.
+        with self._unread_parts_lock:
+            try:
+                previous = self.state_provider.previous_stale_urns()
+            except Exception as e:
+                logger.warning(
+                    "Could not read the last stale-entity checkpoint; "
+                    f"not keeping {part}: {e}"
+                )
+                return UnreadPartOutcome.UNSAFE
+            if previous is None:
+                return UnreadPartOutcome.NOTHING_TO_DELETE
+            if dataset is None:
+                self._unread_parts.add_project(project_id)
+            else:
+                self._unread_parts.add_dataset(project_id, dataset)
+            scope = f"{'project' if dataset is None else 'dataset'} {part}"
+            self.state_provider.keep_from_stale_removal(scope, self._unread_parts)
+        return UnreadPartOutcome.KEPT
+
+    def _fail_if_nothing_was_read(self) -> None:
+        # Unread parts are only warnings so the rest of the run can still clean
+        # up, but a run that read no dataset at all must not look successful.
+        # An empty or fully filtered project reads no dataset, so it does not
+        # count as read.
+        schema_gen = self.bq_schema_extractor
+        if schema_gen.parts_skipped and not schema_gen.datasets_read:
+            self.report.failure(
+                title="No BigQuery dataset could be read",
+                message="Listing failed for every project or dataset, so no table "
+                "was ingested. See the warnings for each one.",
+                context=", ".join(sorted(schema_gen.parts_skipped)),
+            )
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._warn_deprecated_configs()
         projects = get_projects(
@@ -397,6 +451,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
 
         for project in projects:
             yield from self.bq_schema_extractor.get_project_workunits(project)
+        self._fail_if_nothing_was_read()
 
         # Must run before the View and Snapshot Lineage stage below: that stage flushes the
         # aggregator, so the COPY mappings have to be registered first to be emitted.
