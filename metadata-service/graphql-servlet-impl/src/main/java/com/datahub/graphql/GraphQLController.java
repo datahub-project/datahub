@@ -45,7 +45,6 @@ import java.util.function.Consumer;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpEntity;
@@ -91,6 +90,7 @@ public class GraphQLController {
   private OperationContext systemOperationContext;
 
   private static final int MAX_LOG_WIDTH = 512;
+  private static final int MAX_VARIABLES_LOG_WIDTH = 2048;
   static final String RATE_LIMIT_RELEASE_INTERCEPTOR_KEY =
       GraphQLController.class.getName() + ".rateLimitRelease";
 
@@ -313,7 +313,12 @@ public class GraphQLController {
 
     final String threadName = Thread.currentThread().getName();
     final String queryName = context.getQueryName();
-    log.debug("Query: {}, variables: {}", query, variables);
+    if (log.isDebugEnabled()) {
+      log.debug(
+          "Query: {}, variables: {}",
+          GraphQLVariableRedactor.queryForLog(query, Integer.MAX_VALUE),
+          GraphQLVariableRedactor.redact(query, variables));
+    }
 
     final RateLimitLease rateLimitLease = rateLimitEngine.toLease(rateLimitDecision);
     final HttpHeaders rateLimitHeaders = new HttpHeaders();
@@ -358,12 +363,15 @@ public class GraphQLController {
                 executionSucceeded.set(executionResult.getErrors().isEmpty());
 
                 if (!executionSucceeded.get()) {
-                  // There were GraphQL errors. Report in error logs.
+                  // There were GraphQL errors. Report in error logs. The result is not logged:
+                  // data that resolved next to a failed field can hold credentials (e.g. the token
+                  // from createAccessToken), and it has no size cap.
                   log.error(
-                      "Errors while executing query: {}, result: {}, errors: {}",
-                      StringUtils.abbreviate(query, MAX_LOG_WIDTH),
-                      executionResult.toSpecification(),
-                      executionResult.getErrors());
+                      "Errors while executing query: {}, variables: {}, errors: {}",
+                      GraphQLVariableRedactor.queryForLog(query, MAX_LOG_WIDTH),
+                      GraphQLVariableRedactor.toLogString(
+                          query, variables, MAX_VARIABLES_LOG_WIDTH),
+                      GraphQLVariableRedactor.errorsForLog(query, executionResult.getErrors()));
                 }
 
                 /*
@@ -417,7 +425,11 @@ public class GraphQLController {
                         queryName,
                         responseBodyStr.length());
                   }
-                  log.trace("Execution result: {}", responseBodyStr);
+                  if (log.isTraceEnabled()) {
+                    log.trace(
+                        "Execution result: {}",
+                        GraphQLVariableRedactor.responseForLog(query, responseBodyStr));
+                  }
                   // length() counts UTF-16 chars, not UTF-8 bytes, so this undercounts non-ASCII
                   // responses. Kept to match legacy; unify with the streaming path's true byte
                   // count when this buffered branch is removed (follow-up).
