@@ -753,6 +753,44 @@ def test_config_rejects_unsupported_scheme():
         CSVEnricherConfig(filename="gs://my-bucket/enrich.csv")
 
 
+@pytest.mark.parametrize(
+    "write_semantics, expected",
+    [
+        ("override", "OVERRIDE"),
+        ("Override", "OVERRIDE"),
+        ("OVERRIDE", "OVERRIDE"),
+        ("patch", "PATCH"),
+        ("Patch", "PATCH"),
+    ],
+)
+def test_config_normalises_write_semantics_case(
+    write_semantics: str, expected: str
+) -> None:
+    config = CSVEnricherConfig(filename="enrich.csv", write_semantics=write_semantics)
+    assert config.write_semantics == expected
+
+
+def test_config_rejects_invalid_write_semantics() -> None:
+    with pytest.raises(ValueError, match="PATCH or OVERRIDE"):
+        CSVEnricherConfig(filename="enrich.csv", write_semantics="replace")
+
+
+@pytest.mark.parametrize(
+    "write_semantics, should_overwrite",
+    [("override", True), ("Override", True), ("patch", False)],
+)
+def test_source_honours_write_semantics_case(
+    write_semantics: str, should_overwrite: bool
+) -> None:
+    ctx = PipelineContext("test-run-id")
+    ctx.graph = mock.MagicMock()
+    source = CSVEnricherSource(
+        CSVEnricherConfig(filename="enrich.csv", write_semantics=write_semantics),
+        ctx,
+    )
+    assert source.should_overwrite is should_overwrite
+
+
 def test_missing_fs_dependency_suggests_csv_enricher_extra():
     with (
         mock.patch(
