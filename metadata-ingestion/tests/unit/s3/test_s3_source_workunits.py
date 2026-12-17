@@ -496,7 +496,7 @@ def test_a_missing_bucket_beside_one_that_exists_is_left_to_stale_removal(
     assert not source.report.failures
     assert [w.title for w in source.report.warnings] == ["Missing bucket"]
     # Another bucket was found, so the endpoint is right and this one is gone.
-    assert not source.report.is_kept_from_stale_removal(
+    assert not source.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:s3,gone/data/t1,PROD)"
     )
 
@@ -737,7 +737,7 @@ def _listing_warning(source: S3Source) -> Any:
     [warning] = [
         w for w in source.report.warnings if w.title == "Failed to list S3 path"
     ]
-    [scope] = source.report.stale_removal_kept_scopes
+    [scope] = source.state_provider.stale_removal_keeps.scopes
     assert scope in warning.context[0]
     return warning
 
@@ -811,9 +811,9 @@ def test_a_skipped_table_keeps_the_urn_the_source_emitted_for_it(
         urns = dataset_urns(aspects_by_urn(second_run.get_workunits_internal()))
 
     assert events_urn not in urns
-    assert second_run.report.is_kept_from_stale_removal(events_urn)
+    assert second_run.state_provider.stale_removal_keeps.covers(events_urn)
     [orders_urn] = urns
-    assert not second_run.report.is_kept_from_stale_removal(
+    assert not second_run.state_provider.stale_removal_keeps.covers(
         orders_urn.replace("orders", "gone")
     )
 
@@ -901,7 +901,7 @@ def test_a_failed_bucket_listing_is_a_failure_and_keeps_nothing() -> None:
         assert list(source.get_workunits_internal()) == []
 
     assert [f.title for f in source.report.failures] == ["Failed to list S3 buckets"]
-    assert not source.report.stale_removal_keeps
+    assert not source.state_provider.stale_removal_keeps
     assert source.report.paths_skipped_on_listing_error == 0
 
 

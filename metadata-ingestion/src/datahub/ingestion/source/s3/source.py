@@ -882,6 +882,7 @@ class S3Source(StatefulIngestionSourceBase):
         self._unread_buckets.add(get_bucket_name(uri))
         report_skipped_listing(
             self.report,
+            self.state_provider,
             title="Failed to list S3 path",
             message="Listing this path failed, so it was skipped and its datasets from "
             "the previous run were kept from stale-metadata removal.",

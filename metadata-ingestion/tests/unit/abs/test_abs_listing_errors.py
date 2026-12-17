@@ -120,7 +120,7 @@ def _listing_warning(source: ABSSource) -> Any:
         for w in source.report.warnings
         if w.title == "Failed to list Azure Blob Storage folder"
     ]
-    assert len(source.report.stale_removal_kept_scopes) == 1
+    assert len(source.state_provider.stale_removal_keeps.scopes) == 1
     return warning
 
 
@@ -134,10 +134,10 @@ def test_listing_error_in_one_folder_skips_only_that_folder() -> None:
     assert tables == {"t3"}
     warning = _listing_warning(source)
     assert "https://acct.blob.core.windows.net/media/data/a/" in warning.context[0]
-    assert source.report.is_kept_from_stale_removal(
+    assert source.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
     )
-    assert not source.report.is_kept_from_stale_removal(
+    assert not source.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/b/t3,PROD)"
     )
 
@@ -215,7 +215,7 @@ def test_a_missing_container_is_a_failure() -> None:
 
     assert tables == set()
     assert [f.title for f in source.report.failures] == ["Missing container"]
-    assert not source.report.stale_removal_kept_scopes
+    assert not source.state_provider.stale_removal_keeps
 
 
 def test_a_missing_container_in_a_full_scan_is_a_failure() -> None:
@@ -359,7 +359,7 @@ def test_a_run_where_every_listing_failed_is_a_failure() -> None:
     assert [f.title for f in source.report.failures] == [
         "Nothing ingested after failed listings"
     ]
-    assert source.report.is_kept_from_stale_removal(
+    assert source.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:abs,media/data/a/t1,PROD)"
     )
 
