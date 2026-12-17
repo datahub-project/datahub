@@ -1,10 +1,18 @@
 import re
-from typing import Dict, Iterable, List, Mapping, Optional
+from typing import (
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+)
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.emitter.mce_builder import (
+    make_data_flow_urn,
     make_data_platform_urn,
     make_dataplatform_instance_urn,
+    make_dataset_urn_with_platform_instance,
     make_domain_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -21,9 +29,15 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.metadata.com.linkedin.pegasus2avro.dataset import UpstreamLineage
 from datahub.metadata.com.linkedin.pegasus2avro.schema import SchemaField
 from datahub.metadata.schema_classes import DataPlatformInstanceClass
-from datahub.metadata.urns import StructuredPropertyUrn
+from datahub.metadata.urns import (
+    DataFlowUrn,
+    DataJobUrn,
+    StructuredPropertyUrn,
+)
 from datahub.utilities.registries.domain_registry import DomainRegistry
 from datahub.utilities.urns.dataset_urn import DatasetUrn
+from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import guess_entity_type
 
 ARRAY_TOKEN = "[type=array]"
 UNION_TOKEN = "[type=union]"
@@ -271,3 +285,109 @@ def check_table_with_profile_pattern(
         allow=allow_list, deny=profile_pattern.deny
     )
     return table_allow_deny_pattern.allowed(table_name)
+
+
+class UnreadSqlDatabases:
+    """The databases a SQL source could not read this run, as one stale-removal
+    matcher.
+
+    A database's datasets, and the stored-procedure flows and jobs under it, are
+    matched by name: they are named `<database>.…`, after the platform instance.
+    Names are compared exactly, as database names are case-sensitive, unless
+    `lowercase_urns` says the source lowercased its dataset URNs.
+
+    A name can start with more than one database's prefix (`my_db.` and
+    `my_db.x.`); it belongs to the longest one among the databases this matcher
+    was told about, read or not. A read database it was not told about can still
+    have its stale entities kept by a shorter unread name.
+
+    Container URNs hash their key and cannot be attributed to a database
+    reliably: a schema may be empty, or named in a different case than the
+    lowercased dataset URNs show. So while any database is unread, every stale
+    container is kept. Keeping a dropped container for a run is harmless;
+    deleting a live one is not.
+    """
+
+    def __init__(
+        self,
+        platform: str,
+        platform_instance: Optional[str],
+        env: str,
+        lowercase_urns: bool,
+    ) -> None:
+        self._platform = platform
+        self._platform_instance = platform_instance
+        self._env = env
+        self._lowercase_urns = lowercase_urns
+        # Prefix -> whether that database is unread.
+        self._dataset_prefixes: Dict[str, bool] = {}
+        self._flow_prefixes: Dict[str, bool] = {}
+
+    def add(self, database: str, known_databases: Iterable[str] = ()) -> None:
+        """Mark `database` unread. `known_databases` are other databases of the
+        run; naming them stops a shorter unread name from claiming theirs."""
+        for known in known_databases:
+            if known != database:
+                self._note(known, unread=False)
+        self._note(database, unread=True)
+
+    def __bool__(self) -> bool:
+        return any(self._dataset_prefixes.values())
+
+    def __call__(self, urn: str) -> bool:
+        entity_type = guess_entity_type(urn)
+        if entity_type == "container":
+            return bool(self)
+        try:
+            if entity_type == "dataset":
+                dataset = DatasetUrn.from_string(urn)
+                return (
+                    dataset.platform == make_data_platform_urn(self._platform)
+                    and dataset.env.casefold() == self._env.casefold()
+                    and self._is_unread(dataset.name, self._dataset_prefixes)
+                )
+            if entity_type == "dataJob":
+                urn = DataJobUrn.from_string(urn).get_data_flow_urn().urn()
+                entity_type = "dataFlow"
+            if entity_type == "dataFlow":
+                flow = DataFlowUrn.from_string(urn)
+                return (
+                    flow.orchestrator == self._platform
+                    and flow.cluster.casefold() == self._env.casefold()
+                    and self._is_unread(flow.flow_id, self._flow_prefixes)
+                )
+        except InvalidUrnError:
+            return False
+        return False
+
+    def _note(self, database: str, unread: bool) -> None:
+        # Built with the URN builders emission uses, so the platform instance and
+        # any global lowercasing are spelled the same way.
+        dataset_prefix = DatasetUrn.from_string(
+            make_dataset_urn_with_platform_instance(
+                self._platform, f"{database}.", self._platform_instance, self._env
+            )
+        ).name
+        flow_prefix = DataFlowUrn.from_string(
+            make_data_flow_urn(
+                self._platform, f"{database}.", self._env, self._platform_instance
+            )
+        ).flow_id
+        for prefixes, prefix in (
+            (self._dataset_prefixes, dataset_prefix),
+            (self._flow_prefixes, flow_prefix),
+        ):
+            key = self._fold(prefix)
+            prefixes[key] = unread or prefixes.get(key, False)
+
+    def _fold(self, name: str) -> str:
+        return name.lower() if self._lowercase_urns else name
+
+    def _is_unread(self, name: str, prefixes: Dict[str, bool]) -> bool:
+        folded = self._fold(name)
+        longest = max(
+            (prefix for prefix in prefixes if folded.startswith(prefix)),
+            key=len,
+            default=None,
+        )
+        return longest is not None and prefixes[longest]

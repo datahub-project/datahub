@@ -1,10 +1,13 @@
 import pytest
 
 from datahub.configuration.common import AllowDenyPattern
+from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.sql.sql_utils import (
+    UnreadSqlDatabases,
     check_table_with_profile_pattern,
     downgrade_schema_from_v2,
+    gen_database_key,
     gen_domain_urn,
     gen_lineage,
     gen_schema_key,
@@ -189,3 +192,22 @@ def test_v2_paths_are_downgraded_unless_arrays_or_unions_need_them() -> None:
     assert schema_requires_v2(
         [_field("[version=2.0].[type=union].[type=string].value")]
     )
+
+
+def test_unread_sql_databases_on_a_two_tier_source() -> None:
+    # Two-tier sources name datasets `<database>.<table>`; a database whose
+    # name only starts the same is not kept.
+    unread = UnreadSqlDatabases(
+        platform="mysql", platform_instance=None, env="PROD", lowercase_urns=False
+    )
+    assert not unread(gen_database_key("my_db", "mysql", None, "PROD").as_urn())
+
+    unread.add("my_db")
+
+    assert unread(make_dataset_urn("mysql", "my_db.events"))
+    assert not unread(make_dataset_urn("mysql", "my_db_other.events"))
+    # Another platform's dataset with the same name is not this source's.
+    assert not unread(make_dataset_urn("postgres", "my_db.public.events"))
+    # Container URNs are hashed, so every container is kept once a database is
+    # unread.
+    assert unread(gen_database_key("my_db_other", "mysql", None, "PROD").as_urn())
