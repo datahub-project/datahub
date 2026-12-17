@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
@@ -1103,19 +1104,13 @@ public class EbeanEntityServiceTest
     ingestOwnership(target, run, "urn:li:corpuser:alice");
     reset(_mockProducer);
 
-    try (MockedStatic<AspectsBatch> sideEffects =
-        Mockito.mockStatic(
-            AspectsBatch.class,
-            invocation ->
-                "applyPostMCPSideEffects".equals(invocation.getMethod().getName())
-                    ? Stream.of(clearOwnershipWrite(target))
-                    : invocation.callRealMethod())) {
-      AspectRowSummary row =
-          new AspectRowSummary()
-              .setRunId(run)
-              .setUrn(rolledBack.toString())
-              .setAspectName("ownership");
-      _entityServiceImpl.rollbackRun(opContext, List.of(row), run, true);
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          _entityServiceImpl.rollbackRun(
+              opContext, List.of(ownershipRow(rolledBack, run)), run, true);
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      sideEffects.verify(
+          () -> AspectsBatch.applyPostMCPSideEffects(any(), any(), any()), atLeastOnce());
       verify(_mockProducer, never())
           .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
 
@@ -1123,6 +1118,118 @@ public class EbeanEntityServiceTest
           opContext, deleted.toString(), "ownership", Map.of(), true, false);
       verify(_mockProducer).produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
     }
+  }
+
+  @Test
+  public void testRollbackRestoringAnEarlierVersionKeepsItsSideEffectWrites() {
+    // The rolled-back row has an earlier version by another run, so the rollback restores it. Its
+    // side effects run as for any other write, even one to an aspect the run wrote all of.
+    String run = "rb_side_effects_restore-r1";
+    String other = "rb_side_effects_restore-other";
+    Urn restored =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_ser_restored,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_ser_target,PROD)");
+    ingestOwnership(restored, other, "urn:li:corpuser:alice");
+    ingestOwnership(restored, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          _entityServiceImpl.rollbackRun(
+              opContext, List.of(ownershipRow(restored, run)), run, true);
+
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      verify(_mockProducer, atLeastOnce())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackKeepsSideEffectWritesWhenTheTargetHistoryCannotBeRead() {
+    // If the filter cannot read the target's history, the rollback still completes and the write
+    // is kept, as it was before the filter existed.
+    String run = "rb_side_effects_fail_open-r1";
+    Urn rolledBack =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sefo_rolled_back,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sefo_target,PROD)");
+    ingestOwnership(rolledBack, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    EntityAspectIdentifier targetHistory =
+        new EntityAspectIdentifier(target.toString(), "ownership", 1L);
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doAnswer(
+            invocation -> {
+              Set<EntityAspectIdentifier> keys = invocation.getArgument(1);
+              if (keys.contains(targetHistory)) {
+                throw new IllegalStateException("history read failed");
+              }
+              return invocation.callRealMethod();
+            })
+        .when(aspectDao)
+        .batchGet(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          entityService.rollbackRun(opContext, List.of(ownershipRow(rolledBack, run)), run, true);
+
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      verify(_mockProducer, atLeastOnce())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackSideEffectsKeepWritesWhenTheVersionRangeIsEmpty() {
+    // As the rollback's own guard: a target whose version range can't be read is not shown to be
+    // the run's alone, so its write is kept.
+    String run = "rb_side_effects_range-r1";
+    Urn target =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_serange_target,PROD)");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doReturn(Pair.of(-1L, -1L))
+        .when(aspectDao)
+        .getVersionRange(any(), eq(target.toString()), eq("ownership"));
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+
+    List<Urn> kept =
+        entityService
+            .withoutWritesToRunOwnedAspects(opContext, List.of(clearOwnershipWrite(target)), run)
+            .stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(target));
+  }
+
+  /** Every post-commit side effect run yields one write to {@code target}'s ownership. */
+  private MockedStatic<AspectsBatch> sideEffectsWritingTo(Urn target) {
+    return Mockito.mockStatic(
+        AspectsBatch.class,
+        invocation ->
+            "applyPostMCPSideEffects".equals(invocation.getMethod().getName())
+                ? Stream.of(clearOwnershipWrite(target))
+                : invocation.callRealMethod());
+  }
+
+  private EntityServiceImpl entityServiceOn(EbeanAspectDao aspectDao) {
+    EntityServiceImpl entityService =
+        new EntityServiceImpl(
+            aspectDao,
+            _mockProducer,
+            new PreProcessHooks(),
+            new EntityServiceConfiguration().setAlwaysEmitChangeLog(false).setEnableBrowseV2(true),
+            metricUtils);
+    entityService.setUpdateIndicesService(_mockUpdateIndicesService);
+    return entityService;
+  }
+
+  private static AspectRowSummary ownershipRow(Urn urn, String runId) {
+    return new AspectRowSummary().setRunId(runId).setUrn(urn.toString()).setAspectName("ownership");
   }
 
   private MCPItem clearOwnershipWrite(Urn urn) {

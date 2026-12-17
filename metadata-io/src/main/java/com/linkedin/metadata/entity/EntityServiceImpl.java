@@ -1470,11 +1470,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   }
 
   /**
-   * @param rollbackRunId the run being rolled back when the MCLs come from a run rollback. Side
-   *     effect writes to aspects that run still owns are dropped: the rollback reverts those rows
-   *     itself, and a cleanup write applied first would leave them with another run id, so the
-   *     rollback would keep the entity as written by someone else (or the asynchronous write would
-   *     re-create it after its deletion).
+   * @param rollbackRunId the run being rolled back when the MCLs come from a run rollback deleting
+   *     rows with no surviving version. Side effect writes to aspects that run still owns are
+   *     dropped: the rollback removes those rows itself, and a cleanup write applied first would
+   *     leave them with another run id, so the rollback would keep the entity as written by someone
+   *     else.
    */
   private void processPostCommitMCLSideEffects(
       @Nonnull OperationContext opContext,
@@ -1517,10 +1517,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   /**
    * The side effect writes of a run rollback, without those to an aspect the rollback will remove:
    * every stored version of it was written by the run. Applied first, such a write would make the
-   * run no longer the aspect's only writer, and the rollback would keep the aspect and its entity;
-   * applied after, it would re-create what the rollback deleted. A write to an aspect with an
-   * earlier version by someone else is kept: the rollback restores that version, which can still
+   * run no longer the aspect's only writer, and the rollback would keep the aspect and its entity.
+   * The rollback removes that aspect itself, so the write is not needed. A write to an aspect with
+   * an earlier version by someone else is kept: the rollback restores that version, which can still
    * reference what the rollback deleted.
+   *
+   * <p>Fails open: if the stored rows cannot be read, every write is kept, as without a run id.
    */
   @VisibleForTesting
   List<MCPItem> withoutWritesToRunOwnedAspects(
@@ -1538,37 +1540,38 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     if (targets.isEmpty()) {
       return sideEffects;
     }
-    // Primary: a lagging replica could still show a row the rollback has just restored.
-    final OperationContext primaryReadContext = primaryRead(opContext);
-    final Map<String, Map<String, SystemAspect>> latest =
-        aspectDao.getLatestAspects(primaryReadContext, targets, false);
-    final Map<String, Map<String, Boolean>> removedByRollback = new HashMap<>();
+    final Map<String, Set<String>> removedByRollback;
+    try {
+      // Primary: a lagging replica could still show a row the rollback has just restored.
+      removedByRollback = aspectsOnlyWrittenByRun(primaryRead(opContext), targets, runId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "Rollback of run {} could not check which side effect writes target aspects the run wrote"
+              + " all of; applying all of them. Targets: {}",
+          runId,
+          targets,
+          e);
+      return sideEffects;
+    }
+    if (removedByRollback.isEmpty()) {
+      return sideEffects;
+    }
     return sideEffects.stream()
         .filter(
             item -> {
               if (ChangeType.DELETE.equals(item.getChangeType())) {
                 return true;
               }
-              final String urn = item.getUrn().toString();
-              final String aspectName = item.getAspectName();
-              final SystemAspect row = latest.getOrDefault(urn, Map.of()).get(aspectName);
-              if (row == null
-                  || row.getSystemMetadata() == null
-                  || !runId.equals(row.getSystemMetadata().getRunId(GetMode.NULL))) {
-                return true;
-              }
               final boolean removed =
                   removedByRollback
-                      .computeIfAbsent(urn, u -> new HashMap<>())
-                      .computeIfAbsent(
-                          aspectName,
-                          a -> onlyWrittenByRun(primaryReadContext, urn, aspectName, runId));
+                      .getOrDefault(item.getUrn().toString(), Set.of())
+                      .contains(item.getAspectName());
               if (removed) {
                 log.debug(
                     "Rollback of run {} drops the {} side effect write to {}: the run wrote all of it",
                     runId,
-                    aspectName,
-                    urn);
+                    item.getAspectName(),
+                    item.getUrn());
               }
               return !removed;
             })
@@ -1576,36 +1579,74 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   }
 
   /**
-   * Whether every history version of the aspect was written by {@code runId}, walking down from the
-   * newest as the rollback does (a missing version is a gap and skipped). Costs one read per stored
-   * version; it runs only during a run rollback, and only for targets whose latest row the run
-   * wrote.
+   * The target aspects whose latest row and every history version were written by {@code runId}.
+   * History is checked as the rollback walks it: every version above the range's minimum, a missing
+   * version being a gap and skipped. One batched latest-row read covers all targets; only targets
+   * whose latest row the run wrote get a version-range read, and their history is read in one
+   * batch. Runs only during a run rollback.
    */
-  private boolean onlyWrittenByRun(
-      @Nonnull OperationContext opContext,
-      @Nonnull String urn,
-      @Nonnull String aspectName,
+  private Map<String, Set<String>> aspectsOnlyWrittenByRun(
+      @Nonnull OperationContext primaryReadContext,
+      @Nonnull Map<String, Set<String>> targets,
       @Nonnull String runId) {
-    final Pair<Long, Long> range = aspectDao.getVersionRange(opContext, urn, aspectName);
-    // As the rollback's own guard: no range means the aspect is gone since the latest read, so
-    // nothing shows the run wrote it all and the write is kept.
-    if (range == null
-        || range.getFirst() == null
-        || range.getSecond() == null
-        || range.getFirst() < 0
-        || range.getSecond() < 0) {
-      return false;
+    final Map<String, Map<String, SystemAspect>> latest =
+        aspectDao.getLatestAspects(primaryReadContext, targets, false);
+    final Map<Pair<String, String>, List<EntityAspectIdentifier>> historyByTarget = new HashMap<>();
+    targets.forEach(
+        (urn, aspectNames) ->
+            aspectNames.forEach(
+                aspectName -> {
+                  final SystemAspect row = latest.getOrDefault(urn, Map.of()).get(aspectName);
+                  if (row == null
+                      || row.getSystemMetadata() == null
+                      || !runId.equals(row.getSystemMetadata().getRunId(GetMode.NULL))) {
+                    return;
+                  }
+                  final Pair<Long, Long> range =
+                      aspectDao.getVersionRange(primaryReadContext, urn, aspectName);
+                  // As the rollback's own guard: no range means the aspect is gone since the
+                  // latest read, so nothing shows the run wrote it all and the write is kept.
+                  if (range == null
+                      || range.getFirst() == null
+                      || range.getSecond() == null
+                      || range.getFirst() < 0
+                      || range.getSecond() < 0) {
+                    return;
+                  }
+                  final List<EntityAspectIdentifier> history = new ArrayList<>();
+                  for (long version = range.getSecond(); version > range.getFirst(); version--) {
+                    history.add(new EntityAspectIdentifier(urn, aspectName, version));
+                  }
+                  historyByTarget.put(Pair.of(urn, aspectName), history);
+                }));
+    if (historyByTarget.isEmpty()) {
+      return Map.of();
     }
-    for (long version = range.getSecond(); version > range.getFirst(); version--) {
-      final EntityAspect history = aspectDao.getAspect(opContext, urn, aspectName, version);
-      if (history != null
-          && !runId.equals(
-              SystemMetadataUtils.parseSystemMetadata(history.getSystemMetadata())
-                  .getRunId(GetMode.NULL))) {
-        return false;
-      }
-    }
-    return true;
+    final Set<EntityAspectIdentifier> historyKeys =
+        historyByTarget.values().stream().flatMap(List::stream).collect(Collectors.toSet());
+    final Map<EntityAspectIdentifier, EntityAspect> history =
+        historyKeys.isEmpty()
+            ? Map.of()
+            : aspectDao.batchGet(primaryReadContext, historyKeys, false);
+    final Map<String, Set<String>> removed = new HashMap<>();
+    historyByTarget.forEach(
+        (target, keys) -> {
+          final boolean onlyRun =
+              keys.stream()
+                  .map(history::get)
+                  .filter(Objects::nonNull)
+                  .allMatch(
+                      version ->
+                          runId.equals(
+                              SystemMetadataUtils.parseSystemMetadata(version.getSystemMetadata())
+                                  .getRunId(GetMode.NULL)));
+          if (onlyRun) {
+            removed
+                .computeIfAbsent(target.getFirst(), u -> new HashSet<>())
+                .add(target.getSecond());
+          }
+        });
+    return removed;
   }
 
   /**
@@ -5060,10 +5101,15 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 dataProductPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
+      // Only a rollback that deletes the row filters its side effects. One that restores an
+      // earlier version runs them as any other write does: the restored value can still reference
+      // what the cleanup removes.
       processPostCommitMCLSideEffects(
           opContext,
           mclsForSideEffects,
-          deletePurpose == DeletePurpose.ROLLBACK ? conditions.get("runId") : null);
+          deletePurpose == DeletePurpose.ROLLBACK && result.getChangeType() == ChangeType.DELETE
+              ? conditions.get("runId")
+              : null);
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):
