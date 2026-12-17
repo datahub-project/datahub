@@ -25,6 +25,7 @@ import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.r2.RemoteInvocationException;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.services.SecretService;
 import java.time.Clock;
@@ -370,6 +371,31 @@ public class InviteTokenServiceTest {
     assertEquals(issued.token(), "newInviteToken");
     verify(_entityClient).deleteEntity(any(OperationContext.class), eq(inviteTokenUrn));
     assertEquals(ingestedInviteToken().getExpiresAt(), Long.valueOf(NOW + TTL_MS));
+  }
+
+  @Test
+  public void regenerateFailsWhenCurrentTokenCannotBeRevoked() throws Exception {
+    mockSingleSearchResult();
+    doThrow(new RemoteInvocationException("delete failed"))
+        .when(_entityClient)
+        .deleteEntity(any(OperationContext.class), eq(inviteTokenUrn));
+
+    assertThrows(
+        RemoteInvocationException.class,
+        () -> _inviteTokenService.issueInviteToken(opContext, null, true));
+    verify(_entityClient, never()).ingestProposal(any(OperationContext.class), any());
+  }
+
+  @Test
+  public void expiredTokenIsReplacedEvenWhenDeleteFails() throws Exception {
+    mockSingleSearchResult();
+    mockInviteTokenEntity(
+        new InviteToken().setToken(ENCRYPTED_INVITE_TOKEN_STRING).setExpiresAt(NOW - 1));
+    doThrow(new RemoteInvocationException("delete failed"))
+        .when(_entityClient)
+        .deleteEntity(any(OperationContext.class), eq(inviteTokenUrn));
+
+    assertEquals(_inviteTokenService.getInviteToken(opContext, null, false), "newInviteToken");
   }
 
   @Test

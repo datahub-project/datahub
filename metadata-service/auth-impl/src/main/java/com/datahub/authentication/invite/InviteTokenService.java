@@ -191,8 +191,15 @@ public class InviteTokenService {
         _entityClient.filter(opContext, INVITE_TOKEN_ENTITY_NAME, inviteTokenFilter, null, 0, 10);
 
     final int numEntities = searchResult.getEntities().size();
-    // Regenerating revokes the current link. More than one token is not expected: wipe them all.
-    if (regenerate || numEntities > 1) {
+    // Regenerating revokes the current link, typically because it leaked: if it can't be deleted,
+    // fail rather than report a new link while the old one still works.
+    if (regenerate) {
+      revokeInviteTokens(opContext, searchResult);
+      return createInviteToken(opContext, roleUrn);
+    }
+
+    // More than one token is not expected: wipe them all.
+    if (numEntities > 1) {
       deleteExistingInviteTokens(opContext, searchResult);
       return createInviteToken(opContext, roleUrn);
     }
@@ -298,6 +305,14 @@ public class InviteTokenService {
     _entityClient.ingestProposal(opContext, proposal);
 
     return new IssuedInviteToken(inviteTokenStr, expiresAt);
+  }
+
+  private void revokeInviteTokens(
+      @Nonnull OperationContext opContext, @Nonnull final SearchResult searchResult)
+      throws RemoteInvocationException {
+    for (final SearchEntity entity : searchResult.getEntities()) {
+      _entityClient.deleteEntity(opContext, entity.getEntity());
+    }
   }
 
   private void deleteExistingInviteTokens(
