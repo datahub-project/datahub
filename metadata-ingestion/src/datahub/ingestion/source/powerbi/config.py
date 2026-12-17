@@ -56,6 +56,9 @@ from datahub.ingestion.source.common.m_query.odbc import (
     ODBC_ONLY_MODELED_PLATFORMS,
 )
 from datahub.ingestion.source.common.m_query.report import MQueryLineageReport
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIAssetSubTypes,
     BIContainerSubTypes,
@@ -370,7 +373,9 @@ class DaxReferenceOutcome(Enum):
 
 
 @dataclass
-class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineageReport):
+class PowerBiDashboardSourceReport(
+    StaleEntityRemovalSourceReport, MQueryLineageReport, SemanticModelEmissionReport
+):
     all_workspace_count: int = 0
     filtered_workspace_names: LossyList[str] = dataclass_field(
         default_factory=LossyList
@@ -529,6 +534,8 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
     semantic_model_datasets_emitted: int = 0
     metrics_emitted: int = 0
     semantic_model_tables_skipped: int = 0
+    semantic_model_datasets_failed: int = 0
+    metrics_failed: int = 0
 
     def report_dashboards_scanned(self, count: int = 1) -> None:
         self.dashboards_scanned += count
@@ -908,20 +915,15 @@ class PowerBiDashboardSourceConfig(
         default=False,
         description="PBI tables will be grouped under a Datahub Container, the container reflect a PBI Dataset",
     )
-    emit_semantic_model_entities: bool = pydantic.Field(
-        default=False,
+    emit_semantic_model_entities: Optional[bool] = pydantic.Field(
+        default=None,
         description=(
-            "If true, emit each Power BI semantic model (dataset) as a first-class "
-            "`semanticModel` entity: its tables become logical datasets with subtype "
-            "`Semantic Model Dataset`, and each measure becomes a `metric` entity "
-            "(with its DAX expression and lineage to the logical dataset it reads "
-            "from). The tables keep the same dataset URNs and the same upstream "
-            "warehouse lineage, so `Metric -> Semantic Model Dataset -> physical "
-            "table` resolves end to end. Default is false, which keeps the legacy "
-            "shape (a `Semantic Model` container with `Table` datasets and measures "
-            "as schema fields). Requires a DataHub server that registers "
-            "semanticModel/metric (Cloud >= 2.1.0, or OSS with `METRICS_ENABLED=true`). "
-            "Re-ingest with stateful ingestion so the previous container is removed."
+            "Emit each Power BI dataset as a `semanticModel` entity, its tables as "
+            "`Semantic Model Dataset`s (same URNs) and its measures as `metric` "
+            "entities. Requires `include_workspace_name_in_dataset_urn: true`. "
+            "`None` (default): follow the server (on for DataHub Cloud >= 2.1.0 "
+            "unless Metrics is disabled; off for OSS). `true`: request it. `false`: "
+            "keep the classic shape. Use stateful ingestion when switching."
         ),
     )
     # Enable/Disable extracting lineage information from PowerBI Native query
@@ -1492,6 +1494,23 @@ class PowerBiDashboardSourceConfig(
             )
 
         return values
+
+    @model_validator(mode="after")
+    def validate_semantic_model_entities_urns(self) -> "PowerBiDashboardSourceConfig":
+        # Without the workspace in table URNs, same-named datasets in two
+        # workspaces map their tables to one URN, which two semantic models
+        # would then both claim. The auto-enable path (None) is checked at
+        # runtime instead, where it falls back to the classic shape.
+        if (
+            self.emit_semantic_model_entities
+            and not self.include_workspace_name_in_dataset_urn
+        ):
+            raise ValueError(
+                "emit_semantic_model_entities: true requires "
+                "include_workspace_name_in_dataset_urn: true. Turning it on changes "
+                "the URN of every table; see the Power BI source docs."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_extract_dataset_schema(self) -> "PowerBiDashboardSourceConfig":

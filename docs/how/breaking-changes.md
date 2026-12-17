@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Power BI: semantic models and metrics on DataHub Cloud ([#19596](https://github.com/datahub-project/datahub/pull/19596))
+
+**Affected:** Power BI recipes on DataHub Cloud 2.1.0 or later that set `include_workspace_name_in_dataset_urn: true`.
+
+**Before:** each Power BI dataset was a container of `Table` datasets, and measures were fields of those tables.
+
+**Now:** on those servers each Power BI dataset is a `semanticModel`, its tables are `Semantic Model Dataset`s with the same URNs, and its measures are `metric` entities. The dataset containers are removed by stale-entity removal.
+
+**Action:** to keep the previous shape, set `emit_semantic_model_entities: false`. Recipes without `include_workspace_name_in_dataset_urn: true`, and OSS servers, are not affected.
+
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 
 **Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance

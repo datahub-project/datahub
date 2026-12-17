@@ -26,6 +26,7 @@ from datahub.ingestion.source.azure_analysis_services.models import (
 from datahub.ingestion.source.azure_analysis_services.report import (
     AzureAnalysisServicesReport,
 )
+from datahub.ingestion.source.common.semantic_model_urns import escape_percent
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -212,16 +213,6 @@ class AasModelContainerKey(AasServerContainerKey):
     model: str
 
 
-def _escape_percent(name: str) -> str:
-    # MetricUrn and SemanticModelUrn already percent-encode the reserved
-    # `,` `(` `)` (UrnEncoder), as for every connector. They leave `%` alone,
-    # yet a bare `%` (common in measure names such as "Margin %") is not a
-    # valid escape once the UI decodes the URN from the page URL, so the page
-    # fails to open. Escaping only `%` keeps the framework encoding for the
-    # rest and keeps distinct names distinct.
-    return name.replace("%", "%25")
-
-
 class AasMapper:
     def __init__(
         self,
@@ -298,8 +289,8 @@ class AasMapper:
         # instance is embedded in the path the same way Snowflake does. The
         # displayed name stays the catalog; only the URN id and server segment
         # follow convert_urns_to_lowercase.
-        server = _escape_percent(self.server_name)
-        model_id = _escape_percent(catalog)
+        server = escape_percent(self.server_name)
+        model_id = escape_percent(catalog)
         if self.config.convert_urns_to_lowercase:
             server = server.lower()
             model_id = model_id.lower()
@@ -1042,7 +1033,7 @@ class AasMapper:
                 hidden = not self._is_exposed(table, measure.is_hidden)
                 if hidden and not hidden_metrics.enabled:
                     continue
-                metric_id = _escape_percent(measure.name)
+                metric_id = escape_percent(measure.name)
                 if self.config.convert_urns_to_lowercase:
                     metric_id = metric_id.lower()
                 # DAX measure names are unique within a model, but two names

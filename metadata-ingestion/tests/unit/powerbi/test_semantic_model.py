@@ -1,9 +1,14 @@
-from typing import Any, Dict, Iterable, List, Optional, Set
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional, Set, Union
 
 import pytest
 
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source_helpers import auto_workunit
+from datahub.ingestion.source.common.semantic_model_gate import ResolvedEmitDecision
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
+from datahub.ingestion.source.powerbi import powerbi as powerbi_module
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -12,10 +17,10 @@ from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     ResolvePlatformInstanceFromDatasetTypeMapping,
 )
 from datahub.ingestion.source.powerbi.powerbi import Mapper, PowerBiDashboardSource
-from datahub.ingestion.source.powerbi.powerbi_semantic_model import DatasetMcp
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Column,
     DatasetRefresh,
+    DaxFieldReference,
     FabricArtifact,
     Measure,
     PowerBIDataset,
@@ -23,10 +28,10 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Workspace,
 )
 from datahub.metadata.schema_classes import (
+    BrowsePathsV2Class,
     ContainerClass,
     DatasetProfileClass,
-    DatasetPropertiesClass,
-    GlobalTagsClass,
+    MetadataChangeEventClass,
     MetadataChangeProposalClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -38,7 +43,6 @@ from datahub.metadata.schema_classes import (
     SemanticFieldTypeClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
-    StatusClass,
     StringTypeClass,
     SubTypesClass,
     UpstreamLineageClass,
@@ -50,29 +54,63 @@ _DS_URN = (
     "urn:li:dataset:(urn:li:dataPlatform:powerbi,"
     "TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
 )
+_ZONES_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.zones,PROD)"
+)
+
+Emitted = Union[
+    MetadataChangeProposalWrapper, MetadataChangeProposalClass, MetadataChangeEventClass
+]
 
 
-def _build_mapper(**config_overrides: object) -> Mapper:
-    config = PowerBiDashboardSourceConfig(
-        tenant_id="test-tenant-id",
-        client_id="test-client-id",
-        client_secret="test-client-secret",
-        emit_semantic_model_entities=True,
-        **config_overrides,
-    )
-    return Mapper(
+@dataclass
+class _Setup:
+    mapper: Mapper
+    report: PowerBiDashboardSourceReport
+    config: PowerBiDashboardSourceConfig
+
+    def emit(
+        self, dataset: PowerBIDataset, workspace: Optional[Workspace] = None
+    ) -> List[Emitted]:
+        """Everything one mapping emits: the table MCPs it returns and the
+        model and metric entities it queues, as the source turns them into
+        workunits."""
+        tables = self.mapper.to_datahub_dataset(dataset, workspace or _workspace())
+        entities = self.mapper.take_semantic_model_entities()
+        emitted: List[Emitted] = []
+        for wu in auto_workunit([*tables, *entities]):
+            assert isinstance(
+                wu.metadata,
+                (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
+            )
+            emitted.append(wu.metadata)
+        return emitted
+
+
+def _config(**overrides: Any) -> PowerBiDashboardSourceConfig:
+    values: Dict[str, Any] = {
+        "tenant_id": "test-tenant-id",
+        "client_id": "test-client-id",
+        "client_secret": "test-client-secret",
+        "emit_semantic_model_entities": True,
+        "include_workspace_name_in_dataset_urn": True,
+    }
+    values.update(overrides)
+    return PowerBiDashboardSourceConfig(**values)
+
+
+def _setup(**overrides: Any) -> _Setup:
+    config = _config(**overrides)
+    report = PowerBiDashboardSourceReport()
+    mapper = Mapper(
         ctx=PipelineContext(run_id="test-run-id"),
         config=config,
-        reporter=PowerBiDashboardSourceReport(),
+        reporter=report,
         dataplatform_instance_resolver=ResolvePlatformInstanceFromDatasetTypeMapping(
             config
         ),
     )
-
-
-@pytest.fixture
-def mapper() -> Mapper:
-    return _build_mapper()
+    return _Setup(mapper=mapper, report=report, config=config)
 
 
 def _workspace() -> Workspace:
@@ -152,114 +190,200 @@ def _dataset() -> PowerBIDataset:
     return dataset
 
 
-def _aspects_of(mcps: Iterable[DatasetMcp], cls: type) -> List[Any]:
-    return [mcp.aspect for mcp in mcps if isinstance(mcp.aspect, cls)]
-
-
-def _urns_with(mcps: Iterable[DatasetMcp], cls: type) -> Set[Optional[str]]:
-    return {mcp.entityUrn for mcp in mcps if isinstance(mcp.aspect, cls)}
-
-
-def test_emits_semantic_model_metric_and_logical_dataset(mapper: Mapper) -> None:
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
-
-    # A semanticModel entity replaces the "Semantic Model" container.
-    sm_infos = _aspects_of(mcps, SemanticModelInfoClass)
-    assert len(sm_infos) == 1
-    assert sm_infos[0].name == "TestDataset"
-    sm_urn = next(
-        mcp.entityUrn for mcp in mcps if isinstance(mcp.aspect, SemanticModelInfoClass)
+def _dataset_with_zones() -> PowerBIDataset:
+    """A measure that reads a column of its own table and one of another."""
+    dataset = _dataset()
+    zones = Table(
+        name="zones",
+        full_name="TestWorkspace.TestDataset.zones",
+        columns=[
+            Column(
+                name="zone_id",
+                dataType="Int64",
+                isHidden=False,
+                datahubDataType=NumberTypeClass(),
+            )
+        ],
+        measures=[],
     )
-    assert sm_urn is not None
-    assert sm_urn.startswith("urn:li:semanticModel:")
+    zones.dataset = dataset
+    dataset.tables.append(zones)
+    dataset.tables[0].measures = [
+        Measure(
+            name="Trips Per Zone",
+            expression=(
+                "DIVIDE(COUNT('green_tripdata_2017'[pickup_date]), "
+                "DISTINCTCOUNT('zones'[zone_id]))"
+            ),
+            isHidden=False,
+            datahubDataType=NumberTypeClass(),
+            references=[
+                DaxFieldReference(table="green_tripdata_2017", field="pickup_date"),
+                DaxFieldReference(table="zones", field="zone_id"),
+            ],
+        )
+    ]
+    return dataset
+
+
+def _aspects_of(mcps: Iterable[Emitted], cls: type) -> List[Any]:
+    return [
+        mcp.aspect
+        for mcp in mcps
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, cls)
+    ]
+
+
+def _urns_with(mcps: Iterable[Emitted], cls: type) -> Set[Optional[str]]:
+    return {
+        mcp.entityUrn
+        for mcp in mcps
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, cls)
+    }
+
+
+def _table_aspects(mcps: Iterable[Emitted], urn: str, cls: type) -> List[Any]:
+    return [
+        mcp.aspect
+        for mcp in mcps
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and mcp.entityUrn == urn
+        and isinstance(mcp.aspect, cls)
+    ]
+
+
+def _model_urn(mcps: Iterable[Emitted]) -> str:
+    (urn,) = _urns_with(mcps, SemanticModelInfoClass)
+    assert urn is not None
+    return urn
+
+
+def test_emits_semantic_model_metric_and_logical_dataset() -> None:
+    mcps = _setup().emit(_dataset())
+
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    assert model_info.name == "TestDataset"
+    assert model_info.externalUrl == "https://app.powerbi.com/datasets/ds-123"
+    model_urn = _model_urn(mcps)
 
     # The table keeps its dataset URN but becomes a Semantic Model Dataset.
-    subtypes = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, SubTypesClass)
-    ]
-    assert subtypes[0].typeNames == [DatasetSubTypes.SEMANTIC_MODEL_DATASET]
-
-    props = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN
-        and isinstance(mcp.aspect, SemanticModelPropertiesClass)
-    ]
-    assert props[0].alias == "green_tripdata_2017"
-    assert props[0].semanticModel == sm_urn
+    (subtypes,) = _table_aspects(mcps, _DS_URN, SubTypesClass)
+    assert subtypes.typeNames == [DatasetSubTypes.SEMANTIC_MODEL_DATASET]
+    (props,) = _table_aspects(mcps, _DS_URN, SemanticModelPropertiesClass)
+    assert props.alias == "green_tripdata_2017"
+    assert props.semanticModel == model_urn
+    (browse,) = _table_aspects(mcps, _DS_URN, BrowsePathsV2Class)
+    assert [entry.urn for entry in browse.path][1] == model_urn
 
 
-def test_field_annotations_distinguish_measure_from_dimension(mapper: Mapper) -> None:
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
+def test_table_keeps_the_classic_schema() -> None:
+    # The SDK would type Power BI columns as NullType; the classic schema keeps
+    # the Power BI type mapping.
+    mcps = _setup().emit(_dataset())
+    (schema,) = _table_aspects(mcps, _DS_URN, SchemaMetadataClass)
+    types = {f.fieldPath: type(f.type.type) for f in schema.fields}
+    assert types == {
+        "pickup_date": StringTypeClass,
+        "Total Trips": NumberTypeClass,
+    }
+
+
+def test_field_annotations_distinguish_measure_from_dimension() -> None:
+    mcps = _setup().emit(_dataset())
 
     annotations = {
         mcp.entityUrn: mcp.aspect
         for mcp in mcps
-        if isinstance(mcp.aspect, SemanticFieldAnnotationClass)
-        and mcp.entityUrn is not None
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, SemanticFieldAnnotationClass)
     }
-    measure_ann = next(a for urn, a in annotations.items() if "Total Trips" in urn)
-    dim_ann = next(a for urn, a in annotations.items() if "pickup_date" in urn)
-
-    assert measure_ann.type == SemanticFieldTypeClass.MEASURE
-    assert dim_ann.type == SemanticFieldTypeClass.DIMENSION
+    assert annotations[f"urn:li:schemaField:({_DS_URN},Total Trips)"].type == (
+        SemanticFieldTypeClass.MEASURE
+    )
+    dimension = annotations[f"urn:li:schemaField:({_DS_URN},pickup_date)"]
+    assert dimension.type == SemanticFieldTypeClass.DIMENSION
     # A DateTime column is flagged as a time dimension.
-    assert dim_ann.dimension is not None and dim_ann.dimension.isTime is True
+    assert dimension.dimension is not None and dimension.dimension.isTime
 
 
-def test_lineage_chain_metric_to_logical_to_physical(mapper: Mapper) -> None:
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
+def test_schema_and_annotations_skipped_when_extract_dataset_schema_disabled() -> None:
+    # Column-level lineage requires schema, so it must be off to disable schema.
+    mcps = _setup(
+        extract_dataset_schema=False, extract_column_level_lineage=False
+    ).emit(_dataset())
+    assert not _aspects_of(mcps, SchemaMetadataClass)
+    assert not _aspects_of(mcps, SemanticFieldAnnotationClass)
+    assert _urns_with(mcps, SemanticModelPropertiesClass) == {_DS_URN}
 
-    # Metric -> Semantic Model Dataset: the metric reads from the logical dataset.
-    metric_upstreams = _aspects_of(mcps, MetricUpstreamsClass)
-    assert len(metric_upstreams) == 1
-    assert [e.destinationUrn for e in metric_upstreams[0].datasetUpstreams] == [_DS_URN]
 
-    metric_info = _aspects_of(mcps, MetricInfoClass)[0]
+def test_lineage_chain_metric_to_logical_to_physical() -> None:
+    mcps = _setup().emit(_dataset())
+
+    (metric_upstreams,) = _aspects_of(mcps, MetricUpstreamsClass)
+    assert [e.destinationUrn for e in metric_upstreams.datasetUpstreams] == [_DS_URN]
+    (metric_info,) = _aspects_of(mcps, MetricInfoClass)
     assert "COUNTROWS" in metric_info.expression.dialects[0].expression
 
-    # Semantic Model Dataset -> physical table: the same logical dataset carries
-    # the warehouse upstream lineage (unchanged from the classic path).
-    upstreams = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, UpstreamLineageClass)
-    ]
-    assert len(upstreams) == 1
-    assert upstreams[0].upstreams[0].dataset == (
+    # The logical dataset carries the warehouse lineage of the classic shape.
+    (upstreams,) = _table_aspects(mcps, _DS_URN, UpstreamLineageClass)
+    assert upstreams.upstreams[0].dataset == (
         "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,"
         f"{_WORKSPACE_ID}.{_ARTIFACT_ID}.dbo.green_tripdata_2017,PROD)"
     )
 
 
-def test_report_counts_semantic_entities(mapper: Mapper) -> None:
-    mapper.to_datahub_dataset(_dataset(), _workspace())
-    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
-    assert report.semantic_models_emitted == 1
-    assert report.semantic_model_datasets_emitted == 1
-    assert report.metrics_emitted == 1
+def test_metric_reads_the_fields_its_dax_references() -> None:
+    mcps = _setup().emit(_dataset_with_zones())
+
+    (metric_upstreams,) = _aspects_of(mcps, MetricUpstreamsClass)
+    assert [e.destinationUrn for e in metric_upstreams.datasetUpstreams] == [
+        _DS_URN,
+        _ZONES_URN,
+    ]
+    assert [e.destinationUrn for e in metric_upstreams.fieldUpstreams or []] == [
+        f"urn:li:schemaField:({_DS_URN},pickup_date)",
+        f"urn:li:schemaField:({_ZONES_URN},zone_id)",
+    ]
 
 
-def test_report_counts_a_shared_dataset_once(mapper: Mapper) -> None:
-    # A dataset used by several reports/tiles is mapped once per use.
-    mapper.to_datahub_dataset(_dataset(), _workspace())
-    mapper.to_datahub_dataset(_dataset(), _workspace())
-    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
-    assert report.semantic_models_emitted == 1
-    assert report.semantic_model_datasets_emitted == 1
-    assert report.metrics_emitted == 1
+def test_metric_field_lineage_follows_extract_column_level_lineage() -> None:
+    mcps = _setup(extract_column_level_lineage=False).emit(_dataset_with_zones())
+
+    (metric_upstreams,) = _aspects_of(mcps, MetricUpstreamsClass)
+    assert len(metric_upstreams.datasetUpstreams) == 2
+    assert not metric_upstreams.fieldUpstreams
 
 
-def test_dataset_shared_into_another_workspace_keeps_one_identity(
-    mapper: Mapper,
-) -> None:
-    home = _workspace()
-    other = _other_workspace()
+def test_metric_lineage_cleared_when_extract_lineage_disabled() -> None:
+    mcps = _setup(extract_lineage=False, extract_column_level_lineage=False).emit(
+        _dataset_with_zones()
+    )
 
-    from_home = mapper.to_datahub_dataset(_dataset(), home)
-    from_other = mapper.to_datahub_dataset(_dataset(), other)
+    (metric_upstreams,) = _aspects_of(mcps, MetricUpstreamsClass)
+    assert not metric_upstreams.datasetUpstreams
+    assert not metric_upstreams.fieldUpstreams
+
+
+def test_dataset_mapped_twice_is_counted_and_emitted_once_per_take() -> None:
+    setup = _setup()
+    # A dataset used by several reports and tiles is mapped once per use.
+    setup.mapper.to_datahub_dataset(_dataset(), _workspace())
+    again = setup.emit(_dataset())
+
+    assert len(_aspects_of(again, SemanticModelInfoClass)) == 1
+    assert len(_aspects_of(again, MetricInfoClass)) == 1
+    assert setup.report.semantic_models_emitted == 1
+    assert setup.report.semantic_model_datasets_emitted == 1
+    assert setup.report.metrics_emitted == 1
+    assert setup.report.semantic_model_tables_skipped == 0
+
+
+def test_dataset_shared_into_another_workspace_keeps_one_identity() -> None:
+    setup = _setup()
+    from_home = setup.emit(_dataset(), _workspace())
+    from_other = setup.emit(_dataset(), _other_workspace())
 
     # Model and metric URNs come from the dataset's own workspace, not the one
     # whose report reached it, so a shared dataset is one model, not two.
@@ -269,133 +393,105 @@ def test_dataset_shared_into_another_workspace_keeps_one_identity(
     assert _urns_with(from_other, MetricInfoClass) == _urns_with(
         from_home, MetricInfoClass
     )
-    containers = _aspects_of(from_other, ContainerClass)
-    assert [c.container for c in containers] == [
-        mapper.make_container_urn_for_workspace(home)
-    ]
+    (container,) = _table_aspects(from_other, _DS_URN, ContainerClass)
+    assert container.container == setup.mapper.make_container_urn_for_workspace(
+        _workspace()
+    )
 
 
-def test_shared_dataset_home_container_emitted_when_home_not_ingested(
-    mapper: Mapper,
-) -> None:
+def test_home_container_emitted_when_the_home_workspace_is_not_ingested() -> None:
     # The home workspace is filtered out: the model is still filed under it,
     # and the mapper emits that container itself, as for classic tables.
-    home = _workspace()
-    other = _other_workspace()
+    setup = _setup()
+    home_urn = setup.mapper.make_container_urn_for_workspace(_workspace())
 
-    mcps = mapper.to_datahub_dataset(_dataset(), other)
+    mcps = setup.emit(_dataset(), _other_workspace())
 
-    home_urn = mapper.make_container_urn_for_workspace(home)
-    containers = _aspects_of(mcps, ContainerClass)
-    assert [c.container for c in containers] == [home_urn]
-    assert {wu.get_urn() for wu in mapper.generate_missing_owner_containers()} == {
-        home_urn
-    }
+    assert [c.container for c in _aspects_of(mcps, ContainerClass)] == [home_urn]
+    assert {
+        wu.get_urn() for wu in setup.mapper.generate_missing_owner_containers()
+    } == {home_urn}
 
 
-def test_logical_dataset_joins_workspace_container(mapper: Mapper) -> None:
-    workspace = _workspace()
-    mcps = mapper.to_datahub_dataset(_dataset(), workspace)
+def test_no_container_or_container_link_when_workspace_containers_disabled() -> None:
+    mcps = _setup(extract_workspaces_to_containers=False).emit(_dataset())
 
-    # The logical dataset stays a member of its workspace container (parity with
-    # the classic path), so it does not drop off the workspace container page.
-    containers = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, ContainerClass)
-    ]
-    assert len(containers) == 1
-    assert containers[0].container == mapper.make_container_urn_for_workspace(workspace)
-
-
-def test_container_skipped_when_workspaces_to_containers_disabled() -> None:
-    mapper = _build_mapper(extract_workspaces_to_containers=False)
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
     assert not _aspects_of(mcps, ContainerClass)
+    (browse,) = _table_aspects(mcps, _DS_URN, BrowsePathsV2Class)
+    assert browse.path[0].urn is None
 
 
-def test_schema_skipped_when_extract_dataset_schema_disabled() -> None:
-    # Column-level lineage requires schema, so it must be off to disable schema.
-    mapper = _build_mapper(
-        extract_dataset_schema=False, extract_column_level_lineage=False
-    )
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
-    assert not _aspects_of(mcps, SchemaMetadataClass)
-    assert not _aspects_of(mcps, SemanticFieldAnnotationClass)
+def test_same_named_datasets_in_one_workspace_keep_the_first_model() -> None:
+    setup = _setup()
+    twin = _dataset()
+    twin.id = "ds-456"
+
+    first = setup.emit(_dataset())
+    second = setup.emit(twin)
+
+    assert _table_aspects(first, _DS_URN, SemanticModelPropertiesClass)
+    # The second model returns the table URN (chart inputs are built from it)
+    # but writes nothing over the first model's aspects.
+    assert _urns_with(second, SemanticModelPropertiesClass) == set()
+    assert _DS_URN in {
+        m.entityUrn for m in second if not isinstance(m, MetadataChangeEventClass)
+    }
+    assert _aspects_of(second, MetricInfoClass)
+    assert setup.report.semantic_model_tables_skipped == 1
+    assert setup.report.warnings
 
 
-def test_platform_instance_scopes_model_and_metric_urns() -> None:
-    mapper = _build_mapper(platform_instance="my_instance")
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
+def test_a_table_that_fails_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = _setup()
+    dataset = _dataset_with_zones()
+    table_mcps = setup.mapper.table_mcps
 
-    sm_urn = next(
-        mcp.entityUrn for mcp in mcps if isinstance(mcp.aspect, SemanticModelInfoClass)
-    )
-    metric_urn = next(
-        mcp.entityUrn for mcp in mcps if isinstance(mcp.aspect, MetricInfoClass)
-    )
-    assert sm_urn is not None and metric_urn is not None
-    # The instance is embedded in the shared identity path exactly once (the key
-    # aspects have no instance field of their own), so instances that reuse the
-    # same workspace/dataset IDs no longer collide.
-    assert sm_urn.count("my_instance") == 1
-    assert metric_urn.count("my_instance") == 1
+    def fail_on_first_table(*args: Any, **kwargs: Any) -> Any:
+        if args[1].name == "green_tripdata_2017":
+            raise RuntimeError("boom")
+        return table_mcps(*args, **kwargs)
+
+    monkeypatch.setattr(setup.mapper, "table_mcps", fail_on_first_table)
+
+    mcps = setup.emit(dataset)
+
+    assert _urns_with(mcps, SemanticModelPropertiesClass) == {_ZONES_URN}
+    # The failed table's measures are not emitted either.
+    assert not _aspects_of(mcps, MetricInfoClass)
+    assert setup.report.semantic_model_datasets_failed == 1
+    assert setup.report.warnings
+
+
+def test_a_metric_that_fails_does_not_stop_its_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = _setup()
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(setup.mapper, "measure_upstreams", fail)
+
+    mcps = setup.emit(_dataset())
+
+    assert _urns_with(mcps, SemanticModelPropertiesClass) == {_DS_URN}
+    assert not _aspects_of(mcps, MetricInfoClass)
+    assert setup.report.metrics_failed == 1
+    assert setup.report.warnings
 
 
 def test_profiling_emitted_for_logical_dataset() -> None:
-    mapper = _build_mapper(profiling={"enabled": True})
     dataset = _dataset()
     dataset.tables[0].row_count = 42
-    mcps = mapper.to_datahub_dataset(dataset, _workspace())
+    mcps = _setup(profiling={"enabled": True}).emit(dataset)
 
-    profiles = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, DatasetProfileClass)
-    ]
-    assert len(profiles) == 1
-    assert profiles[0].rowCount == 42
-
-
-def test_metric_relationships_patch_reaches_the_workunits() -> None:
-    # The patch is what indexes hasParentMetric=false, which lists the metric as
-    # top-level in its semantic model. It is a raw MetadataChangeProposalClass,
-    # so check it survives the conversion to workunits, not only the mapper.
-    mapper = _build_mapper(extract_independent_datasets=True)
-    metric_urn = next(
-        mcp.entityUrn
-        for mcp in mapper.to_datahub_dataset(_dataset(), _workspace())
-        if isinstance(mcp.aspect, MetricInfoClass)
-    )
-    workspace = _workspace()
-    workspace.independent_datasets = {"ds-123": _dataset()}
-    source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
-    source.source_config = mapper._Mapper__config  # type: ignore[attr-defined]
-    source.mapper = mapper
-    patches = [
-        wu.metadata
-        for wu in source.extract_independent_datasets(workspace)
-        if isinstance(wu.metadata, MetadataChangeProposalClass)
-        and wu.metadata.aspectName == MetricRelationshipsClass.ASPECT_NAME
-    ]
-    assert [p.entityUrn for p in patches] == [metric_urn]
-
-
-def test_table_description_preferred_over_dataset_description(mapper: Mapper) -> None:
-    dataset = _dataset()
-    dataset.tables[0].description = "Green taxi trips"
-    mcps = mapper.to_datahub_dataset(dataset, _workspace())
-
-    props = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, DatasetPropertiesClass)
-    ]
-    assert [p.description for p in props] == ["Green taxi trips"]
+    (profile,) = _table_aspects(mcps, _DS_URN, DatasetProfileClass)
+    assert profile.rowCount == 42
 
 
 def test_refresh_operation_emitted_for_logical_dataset() -> None:
-    mapper = _build_mapper(extract_refresh_history=True)
     dataset = _dataset()
     dataset.last_refresh = DatasetRefresh(
         "req",
@@ -404,28 +500,47 @@ def test_refresh_operation_emitted_for_logical_dataset() -> None:
         "2022-02-01T20:56:55.927Z",
         "2022-02-01T20:57:05.053Z",
     )
-    mcps = mapper.to_datahub_dataset(dataset, _workspace())
+    mcps = _setup(extract_refresh_history=True).emit(dataset)
 
-    operations = [
-        mcp.aspect
-        for mcp in mcps
-        if mcp.entityUrn == _DS_URN and isinstance(mcp.aspect, OperationClass)
+    assert len(_table_aspects(mcps, _DS_URN, OperationClass)) == 1
+
+
+def test_workspace_stream_carries_the_model_and_metric_relationships_patch() -> None:
+    # The patch is what lists the metric as top-level in its semantic model; it
+    # is a raw MetadataChangeProposalClass, so check it reaches the workspace's
+    # workunits through the source, not only the mapper.
+    setup = _setup(extract_independent_datasets=True)
+    workspace = _workspace()
+    workspace.independent_datasets = {"ds-123": _dataset()}
+    source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
+    source.source_config = setup.config
+    source.mapper = setup.mapper
+    source.reporter = setup.report
+
+    metadata = [wu.metadata for wu in source.get_workspace_workunit(workspace)]
+
+    assert _urns_with(metadata, SemanticModelInfoClass)
+    (metric_urn,) = _urns_with(metadata, MetricInfoClass)
+    patches = [
+        m
+        for m in metadata
+        if isinstance(m, MetadataChangeProposalClass)
+        and m.aspectName == MetricRelationshipsClass.ASPECT_NAME
     ]
-    assert len(operations) == 1
+    assert [p.entityUrn for p in patches] == [metric_urn]
 
 
-def _model_and_metric_urns(mcps: Iterable[DatasetMcp]) -> List[Optional[str]]:
-    return [
-        next(m.entityUrn for m in mcps if isinstance(m.aspect, SemanticModelInfoClass)),
-        next(m.entityUrn for m in mcps if isinstance(m.aspect, MetricInfoClass)),
-    ]
+def _model_and_metric_urns(mcps: Iterable[Emitted]) -> List[Optional[str]]:
+    (metric_urn,) = _urns_with(mcps, MetricInfoClass)
+    return [_model_urn(mcps), metric_urn]
 
 
 @pytest.mark.parametrize(
-    "config_overrides, expected",
+    "config_overrides, measure_name, expected",
     [
         pytest.param(
             {},
+            "Total Trips",
             [
                 "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,testworkspace,ds-123)",
                 "urn:li:metric:(urn:li:dataPlatform:powerbi,testworkspace.ds-123.green_tripdata_2017,Total Trips)",
@@ -434,6 +549,7 @@ def _model_and_metric_urns(mcps: Iterable[DatasetMcp]) -> List[Optional[str]]:
         ),
         pytest.param(
             {"platform_instance": "my_instance"},
+            "Total Trips",
             [
                 "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,my_instance.testworkspace,ds-123)",
                 "urn:li:metric:(urn:li:dataPlatform:powerbi,my_instance.testworkspace.ds-123.green_tripdata_2017,Total Trips)",
@@ -442,145 +558,89 @@ def _model_and_metric_urns(mcps: Iterable[DatasetMcp]) -> List[Optional[str]]:
         ),
         pytest.param(
             {"workspace_id_as_urn_part": True},
+            "Total Trips",
             [
                 "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,ff23fbe3-7418-42f8-a675-9f10eb2b78cb,ds-123)",
                 "urn:li:metric:(urn:li:dataPlatform:powerbi,ff23fbe3-7418-42f8-a675-9f10eb2b78cb.ds-123.green_tripdata_2017,Total Trips)",
             ],
             id="workspace_id_as_urn_part",
         ),
+        pytest.param(
+            {"convert_urns_to_lowercase": True},
+            "Total Trips",
+            [
+                "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,testworkspace,ds-123)",
+                "urn:li:metric:(urn:li:dataPlatform:powerbi,testworkspace.ds-123.green_tripdata_2017,total trips)",
+            ],
+            id="convert_urns_to_lowercase",
+        ),
+        pytest.param(
+            {},
+            "Margin %",
+            [
+                "urn:li:semanticModel:(urn:li:dataPlatform:powerbi,testworkspace,ds-123)",
+                "urn:li:metric:(urn:li:dataPlatform:powerbi,testworkspace.ds-123.green_tripdata_2017,Margin %25)",
+            ],
+            id="percent_escaped",
+        ),
     ],
 )
 def test_semantic_model_and_metric_urns_are_stable(
-    config_overrides: Dict[str, object], expected: List[str]
+    config_overrides: Dict[str, Any], measure_name: str, expected: List[str]
 ) -> None:
     # These URNs are public identities: a change to their format orphans the
     # entities earlier runs emitted, so the full strings are pinned.
-    mapper = _build_mapper(**config_overrides)
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
+    dataset = _dataset()
+    measures = dataset.tables[0].measures
+    assert measures is not None
+    measures[0].name = measure_name
+    mcps = _setup(**config_overrides).emit(dataset)
     assert _model_and_metric_urns(mcps) == expected
 
 
-def test_schema_and_annotations_emitted_when_extract_dataset_schema_enabled() -> None:
-    mapper = _build_mapper(extract_dataset_schema=True)
-    mcps = mapper.to_datahub_dataset(_dataset(), _workspace())
-    assert _urns_with(mcps, SchemaMetadataClass) == {_DS_URN}
-    assert _aspects_of(mcps, SemanticFieldAnnotationClass)
+def test_explicit_true_requires_workspace_in_table_urns() -> None:
+    with pytest.raises(ValueError, match="include_workspace_name_in_dataset_urn"):
+        _config(include_workspace_name_in_dataset_urn=False)
 
 
-def _same_named_dataset_in_other_workspace() -> PowerBIDataset:
-    # Same dataset and table names as _dataset(), so with
-    # include_workspace_name_in_dataset_urn off its table gets the same URN.
-    dataset = _dataset()
-    other = _other_workspace()
-    dataset.id = "ds-456"
-    dataset.workspace_id = other.id
-    dataset.workspace_name = other.name
-    return dataset
-
-
-def _model_links(mcps: Iterable[DatasetMcp]) -> List[str]:
-    return [
-        m.aspect.semanticModel
-        for m in mcps
-        if m.entityUrn == _DS_URN and isinstance(m.aspect, SemanticModelPropertiesClass)
-    ]
-
-
-@pytest.mark.parametrize(
-    "other_first", [False, True], ids=["test_first", "other_first"]
-)
-def test_same_named_datasets_in_two_workspaces_keep_one_model(
-    other_first: bool,
+@pytest.mark.parametrize("include_workspace", [True, False])
+def test_server_auto_enable_needs_workspace_in_table_urns(
+    monkeypatch: pytest.MonkeyPatch, include_workspace: bool
 ) -> None:
-    mapper = _build_mapper()
-    other = _same_named_dataset_in_other_workspace()
-    mapper.find_shared_semantic_model_tables([_dataset(), other])
-    calls = [(_dataset(), _workspace()), (other, _other_workspace())]
-    if other_first:
-        calls.reverse()
-    inline = {ds.id: mapper.to_datahub_dataset(ds, ws) for ds, ws in calls}
-    # A second report or tile on a model maps it again.
-    mapper.to_datahub_dataset(*calls[1])
-    shared = list(mapper.emit_shared_semantic_model_tables())
-
-    test_model, test_metric = _model_and_metric_urns(inline["ds-123"])
-    other_model, _ = _model_and_metric_urns(inline["ds-456"])
-    assert other_model is not None and test_model is not None
-    assert other_model < test_model
-    # Neither model writes the shared table while mapping, but both return its
-    # URN, which chart inputs and report lineage are built from...
-    field_urn = f"urn:li:schemaField:({_DS_URN},pickup_date)"
-    for mcps in inline.values():
-        assert {_DS_URN, field_urn} <= {m.entityUrn for m in mcps}
-        assert not _model_links(mcps)
-        assert not _aspects_of(mcps, ContainerClass)
-    # ...and only the model whose URN sorts first writes it, whatever the order.
-    assert _model_links(shared) == [other_model]
-    assert _urns_with(shared, ContainerClass) == {_DS_URN}
-    # A later workspace's stale-removal job may have soft-deleted a field the
-    # owner keeps, so the held aspects mark it live again.
-    assert field_urn in _urns_with(shared, StatusClass)
-    # The other model keeps its own metrics on the shared table.
-    assert test_metric == (
-        "urn:li:metric:(urn:li:dataPlatform:powerbi,"
-        "testworkspace.ds-123.green_tripdata_2017,Total Trips)"
+    monkeypatch.setattr(
+        powerbi_module,
+        "resolve_and_report_emission",
+        lambda *args, **kwargs: ResolvedEmitDecision(
+            enabled=True,
+            reason="server auto-enabled",
+            is_saas=True,
+            version=None,
+            metrics_enabled=True,
+            entity_types_capable=True,
+        ),
     )
-    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
-    assert report.semantic_model_tables_skipped == 1
-    assert [w.title for w in report.warnings] == ["Semantic Model Table URN Shared"]
-
-
-def test_shared_table_returns_its_tag_urns_while_mapping() -> None:
-    # With modified_since each workspace's stale-removal job records only its
-    # own stream, and the table's globalTags aspect is written after the last
-    # workspace: the tag must still be in the workspace stream.
-    mapper = _build_mapper(extract_endorsements_to_tags=True)
-    dataset = _dataset()
-    dataset.tags = ["Certified"]
-    mapper.find_shared_semantic_model_tables(
-        [dataset, _same_named_dataset_in_other_workspace()]
+    source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
+    source.source_config = _config(
+        emit_semantic_model_entities=None,
+        include_workspace_name_in_dataset_urn=include_workspace,
     )
-    inline = mapper.to_datahub_dataset(dataset, _workspace())
-    assert "urn:li:tag:Certified" in {m.entityUrn for m in inline}
-    assert not _aspects_of(inline, GlobalTagsClass)
-    # The owner's held aspects write the tag and mark it live again.
-    shared = list(mapper.emit_shared_semantic_model_tables())
-    assert _urns_with(shared, GlobalTagsClass) == {_DS_URN}
-    assert "urn:li:tag:Certified" in _urns_with(shared, StatusClass)
+    source.reporter = PowerBiDashboardSourceReport()
+
+    source._resolve_semantic_model_emission(PipelineContext(run_id="test-run-id"))
+
+    # Turning it on without the workspace in table URNs would change every
+    # table URN, so the auto-enable path keeps the classic shape and warns.
+    assert source.source_config.emit_semantic_model_entities is include_workspace
+    assert bool(source.reporter.warnings) is not include_workspace
 
 
-def test_shared_table_mapped_by_one_model_this_run_goes_to_that_model() -> None:
-    # The model that sorts first is not mapped (no report uses it, say), so the
-    # table goes to the model that is, without a warning.
-    mapper = _build_mapper()
-    mapper.find_shared_semantic_model_tables(
-        [_dataset(), _same_named_dataset_in_other_workspace()]
-    )
-    inline = mapper.to_datahub_dataset(_dataset(), _workspace())
-    test_model, _ = _model_and_metric_urns(inline)
-    assert _model_links(mapper.emit_shared_semantic_model_tables()) == [test_model]
-    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
-    assert report.semantic_model_tables_skipped == 0
-    assert not report.warnings
+def test_dataset_containers_ignored_with_a_warning() -> None:
+    source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
+    source.source_config = _config(extract_datasets_to_containers=True)
+    source.reporter = PowerBiDashboardSourceReport()
 
+    source._resolve_semantic_model_emission(PipelineContext(run_id="test-run-id"))
 
-def test_same_dataset_mapped_twice_is_not_a_collision() -> None:
-    mapper = _build_mapper()
-    mapper.to_datahub_dataset(_dataset(), _workspace())
-    again = mapper.to_datahub_dataset(_dataset(), _other_workspace())
-    assert _DS_URN in _urns_with(again, SemanticModelPropertiesClass)
-    assert _aspects_of(again, MetricInfoClass)
-    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
-    assert report.semantic_model_tables_skipped == 0
-
-
-def test_shared_table_check_skips_a_dataset_whose_model_urn_fails() -> None:
-    mapper = _build_mapper()
-    broken = _same_named_dataset_in_other_workspace()
-    broken.id = ""
-    mapper.find_shared_semantic_model_tables([broken, _dataset()])
-    # The table is not held: the broken dataset never counted as a second model.
-    inline = mapper.to_datahub_dataset(_dataset(), _workspace())
-    assert _model_links(inline)
-    report = mapper._Mapper__reporter  # type: ignore[attr-defined]
-    assert [w.title for w in report.warnings] == ["Semantic Model URN Not Built"]
+    # No graph is the OSS path, where an explicit true is honoured.
+    assert source.source_config.emit_semantic_model_entities is True
+    assert source.reporter.warnings

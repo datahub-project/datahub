@@ -1,52 +1,32 @@
 import logging
 from dataclasses import dataclass
-from typing import (
-    Callable,
-    Dict,
-    Iterable,
-    List,
-    Optional,
-    Protocol,
-    Set,
-    Tuple,
-    Union,
-)
+from typing import Dict, List, Optional, Protocol, Set
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
+from datahub.ingestion.source.common.semantic_model_urns import escape_percent
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.powerbi.config import (
     Constant,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
-from datahub.ingestion.source.powerbi.m_query import native_sql_parser
 from datahub.ingestion.source.powerbi.rest_api_wrapper import data_classes
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
-    BrowsePathsV2Class,
-    ContainerClass,
-    DataPlatformInstanceClass,
-    DatasetPropertiesClass,
     DialectClass,
-    DimensionClass,
-    GlobalTagsClass,
-    MetadataChangeProposalClass,
-    OwnerClass,
-    OwnershipClass,
-    OwnershipTypeClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
     SemanticModelPropertiesClass,
     StatusClass,
-    SubTypesClass,
-    ViewPropertiesClass,
 )
-from datahub.metadata.urns import SchemaFieldUrn
-from datahub.sdk._semantic_shared import DialectExpressionInput, build_metric_expression
-from datahub.sdk.metric import Metric
-from datahub.sdk.semantic_model import SemanticModel
-from datahub.utilities.file_backed_collections import FileBackedDict
+from datahub.sdk.entity import Entity
+from datahub.sdk.metric import DialectExpressionInput, Metric
+from datahub.sdk.semantic_model import (
+    SemanticFieldInput,
+    SemanticModel,
+    SemanticModelDataset,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,46 +39,68 @@ _DAX_DIALECT = DialectClass.OTHER
 # dimension. Power BI reports the TOM data type name here.
 _TIME_DIMENSION_TYPES = frozenset({"datetime", "date", "time"})
 
+# The classic table builder already emits every aspect the SDK builds for a
+# Semantic Model Dataset except these, and its versions carry what the SDK
+# cannot: Power BI's own type mapping, foreign keys and field properties in
+# schemaMetadata, the M language on viewProperties, the custom properties. So
+# only these are kept from the SDK, as the dbt source does.
+_SEMANTIC_ASPECTS = frozenset(
+    {
+        SemanticModelPropertiesClass.ASPECT_NAME,
+        SemanticFieldAnnotationClass.ASPECT_NAME,
+    }
+)
+
 _TABLE_CLAIMED_TITLE = "Semantic Model Table URN Shared"
 _TABLE_CLAIMED_MESSAGE = (
-    "Two semantic models map a table to the same dataset URN. The table stays "
-    "with the model whose URN sorts first; the other models' metrics still "
-    "point at it. Setting include_workspace_name_in_dataset_urn: true gives tables of "
-    "same-named datasets in different workspaces their own URNs."
+    "Two semantic models in one workspace share a name, so their tables map to "
+    "one dataset URN. The table stays with the model mapped first; the other "
+    "model's metrics still point at it."
 )
 
 
-@dataclass
-class _HeldTable:
-    """A shared table's aspects from the best model mapped so far, and every
-    model that mapped it."""
+@dataclass(frozen=True)
+class MeasureUpstreams:
+    """Dataset and schema-field URNs a measure's DAX reads."""
 
-    model_urn: str
-    mcps: List[MetadataChangeProposalWrapper]
-    models: Set[str]
+    datasets: List[str]
+    fields: List[str]
 
 
-# Metrics need a JSON patch (MetadataChangeProposalClass) on top of their
-# aspects, which a MetadataChangeProposalWrapper can't carry.
-DatasetMcp = Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]
+class _TableMapper(Protocol):
+    """The parts of the classic Mapper the semantic shape reuses, so both
+    shapes build a table and its lineage the same way."""
 
+    def make_dataset_urn_for_table(self, table: data_classes.Table) -> str: ...
 
-class _WorkspaceContainerKey(Protocol):
-    def __call__(
-        self, *, workspace_id: str, workspace_name: str
-    ) -> Optional[ContainerKey]: ...
+    def table_mcps(
+        self,
+        dataset: data_classes.PowerBIDataset,
+        table: data_classes.Table,
+        workspace: data_classes.Workspace,
+        *,
+        subtype: str,
+        browse_path: List[BrowsePathEntryClass],
+        container_key: Optional[ContainerKey],
+    ) -> List[MetadataChangeProposalWrapper]: ...
+
+    def measure_upstreams(
+        self,
+        table: data_classes.Table,
+        ds_urn: str,
+        measure: data_classes.Measure,
+    ) -> MeasureUpstreams: ...
 
 
 class PowerBiSemanticModelMapper:
     """Emits a Power BI dataset as `semanticModel` + `metric` + logical datasets.
 
-    This is the opt-in shape behind ``emit_semantic_model_entities``. Each Power
-    BI table keeps its existing dataset URN (so the M-Query warehouse lineage and
-    any downstream references are preserved) but gains the ``Semantic Model
-    Dataset`` subtype and a ``semanticModelProperties`` back-reference. Each
-    measure becomes a ``metric`` whose ``metricUpstreams`` points at that logical
-    dataset, giving the chain ``Metric -> Semantic Model Dataset -> physical
-    table``.
+    This is the shape behind ``emit_semantic_model_entities``. Each Power BI
+    table keeps its dataset URN and every aspect the classic shape gives it, so
+    its lineage and any downstream references are preserved. It gains the
+    ``Semantic Model Dataset`` subtype, a ``semanticModelProperties``
+    back-reference and per-field semantic annotations. Each measure becomes a
+    ``metric`` that reads the fields its DAX references.
     """
 
     def __init__(
@@ -106,476 +108,226 @@ class PowerBiSemanticModelMapper:
         *,
         config: PowerBiDashboardSourceConfig,
         reporter: PowerBiDashboardSourceReport,
-        table_dataset_urn: Callable[[data_classes.Table], str],
-        extract_lineage: Callable[
-            [data_classes.Table, str, data_classes.Workspace],
-            List[MetadataChangeProposalWrapper],
-        ],
-        extract_dataset_schema: Callable[
-            [data_classes.Table, str], List[MetadataChangeProposalWrapper]
-        ],
-        extract_profile: Callable[
-            [
-                List[MetadataChangeProposalWrapper],
-                data_classes.PowerBIDataset,
-                data_classes.Table,
-                str,
-            ],
-            None,
-        ],
-        data_platform_instance_aspect: Callable[[], DataPlatformInstanceClass],
-        workspace_container_key: "_WorkspaceContainerKey",
-        append_tag_mcp: Callable[
-            [List[MetadataChangeProposalWrapper], str, str, List[str]], None
-        ],
-        owner_urn: Callable[[str], str],
-        refresh_operations: Callable[
-            [data_classes.PowerBIDataset, str],
-            List[MetadataChangeProposalWrapper],
-        ],
+        tables: _TableMapper,
     ) -> None:
         self._config = config
         self._report = reporter
-        self._table_dataset_urn = table_dataset_urn
-        self._extract_lineage = extract_lineage
-        self._extract_dataset_schema = extract_dataset_schema
-        self._extract_profile = extract_profile
-        self._data_platform_instance_aspect = data_platform_instance_aspect
-        self._workspace_container_key = workspace_container_key
-        # to_datahub_dataset runs once per report/tile that uses a dataset, so the
-        # same model is mapped several times per run; count each URN once.
+        self._tables = tables
+        # to_datahub_dataset runs once per report/tile that uses a dataset, so
+        # the same model is mapped several times per run; count each URN once.
         self._seen_urns: Set[str] = set()
-        # Table URNs leave out the workspace unless
-        # include_workspace_name_in_dataset_urn is on, so same-named datasets in
-        # two workspaces map their tables to one URN. Only one model may write
-        # such a table's aspects: each overwriting semanticModelProperties, the
-        # container and the browse path would leave the table with whichever
-        # model was mapped last. The owner is the model whose URN sorts first
-        # among those mapped this run, which is only known at the end of the
-        # run, so a shared table's aspects are held until then: one copy, from
-        # the best model mapped so far. Held on disk: with workspace names
-        # left out of table URNs, Dev and Prod copies of the same models share
-        # almost every table, so the held aspects grow with the tenant.
-        self._shared_table_urns: Set[str] = set()
-        self._held_tables: FileBackedDict[_HeldTable] = FileBackedDict()
-        self._append_tag_mcp = append_tag_mcp
-        self._owner_urn = owner_urn
-        self._refresh_operations = refresh_operations
+        # Table URN -> the model that claimed it first this run. Table URNs
+        # carry the workspace (required in this shape), so only same-named
+        # datasets in one workspace can collide.
+        self._table_models: Dict[str, str] = {}
+        # Model and metric entities mapped since the source last took them,
+        # by URN: the source emits them in the stream of the workspace that
+        # mapped them.
+        self._pending: Dict[str, Entity] = {}
+
+    def take_entities(self) -> List[Entity]:
+        entities = list(self._pending.values())
+        self._pending.clear()
+        return entities
 
     def emit(
         self,
         dataset: data_classes.PowerBIDataset,
         workspace: data_classes.Workspace,
-    ) -> List[DatasetMcp]:
-        workspace_part = self._workspace_part(dataset)
-        model = self._semantic_model(dataset, workspace, workspace_part)
+        workspace_container_key: Optional[ContainerKey],
+    ) -> List[MetadataChangeProposalWrapper]:
+        """The table MCPs of a dataset. The model and metric entities are
+        queued for take_entities: only table URNs feed chart inputs and
+        report lineage."""
+        try:
+            model = self._semantic_model(dataset, workspace_container_key)
+        except Exception as e:
+            self._report.semantic_model_datasets_failed += len(dataset.tables)
+            self._report.warning(
+                title="Semantic Model Not Built",
+                message="A Power BI dataset could not be mapped to a semanticModel; "
+                "none of its tables or measures are emitted.",
+                context=f"dataset={dataset.name} id={dataset.id}",
+                exc=e,
+            )
+            return []
         model_urn = str(model.urn)
-
-        mcps: List[DatasetMcp] = list(model.as_mcps())
+        self._queue(model)
         if self._first_seen(model_urn):
             self._report.semantic_models_emitted += 1
 
+        mcps: List[MetadataChangeProposalWrapper] = []
         for table in dataset.tables:
-            ds_urn = self._table_dataset_urn(table)
-            if ds_urn in self._shared_table_urns:
-                self._hold_table(dataset, table, ds_urn, model_urn, workspace)
-                # Callers build chart inputs and report lineage from the dataset
-                # URNs returned here, and with modified_since each workspace's
-                # stale-removal job records only what its stream carries. So the
-                # table, its field URNs and its tag URNs are still returned,
-                # with an aspect that overwrites nothing the owner writes.
-                mcps.extend(self._live_status_mcps(dataset, table, ds_urn))
-            else:
+            try:
+                ds_urn = self._tables.make_dataset_urn_for_table(table)
                 mcps.extend(
-                    self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
-                )
-                self._count_table(ds_urn)
-            for measure in table.measures or []:
-                metric = self._metric(
-                    dataset, table, measure, ds_urn, model_urn, workspace_part
-                )
-                # as_workunits, not as_mcps: only it carries the
-                # metricRelationships patch that lists the metric as top-level
-                # in its semantic model.
-                for wu in metric.as_workunits():
-                    assert isinstance(
-                        wu.metadata,
-                        (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
+                    self._table(
+                        dataset,
+                        table,
+                        workspace,
+                        workspace_container_key,
+                        ds_urn,
+                        model_urn,
                     )
-                    mcps.append(wu.metadata)
-                if self._first_seen(str(metric.urn)):
-                    self._report.metrics_emitted += 1
-
+                )
+            except Exception as e:
+                self._report.semantic_model_datasets_failed += 1
+                self._report.warning(
+                    title="Semantic Model Dataset Not Built",
+                    message="A table of a Power BI dataset could not be mapped; it "
+                    "and its measures are not emitted.",
+                    context=f"dataset={dataset.name} table={table.name}",
+                    exc=e,
+                )
+                continue
+            for measure in table.measures or []:
+                self._metric(dataset, table, measure, ds_urn, model_urn)
         return mcps
 
-    def _owned_table_mcps(
+    def _table(
         self,
         dataset: data_classes.PowerBIDataset,
         table: data_classes.Table,
+        workspace: data_classes.Workspace,
+        workspace_container_key: Optional[ContainerKey],
         ds_urn: str,
         model_urn: str,
-        workspace: data_classes.Workspace,
     ) -> List[MetadataChangeProposalWrapper]:
-        mcps = self._logical_dataset_mcps(dataset, table, ds_urn, model_urn, workspace)
-        # Profiling is anchored on the logical dataset URN (unchanged from the
-        # classic path), so honor an enabled `profiling` config here too.
-        self._extract_profile(mcps, dataset, table, ds_urn)
-        mcps.extend(self._refresh_operations(dataset, ds_urn))
-        return mcps
+        claimed_by = self._table_models.setdefault(ds_urn, model_urn)
+        if claimed_by != model_urn:
+            # The first model keeps the table. This model still returns the
+            # URN, which chart inputs and report lineage are built from, with
+            # an aspect that overwrites nothing the first model writes.
+            self._report.semantic_model_tables_skipped += 1
+            self._report.warning(
+                title=_TABLE_CLAIMED_TITLE,
+                message=_TABLE_CLAIMED_MESSAGE,
+                context=f"table={ds_urn}, kept_model={claimed_by}, skipped_model={model_urn}",
+            )
+            return [
+                MetadataChangeProposalWrapper(
+                    entityUrn=ds_urn, aspect=StatusClass(removed=False)
+                )
+            ]
 
-    def _hold_table(
-        self,
-        dataset: data_classes.PowerBIDataset,
-        table: data_classes.Table,
-        ds_urn: str,
-        model_urn: str,
-        workspace: data_classes.Workspace,
-    ) -> None:
-        held = self._held_tables.get(ds_urn)
-        if held is not None:
-            held.models.add(model_urn)
-            # Only a model that sorts before the held one can own the table, so
-            # the others skip building its aspects (lineage parsing included).
-            if model_urn >= held.model_urn:
-                # A value read from the file-backed dict is a copy: store it
-                # back or the added model is lost.
-                self._held_tables[ds_urn] = held
-                return
-        mcps = self._owned_table_mcps(dataset, table, ds_urn, model_urn, workspace)
-        # With modified_since, a later workspace's stale-removal job can
-        # soft-delete a field or tag an earlier workspace kept live, before the
-        # held aspects are written: mark the owner's fields and tags live
-        # again (the table's own status is already among its aspects).
-        mcps.extend(
-            mcp
-            for mcp in self._live_status_mcps(dataset, table, ds_urn)
-            if mcp.entityUrn != ds_urn
+        mcps = self._tables.table_mcps(
+            dataset,
+            table,
+            workspace,
+            subtype=DatasetSubTypes.SEMANTIC_MODEL_DATASET,
+            browse_path=self._browse_path(dataset, workspace_container_key, model_urn),
+            container_key=workspace_container_key,
         )
-        models = held.models if held is not None else {model_urn}
-        self._held_tables[ds_urn] = _HeldTable(model_urn, mcps, models)
-
-    def _live_status_mcps(
-        self,
-        dataset: data_classes.PowerBIDataset,
-        table: data_classes.Table,
-        ds_urn: str,
-    ) -> List[MetadataChangeProposalWrapper]:
-        return [
-            MetadataChangeProposalWrapper(
-                entityUrn=urn, aspect=StatusClass(removed=False)
+        logical = SemanticModelDataset(
+            platform=Constant.PLATFORM_NAME,
+            name=self._table_name(table),
+            semantic_model=model_urn,
+            alias=table.name,
+            schema=self._semantic_fields(table),
+            platform_instance=self._config.platform_instance,
+            env=self._config.env,
+        )
+        if str(logical.urn) != ds_urn:
+            # Only reachable if the classic URN rule changes without this one.
+            raise ValueError(
+                f"logical dataset URN {logical.urn} does not match table URN {ds_urn}"
             )
-            # A column and a measure can share a name, so one field URN.
-            for urn in dict.fromkeys(
-                [
-                    ds_urn,
-                    *self._field_urns(table, ds_urn),
-                    *self._tag_urns(dataset, ds_urn),
-                ]
-            )
-        ]
-
-    def _field_urns(self, table: data_classes.Table, ds_urn: str) -> List[str]:
-        # The schemaField entities _field_annotation_mcps writes.
-        if not self._config.extract_dataset_schema:
-            return []
-        names = [column.name for column in table.columns or []]
-        names.extend(measure.name for measure in table.measures or [])
-        return [SchemaFieldUrn(ds_urn, name).urn() for name in names]
-
-    def _tag_urns(self, dataset: data_classes.PowerBIDataset, ds_urn: str) -> List[str]:
-        # The tag entities the table's globalTags aspect references.
-        tag_mcps: List[MetadataChangeProposalWrapper] = []
-        self._append_tag_mcp(tag_mcps, ds_urn, Constant.DATASET, dataset.tags)
-        return [
-            tag.tag
-            for mcp in tag_mcps
-            if isinstance(mcp.aspect, GlobalTagsClass)
-            for tag in mcp.aspect.tags
-        ]
-
-    def _count_table(self, ds_urn: str) -> None:
+        # Field annotations are anchored on the fields of the schema, which
+        # extract_dataset_schema controls.
+        kept = (
+            _SEMANTIC_ASPECTS
+            if self._config.extract_dataset_schema
+            else {SemanticModelPropertiesClass.ASPECT_NAME}
+        )
+        mcps.extend(mcp for mcp in logical.as_mcps() if mcp.aspectName in kept)
         if self._first_seen(ds_urn):
             self._report.semantic_model_datasets_emitted += 1
+        return mcps
 
-    def _workspace_part(self, dataset: data_classes.PowerBIDataset) -> str:
-        # The workspace being processed is, for a dataset shared into it from
-        # elsewhere, not the dataset's own. Model and metric identity come from
-        # the dataset's workspace so a shared dataset maps to one model.
-        return data_classes.workspace_dataset_identifier(
+    def _table_name(self, table: data_classes.Table) -> str:
+        # make_dataset_urn_for_table lowercases only the name.
+        if self._config.convert_urns_to_lowercase:
+            return table.full_name.lower()
+        return table.full_name
+
+    @staticmethod
+    def _semantic_fields(table: data_classes.Table) -> List[SemanticFieldInput]:
+        # `type` only reaches the SDK's schemaMetadata, which is dropped in
+        # favour of the classic one (see _SEMANTIC_ASPECTS). A column and a
+        # measure can share a name; the column wins, as in the classic schema.
+        fields: Dict[str, SemanticFieldInput] = {}
+        for column in table.columns or []:
+            fields.setdefault(
+                column.name,
+                SemanticFieldInput(
+                    field_path=column.name,
+                    type=column.dataType or "",
+                    semantic_type=SemanticFieldTypeClass.DIMENSION,
+                    is_time_dimension=(column.dataType or "").lower()
+                    in _TIME_DIMENSION_TYPES,
+                ),
+            )
+        for measure in table.measures or []:
+            fields.setdefault(
+                measure.name,
+                SemanticFieldInput(
+                    field_path=measure.name,
+                    type="measure",
+                    semantic_type=SemanticFieldTypeClass.MEASURE,
+                ),
+            )
+        return list(fields.values())
+
+    @staticmethod
+    def _browse_path(
+        dataset: data_classes.PowerBIDataset,
+        workspace_container_key: Optional[ContainerKey],
+        model_urn: str,
+    ) -> List[BrowsePathEntryClass]:
+        return [
+            BrowsePathEntryClass(
+                id=dataset.workspace_name,
+                urn=workspace_container_key.as_urn()
+                if workspace_container_key is not None
+                else None,
+            ),
+            BrowsePathEntryClass(id=dataset.name or dataset.id, urn=model_urn),
+        ]
+
+    def _urn_part(self, value: str) -> str:
+        if self._config.convert_urns_to_lowercase:
+            value = value.lower()
+        return escape_percent(value)
+
+    def _model_path(self, dataset: data_classes.PowerBIDataset) -> str:
+        # Model and metric identity come from the dataset's own workspace, not
+        # the one whose report reached it, so a shared dataset is one model.
+        # Neither key has an instance field of its own (unlike dataset URNs),
+        # so the instance lives in the path.
+        path = data_classes.workspace_dataset_identifier(
             dataset.workspace_id,
             dataset.workspace_name,
             self._config.workspace_id_as_urn_part,
         )
-
-    def _model_urn(self, dataset: data_classes.PowerBIDataset) -> str:
-        return str(
-            SemanticModel(
-                platform=Constant.PLATFORM_NAME,
-                path=self._scoped_path(self._workspace_part(dataset)),
-                id=dataset.id,
-                platform_instance=self._config.platform_instance,
-            ).urn
-        )
-
-    def find_shared_tables(
-        self, datasets: Iterable[data_classes.PowerBIDataset]
-    ) -> None:
-        """Record the table URNs that more than one semantic model maps to.
-
-        Run once every dataset this run may map is known, before any is
-        mapped: only those tables are held back to pick one owner."""
-        model_by_table: Dict[str, str] = {}
-        for dataset in datasets:
-            try:
-                model_urn = self._model_urn(dataset)
-                table_urns = [self._table_dataset_urn(t) for t in dataset.tables]
-            except Exception as e:
-                # Mapping this dataset would fail the same way; the registry also
-                # holds datasets the run never maps, and none of them may stop
-                # the check for every other dataset.
-                self._report.warning(
-                    title="Semantic Model URN Not Built",
-                    message="A semantic model or table URN could not be built, so this dataset's tables are not checked for URNs shared with other models.",
-                    context=f"dataset={dataset.name} id={dataset.id}",
-                    exc=e,
-                )
-                continue
-            for ds_urn in table_urns:
-                if model_by_table.setdefault(ds_urn, model_urn) != model_urn:
-                    self._shared_table_urns.add(ds_urn)
-
-    def emit_shared_tables(self) -> Iterable[MetadataChangeProposalWrapper]:
-        """Aspects of each shared table, from the model whose URN sorts first
-        among the models mapped this run, so the owner does not depend on the
-        order workspaces are processed in."""
-        for ds_urn, held in self._held_tables.items():
-            kept = held.model_urn
-            skipped = sorted(held.models - {kept})
-            yield from held.mcps
-            self._count_table(ds_urn)
-            if skipped:
-                self._report.semantic_model_tables_skipped += len(skipped)
-                self._report.warning(
-                    title=_TABLE_CLAIMED_TITLE,
-                    message=_TABLE_CLAIMED_MESSAGE,
-                    context=f"table={ds_urn}, kept_model={kept}, skipped_models={skipped}",
-                )
-        self._held_tables.clear()
-
-    def _parent_workspace(
-        self, dataset: data_classes.PowerBIDataset
-    ) -> Tuple[str, Optional[str]]:
-        """(name, container URN) of the dataset's own workspace, as the classic
-        path files its tables. The source emits that container even when the
-        workspace is not ingested (generate_missing_owner_containers). The URN
-        is None when workspace containers are off, so nothing points at a
-        container that is never emitted."""
-        key = self._workspace_container_key(
-            workspace_id=dataset.workspace_id, workspace_name=dataset.workspace_name
-        )
-        return dataset.workspace_name, key.as_urn() if key is not None else None
-
-    def _first_seen(self, urn: str) -> bool:
-        if urn in self._seen_urns:
-            return False
-        self._seen_urns.add(urn)
-        return True
-
-    def _scoped_path(self, base: str) -> str:
-        """Prefix a URN path with the platform instance so semanticModel/metric
-        URNs stay unique when several Power BI instances reuse workspace/dataset
-        IDs. The semanticModelKey/metricKey have no instance field of their own
-        (unlike the logical dataset URNs, which are already instance-scoped), so
-        the instance has to live in the shared identity path -- exactly once.
-        """
         instance = self._config.platform_instance
-        return f"{instance}.{base}" if instance else base
+        return self._urn_part(f"{instance}.{path}" if instance else path)
 
     def _semantic_model(
         self,
         dataset: data_classes.PowerBIDataset,
-        workspace: data_classes.Workspace,
-        workspace_part: str,
+        workspace_container_key: Optional[ContainerKey],
     ) -> SemanticModel:
-        parent_name, parent_urn = self._parent_workspace(dataset)
-        browse_path = BrowsePathsV2Class(
-            path=[BrowsePathEntryClass(id=parent_name, urn=parent_urn)]
-        )
         return SemanticModel(
             platform=Constant.PLATFORM_NAME,
-            path=self._scoped_path(workspace_part),
-            id=dataset.id,
+            path=self._model_path(dataset),
+            id=self._urn_part(dataset.id),
             platform_instance=self._config.platform_instance,
             name=dataset.name or dataset.id,
             description=dataset.description,
-            extra_aspects=[browse_path],
-        )
-
-    def _logical_dataset_mcps(
-        self,
-        dataset: data_classes.PowerBIDataset,
-        table: data_classes.Table,
-        ds_urn: str,
-        model_urn: str,
-        workspace: data_classes.Workspace,
-    ) -> List[MetadataChangeProposalWrapper]:
-        alias = table.name
-        parent_name, parent_urn = self._parent_workspace(dataset)
-        mcps: List[MetadataChangeProposalWrapper] = [
-            MetadataChangeProposalWrapper(
-                entityUrn=ds_urn,
-                aspect=DatasetPropertiesClass(
-                    name=table.name,
-                    description=table.description or dataset.description,
-                    externalUrl=dataset.webUrl,
-                    customProperties={Constant.DATASET_ID: dataset.id},
-                ),
-            ),
-            MetadataChangeProposalWrapper(
-                entityUrn=ds_urn,
-                aspect=StatusClass(removed=False),
-            ),
-            MetadataChangeProposalWrapper(
-                entityUrn=ds_urn,
-                aspect=SubTypesClass(
-                    typeNames=[DatasetSubTypes.SEMANTIC_MODEL_DATASET]
-                ),
-            ),
-            MetadataChangeProposalWrapper(
-                entityUrn=ds_urn,
-                aspect=SemanticModelPropertiesClass(
-                    alias=alias, semanticModel=model_urn
-                ),
-            ),
-            MetadataChangeProposalWrapper(
-                entityUrn=ds_urn,
-                aspect=self._data_platform_instance_aspect(),
-            ),
-            MetadataChangeProposalWrapper(
-                entityUrn=ds_urn,
-                aspect=BrowsePathsV2Class(
-                    path=[
-                        BrowsePathEntryClass(id=parent_name, urn=parent_urn),
-                        BrowsePathEntryClass(
-                            id=dataset.name or dataset.id, urn=model_urn
-                        ),
-                    ]
-                ),
-            ),
-        ]
-
-        # Workspace container membership. The classic path attaches each table to
-        # its workspace container via `append_container_mcp`; without this the
-        # logical dataset drops off the workspace container page. Emitting it also
-        # overwrites any stale dataset-container relationship left over from a run
-        # that used `extract_datasets_to_containers` before switching to semantic
-        # mode; with workspace containers off that stale link is left in place.
-        # (The `semanticModel` entity itself has no `container` aspect, so it
-        # relies on `browsePathsV2` for workspace navigation.)
-        if parent_urn is not None:
-            mcps.append(
-                MetadataChangeProposalWrapper(
-                    entityUrn=ds_urn,
-                    aspect=ContainerClass(container=parent_urn),
-                )
-            )
-
-        if table.expression:
-            converted = native_sql_parser.remove_special_characters(table.expression)
-            mcps.append(
-                MetadataChangeProposalWrapper(
-                    entityUrn=ds_urn,
-                    aspect=ViewPropertiesClass(
-                        materialized=False,
-                        viewLogic=converted,
-                        viewLanguage="m_query",
-                    ),
-                )
-            )
-
-        # Schema first (the annotation MCPs are anchored on the schemaField URNs
-        # these fields create), then the per-field semantic annotations. Both are
-        # gated on `extract_dataset_schema` to match the classic path and the
-        # documented behavior of the flag.
-        if self._config.extract_dataset_schema:
-            mcps.extend(self._extract_dataset_schema(table, ds_urn))
-            mcps.extend(self._field_annotation_mcps(table, ds_urn, alias))
-
-        if (
-            self._config.extract_ownership
-            and self._config.ownership.dataset_configured_by_as_owner
-            and dataset.configuredBy
-        ):
-            mcps.append(
-                MetadataChangeProposalWrapper(
-                    entityUrn=ds_urn,
-                    aspect=OwnershipClass(
-                        owners=[
-                            OwnerClass(
-                                owner=self._owner_urn(dataset.configuredBy),
-                                type=OwnershipTypeClass.NONE,
-                            )
-                        ]
-                    ),
-                )
-            )
-
-        if self._config.extract_lineage:
-            mcps.extend(self._extract_lineage(table, ds_urn, workspace))
-
-        self._append_tag_mcp(mcps, ds_urn, Constant.DATASET, dataset.tags)
-
-        return mcps
-
-    def _field_annotation_mcps(
-        self, table: data_classes.Table, ds_urn: str, alias: str
-    ) -> List[MetadataChangeProposalWrapper]:
-        mcps: List[MetadataChangeProposalWrapper] = []
-        for column in table.columns or []:
-            mcps.append(
-                self._annotation_mcp(
-                    ds_urn,
-                    alias,
-                    field_path=column.name,
-                    semantic_type=SemanticFieldTypeClass.DIMENSION,
-                    is_time=(column.dataType or "").lower() in _TIME_DIMENSION_TYPES,
-                )
-            )
-        for measure in table.measures or []:
-            mcps.append(
-                self._annotation_mcp(
-                    ds_urn,
-                    alias,
-                    field_path=measure.name,
-                    semantic_type=SemanticFieldTypeClass.MEASURE,
-                    is_time=False,
-                )
-            )
-        return mcps
-
-    @staticmethod
-    def _annotation_mcp(
-        ds_urn: str,
-        alias: str,
-        *,
-        field_path: str,
-        semantic_type: str,
-        is_time: bool,
-    ) -> MetadataChangeProposalWrapper:
-        dimension = (
-            DimensionClass(isTime=is_time)
-            if semantic_type == SemanticFieldTypeClass.DIMENSION
-            else None
-        )
-        return MetadataChangeProposalWrapper(
-            entityUrn=SchemaFieldUrn(ds_urn, field_path).urn(),
-            aspect=SemanticFieldAnnotationClass(
-                type=semantic_type,
-                # The field references itself by qualified name; the real DAX for
-                # a measure lives on its metric entity.
-                expression=build_metric_expression(f"{alias}.{field_path}"),
-                dimension=dimension,
-            ),
+            external_url=dataset.webUrl,
+            # semanticModel has no container aspect; the browse path files it
+            # under its workspace.
+            browse_path=workspace_container_key,
         )
 
     def _metric(
@@ -585,21 +337,65 @@ class PowerBiSemanticModelMapper:
         measure: data_classes.Measure,
         ds_urn: str,
         model_urn: str,
-        workspace_part: str,
+    ) -> None:
+        try:
+            metric = self._build_metric(dataset, table, measure, ds_urn, model_urn)
+        except Exception as e:
+            self._report.metrics_failed += 1
+            self._report.warning(
+                title="Metric Not Built",
+                message="A Power BI measure could not be mapped to a metric; it is "
+                "still a field of its table.",
+                context=f"dataset={dataset.name} table={table.name} measure={measure.name}",
+                exc=e,
+            )
+            return
+        self._queue(metric)
+        if self._first_seen(str(metric.urn)):
+            self._report.metrics_emitted += 1
+
+    def _build_metric(
+        self,
+        dataset: data_classes.PowerBIDataset,
+        table: data_classes.Table,
+        measure: data_classes.Measure,
+        ds_urn: str,
+        model_urn: str,
     ) -> Metric:
         expression = None
         if measure.expression and measure.expression.strip():
             expression = DialectExpressionInput(
                 expression=measure.expression, dialect=_DAX_DIALECT
             )
+        upstreams: Optional[MeasureUpstreams] = (
+            self._tables.measure_upstreams(table, ds_urn, measure)
+            if self._config.extract_lineage
+            else None
+        )
         return Metric(
             platform=Constant.PLATFORM_NAME,
-            path=self._scoped_path(f"{workspace_part}.{dataset.id}.{table.name}"),
-            id=measure.name,
+            path=f"{self._model_path(dataset)}.{self._urn_part(dataset.id)}."
+            f"{self._urn_part(table.name)}",
+            id=self._urn_part(measure.name),
             semantic_model=model_urn,
             platform_instance=self._config.platform_instance,
             name=measure.name,
             description=measure.description,
             expression=expression,
-            upstream_datasets=[ds_urn],
+            # [] rather than None with lineage off, so the edge an earlier run
+            # wrote is cleared. metricUpstreams is upserted whole, so None for
+            # the fields still clears column edges from an earlier run.
+            upstream_datasets=upstreams.datasets if upstreams is not None else [],
+            upstream_fields=upstreams.fields
+            if upstreams is not None and self._config.extract_column_level_lineage
+            else None,
         )
+
+    def _queue(self, entity: Entity) -> None:
+        self._pending[str(entity.urn)] = entity
+
+    def _first_seen(self, urn: str) -> bool:
+        if urn in self._seen_urns:
+            return False
+        self._seen_urns.add(urn)
+        return True

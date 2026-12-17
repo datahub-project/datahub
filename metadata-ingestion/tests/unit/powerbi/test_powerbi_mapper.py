@@ -22,7 +22,6 @@ from datahub.ingestion.source.powerbi.powerbi import (
     FILTER_PROPERTY_KEYS,
     PowerBiDashboardSource,
 )
-from datahub.ingestion.source.powerbi.powerbi_semantic_model import DatasetMcp
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     App,
     AppDashboard,
@@ -90,7 +89,7 @@ def _dataset(
     return dataset
 
 
-def _aspects(mcps: Iterable[DatasetMcp], cls: type) -> List[Any]:
+def _aspects(mcps: Iterable[MetadataChangeProposalWrapper], cls: type) -> List[Any]:
     return [m.aspect for m in mcps if isinstance(m.aspect, cls)]
 
 

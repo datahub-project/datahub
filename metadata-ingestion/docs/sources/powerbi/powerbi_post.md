@@ -129,21 +129,25 @@ PowerBI Source will extract lineage for the below listed PowerBI Data Sources:
 
 Native SQL query parsing is supported for `Snowflake`, `Amazon Redshift`, `Oracle`, and ODBC data sources.
 
-#### Semantic Model and Metric Entities (opt-in)
+#### Semantic Model and Metric Entities
 
-By default each Power BI dataset is ingested as a `Semantic Model` **container** whose tables are `Table` datasets, and measures are exposed as schema fields on those tables.
+In the classic shape each Power BI dataset is a `Semantic Model` **container** whose tables are `Table` datasets, and measures are schema fields on those tables.
 
-Setting `emit_semantic_model_entities: true` instead maps each Power BI dataset to first-class semantic entities:
+With `emit_semantic_model_entities` on, each Power BI dataset maps to first-class semantic entities instead:
 
-- the dataset becomes a **`semanticModel`** entity,
-- each table becomes a logical dataset with subtype **`Semantic Model Dataset`** (keeping the same dataset URN, so downstream references and warehouse lineage are preserved), with its columns annotated as dimensions and its measures as measures, and
-- each measure becomes a **`metric`** entity carrying its DAX expression.
+- the dataset becomes a **`semanticModel`** entity, filed under its workspace,
+- each table becomes a logical dataset with subtype **`Semantic Model Dataset`**. It keeps its dataset URN and every aspect of the classic shape (schema, lineage, ownership, tags), and its columns and measures are annotated as dimensions and measures,
+- each measure becomes a **`metric`** entity with its DAX expression. It reads its own table and the tables its DAX references, and with `extract_column_level_lineage` the fields too.
 
-Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical table`: the metric points at the logical dataset it reads from, and the logical dataset keeps the M-Query warehouse `upstreamLineage` (and column-level lineage) it would have had in the classic shape.
+Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical table`.
 
-This requires a DataHub server that registers the `semanticModel`/`metric` model (DataHub Cloud >= 2.1.0, or OSS with `METRICS_ENABLED=true`). Because the dataset's container is replaced by a `semanticModel`, re-ingest with stateful ingestion enabled so the previous container is cleaned up.
+When it is on:
 
-Also set `include_workspace_name_in_dataset_urn: true`. Without it, table URNs leave out the workspace, so two datasets with the same name in different workspaces (a Dev and a Prod copy, for example) map their tables to the same URNs. When several semantic models map a table to the same URN, the table's aspects (its properties, semantic model link, container, browse path, schema and lineage) are written once, at the end of the run, from the model whose URN sorts first among the models ingested in that run. The other models' metrics still point at the shared table, and the run reports `Semantic Model Table URN Shared`. A run that leaves out the model that keeps the table gives the table to another model for that run: for example when `modified_since` skips that model's workspace, a workspace or endorsement filter excludes it, its workspace's metadata fetch fails, or no report uses it and `extract_independent_datasets` is off. Turning the option on changes existing table URNs: read the breaking-changes note linked from its description first.
+- `emit_semantic_model_entities` defaults to following the server: it is on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, and off for OSS and older Cloud servers. Set it to `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
+- It needs `include_workspace_name_in_dataset_urn: true`, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
+- `extract_datasets_to_containers` has no effect: the semanticModel replaces the dataset container.
+
+To switch between the shapes, in either direction, run with stateful ingestion enabled. Stale-entity removal then deletes what only the previous shape emitted: the dataset containers when turning it on, the semanticModel and metric entities when turning it off. The tables keep their URNs, and the first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations they had stay on the tables, pointing at the removed model, until the tables are deleted.
 
 ```yaml
 source:
