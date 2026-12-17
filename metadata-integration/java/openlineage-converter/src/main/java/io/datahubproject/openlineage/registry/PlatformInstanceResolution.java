@@ -33,6 +33,8 @@ public final class PlatformInstanceResolution {
   private static final int MAX_REPORTED_DRIFT = 1000;
   // Connection ids already reported as conflicted, bounded the same way.
   private static final Set<String> REPORTED_CONFLICTS = ConcurrentHashMap.newKeySet();
+  // Connection ids already reported as resolving through a disputed claim, bounded the same way.
+  private static final Set<String> REPORTED_DISPUTED = ConcurrentHashMap.newKeySet();
 
   private PlatformInstanceResolution() {}
 
@@ -55,6 +57,7 @@ public final class PlatformInstanceResolution {
       }
       return new Result(configuredInstance, env.value());
     }
+    reportDisputed(claim.disputed(), found.get().keyId(), label);
     String resolvedEnv = env.explicit() ? env.value() : claimEnv(claim, env.value());
     return new Result(claim.instance(), resolvedEnv);
   }
@@ -108,6 +111,25 @@ public final class PlatformInstanceResolution {
           conflict);
     } else {
       log.debug("Platform instance not resolved for {}: {}", label, conflict);
+    }
+  }
+
+  /**
+   * Says that a connection resolved through a claim recipes disagree on. It is not an error: the
+   * claim keeps the instance it had so working lineage stays. Logged once per connection so the
+   * owner of this job's lineage can see that the other recipe's tables may not match.
+   */
+  private static void reportDisputed(@Nullable String disputed, String keyId, String label) {
+    if (disputed == null) {
+      return;
+    }
+    if (REPORTED_DISPUTED.size() < MAX_REPORTED_DRIFT && REPORTED_DISPUTED.add(keyId)) {
+      log.info(
+          "Platform instance for {} {}. See https://docs.datahub.com/docs/platform-instances/",
+          label,
+          disputed);
+    } else {
+      log.debug("Platform instance for {} {}", label, disputed);
     }
   }
 
