@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 
 import com.datahub.context.OperationFingerprint;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
@@ -43,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -115,13 +117,16 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       @Nonnull RetrieverContext retrieverContext) {
     // A set that VersionPropertiesSideEffect decides for this batch is decided there, once, with
     // this batch's stage changes as candidates; deciding it here too could pick a second latest.
+    // Computed only once a status write of a versioned entity changes its stage.
     final boolean hasVersionWrites =
         changeMCPS.stream().anyMatch(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()));
-    final Set<Urn> decidedByVersionProperties =
+    final Supplier<Set<Urn>> decidedByVersionProperties =
         hasVersionWrites
-            ? VersioningSideEffectSupport.setsDecidedByVersionProperties(
-                operationContext, changeMCPS, retrieverContext)
-            : Set.of();
+            ? Suppliers.memoize(
+                () ->
+                    VersioningSideEffectSupport.setsDecidedByVersionProperties(
+                        operationContext, changeMCPS, retrieverContext))
+            : Set::of;
     return changeMCPS.stream()
         .flatMap(
             item ->
@@ -129,9 +134,11 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
   }
 
   /**
-   * After a rollback restored a version's status (its stage or soft delete), its visibility may
-   * have changed: the version's versionProperties are re-sent so the latest rule re-decides its
-   * set. Only for sets without a HEAD; ordinary writes pay nothing here.
+   * After a rollback restored a version's status with another stage or soft delete than the status
+   * it replaces, its visibility may have changed: the version's versionProperties are re-sent so
+   * the latest rule re-decides its set. Only for sets without a HEAD; ordinary writes pay nothing
+   * here, and a restore that leaves the visibility fields as they were, or of an entity type that
+   * can't be versioned, reads nothing.
    */
   @Override
   protected Stream<MCPItem> postMCPSideEffect(
@@ -144,35 +151,34 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
     final List<MCPItem> resends = new ArrayList<>();
     for (MCLItem mcl : mclItems) {
       if (mcl.getChangeType() != ChangeType.UPSERT
-          || !STATUS_ASPECT_NAME.equals(mcl.getAspectName())) {
+          || !STATUS_ASPECT_NAME.equals(mcl.getAspectName())
+          || !VersioningSideEffectSupport.visibilityFieldsChanged(
+              mcl.getPreviousAspect(Status.class), mcl.getAspect(Status.class))
+          || !canBeVersioned(mcl.getEntitySpec())) {
         continue;
       }
-      final Aspect vp =
-          retrieverContext
-              .getAspectRetriever()
-              .getLatestAspectObject(
-                  operationContext, mcl.getUrn(), VERSION_PROPERTIES_ASPECT_NAME);
+      // The stored row itself: the re-send keeps its run id and applies only to that row.
+      final SystemAspect vp =
+          VersioningSideEffectSupport.storedVersionPropertiesRow(
+              operationContext, mcl.getUrn(), retrieverContext);
       if (vp == null) {
         continue;
       }
       VersioningSideEffectSupport.rollbackResend(
-              operationContext,
-              mcl.getUrn(),
-              new VersionProperties(vp.data()),
-              mcl.getSystemMetadata() != null && mcl.getSystemMetadata().hasRunId()
-                  ? mcl.getSystemMetadata().getRunId()
-                  : null,
-              mcl.getAuditStamp(),
-              retrieverContext)
+              operationContext, mcl.getUrn(), vp, mcl.getAuditStamp(), retrieverContext)
           .ifPresent(resends::add);
     }
     return resends.stream();
   }
 
+  private static boolean canBeVersioned(@Nullable EntitySpec entitySpec) {
+    return entitySpec == null || entitySpec.getAspectSpec(VERSION_PROPERTIES_ASPECT_NAME) != null;
+  }
+
   private Stream<ChangeMCP> processMCP(
       @Nonnull OperationFingerprint operationContext,
       @Nonnull ChangeMCP item,
-      @Nonnull Set<Urn> decidedByVersionProperties,
+      @Nonnull Supplier<Set<Urn>> decidedByVersionProperties,
       @Nonnull RetrieverContext retrieverContext) {
     if (!STATUS_ASPECT_NAME.equals(item.getAspectName())) {
       return Stream.empty();
@@ -202,7 +208,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     VersionProperties vp = new VersionProperties(vpAspect.data());
-    if (decidedByVersionProperties.contains(vp.getVersionSet())) {
+    if (decidedByVersionProperties.get().contains(vp.getVersionSet())) {
       return Stream.empty();
     }
     // One read of the stored set serves the HEAD check, the sibling walk and the set update.

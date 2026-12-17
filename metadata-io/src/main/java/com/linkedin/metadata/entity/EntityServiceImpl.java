@@ -2123,12 +2123,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                   // skipped
                                   // inside the persist loop via committedKeys.
                                   final AspectsBatch subBatch =
-                                      AspectsBatchImpl.builder()
-                                          .items(
-                                              filterItemsForRecompute(
-                                                  batchWithDefaults.getItems(), recomputeUrns))
-                                          .retrieverContext(batchWithDefaults.getRetrieverContext())
-                                          .build(opContext);
+                                      recomputeSubBatch(batchWithDefaults, recomputeUrns);
 
                                   ScopedComputeResult retry =
                                       computeAndPersistWithinTransaction(
@@ -5989,6 +5984,22 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return items.stream()
         .filter(item -> recomputeUrns.contains(item.getUrn()))
         .collect(Collectors.toList());
+  }
+
+  /**
+   * The sub-batch a scoped retry recomputes: the original input items of {@code recomputeUrns}.
+   * They were validated when the input batch was built, so they are not validated again, as on the
+   * default retry ({@code DefaultAspectsUtil}). A side effect may have set server-computed fields
+   * on them in place (versionProperties' isLatest), which proposal validation rejects from a
+   * caller. Pre-commit validators still run on every pass. Package-private for unit testing.
+   */
+  @Nonnull
+  static AspectsBatch recomputeSubBatch(
+      @Nonnull AspectsBatch batchWithDefaults, @Nonnull Set<Urn> recomputeUrns) {
+    return AspectsBatchImpl.builder()
+        .items(filterItemsForRecompute(batchWithDefaults.getItems(), recomputeUrns))
+        .retrieverContext(batchWithDefaults.getRetrieverContext())
+        .buildWithoutValidation();
   }
 
   /**
