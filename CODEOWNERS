@@ -1,2 +1,14 @@
-# LinkedIn Owners.
-@linkedin/datahub-reviewers
+# Ingestion framework and foundations. Later rules win, so the connector
+# exemption below must stay after the framework rule.
+/metadata-ingestion/src/datahub/ @datahub-project/ingestion-reviewers
+
+# Connectors have no required owner...
+/metadata-ingestion/src/datahub/ingestion/source/
+
+# ...except the shared code that many connectors build on.
+/metadata-ingestion/src/datahub/ingestion/source/state/ @datahub-project/ingestion-reviewers
+/metadata-ingestion/src/datahub/ingestion/source/state_provider/ @datahub-project/ingestion-reviewers
+/metadata-ingestion/src/datahub/ingestion/source/sql/ @datahub-project/ingestion-reviewers
+/metadata-ingestion/src/datahub/ingestion/source/profiling/ @datahub-project/ingestion-reviewers
+/metadata-ingestion/src/datahub/ingestion/source/sqlalchemy_profiler/ @datahub-project/ingestion-reviewers
+/metadata-ingestion/src/datahub/ingestion/source/source_registry.py @datahub-project/ingestion-reviewers
