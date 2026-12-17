@@ -1,9 +1,10 @@
 import logging
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Protocol, Set
+from typing import Dict, Hashable, List, Optional, Protocol, Set
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.semantic_model_urns import escape_percent
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.powerbi.config import (
@@ -14,10 +15,12 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper import data_classes
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     DialectClass,
+    OwnerClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
     SemanticModelPropertiesClass,
     StatusClass,
+    TagAssociationClass,
 )
 from datahub.metadata.urns import DatasetUrn
 from datahub.sdk.entity import Entity
@@ -26,6 +29,7 @@ from datahub.sdk.semantic_model import (
     SemanticFieldInput,
     SemanticModel,
     SemanticModelDataset,
+    SemanticModelRelationshipInput,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,6 +66,24 @@ class MeasureUpstreams:
     fields: List[str]
 
 
+@dataclass(frozen=True)
+class ModelRelationship:
+    """A relationship whose tables and columns resolved against the model;
+    the columns are spelled as the model spells them."""
+
+    relationship: data_classes.Relationship
+    from_table: data_classes.Table
+    from_column: str
+    to_table: data_classes.Table
+    to_column: str
+
+    @property
+    def name(self) -> str:
+        rel = self.relationship
+        name = f"{rel.from_table}.{rel.from_column} -> {rel.to_table}.{rel.to_column}"
+        return name if rel.is_active else f"{name} (inactive)"
+
+
 class _TableMapper(Protocol):
     """The parts of the classic Mapper the semantic shape reuses, so both
     shapes build a table and its lineage the same way."""
@@ -86,6 +108,18 @@ class _TableMapper(Protocol):
         measure: data_classes.Measure,
     ) -> MeasureUpstreams: ...
 
+    def model_relationships(
+        self, table: data_classes.Table
+    ) -> List[ModelRelationship]: ...
+
+    def dataset_owners(
+        self, dataset: data_classes.PowerBIDataset
+    ) -> List[OwnerClass]: ...
+
+    def endorsement_tags(
+        self, tags: Optional[List[str]]
+    ) -> List[TagAssociationClass]: ...
+
 
 class PowerBiSemanticModelMapper:
     """Tables keep their classic URN and aspects, so existing lineage and
@@ -103,7 +137,7 @@ class PowerBiSemanticModelMapper:
         self._tables = tables
         # to_datahub_dataset runs once per report/tile that uses a dataset, so
         # the same model is mapped several times per run; count each URN once.
-        self._seen_urns: Set[str] = set()
+        self._seen: Set[Hashable] = set()
         # Table URN -> the model that claimed it first this run. Table URNs
         # carry the (normalised) workspace name, which this shape requires, but
         # same-named datasets in one workspace can still collide.
@@ -111,10 +145,25 @@ class PowerBiSemanticModelMapper:
         # Taken by the source after each workspace, so they land in its stream.
         self._pending: Dict[str, Entity] = {}
 
-    def take_entities(self) -> List[Entity]:
-        entities = list(self._pending.values())
+    def take_workunits(self) -> List[MetadataWorkUnit]:
+        workunits: List[MetadataWorkUnit] = []
+        for urn, entity in self._pending.items():
+            # The SDK validates an entity as it serialises it; one bad model or
+            # metric must not cost the workspace's others.
+            try:
+                workunits.extend(entity.as_workunits())
+            except Exception as e:
+                if self._first_seen(("failed:emit", urn)):
+                    self._report.semantic_entities_failed += 1
+                    self._report.failure(
+                        title="Semantic Entity Not Emitted",
+                        message="A semanticModel or metric failed validation and is "
+                        "not emitted.",
+                        context=urn,
+                        exc=e,
+                    )
         self._pending.clear()
-        return entities
+        return workunits
 
     def emit(
         self,
@@ -128,7 +177,7 @@ class PowerBiSemanticModelMapper:
         try:
             model = self._semantic_model(dataset, workspace_container_key)
         except Exception as e:
-            if self._first_seen(f"failed:model:{dataset.id}"):
+            if self._first_seen(("failed:model", dataset.id)):
                 self._report.semantic_model_datasets_failed += len(dataset.tables)
                 # A failure, not a warning: the entities are not emitted, and only
                 # report.failures keeps stale removal from deleting them.
@@ -146,6 +195,10 @@ class PowerBiSemanticModelMapper:
             self._report.semantic_models_emitted += 1
 
         mcps: List[MetadataChangeProposalWrapper] = []
+        # Dataset URN -> alias of the table the model holds there. Names that
+        # differ only in what the URN normalises share a URN, and the SDK keeps
+        # the alias attached last, so join paths are checked against these.
+        held: Dict[str, data_classes.Table] = {}
         for table in dataset.tables:
             try:
                 ds_urn = self._tables.make_dataset_urn_for_table(table)
@@ -156,11 +209,13 @@ class PowerBiSemanticModelMapper:
                         workspace,
                         workspace_container_key,
                         ds_urn,
-                        model_urn,
+                        model,
                     )
                 )
+                if ds_urn in model.datasets:
+                    held[ds_urn] = table
             except Exception as e:
-                if self._first_seen(f"failed:table:{dataset.id}:{table.name}"):
+                if self._first_seen(("failed:table", dataset.id, table.name)):
                     self._report.semantic_model_datasets_failed += 1
                     self._report.failure(
                         title="Semantic Model Dataset Not Built",
@@ -171,8 +226,70 @@ class PowerBiSemanticModelMapper:
                     )
                 continue
             for measure in table.measures or []:
+                if (
+                    measure.isHidden
+                    and not self._config.include_hidden_measures_as_metrics
+                ):
+                    if self._first_seen(
+                        ("hidden", dataset.id, table.name, measure.name)
+                    ):
+                        self._report.hidden_measures_skipped += 1
+                    continue
                 self._metric(dataset, table, measure, ds_urn, model_urn)
+        try:
+            relationships = self._relationships(dataset, list(held.values()))
+            if relationships:
+                model.set_relationships(relationships)
+        except Exception as e:
+            if self._first_seen(("failed:relationships", dataset.id)):
+                self._report.semantic_model_relationships_failed += 1
+                self._report.failure(
+                    title="Semantic Model Relationships Not Built",
+                    message="The relationships of a Power BI dataset could not be "
+                    "mapped; its semanticModel is emitted without them.",
+                    context=f"dataset={dataset.name} id={dataset.id}",
+                    exc=e,
+                )
         return mcps
+
+    def _relationships(
+        self, dataset: data_classes.PowerBIDataset, held: List[data_classes.Table]
+    ) -> List[SemanticModelRelationshipInput]:
+        # Without the schema the join columns are not in DataHub. Resolving only
+        # held tables, under the foreign keys' gates, adds no new
+        # unresolved-relationship warnings.
+        if not (
+            self._config.extract_model_relationships
+            and self._config.extract_dataset_schema
+        ):
+            return []
+        # The SDK refuses to emit a model whose join path names an alias it
+        # does not hold, such as a table that failed or another model claimed.
+        held_ids = {id(table) for table in held}
+        relationships: List[SemanticModelRelationshipInput] = []
+        for table in held:
+            for rel in self._tables.model_relationships(table):
+                key = ("relationship", dataset.id, rel.name)
+                if id(rel.to_table) not in held_ids:
+                    if self._first_seen(key):
+                        self._report.semantic_model_relationships_dropped += 1
+                    continue
+                # A join path has no active flag; emitting an inactive one
+                # would present it as the model's default join.
+                if not rel.relationship.is_active:
+                    if self._first_seen(key):
+                        self._report.semantic_model_inactive_relationships_skipped += 1
+                    continue
+                relationships.append(
+                    SemanticModelRelationshipInput(
+                        name=rel.name,
+                        from_alias=rel.from_table.name,
+                        from_columns=[rel.from_column],
+                        to_alias=rel.to_table.name,
+                        to_columns=[rel.to_column],
+                    )
+                )
+        return relationships
 
     def _table(
         self,
@@ -181,14 +298,15 @@ class PowerBiSemanticModelMapper:
         workspace: data_classes.Workspace,
         workspace_container_key: Optional[ContainerKey],
         ds_urn: str,
-        model_urn: str,
+        model: SemanticModel,
     ) -> List[MetadataChangeProposalWrapper]:
+        model_urn = str(model.urn)
         claimed_by = self._table_models.get(ds_urn, model_urn)
         if claimed_by != model_urn:
             # The first model keeps the table. This model still returns the
             # URN, which chart inputs and report lineage are built from, with
             # an aspect that overwrites nothing the first model writes.
-            if self._first_seen(f"skipped:{ds_urn}:{model_urn}"):
+            if self._first_seen(("skipped", ds_urn, model_urn)):
                 self._report.semantic_model_tables_skipped += 1
                 self._report.warning(
                     title=_TABLE_CLAIMED_TITLE,
@@ -228,6 +346,7 @@ class PowerBiSemanticModelMapper:
             else {SemanticModelPropertiesClass.ASPECT_NAME}
         )
         mcps.extend(mcp for mcp in logical.as_mcps() if mcp.aspectName in kept)
+        model.add_dataset(logical)
         # Claimed only once built, so a failed build leaves the table free.
         self._table_models[ds_urn] = model_urn
         if self._first_seen(ds_urn):
@@ -310,6 +429,8 @@ class PowerBiSemanticModelMapper:
             # semanticModel has no container aspect; the browse path files it
             # under its workspace.
             browse_path=workspace_container_key,
+            owners=self._tables.dataset_owners(dataset) or None,
+            tags=self._tables.endorsement_tags(dataset.tags) or None,
         )
 
     def _metric(
@@ -377,8 +498,8 @@ class PowerBiSemanticModelMapper:
     def _queue(self, entity: Entity) -> None:
         self._pending[str(entity.urn)] = entity
 
-    def _first_seen(self, urn: str) -> bool:
-        if urn in self._seen_urns:
+    def _first_seen(self, key: Hashable) -> bool:
+        if key in self._seen:
             return False
-        self._seen_urns.add(urn)
+        self._seen.add(key)
         return True

@@ -99,6 +99,7 @@ from datahub.ingestion.source.powerbi.powerbi_selection import (
 )
 from datahub.ingestion.source.powerbi.powerbi_semantic_model import (
     MeasureUpstreams,
+    ModelRelationship,
     PowerBiSemanticModelMapper,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.composite_model import (
@@ -169,7 +170,6 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
 )
 from datahub.metadata.urns import ChartUrn, DatasetUrn
-from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sqlglot_lineage import ColumnLineageInfo, ColumnRef
 from datahub.utilities.dedup_list import deduplicate_list
 from datahub.utilities.file_backed_collections import FileBackedDict
@@ -593,6 +593,7 @@ class Mapper:
         self._workspaces: Mapping[str, powerbi_data_classes.Workspace] = {}
         self._emitted_workspace_urns: Set[str] = set()
         self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
+        self.__unresolved_relationships: Set[Tuple[str, str]] = set()
 
         self._semantic_mapper = PowerBiSemanticModelMapper(
             config=config, reporter=reporter, tables=self
@@ -650,9 +651,9 @@ class Mapper:
             )
         )
 
-    def _foreign_keys_for_table(
-        self, table: powerbi_data_classes.Table, ds_urn: str
-    ) -> List[ForeignKeyConstraintClass]:
+    def model_relationships(
+        self, table: powerbi_data_classes.Table
+    ) -> List[ModelRelationship]:
         """Semantic-model relationships whose `from` side is this table."""
         if not self.__config.extract_model_relationships or table.dataset is None:
             return []
@@ -660,7 +661,7 @@ class Mapper:
         # the relationships come from the definition while the tables and
         # columns keep the admin scan's spelling.
         tables_by_name = {t.name.casefold(): t for t in table.dataset.tables}
-        constraints: List[ForeignKeyConstraintClass] = []
+        resolved: List[ModelRelationship] = []
         for relationship in table.dataset.relationships:
             if relationship.from_table.casefold() != table.name.casefold():
                 continue
@@ -688,20 +689,34 @@ class Mapper:
                     f"unknown column {relationship.to_table}.{relationship.to_column}",
                 )
                 continue
-            to_urn = self.make_dataset_urn_for_table(to_table)
-            name = (
-                f"{relationship.from_table}.{relationship.from_column} -> "
-                f"{relationship.to_table}.{relationship.to_column}"
+            resolved.append(
+                ModelRelationship(
+                    relationship=relationship,
+                    from_table=table,
+                    from_column=from_column,
+                    to_table=to_table,
+                    to_column=to_column,
+                )
             )
-            if not relationship.is_active:
-                name = f"{name} (inactive)"
+        return resolved
+
+    def _foreign_keys_for_table(
+        self, table: powerbi_data_classes.Table, ds_urn: str
+    ) -> List[ForeignKeyConstraintClass]:
+        constraints: List[ForeignKeyConstraintClass] = []
+        for relationship in self.model_relationships(table):
+            to_urn = self.make_dataset_urn_for_table(relationship.to_table)
             # ForeignKeyConstraint semantics: sourceFields live on this dataset,
             # foreignFields on the referenced (foreign) dataset.
             constraints.append(
                 ForeignKeyConstraintClass(
-                    name=name,
-                    sourceFields=[builder.make_schema_field_urn(ds_urn, from_column)],
-                    foreignFields=[builder.make_schema_field_urn(to_urn, to_column)],
+                    name=relationship.name,
+                    sourceFields=[
+                        builder.make_schema_field_urn(ds_urn, relationship.from_column)
+                    ],
+                    foreignFields=[
+                        builder.make_schema_field_urn(to_urn, relationship.to_column)
+                    ],
                     foreignDataset=to_urn,
                 )
             )
@@ -713,11 +728,18 @@ class Mapper:
         table: powerbi_data_classes.Table,
         reason: str,
     ) -> None:
+        context = f"table={table.full_name}, relationship={relationship.name}, {reason}"
+        # Both the foreign keys and the semantic model resolve each relationship,
+        # and a dataset is mapped once per report or tile using it.
+        key = (table.dataset.id if table.dataset else "", context)
+        if key in self.__unresolved_relationships:
+            return
+        self.__unresolved_relationships.add(key)
         self.__reporter.relationships_unresolved += 1
         self.__reporter.warning(
             title="Relationship Not Mapped",
             message="A semantic-model relationship references a table or column that is not in the model's schema; no foreign key is emitted for it.",
-            context=f"table={table.full_name}, relationship={relationship.name}, {reason}",
+            context=context,
         )
 
     def extract_dataset_schema(
@@ -2364,18 +2386,11 @@ class Mapper:
         if self.__config.extract_dataset_schema:
             dataset_mcps.extend(self.extract_dataset_schema(table, ds_urn))
 
-        # normally, the person who configures the dataset will be the most accurate person for ownership
-        if (
-            self.__config.extract_ownership
-            and self.__config.ownership.dataset_configured_by_as_owner
-            and dataset.configuredBy
-        ):
-            user_urn = self.create_datahub_owner_urn(dataset.configuredBy)
-            owner_class = OwnerClass(owner=user_urn, type=OwnershipTypeClass.NONE)
+        owners = self.dataset_owners(dataset)
+        if owners:
             dataset_mcps.append(
                 MetadataChangeProposalWrapper(
-                    entityUrn=ds_urn,
-                    aspect=OwnershipClass(owners=[owner_class]),
+                    entityUrn=ds_urn, aspect=OwnershipClass(owners=owners)
                 )
             )
 
@@ -2412,6 +2427,19 @@ class Mapper:
         self.extract_profile(dataset_mcps, dataset, table, ds_urn)
         return dataset_mcps
 
+    def dataset_owners(
+        self, dataset: powerbi_data_classes.PowerBIDataset
+    ) -> List[OwnerClass]:
+        # The person who configures the dataset is normally the most accurate owner.
+        if (
+            self.__config.extract_ownership
+            and self.__config.ownership.dataset_configured_by_as_owner
+            and dataset.configuredBy
+        ):
+            user_urn = self.create_datahub_owner_urn(dataset.configuredBy)
+            return [OwnerClass(owner=user_urn, type=OwnershipTypeClass.NONE)]
+        return []
+
     def measure_upstreams(
         self,
         table: powerbi_data_classes.Table,
@@ -2443,8 +2471,8 @@ class Mapper:
             fields=list(dict.fromkeys(fields)),
         )
 
-    def take_semantic_model_entities(self) -> List[Entity]:
-        return self._semantic_mapper.take_entities()
+    def take_semantic_model_workunits(self) -> List[MetadataWorkUnit]:
+        return self._semantic_mapper.take_workunits()
 
     def paginated_report_datasource_urns(
         self,
@@ -2945,12 +2973,18 @@ class Mapper:
         entity_type: str,
         tags: List[str],
     ) -> None:
-        if self.__config.extract_endorsements_to_tags and tags:
-            tags_mcp = MetadataChangeProposalWrapper(
-                entityUrn=entity_urn,
-                aspect=self.transform_tags(tags),
+        endorsements = self.endorsement_tags(tags)
+        if endorsements:
+            list_of_mcps.append(
+                MetadataChangeProposalWrapper(
+                    entityUrn=entity_urn, aspect=GlobalTagsClass(tags=endorsements)
+                )
             )
-            list_of_mcps.append(tags_mcp)
+
+    def endorsement_tags(self, tags: Optional[List[str]]) -> List[TagAssociationClass]:
+        if not self.__config.extract_endorsements_to_tags or not tags:
+            return []
+        return self.transform_tags(tags).tags
 
     def _make_user_urn(self, user: powerbi_data_classes.User) -> str:
         """
@@ -4336,7 +4370,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
 
         # The semanticModel and metric entities of the datasets mapped above,
         # in this workspace's stream so its stale-entity removal sees them.
-        yield from auto_workunit(self.mapper.take_semantic_model_entities())
+        yield from self.mapper.take_semantic_model_workunits()
 
     def _get_dashboard_patch_work_unit(
         self,

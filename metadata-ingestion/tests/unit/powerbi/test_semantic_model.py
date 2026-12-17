@@ -8,7 +8,10 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.source.common.semantic_model_gate import ResolvedEmitDecision
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
-from datahub.ingestion.source.powerbi import powerbi as powerbi_module
+from datahub.ingestion.source.powerbi import (
+    powerbi as powerbi_module,
+    powerbi_semantic_model as powerbi_semantic_model_module,
+)
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -24,6 +27,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     FabricArtifact,
     Measure,
     PowerBIDataset,
+    Relationship,
     Table,
     Workspace,
 )
@@ -31,6 +35,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ContainerClass,
     DatasetProfileClass,
+    GlobalTagsClass,
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
     MetricInfoClass,
@@ -38,6 +43,7 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     NumberTypeClass,
     OperationClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -76,9 +82,9 @@ class _Setup:
         model and metric entities it queues, as the source turns them into
         workunits."""
         tables = self.mapper.to_datahub_dataset(dataset, workspace or _workspace())
-        entities = self.mapper.take_semantic_model_entities()
+        entities = self.mapper.take_semantic_model_workunits()
         emitted: List[Emitted] = []
-        for wu in auto_workunit([*tables, *entities]):
+        for wu in [*auto_workunit(tables), *entities]:
             assert isinstance(
                 wu.metadata,
                 (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
@@ -678,3 +684,232 @@ def test_dataset_containers_ignored_with_a_warning() -> None:
     # No graph is the OSS path, where an explicit true is honoured.
     assert source.source_config.emit_semantic_model_entities is True
     assert source.reporter.warnings
+
+
+def _dataset_with_relationship() -> PowerBIDataset:
+    dataset = _dataset_with_zones()
+    trips = dataset.tables[0]
+    assert trips.columns is not None
+    # Key columns are usually hidden; the join must still resolve.
+    trips.columns.append(
+        Column(
+            name="zone_id",
+            dataType="Int64",
+            isHidden=True,
+            datahubDataType=NumberTypeClass(),
+        )
+    )
+    dataset.relationships = [
+        Relationship("r1", "GREEN_TRIPDATA_2017", "ZONE_ID", "zones", "zone_id"),
+        Relationship("r2", "green_tripdata_2017", "zone_id", "missing", "id"),
+    ]
+    return dataset
+
+
+def _relationships_setup() -> _Setup:
+    return _setup(extract_model_relationships=True, enrich_from_item_definitions=True)
+
+
+def test_model_carries_the_relationships_between_its_tables() -> None:
+    setup = _relationships_setup()
+    mcps = setup.emit(_dataset_with_relationship())
+
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    (relationship,) = model_info.relationships
+    # Aliases are the logical datasets' aliases, in the model's spelling.
+    assert relationship.from_ == "green_tripdata_2017"
+    assert relationship.fromColumns == ["zone_id"]
+    assert relationship.to == "zones"
+    assert relationship.toColumns == ["zone_id"]
+    # The foreign-key path and the model resolve the same relationships.
+    assert setup.report.relationships_unresolved == 1
+
+
+def test_model_relationships_follow_extract_model_relationships() -> None:
+    mcps = _setup().emit(_dataset_with_relationship())
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    assert not model_info.relationships
+
+
+def test_inactive_relationships_are_skipped_and_counted() -> None:
+    setup = _relationships_setup()
+    dataset = _dataset_with_relationship()
+    dataset.relationships[0].is_active = False
+    mcps = setup.emit(dataset)
+
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    assert not model_info.relationships
+    assert setup.report.semantic_model_inactive_relationships_skipped == 1
+
+
+def test_relationship_to_a_table_of_another_model_is_dropped() -> None:
+    setup = _relationships_setup()
+    setup.emit(_dataset())
+    twin = _dataset_with_relationship()
+    twin.id = "ds-456"
+    twin.relationships.append(
+        Relationship("r3", "zones", "zone_id", "green_tripdata_2017", "zone_id")
+    )
+
+    # green_tripdata_2017 stays with the first model.
+    mcps = setup.emit(twin)
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    assert not model_info.relationships
+    assert setup.report.semantic_model_relationships_dropped == 1
+    # The other model's table is not resolved here, so r2 raises no warning.
+    assert setup.report.relationships_unresolved == 0
+
+
+def test_tables_sharing_a_urn_keep_only_the_join_paths_of_the_held_alias() -> None:
+    setup = _relationships_setup()
+    dataset = _dataset_with_relationship()
+    trips = dataset.tables[0]
+    twin = Table(
+        name="green tripdata 2017",
+        full_name=trips.full_name,
+        columns=trips.columns,
+        measures=[],
+    )
+    twin.dataset = dataset
+    # The SDK keeps the alias attached last for the shared URN.
+    dataset.tables.insert(0, twin)
+    dataset.relationships = [
+        Relationship("r1", "green tripdata 2017", "zone_id", "zones", "zone_id")
+    ]
+
+    mcps = setup.emit(dataset)
+
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    assert not model_info.relationships
+    assert not setup.report.failures
+
+
+def test_relationships_that_fail_leave_the_tables_and_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = _relationships_setup()
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(setup.mapper._semantic_mapper, "_relationships", fail)
+
+    mcps = setup.emit(_dataset_with_relationship())
+
+    assert _urns_with(mcps, SemanticModelPropertiesClass) == {_DS_URN, _ZONES_URN}
+    (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
+    assert not model_info.relationships
+    assert setup.report.semantic_model_relationships_failed == 1
+    assert [f.title for f in setup.report.failures] == [
+        "Semantic Model Relationships Not Built"
+    ]
+
+
+def test_an_entity_that_fails_validation_does_not_stop_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = _setup()
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(powerbi_semantic_model_module.SemanticModel, "as_mcps", fail)
+
+    mcps = setup.emit(_dataset())
+
+    assert not _aspects_of(mcps, SemanticModelInfoClass)
+    assert _aspects_of(mcps, MetricInfoClass)
+    assert setup.report.semantic_entities_failed == 1
+    assert [f.title for f in setup.report.failures] == ["Semantic Entity Not Emitted"]
+
+
+def test_unresolved_relationships_are_counted_per_dataset() -> None:
+    # Classic shape: two datasets with the same table and relationship names.
+    setup = _relationships_setup()
+    setup.config.emit_semantic_model_entities = False
+    for dataset_id in ("ds-1", "ds-2"):
+        dataset = _dataset_with_relationship()
+        dataset.id = dataset_id
+        setup.emit(dataset)
+        setup.emit(dataset)
+    assert setup.report.relationships_unresolved == 2
+
+
+def test_model_carries_the_dataset_owner_and_endorsement_tags() -> None:
+    dataset = _dataset()
+    dataset.configuredBy = "owner@example.com"
+    dataset.tags = ["Certified"]
+    mcps = _setup(
+        extract_ownership=True,
+        ownership={"dataset_configured_by_as_owner": True},
+        extract_endorsements_to_tags=True,
+    ).emit(dataset)
+    model_urn = _model_urn(mcps)
+
+    (ownership,) = _table_aspects(mcps, model_urn, OwnershipClass)
+    # The same owner as the model's tables.
+    assert [o.owner for o in ownership.owners] == [
+        o.owner for o in _table_aspects(mcps, _DS_URN, OwnershipClass)[0].owners
+    ]
+    (tags,) = _table_aspects(mcps, model_urn, GlobalTagsClass)
+    assert [t.tag for t in tags.tags] == ["urn:li:tag:Certified"]
+
+
+def test_model_has_no_owner_or_tags_when_their_extraction_is_off() -> None:
+    dataset = _dataset()
+    dataset.configuredBy = "owner@example.com"
+    dataset.tags = ["Certified"]
+    mcps = _setup().emit(dataset)
+    model_urn = _model_urn(mcps)
+    assert not _table_aspects(mcps, model_urn, OwnershipClass)
+    assert not _table_aspects(mcps, model_urn, GlobalTagsClass)
+
+
+def _dataset_with_hidden_fields() -> PowerBIDataset:
+    dataset = _dataset()
+    table = dataset.tables[0]
+    assert table.columns is not None and table.measures is not None
+    table.columns.append(
+        Column(
+            name="vendor_key",
+            dataType="Int64",
+            isHidden=True,
+            datahubDataType=NumberTypeClass(),
+        )
+    )
+    table.measures.append(
+        Measure(
+            name="Helper",
+            expression="SUM(green_tripdata_2017[vendor_key])",
+            isHidden=True,
+            datahubDataType=NumberTypeClass(),
+        )
+    )
+    return dataset
+
+
+_HIDDEN_FIELD_URNS = {
+    f"urn:li:schemaField:({_DS_URN},vendor_key)",
+    f"urn:li:schemaField:({_DS_URN},Helper)",
+}
+
+
+def test_hidden_measures_are_not_metrics_but_stay_annotated_fields() -> None:
+    setup = _setup()
+    mcps = setup.emit(_dataset_with_hidden_fields())
+
+    assert [m.name for m in _aspects_of(mcps, MetricInfoClass)] == ["Total Trips"]
+    assert setup.report.hidden_measures_skipped == 1
+    # Annotated, so stale-entity removal keeps their schemaField entities.
+    assert _urns_with(mcps, SemanticFieldAnnotationClass) >= _HIDDEN_FIELD_URNS
+
+
+def test_include_hidden_measures_as_metrics() -> None:
+    setup = _setup(include_hidden_measures_as_metrics=True)
+    mcps = setup.emit(_dataset_with_hidden_fields())
+
+    assert {m.name for m in _aspects_of(mcps, MetricInfoClass)} == {
+        "Total Trips",
+        "Helper",
+    }
+    assert setup.report.hidden_measures_skipped == 0

@@ -536,6 +536,13 @@ class PowerBiDashboardSourceReport(
     semantic_model_tables_skipped: int = 0
     semantic_model_datasets_failed: int = 0
     metrics_failed: int = 0
+    hidden_measures_skipped: int = 0
+    semantic_entities_failed: int = 0
+    semantic_model_relationships_failed: int = 0
+    # Join paths to a table the model does not hold (failed, or claimed by
+    # another model).
+    semantic_model_relationships_dropped: int = 0
+    semantic_model_inactive_relationships_skipped: int = 0
 
     def report_dashboards_scanned(self, count: int = 1) -> None:
         self.dashboards_scanned += count
@@ -924,6 +931,14 @@ class PowerBiDashboardSourceConfig(
             "`None` (default): follow the server (on for DataHub Cloud >= 2.1.0 "
             "unless Metrics is disabled; off for OSS). `true`: request it. `false`: "
             "keep the classic shape. Use stateful ingestion when switching."
+        ),
+    )
+    include_hidden_measures_as_metrics: bool = pydantic.Field(
+        default=False,
+        description=(
+            "With `emit_semantic_model_entities`, also emit measures marked hidden "
+            "as `metric` entities. Hidden measures and columns stay annotated "
+            "fields of their table either way."
         ),
     )
     # Enable/Disable extracting lineage information from PowerBI Native query
