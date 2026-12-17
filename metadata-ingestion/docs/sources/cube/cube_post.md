@@ -39,10 +39,10 @@ A Cube deployment can read from several data sources, and each cube picks one wi
 - On Cube Cloud with the Metadata API, each table and column reference names its data source, so no extra requests are made.
 - Otherwise, when Cube Cloud lists more than one data source, or `data_source_warehouses` names a data source other than `default`, the connector sends one `/v1/sql` request per cube. Cube compiles the query to SQL and reports its data source without running it against the warehouse. Private cubes (`public: false`) are not looked up, because Cube refuses queries on them; they use the top-level `warehouse_*` settings unless the Metadata API names their data source. If a request fails, the cube's lineage uses the top-level `warehouse_*` settings and the failure is counted in the report.
 
-The `default` data source, and any cube whose data source is unknown, uses the top-level `warehouse_*` settings. Any other data source gets the platform Cube Cloud reports for it and its database (or `warehouse_database` if Cube reports none):
+The `default` data source, and any cube whose data source is unknown, uses the top-level `warehouse_*` settings. Any other data source gets the platform and database Cube Cloud reports for it:
 
-- On the same platform as the default, it keeps `warehouse_platform_instance`, `warehouse_env` and `convert_lineage_urns_to_lowercase`. If it is a separate account, such as a second Snowflake account, set its `platform_instance` explicitly.
-- On a different platform, it gets `warehouse_env` and no platform instance.
+- On the same platform as the `default` data source (including a data source of the same type when `warehouse_platform` names it differently, such as `glue` for Athena), it keeps the `default` data source's platform, instance, env and lowercasing, including any `data_source_warehouses` override for `default`, and uses its database if Cube reports none. If it is a separate account, such as a second Snowflake account, set its `platform_instance` explicitly.
+- On a different platform, it gets `warehouse_env`, no platform instance and no default database.
 
 On Cube Core, which does not list its data sources, set `platform` for each one. Override any of these per data source, including `default`, with `data_source_warehouses`:
 
@@ -62,7 +62,7 @@ source:
         database: my-gcp-project
 ```
 
-If `warehouse_platform` is set explicitly, the connector lists the Cube Cloud data sources only when `data_source_warehouses` is also set. A data source with no known platform falls back to the top-level settings, with a warning. Set `resolve_data_sources: false` to use the top-level settings for every cube.
+The connector lists the Cube Cloud data sources even when `warehouse_platform` is set, so other data sources still get their own platform. A data source with no known platform falls back to the top-level settings, with a warning. Set `resolve_data_sources: false` to use the top-level settings for every cube. This is also how to keep the earlier behavior: before per-data-source lineage, every cube used the top-level settings, so upgrading moves the lineage of cubes on other data sources to their own warehouse, and on deployments whose Metadata API does not name each reference's data source it adds one `/v1/sql` request per cube.
 
 #### Reports and workbooks (Cube Cloud Platform API)
 

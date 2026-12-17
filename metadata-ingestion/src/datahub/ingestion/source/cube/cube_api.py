@@ -276,19 +276,24 @@ class CubeAPIClient:
             )
             return self._get_cloud_entities(include_private=False)
 
-    def get_data_sources(self) -> List[CloudDataSource]:
+    def get_data_sources(self, warn_on_failure: bool = True) -> List[CloudDataSource]:
         if self.config.deployment_type != CubeDeploymentType.CLOUD:
             return []
         try:
             raw = self._request(HTTP_METHOD_GET, API_ENDPOINT_DATA_SOURCES, bearer=True)
             return CloudDataSourcesResponse.model_validate(raw).data.data_sources
         except (requests.RequestException, ValueError) as e:
+            if not warn_on_failure:
+                logger.info(f"Could not list Cube data sources: {e}")
+                return []
             self.report.warning(
                 title="Could not list Cube data sources",
                 message=(
                     "Warehouse platform/database auto-detection and per-data-source "
-                    "lineage were skipped; set warehouse_platform and "
-                    "data_source_warehouses explicitly if warehouse lineage is missing."
+                    "lineage were skipped. Set `warehouse_platform` if it is not set, "
+                    "and set `platform` under `data_source_warehouses` for each "
+                    "non-default data source, or set `resolve_data_sources: false` "
+                    "if all cubes use one data source."
                 ),
                 exc=e,
             )

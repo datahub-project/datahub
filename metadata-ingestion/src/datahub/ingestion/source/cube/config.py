@@ -6,7 +6,10 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 
 from datahub.configuration._config_enum import ConfigEnum
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, Enables
-from datahub.configuration.source_common import DatasetSourceConfigMixin
+from datahub.configuration.source_common import (
+    DatasetSourceConfigMixin,
+    validate_env,
+)
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
@@ -62,6 +65,12 @@ class CubeDataSourceWarehouseConfig(ConfigModel):
         default=None,
         description="Defaults to the top-level `convert_lineage_urns_to_lowercase`.",
     )
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, v: Optional[str]) -> Optional[str]:
+        # None inherits `warehouse_env`; anything else is normalized like it.
+        return validate_env(v) if v is not None else None
 
 
 class CubeSourceConfig(
@@ -255,8 +264,9 @@ class CubeSourceConfig(
         default=None,
         description=(
             "Database name to prepend to upstream warehouse table references that do "
-            "not already include one. If unset, it is taken from the Cube data source "
-            "definition when available."
+            "not already include one. If unset and `warehouse_platform` is "
+            "auto-detected, it is taken from the Cube data source definition when "
+            "available."
         ),
     )
     convert_lineage_urns_to_lowercase: bool = Field(
@@ -289,7 +299,10 @@ class CubeSourceConfig(
             "cubes use several data sources. The `default` data source uses the "
             "top-level `warehouse_*` settings, overridden by any entry here. "
             "Another data source with no entry gets the platform and database "
-            "Cube Cloud reports for it, `warehouse_env`, and no platform instance."
+            "Cube Cloud reports for it. On the same platform as `default` it "
+            "keeps `default`'s platform instance, env and lowercasing and, if "
+            "Cube reports no database, its database; on a different platform it gets "
+            "`warehouse_env` and no platform instance or default database."
         ),
     )
 

@@ -738,6 +738,10 @@ def test_view_over_private_cube_reaches_warehouse_only_with_include_private(
 
     requests_mock.get(f"{_API_URL}/v1/meta", json={"cubes": []})
     requests_mock.post(f"{_API_URL}/v1/entities/all", json=entities)
+    requests_mock.get(
+        f"{_API_URL}/v1/data-sources",
+        json={"data": {"data_sources": [{"name": "default", "type": "postgres"}]}},
+    )
     source = _source(
         deployment_type="CLOUD",
         warehouse_platform="postgres",
@@ -799,6 +803,10 @@ def test_private_member_of_public_cube_is_ingested_with_include_private(
         },
     )
     requests_mock.post(f"{_API_URL}/v1/entities/all", json=entities)
+    requests_mock.get(
+        f"{_API_URL}/v1/data-sources",
+        json={"data": {"data_sources": [{"name": "default", "type": "postgres"}]}},
+    )
     source = _source(
         deployment_type="CLOUD",
         warehouse_platform="postgres",

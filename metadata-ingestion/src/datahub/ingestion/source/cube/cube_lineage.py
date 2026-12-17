@@ -75,6 +75,9 @@ class CubeLineageBuilder:
         )
         self._data_sources = {ds.name: ds for ds in data_sources}
         self._primary_data_source = primary_data_source
+        self._primary_type_platform = self._mapped_platform(
+            self._data_sources.get(primary_data_source)
+        )
         self._data_source_resolver = data_source_resolver
         self._targets: Dict[str, WarehouseTarget] = {}
         self._sql_tables_cache: Dict[str, List[str]] = {}
@@ -114,35 +117,37 @@ class CubeLineageBuilder:
         if data_source == self._primary_data_source:
             base = self._default_target
         else:
+            # The primary data source's settings, including its override.
+            primary = self._target(self._primary_data_source)
             ds = self._data_sources.get(data_source)
-            platform = (
-                DATA_SOURCE_TYPE_TO_PLATFORM.get(ds.type.lower())
-                if ds is not None and ds.type
-                else None
-            )
+            platform = self._mapped_platform(ds)
+            if platform is not None and platform == self._primary_type_platform:
+                # Same warehouse type as the primary data source: use its
+                # platform, which may be an alias (e.g. glue for athena), so
+                # their URNs match.
+                platform = primary.platform
             if platform is None and not (override and override.platform):
-                # Without a data source list (Core, or warehouse_platform set)
+                # Without a data source list (Core, or the list could not be fetched)
                 # an unconfigured data source silently keeps today's settings.
                 if not self._data_sources and override is None:
-                    return self._default_target
+                    return primary
                 self.report.warning(
                     title="No warehouse platform for Cube data source",
                     message=(
-                        "Lineage of cubes on this data source uses the top-level "
-                        "warehouse settings. Set its `platform` under "
+                        "Lineage of cubes on this data source uses the default data "
+                        "source's warehouse settings. Set its `platform` under "
                         "`data_source_warehouses` to fix it."
                     ),
                     context=f"{data_source}: {ds.type if ds else 'unknown type'}",
                 )
-                return self._default_target
+                return primary
             platform = override.platform if override and override.platform else platform
             database = ds.database if ds is not None else None
-            if platform == self._default_target.platform:
-                # Same platform as the default: keep its instance, env and
+            if platform == primary.platform:
+                # Same platform as the primary: keep its instance, env and
                 # casing so upgrading does not silently move existing URNs.
                 base = dataclasses.replace(
-                    self._default_target,
-                    database=database or self._default_target.database,
+                    primary, database=database or primary.database
                 )
             else:
                 base = dataclasses.replace(
@@ -154,6 +159,12 @@ class CubeLineageBuilder:
         if override is None:
             return base
         return dataclasses.replace(base, **override.model_dump(exclude_none=True))
+
+    @staticmethod
+    def _mapped_platform(ds: Optional[CloudDataSource]) -> Optional[str]:
+        if ds is None or not ds.type:
+            return None
+        return DATA_SOURCE_TYPE_TO_PLATFORM.get(ds.type.lower())
 
     def _entity_data_source(self, entity: CubeEntity) -> Optional[str]:
         # The Metadata API names the data source on each reference; otherwise

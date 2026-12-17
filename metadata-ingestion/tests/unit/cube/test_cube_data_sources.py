@@ -100,6 +100,53 @@ def test_default_override_applies_without_data_source_list() -> None:
     ]
 
 
+def test_same_type_data_source_keeps_aliased_default_platform() -> None:
+    # warehouse_platform names the default's warehouse differently from the
+    # type mapping (glue for athena): another source of the same type must
+    # keep that platform and instance, not switch to the mapped one.
+    builder = CubeLineageBuilder(
+        config=_config(warehouse_platform_instance="prod"),
+        ctx=PipelineContext(run_id="test"),
+        warehouse_platform="glue",
+        warehouse_database="db",
+        report=CubeSourceReport(),
+        data_sources=[
+            CloudDataSource(name="default", type="athena"),
+            CloudDataSource(name="athena2", type="athena"),
+        ],
+    )
+
+    assert _upstreams(builder.build(_cube("orders", "athena2"))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:glue,prod.db.public.orders,PROD)"
+    ]
+    assert not builder.report.warnings
+
+
+def test_same_type_data_source_follows_default_override() -> None:
+    # The alias and instance set for `default` through data_source_warehouses
+    # must carry to another data source of the same type.
+    builder = CubeLineageBuilder(
+        config=_config(
+            data_source_warehouses={
+                "default": {"platform": "glue", "platform_instance": "prod"}
+            }
+        ),
+        ctx=PipelineContext(run_id="test"),
+        warehouse_platform="athena",
+        warehouse_database="db",
+        report=CubeSourceReport(),
+        data_sources=[
+            CloudDataSource(name="default", type="athena"),
+            CloudDataSource(name="athena2", type="athena"),
+        ],
+    )
+
+    for data_source in ("default", "athena2"):
+        assert _upstreams(builder.build(_cube("orders", data_source))) == [
+            "urn:li:dataset:(urn:li:dataPlatform:glue,prod.db.public.orders,PROD)"
+        ]
+
+
 def test_sql_api_data_source_read_from_nested_or_list_response() -> None:
     client = CubeAPIClient(_config(), CubeSourceReport())
     member = CubeMember(name="count", is_measure=True)
@@ -208,6 +255,87 @@ def test_cube_data_source_resolved_via_sql_api() -> None:
         "default": 3,
         "bigquery_src": 1,
     }
+
+
+def test_explicit_warehouse_platform_still_resolves_data_sources() -> None:
+    # warehouse_platform set and no data_source_warehouses: the data source list
+    # must still be fetched, or cubes on other sources get the default platform.
+    source = CubeSource(
+        _config(
+            deployment_type="CLOUD",
+            use_metadata_api=False,
+            include_hidden=True,
+            warehouse_platform="postgres",
+            warehouse_database="analytics",
+        ),
+        PipelineContext(run_id="test"),
+    )
+    with rm.Mocker() as m:
+        _mock_deployment(
+            m,
+            data_sources=[
+                {"name": "default", "type": "postgres", "database": "analytics"},
+                {"name": "bigquery_src", "type": "bigquery", "database": "proj"},
+            ],
+            sql_data_sources={"orders": "default", "events": "bigquery_src"},
+        )
+        lineage = _lineage_by_cube(source)
+
+    assert source.config.warehouse_platform == "postgres"
+    assert lineage["orders"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.public.orders,PROD)"
+    ]
+    assert lineage["events"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:bigquery,proj.public.events,PROD)"
+    ]
+
+
+def test_resolve_data_sources_disabled_skips_data_source_list() -> None:
+    source = CubeSource(
+        _config(
+            deployment_type="CLOUD",
+            use_metadata_api=False,
+            warehouse_platform="postgres",
+            resolve_data_sources=False,
+        ),
+        PipelineContext(run_id="test"),
+    )
+    with rm.Mocker() as m:
+        _mock_deployment(
+            m,
+            data_sources=[
+                {"name": "default", "type": "postgres"},
+                {"name": "bigquery_src", "type": "bigquery"},
+            ],
+            sql_data_sources={"events": "bigquery_src"},
+        )
+        lineage = _lineage_by_cube(source)
+        paths = [r.path for r in m.request_history]
+
+    assert not [p for p in paths if p.endswith(("/v1/data-sources", "/v1/sql"))]
+    assert lineage["events"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,public.events,PROD)"
+    ]
+
+
+def test_data_source_list_failure_is_quiet_with_explicit_platform() -> None:
+    source = CubeSource(
+        _config(
+            deployment_type="CLOUD",
+            use_metadata_api=False,
+            warehouse_platform="postgres",
+        ),
+        PipelineContext(run_id="test"),
+    )
+    with rm.Mocker() as m:
+        _mock_deployment(m, data_sources=[], sql_data_sources={})
+        m.get(f"{_API_URL}/v1/data-sources", status_code=403)
+        lineage = _lineage_by_cube(source)
+
+    assert lineage["orders"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,public.orders,PROD)"
+    ]
+    assert not source.report.warnings
 
 
 def test_single_data_source_makes_no_sql_requests() -> None:

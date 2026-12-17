@@ -203,13 +203,17 @@ class CubeSource(StatefulIngestionSourceBase, TestableSource):
 
     def _resolve_warehouse_defaults(self) -> List[CloudDataSource]:
         # Auto-detect the warehouse platform/database from Cube Cloud data
-        # sources. The list also maps non-default data sources to platforms;
-        # with warehouse_platform set it is only fetched for that purpose.
-        if self.config.warehouse_platform and not (
-            self.config.resolve_data_sources and self.config.data_source_warehouses
-        ):
+        # sources. The list also maps non-default data sources to platforms and
+        # turns on per-cube lookups, so with warehouse_platform set it is still
+        # fetched unless data source resolution is off.
+        if self.config.warehouse_platform and not self.config.resolve_data_sources:
             return []
-        data_sources = self.api_client.get_data_sources()
+        # With the platform set and no per-source settings the list is only a
+        # refinement, so a token that cannot read it should not warn each run.
+        data_sources = self.api_client.get_data_sources(
+            warn_on_failure=not self.config.warehouse_platform
+            or bool(self.config.data_source_warehouses)
+        )
         self.report.data_sources_scanned = len(data_sources)
         if not data_sources or self.config.warehouse_platform:
             return data_sources
