@@ -340,6 +340,7 @@
                 "shared_copy_origin_account": "432143214321",
                 "shared_copy_origin_database": "test-database",
                 "shared_copy_origin_table": "transactions",
+                "shared_copy_origin_region": "us-east-1",
                 "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,owner_domain.test-database.transactions,PROD)"
             },
             "name": "shared-transactions",

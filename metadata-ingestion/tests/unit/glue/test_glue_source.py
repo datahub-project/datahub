@@ -558,6 +558,18 @@ def test_database_resource_link_without_owner_catalog_reports_missing_target() -
     titles = [w.title for w in source.report.warnings]
     assert "Resource link missing target identifiers" in titles
     assert "Failed to read resource-link owner schema from Glue" not in titles
+    # Still a shared copy, but with no owning account there is nothing to link to: the badge
+    # needs an origin URN or account, so neither may be guessed.
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert "shared_copy_origin_account" not in custom_properties
+    assert custom_properties["shared_copy_origin_table"] == "transactions"
 
 
 @pytest.mark.parametrize("include_column_lineage", [True, False])
@@ -1581,6 +1593,11 @@ def test_resource_link_to_view_lineage(
     assert [(u.dataset, u.type) for u in upstreams[0].upstreams] == [expected_upstream]
     assert source.report.num_resource_link_missing_target == expected_missing
     assert source.report.num_resource_link_self_referential == expected_self_referential
+    # View stays first so the UI keeps showing the link as a view.
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "View",
+        "Shared Copy",
+    ]
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:
