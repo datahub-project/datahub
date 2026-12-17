@@ -85,7 +85,7 @@ When creating a Custom MCP plugin, provide:
 
 ### Authentication Types
 
-Plugins support three authentication mechanisms:
+Plugins support four authentication mechanisms:
 
 #### None (Public API)
 
@@ -98,6 +98,10 @@ A single API key shared across all users. The admin provides the key during setu
 <p align="center">
   <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/saas/ai/plugins/auth_shared_api_key.png"/>
 </p>
+
+#### Google Service Account (System wide, signs in as one service account)
+
+For Google Cloud MCP servers such as [BigQuery](./bigquery.md). Google's MCP servers accept only short-lived access tokens, so a shared token would stop working within an hour. Instead, the admin pastes a service account's JSON key; DataHub stores it encrypted and gets a fresh access token from Google for each request. Every user acts as the service account, so its IAM roles decide what the plugin can reach. DataHub accepts only keys of type `service_account`.
 
 #### User API Key (Each User Provides Their Own)
 
