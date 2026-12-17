@@ -7,13 +7,16 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
+import com.linkedin.common.OwnershipType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.ReadItem;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -70,6 +73,14 @@ public class AspectMigrationMutatorTest {
       Ownership migrated = new Ownership();
       migrated.setOwners(new OwnerArray());
       return migrated;
+    }
+  }
+
+  /** Same migration, but the write path only bumps the version. */
+  static class VersionOnlyOnWriteMutator extends TestOwnershipMutator {
+    @Override
+    protected boolean transformsWrites() {
+      return false;
     }
   }
 
@@ -227,7 +238,64 @@ public class AspectMigrationMutatorTest {
     assertEquals((long) item.getSystemMetadata().getSchemaVersion(), 2L); // unchanged
   }
 
+  @Test
+  public void testWriteMutation_transformsWritesFalse_bumpsVersionWithoutTransform() {
+    ChangeMCP item = ownershipItemWithOneOwner();
+
+    List<Pair<ChangeMCP, Boolean>> results =
+        new VersionOnlyOnWriteMutator()
+            .writeMutation(Collections.singletonList(item), retrieverContext)
+            .collect(Collectors.toList());
+
+    assertTrue(results.get(0).getSecond());
+    assertEquals((long) item.getSystemMetadata().getSchemaVersion(), 2L);
+    assertEquals(new Ownership(item.getRecordTemplate().data()).getOwners().size(), 1);
+  }
+
+  @Test
+  public void testWriteMutation_default_transformsPayload() {
+    ChangeMCP item = ownershipItemWithOneOwner();
+
+    mutator()
+        .writeMutation(Collections.singletonList(item), retrieverContext)
+        .collect(Collectors.toList());
+
+    assertEquals((long) item.getSystemMetadata().getSchemaVersion(), 2L);
+    assertTrue(new Ownership(item.getRecordTemplate().data()).getOwners().isEmpty());
+  }
+
+  @Test
+  public void testReadMutation_transformsWritesFalse_stillTransforms() {
+    TestMCP item = ownershipItemWithOneOwner();
+
+    List<Pair<ReadItem, Boolean>> results =
+        new VersionOnlyOnWriteMutator()
+            .readMutation(Collections.singletonList(item), retrieverContext)
+            .collect(Collectors.toList());
+
+    assertTrue(results.get(0).getSecond());
+    assertEquals((long) item.getSystemMetadata().getSchemaVersion(), 2L);
+    assertTrue(new Ownership(item.getRecordTemplate().data()).getOwners().isEmpty());
+  }
+
   // ── Helpers ────────────────────────────────────────────────────────────────
+
+  /** v1 Ownership with one owner, so a transform (which empties the owners) is detectable. */
+  private TestMCP ownershipItemWithOneOwner() {
+    Owner owner =
+        new Owner()
+            .setOwner(UrnUtils.getUrn("urn:li:corpuser:alice"))
+            .setType(OwnershipType.TECHNICAL_OWNER);
+    Ownership ownership = new Ownership().setOwners(new OwnerArray(List.of(owner)));
+    return TestMCP.builder()
+        .urn(DATASET_URN)
+        .changeType(ChangeType.UPSERT)
+        .entitySpec(entityRegistry.getEntitySpec("dataset"))
+        .aspectSpec(entityRegistry.getAspectSpecs().get(OWNERSHIP_ASPECT_NAME))
+        .recordTemplate(ownership)
+        .systemMetadata(new SystemMetadata())
+        .build();
+  }
 
   private TestOwnershipMutator mutator() {
     return new TestOwnershipMutator();
