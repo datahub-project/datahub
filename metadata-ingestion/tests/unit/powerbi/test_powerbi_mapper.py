@@ -18,7 +18,10 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
-from datahub.ingestion.source.powerbi.powerbi import PowerBiDashboardSource
+from datahub.ingestion.source.powerbi.powerbi import (
+    FILTER_PROPERTY_KEYS,
+    PowerBiDashboardSource,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     App,
     AppDashboard,
@@ -27,6 +30,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     MeasureProfile,
     Page,
     PowerBIDataset,
+    ReportFilter,
     ReportType,
     Tile,
     Workspace,
@@ -47,6 +51,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
+from datahub.specific.dashboard import DashboardPatchBuilder
 from tests.unit.powerbi.conftest import (
     POWERBI_BASE_CONFIG,
     MsalStub,
@@ -98,7 +103,7 @@ def _wu_aspects(wus: Iterable[MetadataWorkUnit], cls: Any) -> List[Any]:
 
 def test_dataset_outside_the_endorsement_filter_is_skipped() -> None:
     config = powerbi_config(filter_dataset_endorsements={"allow": ["Certified"]})
-    mapper = make_mapper(config, make_workspace())
+    mapper = make_mapper(config)
     assert (
         mapper.to_datahub_dataset(_dataset(tags=["Promoted"]), make_workspace()) == []
     )
@@ -114,7 +119,7 @@ def test_dataset_tables_carry_view_logic_and_configured_by_owner() -> None:
         ownership={"dataset_configured_by_as_owner": True, "remove_email_suffix": True},
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     mcps = mapper.to_datahub_dataset(
         _dataset(expression='ROW("a",#(lf)1)', configured_by="bob@example.com"),
         workspace,
@@ -135,11 +140,11 @@ def test_dataset_tables_are_grouped_under_a_dataset_container_when_enabled() -> 
         extract_endorsements_to_tags=True,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(tags=["Certified"])
     mcps = mapper.to_datahub_dataset(dataset, workspace)
 
-    dataset_container_urn = mapper.make_container_urn_for_dataset(dataset)
+    dataset_container_urn = mapper.make_container_key_for_dataset(dataset).as_urn()
     table_containers = [
         m.aspect.container
         for m in mcps
@@ -162,8 +167,7 @@ def test_profile_aspect_skips_hidden_and_denied_columns() -> None:
         profiling={"enabled": True},
         profile_pattern={"deny": [".*\\.denied$"]},
     )
-    workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset()
     table = dataset.tables[0]
     table.row_count, table.column_count = 42, 1
@@ -177,7 +181,7 @@ def test_profile_aspect_skips_hidden_and_denied_columns() -> None:
         column.measure_profile = stats
 
     mcps: List[MetadataChangeProposalWrapper] = []
-    mapper.extract_profile(mcps, workspace, dataset, table, "urn:li:dataset:x")
+    mapper.extract_profile(mcps, dataset, table, "urn:li:dataset:x")
     profiles = _aspects(mcps, DatasetProfileClass)
     assert len(profiles) == 1
     assert (profiles[0].rowCount, profiles[0].columnCount) == (42, 1)
@@ -193,11 +197,29 @@ def test_profile_aspect_skips_hidden_and_denied_columns() -> None:
 
 
 def test_profile_aspect_is_not_emitted_when_profiling_is_off() -> None:
-    mapper = make_mapper(powerbi_config(), make_workspace())
+    mapper = make_mapper(powerbi_config())
     dataset = _dataset()
     mcps: List[MetadataChangeProposalWrapper] = []
-    mapper.extract_profile(mcps, make_workspace(), dataset, dataset.tables[0], "urn:x")
+    mapper.extract_profile(mcps, dataset, dataset.tables[0], "urn:x")
     assert mcps == []
+
+
+def test_cross_workspace_profiling_matches_owner_name() -> None:
+    config = powerbi_config(
+        profiling={"enabled": True},
+        profile_pattern={"allow": [r"Sales\.Model\.Orders(?:\.amount)?$"]},
+    )
+    consumer = make_workspace(ws_id="consumer", name="Consumer")
+    mapper = make_mapper(config)
+    dataset = _dataset()
+    table = dataset.tables[0]
+    assert table.columns
+    table.columns[0].measure_profile = MeasureProfile(unique_count=3)
+
+    [profile] = _aspects(
+        mapper.to_datahub_dataset(dataset, consumer), DatasetProfileClass
+    )
+    assert [field.fieldPath for field in profile.fieldProfiles] == ["amount"]
 
 
 # --- dashboards and reports ------------------------------------------------
@@ -211,7 +233,7 @@ def test_dashboard_work_units_wire_charts_to_datasets_and_reports() -> None:
         extract_ownership=True, ownership={"create_corp_user": False}
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset()
     report = make_report(dataset)
     wus = mapper.to_datahub_work_units(
@@ -247,7 +269,7 @@ def test_dashboard_user_work_units_are_secondary_when_users_are_created() -> Non
         ownership={"create_corp_user": True, "use_powerbi_email": True},
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     wus = mapper.to_datahub_work_units(make_dashboard(users=[make_user()]), workspace)
 
     user_wus = [wu for wu in wus if wu.get_urn() == "urn:li:corpuser:alice@example.com"]
@@ -320,7 +342,7 @@ def test_report_work_units_make_pages_charts_with_dataset_edges(
 
 def test_paginated_report_keeps_dataset_edges_when_opted_out() -> None:
     workspace = make_workspace()
-    mapper = make_mapper(powerbi_config(emit_report_dataset_edges=False), workspace)
+    mapper = make_mapper(powerbi_config(emit_report_dataset_edges=False))
     report = make_report(_dataset())
     report.type = ReportType.PaginatedReport
 
@@ -342,7 +364,7 @@ def _source(
     source = PowerBiDashboardSource.__new__(PowerBiDashboardSource)
     source.source_config = config
     source.reporter = PowerBiDashboardSourceReport()
-    source.mapper = make_mapper(config, workspace)
+    source.mapper = make_mapper(config)
     return source
 
 
@@ -440,6 +462,147 @@ def test_dashboard_info_is_patched_only_when_enabled(patch_metadata: bool) -> No
     assert source._get_dashboard_patch_work_unit(other_wu) is other_wu
 
 
+def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
+    """The patch only adds custom properties, so with report field usage on,
+    filter keys absent from this run are removed rather than left stale."""
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis", extract_report_field_usage=True
+        ),
+        workspace,
+    )
+    info_wu = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(powerbi,reports.r-1)",
+        aspect=DashboardInfoClass(
+            title="Report",
+            description="",
+            charts=[],
+            lastModified=ChangeAuditStampsClass(),
+            customProperties={"filters": "[]", "filterCount": "1"},
+        ),
+    ).as_workunit()
+
+    with mock.patch.object(
+        DashboardPatchBuilder,
+        "remove_custom_property",
+        autospec=True,
+        side_effect=DashboardPatchBuilder.remove_custom_property,
+    ) as remove:
+        patched = source._get_dashboard_patch_work_unit(
+            info_wu, report_filter_keys="replace"
+        )
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        # The keys this run sets are added; only the one it does not set is removed.
+        assert [c.args[1] for c in remove.call_args_list] == ["filtersTruncated"]
+
+        # A tile dashboard never gets filter properties from this connector,
+        # so its patch must not remove a value someone else set under them.
+        remove.reset_mock()
+        patched = source._get_dashboard_patch_work_unit(info_wu)
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        assert remove.call_args_list == []
+
+
+@pytest.mark.parametrize(
+    "extract_report_filters, filters_read, replaces_filter_keys",
+    [
+        pytest.param(True, True, True, id="definition_read"),
+        # A refused, failed, skipped or partial read must neither erase nor
+        # overwrite the filters stored by an earlier run.
+        pytest.param(True, False, False, id="definition_not_fully_read"),
+        # Without the flag the patch emits what it did before the flag
+        # existed: no filter keys at all.
+        pytest.param(False, False, False, id="filters_off"),
+    ],
+)
+def test_report_patch_touches_filter_keys_only_when_this_run_owns_them(
+    extract_report_filters: bool, filters_read: bool, replaces_filter_keys: bool
+) -> None:
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis",
+            extract_report_field_usage=extract_report_filters,
+            extract_report_filters=extract_report_filters,
+        ),
+        workspace,
+    )
+    report = make_report(_dataset())
+    report.filters_read = filters_read
+    if extract_report_filters:
+        # What a partial read still parsed.
+        report.filters = [
+            ReportFilter(
+                scope="report",
+                name="f_status",
+                filter_type="Categorical",
+                target=None,
+                fields=[],
+                condition=None,
+            )
+        ]
+    workspace.reports = {report.id: report}
+
+    [patch] = [
+        wu.metadata
+        for wu in source.get_workspace_workunit(workspace)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "dashboardInfo"
+    ]
+    assert patch.aspect is not None
+    filter_paths = {f"/customProperties/{key}" for key in FILTER_PROPERTY_KEYS}
+    touched = {
+        (op["op"], op["path"])
+        for op in json.loads(patch.aspect.value)
+        if op["path"] in filter_paths
+    }
+    if not replaces_filter_keys:
+        assert touched == set()
+    else:
+        assert touched == {
+            ("add", "/customProperties/filters"),
+            ("add", "/customProperties/filterCount"),
+            ("remove", "/customProperties/filtersTruncated"),
+        }
+
+
+def test_full_upsert_writes_the_filters_a_partial_read_parsed() -> None:
+    """Without patch_metadata the aspect is replaced, so leaving the filters
+    out would delete them; the partial read is the best this run has."""
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis",
+            extract_report_field_usage=True,
+            extract_report_filters=True,
+            patch_metadata=False,
+        ),
+        workspace,
+    )
+    report = make_report(_dataset())
+    report.filters = [
+        ReportFilter(
+            scope="report",
+            name="f_status",
+            filter_type="Categorical",
+            target=None,
+            fields=[],
+            condition=None,
+        )
+    ]
+    workspace.reports = {report.id: report}
+
+    [info] = _wu_aspects(
+        list(source.get_workspace_workunit(workspace)), DashboardInfoClass
+    )
+    assert info.customProperties["filterCount"] == "1"
+
+
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
     workspace = make_workspace()
     source = _source(
@@ -473,7 +636,7 @@ _MSSQL_M_QUERY = (
 def test_extract_lineage_emits_upstream_and_column_lineage_for_mquery_tables() -> None:
     config = powerbi_config(extract_column_level_lineage=True)
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(expression=_MSSQL_M_QUERY)
     ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,model.orders,PROD)"
 
@@ -496,7 +659,7 @@ def test_extract_lineage_skips_platforms_outside_dataset_type_mapping() -> None:
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(expression=_MSSQL_M_QUERY)
 
     assert (
@@ -567,7 +730,7 @@ def test_extract_lineage_emits_odbc_navigation_upstream(
     mapping must not drop them."""
     config = powerbi_config(extract_column_level_lineage=False)
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(expression=_odbc_navigation_m_query(driver, levels))
 
     mcps = mapper.extract_lineage(dataset.tables[0], "urn:li:dataset:x", workspace)
@@ -594,7 +757,7 @@ def test_extract_lineage_skips_odbc_only_platform_with_unmodeled_urn(
     default mapping keeps filtering them out."""
     config = powerbi_config(extract_column_level_lineage=False)
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(driver, _DATABASE_SCHEMA_TABLE)
     )
@@ -612,7 +775,7 @@ def test_extract_lineage_emits_unmodeled_odbc_platform_mapped_explicitly() -> No
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(
             "Sybase ASE ODBC Driver", _DATABASE_SCHEMA_TABLE
@@ -655,7 +818,7 @@ def test_extract_lineage_athena_override_is_filtered_by_target_platform(
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(
             "Simba Amazon Athena ODBC Driver",
@@ -681,7 +844,7 @@ def test_extract_lineage_skips_odbc_only_platform_when_odbc_is_not_mapped() -> N
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(
             "IBM DB2 ODBC DRIVER", _DATABASE_SCHEMA_TABLE
@@ -701,7 +864,7 @@ def test_extract_lineage_odbc_only_platform_takes_odbc_mapping_instance() -> Non
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(
             "IBM DB2 ODBC DRIVER", _DATABASE_SCHEMA_TABLE
@@ -728,7 +891,7 @@ def test_extract_lineage_mssql_over_odbc_follows_sql_mapping() -> None:
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(
             "ODBC Driver 17 for SQL Server", _DATABASE_SCHEMA_TABLE
@@ -763,7 +926,7 @@ def test_extract_lineage_known_platform_does_not_follow_odbc_mapping(
         extract_column_level_lineage=False,
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(
         expression=_odbc_navigation_m_query(driver, _DATABASE_SCHEMA_TABLE)
     )
@@ -776,7 +939,7 @@ def test_extract_lineage_known_platform_does_not_follow_odbc_mapping(
 def test_fine_grained_lineage_is_omitted_when_column_lineage_is_disabled() -> None:
     config = powerbi_config(extract_column_level_lineage=False)
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset(expression=_MSSQL_M_QUERY)
 
     mcps = mapper.extract_lineage(dataset.tables[0], "urn:li:dataset:x", workspace)
@@ -784,7 +947,7 @@ def test_fine_grained_lineage_is_omitted_when_column_lineage_is_disabled() -> No
 
 
 def test_schema_fields_carry_column_and_measure_descriptions() -> None:
-    mapper = make_mapper(powerbi_config(), make_workspace())
+    mapper = make_mapper(powerbi_config())
     table = make_table(
         "Orders",
         columns=[make_column("amount", description="Order total")],
@@ -817,7 +980,7 @@ def test_owner_criteria_keeps_only_users_with_a_matching_access_right() -> None:
         ownership={"create_corp_user": False, "owner_criteria": ["Owner"]},
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     owner = make_user("owner")
     viewer = make_user(
         "viewer", display_name="Vic", email="vic@example.com", access_right="Read"
@@ -837,7 +1000,7 @@ def test_report_owners_are_emitted_and_users_are_secondary_work_units() -> None:
         ownership={"create_corp_user": True, "remove_email_suffix": True},
     )
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     report = make_report(_dataset(), users=[make_user()])
 
     wus = list(mapper.report_to_datahub_work_units(report, workspace))
@@ -856,7 +1019,7 @@ def test_report_owners_are_emitted_and_users_are_secondary_work_units() -> None:
 def test_no_container_is_attached_when_containers_are_disabled() -> None:
     config = powerbi_config(extract_workspaces_to_containers=False)
     workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     mcps = mapper.to_datahub_dataset(_dataset(), workspace)
     assert _aspects(mcps, ContainerClass) == []
 
@@ -866,17 +1029,16 @@ def test_profile_is_skipped_for_tables_outside_the_profile_pattern() -> None:
         profiling={"enabled": True},
         profile_pattern={"deny": ["Sales\\.Model\\.Orders"]},
     )
-    workspace = make_workspace()
-    mapper = make_mapper(config, workspace)
+    mapper = make_mapper(config)
     dataset = _dataset()
     mcps: List[MetadataChangeProposalWrapper] = []
-    mapper.extract_profile(mcps, workspace, dataset, dataset.tables[0], "urn:x")
+    mapper.extract_profile(mcps, dataset, dataset.tables[0], "urn:x")
     assert mcps == []
 
 
 def test_tile_without_a_resolved_dataset_still_becomes_a_chart() -> None:
     workspace = make_workspace()
-    mapper = make_mapper(powerbi_config(), workspace)
+    mapper = make_mapper(powerbi_config())
     tile = make_tile(
         dataset_id="ds-missing", created_from=Tile.CreatedFrom.VISUALIZATION
     )
@@ -898,7 +1060,11 @@ def test_workspace_work_units_cover_container_dashboards_and_reports() -> None:
     workspace.dashboards = {"d-1": make_dashboard()}
     workspace.reports = {"r-1": make_report(dataset)}
 
-    wus = list(source.get_workspace_workunit(workspace))
+    # The container is a Phase 1 workunit, emitted even when Phase 2 fails.
+    wus = [
+        *source.get_phase1_workspace_workunits(workspace),
+        *source.get_workspace_workunit(workspace),
+    ]
 
     urns = {wu.get_urn() for wu in wus}
     assert source.mapper.make_container_urn_for_workspace(workspace) in urns

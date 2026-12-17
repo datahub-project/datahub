@@ -129,6 +129,13 @@ public class SearchContext implements ContextInterface {
   @Nullable private final String searchSurface;
 
   /**
+   * Whether {@code searchFlags.searchTemplate} came from the View the search runs through rather
+   * than from the caller. Selection reads it only to set the engine slot, {@code view} rather than
+   * {@code caller}. Not part of {@link #getCacheKeyComponent()}; the resolved template URN is.
+   */
+  private final boolean searchTemplateFromView;
+
+  /**
    * Template chosen for this search invocation. Selection does not read it. Each invocation
    * overwrites it. Included in {@link #getCacheKeyComponent()} by URN and parent-chain {@code
    * lastModified}.
@@ -275,6 +282,7 @@ public class SearchContext implements ContextInterface {
           this.callerFiltered,
           this.anchorFilter,
           this.searchSurface,
+          this.searchTemplateFromView,
           this.resolvedSearchTemplate,
           this.skipTemplateExecution);
     }

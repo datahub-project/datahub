@@ -1,6 +1,12 @@
 import threading
 from typing import ClassVar, Optional, Union
 
+from azure.core.exceptions import (
+    AzureError,
+    ClientAuthenticationError,
+    HttpResponseError,
+    ServiceRequestError,
+)
 from azure.identity import ClientSecretCredential
 from azure.storage.blob import BlobServiceClient
 from azure.storage.filedatalake import DataLakeServiceClient, FileSystemClient
@@ -157,3 +163,32 @@ class AzureConnectionConfig(ConfigModel):
                 "account_name and would name an account that was never read."
             )
         return self
+
+
+# 403 codes Azure returns for the whole account, not one folder. A folder ACL
+# (AuthorizationPermissionMismatch) is per folder, so it is left out.
+_ACCOUNT_WIDE_ERROR_CODES = frozenset(
+    {
+        "AuthorizationFailure",
+        "AuthenticationFailed",
+        "InvalidAuthenticationInfo",
+        "AuthorizationSourceIPMismatch",
+        "AuthorizationProtocolMismatch",
+        "AuthorizationServiceMismatch",
+        "AuthorizationResourceTypeMismatch",
+    }
+)
+
+
+# A rejected credential, a firewall or SAS that blocks the account, or an account
+# host that cannot be reached fails every listing the same way. Every request goes
+# to the one account host and the SDK retries before raising ServiceRequestError,
+# so that error is not one folder's alone.
+def is_skippable_azure_listing_error(exc: BaseException) -> bool:
+    if not isinstance(exc, AzureError):
+        return False
+    return not (
+        isinstance(exc, (ClientAuthenticationError, ServiceRequestError))
+        or (isinstance(exc, HttpResponseError) and exc.status_code == 401)
+        or getattr(exc, "error_code", None) in _ACCOUNT_WIDE_ERROR_CODES
+    )

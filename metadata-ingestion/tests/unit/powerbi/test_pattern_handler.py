@@ -1,4 +1,4 @@
-"""Unit tests for ``powerbi.m_query.pattern_handler`` Oracle-related helpers.
+"""Unit tests for ``common.m_query.pattern_handler`` Oracle-related helpers.
 
 These tests live under ``tests/unit/`` (not ``tests/integration/``) so they are
 picked up by ``./gradlew :metadata-ingestion:testQuick`` and contribute to the
@@ -16,10 +16,23 @@ import sqlglot.errors
 
 from datahub.configuration.source_common import PlatformDetail
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.common.m_query.data_classes import (
+    DataAccessFunctionDetail,
+    DataPlatformTable,
+    IdentifierAccessor,
+    Lineage,
+)
+from datahub.ingestion.source.common.m_query.pattern_handler import (
+    NativeQueryLineage,
+    OdbcLineage,
+    OracleLineage,
+    _get_data_source_tokens,
+    _lookup_dsn,
+    _remap_column_lineage_to_pbi_fields,
+)
 from datahub.ingestion.source.powerbi.config import (
     AthenaPlatformOverride,
     Constant,
-    DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
     PowerBiDashboardSourceConfig,
@@ -30,20 +43,6 @@ from datahub.ingestion.source.powerbi.config import (
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     AbstractDataPlatformInstanceResolver,
     ResolvePlatformInstanceFromServerToPlatformInstance,
-)
-from datahub.ingestion.source.powerbi.m_query.data_classes import (
-    DataAccessFunctionDetail,
-    DataPlatformTable,
-    IdentifierAccessor,
-    Lineage,
-)
-from datahub.ingestion.source.powerbi.m_query.pattern_handler import (
-    NativeQueryLineage,
-    OdbcLineage,
-    OracleLineage,
-    _get_data_source_tokens,
-    _lookup_dsn,
-    _remap_column_lineage_to_pbi_fields,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Column,
@@ -251,7 +250,7 @@ def test_oracle_sql_has_unqualified_tables_treats_unparseable_as_unqualified():
     dialect happens to reject."""
     instance = _build_oracle_lineage(config=_build_config())
     with patch(
-        "datahub.ingestion.source.powerbi.m_query.pattern_handler.sqlglot.parse",
+        "datahub.ingestion.source.common.m_query.pattern_handler.sqlglot.parse",
         side_effect=sqlglot.errors.ParseError("boom"),
     ):
         assert instance._oracle_sql_has_unqualified_tables("SELECT 1") is True
@@ -264,7 +263,7 @@ def test_oracle_sql_has_unqualified_tables_lets_unexpected_exceptions_propagate(
     instance = _build_oracle_lineage(config=_build_config())
     with (
         patch(
-            "datahub.ingestion.source.powerbi.m_query.pattern_handler.sqlglot.parse",
+            "datahub.ingestion.source.common.m_query.pattern_handler.sqlglot.parse",
             side_effect=RuntimeError("unexpected"),
         ),
         pytest.raises(RuntimeError, match="unexpected"),
@@ -489,7 +488,7 @@ def test_parse_custom_sql_remaps_downstream_columns_to_pbi_field_casing():
     ]
 
     with patch(
-        "datahub.ingestion.source.powerbi.m_query.pattern_handler."
+        "datahub.ingestion.source.common.m_query.pattern_handler."
         "native_sql_parser.parse_custom_sql",
         return_value=parsed_result,
     ):
@@ -552,7 +551,7 @@ def _patch_arg_helpers(
     """Context manager that patches both ``_get_arg_values`` and
     ``_get_record_args`` at the pattern_handler module level."""
     return patch.multiple(
-        "datahub.ingestion.source.powerbi.m_query.pattern_handler",
+        "datahub.ingestion.source.common.m_query.pattern_handler",
         _get_arg_values=MagicMock(return_value=args),
         _get_record_args=MagicMock(return_value=record_fields),
     )
@@ -1099,13 +1098,11 @@ def test_odbc_databricks_spark_pseudo_catalog(
         assert titles == []
 
 
-def test_odbc_databricks_nav_prepends_metastore() -> None:
-    """Like Databricks.Catalogs navigation, a metastore configured for the server
-    prefixes the catalog so both paths emit the same URN."""
+def test_odbc_databricks_nav_uses_catalog_schema_table() -> None:
+    """ODBC navigation emits the Unity Catalog source's catalog.schema.table
+    name under the server's platform instance."""
     instance = _build_odbc_lineage(
-        platform_detail=DataBricksPlatformDetail(
-            platform_instance="dbx", metastore="my_ms"
-        )
+        platform_detail=PlatformDetail(platform_instance="dbx")
     )
     detail = DataAccessFunctionDetail(
         arg_list={},
@@ -1127,7 +1124,7 @@ def test_odbc_databricks_nav_prepends_metastore() -> None:
     )
 
     assert [u.urn for u in result.upstreams] == [
-        "urn:li:dataset:(urn:li:dataPlatform:databricks,dbx.my_ms.main.sales.orders,PROD)"
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,dbx.main.sales.orders,PROD)"
     ]
 
 
@@ -2060,7 +2057,9 @@ def test_odbc_athena_override_priority(
         f"urn:li:dataset:(urn:li:dataPlatform:{expected_platform},mydb.orders,PROD)"
     ]
     configured = instance.config.athena_table_platform_override
-    assert instance.reporter.unmatched_athena_overrides(configured) == [
+    reporter = instance.reporter
+    assert isinstance(reporter, PowerBiDashboardSourceReport)
+    assert reporter.unmatched_athena_overrides(configured) == [
         configured[index] for index in expected_unmatched
     ]
 
@@ -2092,25 +2091,6 @@ def test_odbc_athena_post_processing_keeps_unparseable_urn_and_warns() -> None:
     assert [u.urn for u in stripped.upstreams] == ["not-a-urn"]
     assert [u.urn for u in overridden.upstreams] == ["not-a-urn"]
     assert len(instance.reporter.warnings) == 2
-
-
-def test_odbc_databricks_metastore_prefix_keeps_unparseable_urn_and_warns() -> None:
-    instance = _build_odbc_lineage()
-    pair = DataPlatformPair(
-        powerbi_data_platform_name="Databricks",
-        datahub_data_platform_name="databricks",
-    )
-    lineage = Lineage(
-        upstreams=[DataPlatformTable(data_platform_pair=pair, urn="not-a-urn")],
-        column_lineage=[],
-    )
-
-    prefixed = instance._prefix_databricks_metastore(
-        lineage, pair, DataBricksPlatformDetail(metastore="my_ms")
-    )
-
-    assert [u.urn for u in prefixed.upstreams] == ["not-a-urn"]
-    assert len(instance.reporter.warnings) == 1
 
 
 def test_odbc_athena_nav_override_matches_case_insensitively():
@@ -2146,15 +2126,15 @@ def test_odbc_athena_nav_override_matches_case_insensitively():
     assert [u.urn for u in result.upstreams] == [
         "urn:li:dataset:(urn:li:dataPlatform:mysql,salesdb.orders,PROD)"
     ]
+    reporter = instance.reporter
+    assert isinstance(reporter, PowerBiDashboardSourceReport)
     assert (
-        instance.reporter.unmatched_athena_overrides(
+        reporter.unmatched_athena_overrides(
             instance.config.athena_table_platform_override
         )
         == []
     )
-    assert "athena_table_platform_overrides_matched" not in str(
-        instance.reporter.as_obj()
-    )
+    assert "athena_table_platform_overrides_matched" not in str(reporter.as_obj())
 
 
 def test_remap_column_lineage_multi_table_shared_column_name():
@@ -2491,7 +2471,7 @@ def test_create_lineage_does_not_skip_bigquery_billing_project_record_key():
 
     with (
         patch(
-            "datahub.ingestion.source.powerbi.m_query.pattern_handler._get_data_source_tokens",
+            "datahub.ingestion.source.common.m_query.pattern_handler._get_data_source_tokens",
             return_value=[
                 "GoogleBigQuery.Database",
                 "BillingProject",
@@ -2554,7 +2534,7 @@ def test_get_tables_using_old_parser_lets_unexpected_exceptions_propagate():
     instance = _build_native_query_lineage(config=_build_config())
     with (
         patch(
-            "datahub.ingestion.source.powerbi.m_query.pattern_handler"
+            "datahub.ingestion.source.common.m_query.pattern_handler"
             ".native_sql_parser.get_tables",
             side_effect=RuntimeError("unexpected"),
         ),
