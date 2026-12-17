@@ -633,6 +633,83 @@ def test_a_broken_keep_matcher_keeps_everything_and_warns_once() -> None:
     assert len(warning.context) == 1
 
 
+def test_keeps_do_not_run_when_a_failure_copies_the_whole_state(tmp_path, mock_time):
+    _run_kept_pipeline(tmp_path, 100.0, {})
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        100.0,
+        {
+            "dataset_patterns": {"allow": ["dummy_dataset1"]},
+            "keep_from_stale_removal": ["dummy_dataset2"],
+            "report_failure": True,
+        },
+    )
+
+    report2 = _report(pipeline2)
+    assert report2.stale_removal_kept_entities == 0
+    assert _KEPT_WARNING not in [w.title for w in report2.warnings]
+    assert not report2.soft_deleted_stale_entities
+    assert len(_state_urns(pipeline2)) == 3
+
+
+def _stale_removal_run(
+    report: StaleEntityRemovalSourceReport, previous_urns: List[str]
+) -> GenericCheckpointState:
+    """One stale-removal run against `report` that emitted nothing new."""
+    current = GenericCheckpointState()
+    state_provider = mock.Mock()
+    state_provider.is_stateful_ingestion_configured.return_value = True
+    state_provider.get_current_checkpoint.return_value = mock.Mock(state=current)
+    state_provider.get_last_checkpoint.return_value = mock.Mock(
+        state=GenericCheckpointState(urns=previous_urns)
+    )
+    handler = StaleEntityRemovalHandler(
+        state_provider=state_provider,
+        report=report,
+        config=mock.Mock(
+            stateful_ingestion=StatefulStaleMetadataRemovalConfig(enabled=True)
+        ),
+        state_type_class=GenericCheckpointState,
+        pipeline_name="pipeline",
+        run_id="run",
+    )
+    list(handler.gen_removed_entity_workunits())
+    return current
+
+
+def _dataset_urn(name: str) -> str:
+    return str(DatasetUrn.create_from_ids("dummy", name, DEFAULT_ENV))
+
+
+def test_kept_entities_are_counted_per_stale_removal_run() -> None:
+    # One report serves several stale-removal runs when a source keeps one
+    # checkpoint per workspace; each run's warning must count only its own keeps.
+    report = StaleEntityRemovalSourceReport()
+    report.events_produced = 1
+    report.keep_from_stale_removal("everything", lambda urn: True)
+
+    for workspace in ["ws_a", "ws_b"]:
+        current = _stale_removal_run(report, [_dataset_urn(workspace)])
+        assert current.urns == [_dataset_urn(workspace)]
+
+    assert report.stale_removal_kept_entities == 2
+    [warning] = [w for w in report.warnings if w.title == _KEPT_WARNING]
+    assert [context.split()[0] for context in warning.context] == ["1", "1"]
+
+
+def test_kept_warning_says_how_many_scopes_were_not_listed() -> None:
+    report = StaleEntityRemovalSourceReport()
+    report.events_produced = 1
+    for index in range(12):
+        report.keep_from_stale_removal(f"scope_{index}", lambda urn: True)
+
+    _stale_removal_run(report, [_dataset_urn("kept")])
+
+    [warning] = [w for w in report.warnings if w.title == _KEPT_WARNING]
+    [context] = warning.context
+    assert context.endswith("and 2 more")
+
+
 def test_build_checkpoint_comparison() -> None:
     """Verify checkpoint comparison groups counts by entity type correctly."""
     last_state = GenericCheckpointState(serde="utf-8")
