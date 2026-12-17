@@ -1,7 +1,7 @@
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional, Protocol
+from typing import Callable, Optional, Protocol
 
 from typing_extensions import LiteralString
 
@@ -331,6 +331,14 @@ class SourceReportWithEmission(Protocol):
         log_category: Optional[StructuredLogCategory] = None,
     ) -> None: ...
 
+    def keep_from_stale_removal(
+        self, scope: str, matches: Callable[[str], bool]
+    ) -> None: ...
+
+
+def _keep_everything(urn: str) -> bool:
+    return True
+
 
 def resolve_and_report_emission(
     graph: Optional[DataHubGraph],
@@ -366,6 +374,14 @@ def resolve_and_report_emission(
     # These two fail closed. On the default managed-server path (recipe_value
     # None) the refused-request warning below cannot fire, so without them the
     # source would drop to its fallback silently.
+    if decision.metrics_probe_failed:
+        # A probe error is usually transient, and this run's fallback shape would
+        # otherwise let stale removal delete the semantic models, metrics,
+        # logical datasets and fields earlier runs emitted. Skip it for this run
+        # only; a bad version, by contrast, repeats every run.
+        report.keep_from_stale_removal(
+            "all entities (Metrics probe failed)", _keep_everything
+        )
     if decision.version_unparseable:
         report.warning(
             title="Could not parse DataHub server version",
@@ -377,7 +393,7 @@ def resolve_and_report_emission(
         report.warning(
             title="Could not verify Metrics kill-switch",
             message="The metricsEnabled feature-flag probe failed, so "
-            f"{fallback_description}.",
+            f"{fallback_description} and stale-entity removal was skipped.",
             context=decision.reason,
         )
     # An unset setting resolving to off is the documented default, so only an

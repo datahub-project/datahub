@@ -101,7 +101,7 @@ With `include_metric_views: true`, metric views can be ingested as [Semantic Mod
 | `true`           | Request Semantic Models and Metrics. On OSS, the server must register these entities.                                                                                                                |
 | `false`          | Always emit `Metric View` datasets.                                                                                                                                                                  |
 
-If the DataHub server's version cannot be read, or checking whether Metrics are enabled on the server fails, metric views are emitted as `Metric View` datasets and the report says why.
+If the DataHub server's version cannot be read, or checking whether Metrics are enabled on the server fails, metric views are emitted as `Metric View` datasets and the report says why. If the Metrics check fails, stale-entity removal is also skipped for that run.
 
 Each metric view then becomes:
 
