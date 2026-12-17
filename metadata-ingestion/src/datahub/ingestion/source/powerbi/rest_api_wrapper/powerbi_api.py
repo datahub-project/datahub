@@ -1,6 +1,8 @@
 import json
 import logging
 import sys
+from dataclasses import dataclass
+from http import HTTPStatus
 from typing import (
     Any,
     Dict,
@@ -9,8 +11,10 @@ from typing import (
     MutableMapping,
     Optional,
     Set,
+    Tuple,
     Type,
     TypeVar,
+    Union,
     cast,
 )
 
@@ -25,6 +29,10 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiMetadataApiMode,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper import data_resolver
+from datahub.ingestion.source.powerbi.rest_api_wrapper.composite_model import (
+    analysis_services_targets,
+    remote_model_key,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     FABRIC_ARTIFACT_LAKEHOUSE,
     FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
@@ -35,17 +43,25 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     AppReport,
     Column,
     Dashboard,
+    Dataflow,
     FabricArtifact,
+    FabricWorkspaceItems,
     Measure,
+    Page,
     PowerBIDataset,
+    RemoteModelMatch,
+    RemoteModelReference,
     Report,
     ReportType,
+    RlsTableFilter,
     Table,
     User,
+    Visual,
     Workspace,
     new_powerbi_dashboards,
     new_powerbi_dataset,
     new_powerbi_reports,
+    urn_safe_name,
     workspace_dataset_identifier,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
@@ -53,20 +69,29 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
     DataResolverBase,
     RegularAPIResolver,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.dataflow_definition_parser import (
+    MASHUP_PART_SUFFIX,
+    parse_dataflow_definition,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FABRIC_FORMAT_TMDL,
+    FABRIC_ITEM_DATAFLOW,
     FABRIC_ITEM_LAKEHOUSE,
     FABRIC_ITEM_SQL_ENDPOINT,
     FABRIC_ITEM_WAREHOUSE,
+    FABRIC_KIND_DATAFLOWS,
     FABRIC_KIND_PAGINATED_REPORTS,
     FABRIC_KIND_REPORTS,
     FABRIC_KIND_SEMANTIC_MODELS,
     FabricDefinitionResolver,
     FabricItem,
     FabricLroTimeoutError,
+    ItemDefinition,
+    LakehouseSqlEndpoint,
     is_unsupported_item_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser import (
+    REPORT_DEFINITION_PATHS,
     ParsedPage,
     parse_rdl_dataset_binding,
     parse_report_definition,
@@ -75,9 +100,19 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.tmdl_parser import (
     PARTITION_KIND_CALCULATED,
     PARTITION_KIND_ENTITY,
     PARTITION_KIND_M,
+    PARTITION_MODE_DIRECT_LAKE,
+    PARTITION_MODE_DIRECT_QUERY,
+    PARTITION_MODE_DUAL,
+    PARTITION_MODE_IMPORT,
+    PARTITION_MODE_PUSH,
+    TMDL_SUFFIX,
     TMDL_TABLES_PREFIX,
+    ParsedColumn,
+    ParsedMeasure,
     ParsedModel,
+    ParsedPartition,
     ParsedTable,
+    is_role_part,
     parse_semantic_model,
 )
 from datahub.utilities.file_backed_collections import (
@@ -88,6 +123,105 @@ from datahub.utilities.file_backed_collections import (
 # Logger instance
 logger = logging.getLogger(__name__)
 
+VISUALS_LOST_NOT_FETCHED = "definition not fetched"
+VISUALS_LOST_NOT_PARSED = "definition not parsed"
+VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
+VISUALS_LOST_PART_UNREADABLE = "visual definition unreadable"
+VISUALS_LOST_PART_NOT_DECODED = "definition part not decoded"
+VISUALS_LOST_NO_FABRIC_TOKEN = "no Fabric token"
+VISUALS_LOST_PAGES_NOT_FETCHED = "report pages not fetched"
+
+
+# TMDL partition modes are camelCase; the scan API's `storageMode` uses the
+# TOM enum casing, which Table.storage_mode keeps. `directLake` is deliberately
+# absent: DirectLake is recognised by the `entity` partition kind alone, so a
+# stray `mode: directLake` on an M / calculated / query partition never routes
+# the table into the DirectLake lineage branch. Unknown modes pass through.
+FIELD_KIND_COLUMN = "column"
+FIELD_KIND_MEASURE = "measure"
+
+PARTITION_MODE_TO_STORAGE_MODE: Dict[str, str] = {
+    PARTITION_MODE_IMPORT: Constant.STORAGE_MODE_IMPORT,
+    PARTITION_MODE_DIRECT_QUERY: Constant.STORAGE_MODE_DIRECT_QUERY,
+    PARTITION_MODE_DUAL: Constant.STORAGE_MODE_DUAL,
+    PARTITION_MODE_PUSH: Constant.STORAGE_MODE_PUSH,
+}
+
+
+def _field_has_properties(
+    field: Union[ParsedColumn, ParsedMeasure],
+) -> bool:
+    return (
+        field.model_properties is not None
+        and field.model_properties.has_non_default_properties(field.is_hidden)
+    )
+
+
+def _storage_mode_from_partition(partition: ParsedPartition) -> Optional[str]:
+    if partition.kind == PARTITION_KIND_ENTITY:
+        return Constant.DIRECT_LAKE
+    if partition.mode is not None and partition.mode != PARTITION_MODE_DIRECT_LAKE:
+        return PARTITION_MODE_TO_STORAGE_MODE.get(partition.mode, partition.mode)
+    return None
+
+
+@dataclass(frozen=True)
+class _PartitionFields:
+    """What a table's first TMDL partition contributes to the Table: the M
+    expression, a calculated table's DAX, a DirectLake entity binding or a
+    composite model's remote table, and the storage mode. `query` partitions
+    hold native SQL, which the M parser cannot consume; such a table carries
+    no expression or lineage."""
+
+    expression: Optional[str] = None
+    calculated_expression: Optional[str] = None
+    source_schema: Optional[str] = None
+    source_expression: Optional[str] = None
+    storage_mode: Optional[str] = None
+    remote_model: Optional[RemoteModelReference] = None
+    remote_table_name: Optional[str] = None
+
+
+def _partition_fields(
+    parsed_table: ParsedTable,
+    analysis_services: Dict[str, Optional[RemoteModelReference]],
+) -> _PartitionFields:
+    partition = parsed_table.partition
+    if partition is None:
+        return _PartitionFields()
+    if partition.kind == PARTITION_KIND_ENTITY:
+        entity = PowerBiAPI._entity_partition_source(
+            parsed_table.name, partition, analysis_services
+        )
+        return _PartitionFields(
+            source_schema=entity.source_schema,
+            source_expression=entity.source_expression,
+            storage_mode=entity.storage_mode,
+            remote_model=entity.remote_model,
+            remote_table_name=entity.remote_table_name,
+        )
+    storage_mode = _storage_mode_from_partition(partition)
+    if (
+        len(
+            {
+                mode
+                for mode in parsed_table.partition_modes
+                if mode != PARTITION_MODE_DIRECT_LAKE
+            }
+        )
+        > 1
+    ):
+        # Partitions in different modes, e.g. an incremental-refresh table
+        # with import history and a directQuery real-time tail.
+        storage_mode = Constant.STORAGE_MODE_HYBRID
+    if partition.kind == PARTITION_KIND_M:
+        return _PartitionFields(expression=partition.source, storage_mode=storage_mode)
+    if partition.kind == PARTITION_KIND_CALCULATED:
+        return _PartitionFields(
+            calculated_expression=partition.source, storage_mode=storage_mode
+        )
+    return _PartitionFields(storage_mode=storage_mode)
+
 
 def form_full_table_name(
     config: PowerBiDashboardSourceConfig,
@@ -96,7 +230,7 @@ def form_full_table_name(
     table_name: str,
 ) -> str:
     full_table_name: str = "{}.{}".format(
-        dataset_name.replace(" ", "_"), table_name.replace(" ", "_")
+        urn_safe_name(dataset_name), urn_safe_name(table_name)
     )
 
     if config.include_workspace_name_in_dataset_urn:
@@ -109,6 +243,54 @@ def form_full_table_name(
 
 
 R = TypeVar("R", bound=DataResolverBase)
+
+
+def registry_key(dataset_id: str) -> str:
+    """Key of dataset_registry: dataset ids are GUIDs whose casing differs
+    between the REST listing and TMDL / RDL references."""
+    return dataset_id.casefold()
+
+
+@dataclass
+class EntityPartitionSource:
+    """What a TMDL `entity` partition reads: a Fabric lakehouse / warehouse
+    table (DirectLake) or, in a composite model, a table of an Analysis
+    Services database over DirectQuery."""
+
+    storage_mode: Optional[str]
+    source_schema: Optional[str] = None
+    source_expression: Optional[str] = None
+    remote_model: Optional[RemoteModelReference] = None
+    remote_table_name: Optional[str] = None
+
+
+def _http_status(e: Exception) -> Optional[int]:
+    if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
+        return e.response.status_code
+    return None
+
+
+def _http_error_body(e: Exception) -> Dict[str, Any]:
+    """The Power BI error envelope of an HTTPError, or {} when there is none."""
+    if not isinstance(e, requests.exceptions.HTTPError) or e.response is None:
+        return {}
+    try:
+        body = e.response.json()
+    except ValueError:
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    error = body.get(Constant.ERROR)
+    return error if isinstance(error, dict) else {}
+
+
+def _is_refresh_schedule_not_supported(error: Dict[str, Any]) -> bool:
+    if error.get(Constant.CODE) not in Constant.REFRESH_SCHEDULE_NOT_SUPPORTED_CODES:
+        return False
+    message = str(error.get(Constant.MESSAGE) or "").lower()
+    return any(
+        phrase in message for phrase in Constant.REFRESH_SCHEDULE_NOT_SUPPORTED_PHRASES
+    )
 
 
 def make_resolver(config: PowerBiDashboardSourceConfig, resolver_cls: Type[R]) -> R:
@@ -169,15 +351,8 @@ class PowerBiAPI:
         self.__admin_api_resolver = make_resolver(config, AdminAPIResolver)
 
         self.__fabric_resolver: Optional[FabricDefinitionResolver] = None
-        if config.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS:
-            self.__fabric_resolver = FabricDefinitionResolver(
-                msal_client=self.__regular_api_resolver.msal_client,
-                request_session=self.__regular_api_resolver.request_session,
-                lro_timeout_seconds=config.scan_timeout,
-            )
-            # Fail fast, like the Power BI token in DataResolverBase: without
-            # a Fabric token this mode cannot ingest a single semantic model.
-            self.__fabric_resolver.get_access_token()
+        if config.item_definitions_available:
+            self.__fabric_resolver = self._new_fabric_resolver(config, reporter)
 
         # Workspace roles stand in for per-item users in workspace_apis mode;
         # fetched once per workspace.
@@ -203,9 +378,110 @@ class PowerBiAPI:
             shared_connection=self._file_backed_conn,
             tablename="dataset_registry",
         )
+        # A composite model names its source model by workspace and model
+        # name, not by id. Keyed by remote_model_key; same snapshot semantics
+        # as dataset_registry. Built in Phase 1 of workspace_apis mode. A key
+        # that two datasets claim (same name twice in a workspace, or two
+        # workspaces with one display name) is dropped and remembered as
+        # ambiguous so it never resolves to whichever was listed last.
+        self.datasets_by_workspace_and_name: MutableMapping[str, PowerBIDataset] = (
+            FileBackedDict(
+                shared_connection=self._file_backed_conn,
+                tablename="datasets_by_workspace_and_name",
+            )
+        )
+        self.ambiguous_remote_model_keys: Set[str] = set()
+        # Dataflows ingested this run, by lower-cased id (GUIDs are
+        # case-insensitive), so a semantic model's PowerPlatform.Dataflows
+        # reference (which may cross workspaces) is linked only to an entity
+        # that was actually emitted. Dataflows are few and small compared to
+        # semantic models, so a plain dict is fine. dataflows_listed also
+        # holds the ids whose definition fetch failed, to tell "not in the
+        # run" from "failed this run" when reporting a dangling reference.
+        self.dataflow_registry: Dict[str, Dataflow] = {}
+        self.dataflows_listed: Set[str] = set()
+        # Lower-cased ids of workspaces whose Fabric item listing failed, so
+        # a dangling dataflow reference into one points at that failure.
+        self.dataflow_listing_failed_workspaces: Set[str] = set()
+        # The subset whose listing failed for a reason that does not repeat
+        # on every run (not a refused call); lineage reading their dataflows
+        # keeps what an earlier run stored.
+        self.dataflow_listing_transient_failed_workspaces: Set[str] = set()
+        # Lower-cased ids of dataflows that failed this run for a reason that
+        # does not repeat on every run (not a refused call): a failed
+        # definition fetch, an unparseable mashup or member. Lineage that
+        # reads one keeps what an earlier run stored.
+        self.dataflows_failed: Set[str] = set()
+        # Lower-cased workspace id -> its Fabric items, kept for the run so a
+        # semantic model mapped from another workspace's report or tile
+        # resolves SQL endpoint lineage against its own workspace.
+        self.fabric_workspace_items: Dict[str, FabricWorkspaceItems] = {}
+
+    def _new_fabric_resolver(
+        self,
+        config: PowerBiDashboardSourceConfig,
+        reporter: PowerBiDashboardSourceReport,
+    ) -> Optional[FabricDefinitionResolver]:
+        resolver = FabricDefinitionResolver(
+            msal_client=self.__regular_api_resolver.msal_client,
+            request_session=self.__regular_api_resolver.request_session,
+            lro_timeout_seconds=config.scan_timeout,
+        )
+        if config.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS:
+            # Fail fast, like the Power BI token in DataResolverBase: without
+            # a Fabric token this mode cannot ingest a single semantic model.
+            resolver.get_access_token()
+            return resolver
+        # enrich_from_item_definitions: the scan still provides every entity,
+        # so a missing Fabric token only loses the enrichment.
+        try:
+            resolver.get_access_token()
+        except Exception as e:
+            reporter.warning(
+                title=Constant.FABRIC_TOKEN_NOT_ACQUIRED,
+                message=(
+                    "No Fabric API token could be acquired; item definitions are "
+                    "not read and enrich_from_item_definitions has no effect this "
+                    "run. Check the tenant setting 'Service principals can use "
+                    "Fabric APIs'."
+                ),
+                exc=e,
+            )
+            return None
+        return resolver
 
     def close(self) -> None:
         self._file_backed_conn.close()
+
+    def _index_datasets_by_name(self, workspace: Workspace) -> None:
+        for dataset in workspace.datasets.values():
+            if not dataset.name:
+                continue
+            key = remote_model_key(workspace.name, dataset.name)
+            if key in self.ambiguous_remote_model_keys:
+                continue
+            existing = self.datasets_by_workspace_and_name.get(key)
+            if existing is not None and registry_key(existing.id) != registry_key(
+                dataset.id
+            ):
+                del self.datasets_by_workspace_and_name[key]
+                self.ambiguous_remote_model_keys.add(key)
+                continue
+            self.datasets_by_workspace_and_name[key] = dataset
+
+    def find_remote_model(self, reference: RemoteModelReference) -> RemoteModelMatch:
+        """The ingested dataset a composite model's connection points at. A
+        dataset id in the connection is authoritative: when it is not in the
+        registry the name is not tried, because a model of the same name
+        could be a different (recreated) dataset."""
+        if reference.dataset_id:
+            return RemoteModelMatch(
+                dataset=self.dataset_registry.get(registry_key(reference.dataset_id))
+            )
+        key = remote_model_key(reference.workspace_name, reference.model_name)
+        if key in self.ambiguous_remote_model_keys:
+            return RemoteModelMatch(ambiguous=True)
+        return RemoteModelMatch(dataset=self.datasets_by_workspace_and_name.get(key))
 
     def log_http_error(self, message: str) -> Any:
         logger.warning(message)
@@ -338,22 +614,12 @@ class PowerBiAPI:
         if self.__config.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS:
             bound_from_rdl = self._paginated_report_binding_from_rdl(report, workspace)
             if bound_from_rdl is not None:
-                # The RDL's GUID casing need not match the REST API's, which
-                # keys the registry; try the API's usual lowercase too.
-                registry_id = next(
-                    (
-                        candidate
-                        for candidate in (
-                            bound_from_rdl,
-                            bound_from_rdl.lower(),
-                            bound_from_rdl.upper(),
-                        )
-                        if candidate in self.dataset_registry
-                    ),
-                    bound_from_rdl,
+                report.dataset = self.dataset_registry.get(registry_key(bound_from_rdl))
+                # The RDL's GUID casing need not match the REST API's; keep the
+                # registered dataset's own id when the binding resolves.
+                report.dataset_id = (
+                    report.dataset.id if report.dataset is not None else bound_from_rdl
                 )
-                report.dataset_id = registry_id
-                report.dataset = self.dataset_registry.get(registry_id)
                 if report.dataset is None:
                     self.reporter.info(
                         title="Missing Lineage For Paginated Report",
@@ -414,7 +680,7 @@ class PowerBiAPI:
             # RDL report bound to a shared semantic model: reuse the same
             # dataset->report lineage as a regular report.
             report.dataset_id = bound_dataset_id
-            report.dataset = self.dataset_registry.get(bound_dataset_id)
+            report.dataset = self.dataset_registry.get(registry_key(bound_dataset_id))
             if report.dataset is None:
                 self.reporter.info(
                     title="Missing Lineage For Paginated Report",
@@ -539,7 +805,13 @@ class PowerBiAPI:
                     report.pages = self._get_resolver().get_pages_by_report(
                         workspace=workspace,
                         report_id=report.id,
-                        strict=workspace_apis,
+                        # Strict whenever empty pages would lose charts: an
+                        # HTTP error must not pass as a report without pages.
+                        strict=workspace_apis
+                        or (
+                            self.__config.extract_report_visuals
+                            and report.type is not ReportType.PaginatedReport
+                        ),
                     )
             except Exception:
                 self.log_http_error(
@@ -561,10 +833,20 @@ class PowerBiAPI:
                         message="Report pages could not be fetched; the report will appear in DataHub without chart children.",
                         context=f"workspace={workspace.name}, report_name={report.name}, report_id={report.id}",
                     )
+                    # With no pages, _fill_report_field_usage returns early, so
+                    # the visual charts the definition would give are lost too.
+                    # Paginated reports have no visual charts to lose.
+                    if report.type is not ReportType.PaginatedReport:
+                        self._report_visuals_lost(
+                            f"workspace={workspace.name}, report={report.name} id={report.id}",
+                            VISUALS_LOST_PAGES_NOT_FETCHED,
+                        )
             if self.__config.extract_report_field_usage:
                 self._fill_report_field_usage(workspace, report)
             if report.dataset_id:
-                report.dataset = self.dataset_registry.get(report.dataset_id)
+                report.dataset = self.dataset_registry.get(
+                    registry_key(report.dataset_id)
+                )
                 if report.dataset is None:
                     self.reporter.info(
                         title="Missing Lineage For Report",
@@ -950,7 +1232,8 @@ class PowerBiAPI:
     def _require_fabric_resolver(self) -> FabricDefinitionResolver:
         if self.__fabric_resolver is None:
             raise RuntimeError(
-                "Fabric resolver is only created for metadata_api_mode: workspace_apis"
+                "Fabric resolver is only created for metadata_api_mode: workspace_apis "
+                "or enrich_from_item_definitions: true"
             )
         return self.__fabric_resolver
 
@@ -978,21 +1261,87 @@ class PowerBiAPI:
     ) -> None:
         if not self.__config.extract_refresh_history:
             return
+        context = f"workspace={workspace.name}, dataset={dataset.name} id={dataset.id}"
         try:
-            dataset.last_refresh = (
-                self.__regular_api_resolver.get_latest_dataset_refresh(
-                    workspace_id=workspace.id, dataset_id=dataset.id
-                )
+            refreshes = self.__regular_api_resolver.get_dataset_refreshes(
+                workspace_id=workspace.id, dataset_id=dataset.id
             )
-            self.reporter.refresh_history_fetched += 1
         except Exception as e:
+            # System datasets (e.g. the workspace usage-metrics model) cannot
+            # be refreshed and answer 415 to the refresh-history call.
+            if _http_status(e) == HTTPStatus.UNSUPPORTED_MEDIA_TYPE:
+                self.reporter.datasets_not_refreshable += 1
+                logger.debug(f"Dataset is not refreshable, skipping: {context}")
+                return
             self.log_http_error(
                 message=f"Unable to fetch refresh history for dataset {dataset.id}"
             )
             self.reporter.warning(
                 title="Refresh History Not Fetched",
-                message="Dataset refresh history could not be fetched; no Operation aspect will be emitted for its tables.",
-                context=f"workspace={workspace.name}, dataset={dataset.name} id={dataset.id}",
+                message="Dataset refresh history could not be fetched; no Operation aspect will be emitted for its tables. "
+                "The refresh schedule is still fetched separately; if that fails too, the tables carry no refreshSchedule properties either.",
+                context=context,
+                exc=e,
+            )
+            refreshes = None
+        if refreshes is not None:
+            self.reporter.refresh_history_fetched += 1
+            # Entries are newest first.
+            dataset.last_refresh = next(
+                (
+                    refresh
+                    for refresh in refreshes
+                    if refresh.status == Constant.REFRESH_STATUS_COMPLETED
+                ),
+                None,
+            )
+            dataset.last_failed_refresh = next(
+                (
+                    refresh
+                    for refresh in refreshes
+                    if refresh.status == Constant.REFRESH_STATUS_FAILED
+                ),
+                None,
+            )
+        self._fill_refresh_schedule(workspace, dataset, context)
+
+    def _fill_refresh_schedule(
+        self, workspace: Workspace, dataset: PowerBIDataset, context: str
+    ) -> None:
+        try:
+            dataset.refresh_schedule = (
+                self.__regular_api_resolver.get_dataset_refresh_schedule(
+                    workspace_id=workspace.id, dataset_id=dataset.id
+                )
+            )
+            self.reporter.refresh_schedule_fetched += 1
+        except Exception as e:
+            status = _http_status(e)
+            # 404 means no schedule is configured: a normal state, not a loss.
+            if status == HTTPStatus.NOT_FOUND:
+                self.reporter.refresh_schedule_not_configured += 1
+                logger.debug(f"No refresh schedule configured: {context}")
+                return
+            if status == HTTPStatus.BAD_REQUEST:
+                error = _http_error_body(e)
+                logger.debug(f"Refresh schedule returned 400 for {context}: {error}")
+                if _is_refresh_schedule_not_supported(error):
+                    self.reporter.refresh_schedule_not_supported += 1
+                    self.reporter.info(
+                        title="Refresh Schedule Not Applicable",
+                        message="The dataset kind has no import refresh schedule (DirectQuery, live-connection or push dataset); no refreshSchedule properties are emitted for its tables.",
+                        context=context,
+                        log=False,
+                    )
+                    return
+            self.reporter.refresh_schedule_failed += 1
+            self.log_http_error(
+                message=f"Unable to fetch refresh schedule for dataset {dataset.id}"
+            )
+            self.reporter.warning(
+                title="Refresh Schedule Not Fetched",
+                message="Dataset refresh schedule could not be fetched; its tables will carry no refreshSchedule custom properties.",
+                context=context,
                 exc=e,
             )
 
@@ -1022,7 +1371,11 @@ class PowerBiAPI:
         self.reporter.semantic_model_definitions_unsupported += 1
         self.reporter.warning(
             title="Semantic Model Definition Not Supported",
-            message="This semantic model has no definition to fetch (for example a push or streaming model); it is ingested without tables, schema or lineage.",
+            message=(
+                "This semantic model has no definition to fetch (for example a push or streaming model); it keeps its scan metadata without definition-derived enrichment."
+                if self.__config.enrich_from_item_definitions
+                else "This semantic model has no definition to fetch (for example a push or streaming model); it is ingested without tables, schema or lineage."
+            ),
             context=context,
         )
 
@@ -1042,6 +1395,11 @@ class PowerBiAPI:
             "enable the tenant setting 'Service principals can use Fabric APIs', "
             "and check for an encrypted sensitivity label on the item."
         )
+        if self.__config.enrich_from_item_definitions:
+            self._report_enrichment_definition_failure(
+                e, context, item_kind, permission_hint
+            )
+            return
         if item_kind == FABRIC_KIND_SEMANTIC_MODELS:
             # Without its definition a semantic model has no tables this run;
             # with stale-entity removal a green run would soft-delete them, so
@@ -1065,8 +1423,31 @@ class PowerBiAPI:
                     exc=e,
                 )
             return
-        # Report definitions only enrich existing entities (visual field usage,
-        # paginated-report dataset binding); losing them does not lose entities.
+        if item_kind == FABRIC_KIND_DATAFLOWS:
+            # Same reasoning: the mashup is the only source of a dataflow's
+            # entities, so without it they are missing from the run.
+            if data_resolver.is_permission_error(e):
+                self.reporter.failure(
+                    title="Fabric API Permission Denied",
+                    message=f"getDefinition was refused for this dataflow. {permission_hint}",
+                    context=context,
+                    exc=e,
+                )
+            else:
+                self.reporter.failure(
+                    title="Dataflow Definition Not Fetched",
+                    message=(
+                        "getDefinition failed for this dataflow; its entities and "
+                        "lineage are missing from this run. If the long-running "
+                        "operation timed out, increase scan_timeout."
+                    ),
+                    context=context,
+                    exc=e,
+                )
+            return
+        # Report definitions mostly enrich existing entities (visual field
+        # usage, paginated-report dataset binding). Visual charts are the
+        # exception: _fill_report_field_usage reports their loss as a failure.
         if data_resolver.is_permission_error(e):
             self.reporter.fabric_report_definitions_denied += 1
             self.reporter.warning(
@@ -1087,10 +1468,57 @@ class PowerBiAPI:
             exc=e,
         )
 
+    def _report_enrichment_definition_failure(
+        self, e: Exception, context: str, item_kind: str, permission_hint: str
+    ) -> None:
+        """enrich_from_item_definitions: the admin scan already provided the
+        entities, so a definition that cannot be read only loses the overlay,
+        whatever the cause."""
+        if (
+            item_kind != FABRIC_KIND_SEMANTIC_MODELS
+            and data_resolver.is_permission_error(e)
+        ):
+            self.reporter.fabric_report_definitions_denied += 1
+        self.reporter.warning(
+            title=Constant.ITEM_DEFINITION_NOT_FETCHED,
+            message=(
+                "getDefinition failed for this item; the scan metadata is kept "
+                "but the definition-derived enrichment (sourceColumn, DAX "
+                "references, relationships, model properties, report field "
+                "usage) is skipped. Check the permissions in the context; if "
+                "the long-running operation timed out, increase scan_timeout."
+            ),
+            context=f"{context}, item_kind={item_kind}, hint={permission_hint}",
+            exc=e,
+        )
+
+    def _report_visuals_lost(
+        self, context: str, reason: str, exc: Optional[Exception] = None
+    ) -> None:
+        """Visual charts are entities that exist only when the report
+        definition is read, so with stale-entity removal a green run that
+        misses them would soft-delete charts that still exist. A failure keeps
+        the run from removing them."""
+        if not self.__config.extract_report_visuals:
+            return
+        self.reporter.report_visual_definitions_lost += 1
+        self.reporter.failure(
+            title="Report Visuals Not Emitted",
+            message="Visual charts of this report could not be built from its definition this run; the run is marked failed so stale-entity removal does not soft-delete them.",
+            context=f"{context}, reason={reason}",
+            exc=exc,
+        )
+
     def _fill_report_field_usage(self, workspace: Workspace, report: Report) -> None:
         if report.type is ReportType.PaginatedReport or not report.pages:
             return
         context = f"workspace={workspace.name}, report={report.name} id={report.id}"
+        if self.__fabric_resolver is None:
+            # enrich_from_item_definitions without a Fabric token; the token
+            # failure is reported once at startup, but each report's visual
+            # charts are still lost this run.
+            self._report_visuals_lost(context, VISUALS_LOST_NO_FABRIC_TOKEN)
+            return
         try:
             definition = self._require_fabric_resolver().get_item_definition(
                 workspace_id=workspace.id,
@@ -1100,6 +1528,7 @@ class PowerBiAPI:
             self.reporter.fabric_definitions_fetched += 1
         except Exception as e:
             self._report_definition_failure(e, context, FABRIC_KIND_REPORTS)
+            self._report_visuals_lost(context, VISUALS_LOST_NOT_FETCHED, e)
             return
 
         try:
@@ -1110,20 +1539,68 @@ class PowerBiAPI:
             self.reporter.report_definitions_failed += 1
             self.reporter.warning(
                 title="Report Definition Not Parsed",
-                message="The report definition could not be parsed; the report keeps its pages but has no visual field usage.",
+                message="The report definition could not be parsed; the report keeps its pages but has no visual field usage or filters.",
                 context=context,
                 exc=e,
             )
+            self._report_visuals_lost(context, VISUALS_LOST_NOT_PARSED, e)
             return
         self.reporter.report_definitions_parsed += 1
+        if definition.failed_parts:
+            # These parts never reached the parser (missing path, or not
+            # decodable), so whether a visual was among them is unknown.
+            self._report_visuals_lost(
+                f"{context}, parts={definition.failed_parts}",
+                VISUALS_LOST_PART_NOT_DECODED,
+            )
         failed_parts = definition.failed_parts + parsed.failed_parts
         if failed_parts:
             self.reporter.report_definition_parts_failed += len(failed_parts)
             self.reporter.warning(
                 title="Report Definition Part Not Parsed",
-                message="Some parts of the report definition were not valid JSON; the visuals they describe are missing from the page's inputFields.",
+                message="Some parts of the report definition were not valid JSON; the fields they reference are missing from the page's inputFields, and a visual whose own definition is unreadable is not emitted as a visual chart.",
                 context=f"{context}, parts={failed_parts}",
             )
+        if parsed.failed_filters:
+            self.reporter.report_filters_failed += len(parsed.failed_filters)
+            self.reporter.warning(
+                title="Report Filter Not Parsed",
+                message="Some report or page filters in the report definition could not be read; they are missing from the `filters` properties and the page's inputFields.",
+                context=f"{context}, filters={parsed.failed_filters}",
+            )
+        # Filter fields still join inputFields without extract_report_filters;
+        # only the filters themselves, whose conditions carry literal values,
+        # are opt-in.
+        keep_filters = self.__config.extract_report_filters
+        # An unread visual filter also leaves the report's field usage
+        # incomplete (below), so its page and tile charts keep the whole model;
+        # that fallback is warned on whichever outputs are enabled.
+        if parsed.failed_visual_filters:
+            self.reporter.report_visual_filters_failed += len(
+                parsed.failed_visual_filters
+            )
+            self.reporter.warning(
+                title="Report Visual Filter Not Parsed",
+                message="Some visual-level filters in the report definition could not be read; the report's page and tile charts keep the whole semantic model as inputs, and visual charts miss those filters from their `filters` property.",
+                context=f"{context}, filters={parsed.failed_visual_filters}",
+            )
+        if keep_filters:
+            report.filters = parsed.filters
+            # A report part that failed to decode, or a report-level filter
+            # that failed to parse, may have held filters this run is missing;
+            # page and visual failures cannot.
+            report.filters_read = parsed.report_filters_complete and not any(
+                part in REPORT_DEFINITION_PATHS for part in definition.failed_parts
+            )
+        self.reporter.report_filters_parsed += len(parsed.filters)
+        # A missing report.json, or a part or filter that failed to parse, may
+        # hold fields any page reads, so no page's field usage is complete then.
+        definition_complete = (
+            parsed.report_filters_complete
+            and not failed_parts
+            and not parsed.failed_filters
+            and not parsed.failed_visual_filters
+        )
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
             if parsed_page is None and page.displayName:
@@ -1135,21 +1612,93 @@ class PowerBiAPI:
                     page.name,
                     report.id,
                 )
+                # Report-level filters apply to every page, matched or not.
+                page.field_references = parsed.report_filter_field_refs()
+                self._report_visuals_lost(
+                    f"{context}, page={page.name}", VISUALS_LOST_PAGE_UNMATCHED
+                )
                 continue
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
-            page.field_references = parsed_page.field_refs
+            if keep_filters:
+                page.filters = parsed_page.filters
+            self.reporter.report_filters_parsed += len(parsed_page.filters)
+            page.field_references = parsed.page_field_refs(parsed_page)
+            # A PBIR page whose page.json was missing has unread page filters.
+            page.field_usage_complete = (
+                definition_complete
+                and parsed_page.definition_present
+                and not any(visual.definition_failed for visual in parsed_page.visuals)
+            )
+            if self.__config.extract_report_visuals:
+                page.visuals = self._visuals_of(page, parsed_page, context)
+
+    def _visuals_of(
+        self, page: Page, parsed_page: ParsedPage, context: str
+    ) -> List[Visual]:
+        """Visuals that can be emitted as charts: those whose definition parsed,
+        that are not a visual group, and whose name is present and unique on
+        the page (the name keys the chart URN). Unparsed definitions are
+        already covered by the part-failure warning."""
+        visuals: List[Visual] = []
+        seen: Set[str] = set()
+        for index, parsed_visual in enumerate(parsed_page.visuals):
+            page_context = f"{context}, page={page.name}, visual_index={index}"
+            if parsed_visual.definition_failed:
+                self._report_visuals_lost(page_context, VISUALS_LOST_PART_UNREADABLE)
+                continue
+            if parsed_visual.is_group:
+                self.reporter.report_visual_groups_skipped += 1
+                logger.debug("Visual group skipped (%s)", page_context)
+                continue
+            if not parsed_visual.name:
+                self.reporter.report_visuals_skipped_unnamed += 1
+                self.reporter.warning(
+                    title="Report Visual Without Name",
+                    message="A visual in the report definition has no name, which the chart URN needs; it is not emitted as a visual chart.",
+                    context=page_context,
+                )
+                continue
+            if parsed_visual.name in seen:
+                self.reporter.report_visuals_duplicate_name += 1
+                self.reporter.warning(
+                    title="Report Visual Name Duplicated",
+                    message="Two visuals on the same page share a name; only the first is emitted as a visual chart.",
+                    context=f"{page_context}, visual={parsed_visual.name}",
+                )
+                continue
+            seen.add(parsed_visual.name)
+            self.reporter.report_filters_parsed += len(parsed_visual.filters)
+            keep_filters = self.__config.extract_report_filters
+            visuals.append(
+                Visual(
+                    name=parsed_visual.name,
+                    page_id=page.id,
+                    title=parsed_visual.title,
+                    visual_type=parsed_visual.visual_type,
+                    field_references=list(parsed_visual.fields),
+                    filters=parsed_visual.filters if keep_filters else [],
+                )
+            )
+        return visuals
 
     def _fabric_artifacts_from_items(
         self, workspace: Workspace, items: List[FabricItem]
     ) -> Dict[str, FabricArtifact]:
         """Lakehouse / Warehouse items plus their SQL analytics endpoints.
 
-        A DirectLake model's shared expression names the SQL endpoint id, not
-        the lakehouse, so each endpoint is registered as a SQLAnalyticsEndpoint
+        A DirectLake model's shared expression (and a ``Sql.Database`` query
+        over the endpoint host) names the SQL endpoint id, not the lakehouse,
+        so each lakehouse endpoint is registered as a SQLAnalyticsEndpoint
         artifact whose physical_item_ids point at the lakehouse; the existing
         DirectLake lineage path then resolves it exactly as it does for scan
-        results. A warehouse's endpoint id is the warehouse id itself.
+        results. A warehouse's endpoint id is the warehouse id itself, so the
+        Warehouse artifact doubles as its endpoint, as in scan results.
+
+        Datamarts, mirrored databases and SQL databases are left out on
+        purpose: the OneLake connector does not ingest their tables, so an
+        edge to them would point at a dataset that does not exist (a datamart
+        also exposes no endpoint id to a service principal).
         """
         artifacts: Dict[str, FabricArtifact] = {}
         for item in items:
@@ -1160,10 +1709,15 @@ class PowerBiAPI:
                     artifact_type=FABRIC_ARTIFACT_LAKEHOUSE,
                     workspace_id=workspace.id,
                 )
-                endpoint_id = self._lakehouse_sql_endpoint_id(workspace, item)
-                if endpoint_id:
-                    artifacts[endpoint_id] = FabricArtifact(
-                        id=endpoint_id,
+                endpoint = self._lakehouse_sql_endpoint(workspace, item)
+                if endpoint is not None:
+                    self.reporter.fabric_lakehouse_endpoints_registered += 1
+                    if endpoint.connection_string:
+                        workspace.fabric_sql_endpoint_hosts.add(
+                            endpoint.connection_string.strip().lower()
+                        )
+                    artifacts[endpoint.id] = FabricArtifact(
+                        id=endpoint.id,
                         name=item.display_name,
                         artifact_type=FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
                         workspace_id=workspace.id,
@@ -1171,12 +1725,15 @@ class PowerBiAPI:
                         physical_item_ids=[item.id],
                     )
             elif item.type == FABRIC_ITEM_WAREHOUSE:
+                self.reporter.fabric_warehouse_endpoints_registered += 1
                 artifacts[item.id] = FabricArtifact(
                     id=item.id,
                     name=item.display_name,
                     artifact_type=FABRIC_ARTIFACT_WAREHOUSE,
                     workspace_id=workspace.id,
                 )
+        if self.__config.extract_fabric_endpoint_lineage:
+            self._record_warehouse_endpoint_host(workspace, items)
         for item in items:
             if item.type == FABRIC_ITEM_SQL_ENDPOINT and item.id not in artifacts:
                 # Endpoint whose lakehouse is not in this workspace listing (or
@@ -1189,24 +1746,117 @@ class PowerBiAPI:
                 )
         return artifacts
 
-    def _lakehouse_sql_endpoint_id(
-        self, workspace: Workspace, item: FabricItem
-    ) -> Optional[str]:
+    def _record_warehouse_endpoint_host(
+        self, workspace: Workspace, items: List[FabricItem]
+    ) -> None:
+        """Every endpoint of a workspace shares one host, so a lakehouse's
+        already recorded it; a workspace with only warehouses needs one
+        warehouse properties call. Without a host, Sql.Database queries that
+        name an item by display name match on any host, which is reported."""
+        if workspace.fabric_sql_endpoint_hosts:
+            return
+        warehouse = next((i for i in items if i.type == FABRIC_ITEM_WAREHOUSE), None)
+        if warehouse is None:
+            if any(i.type == FABRIC_ITEM_LAKEHOUSE for i in items):
+                self.reporter.warning(
+                    title="Fabric Endpoint Host Unknown",
+                    message="No lakehouse reported a SQL endpoint host, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                    context=f"workspace={workspace.name} id={workspace.id}",
+                )
+            return
         try:
-            return self._require_fabric_resolver().get_lakehouse_sql_endpoint_id(
+            host = self._require_fabric_resolver().get_warehouse_connection_string(
+                workspace_id=workspace.id, warehouse_id=warehouse.id
+            )
+        except Exception as e:
+            self.log_http_error(
+                message=f"Unable to fetch warehouse {warehouse.id} properties"
+            )
+            self.reporter.warning(
+                title="Fabric Endpoint Host Unknown",
+                message="Warehouse properties could not be fetched, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                context=f"workspace={workspace.name}, warehouse={warehouse.display_name} id={warehouse.id}",
+                exc=e,
+            )
+            return
+        if not host:
+            self.reporter.warning(
+                title="Fabric Endpoint Host Unknown",
+                message="Warehouse properties named no SQL endpoint host, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                context=f"workspace={workspace.name}, warehouse={warehouse.display_name} id={warehouse.id}",
+            )
+            return
+        workspace.fabric_sql_endpoint_hosts.add(host.strip().lower())
+
+    def _lakehouse_sql_endpoint(
+        self, workspace: Workspace, item: FabricItem
+    ) -> Optional[LakehouseSqlEndpoint]:
+        try:
+            endpoint = self._require_fabric_resolver().get_lakehouse_sql_endpoint(
                 workspace_id=workspace.id, lakehouse_id=item.id
             )
         except Exception as e:
             self.log_http_error(
                 message=f"Unable to fetch lakehouse {item.id} properties"
             )
-            self.reporter.warning(
-                title="Lakehouse SQL Endpoint Not Resolved",
-                message="Lakehouse properties could not be fetched; DirectLake tables over it will have no lineage.",
-                context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
-                exc=e,
-            )
+            self.reporter.fabric_lakehouse_endpoints_unresolved += 1
+            if self.__config.extract_fabric_endpoint_lineage:
+                self.reporter.warning(
+                    title="Fabric Endpoint Not Resolved",
+                    message="Lakehouse properties could not be fetched, so its SQL analytics endpoint id is unknown; DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage (queries that name the lakehouse by display name still resolve).",
+                    context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+                    exc=e,
+                )
+            else:
+                self.reporter.warning(
+                    title="Lakehouse SQL Endpoint Not Resolved",
+                    message="Lakehouse properties could not be fetched; DirectLake tables over it will have no lineage.",
+                    context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+                    exc=e,
+                )
             return None
+        if endpoint is None:
+            self.reporter.fabric_lakehouse_endpoints_unresolved += 1
+        if endpoint is None and self.__config.extract_fabric_endpoint_lineage:
+            # Without the flag this stays as silent as before Sql.Database
+            # endpoint lineage existed; the counter still records it.
+            self.reporter.warning(
+                title="Fabric Endpoint Not Resolved",
+                message="Lakehouse properties name no SQL analytics endpoint (it may still be provisioning); DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage.",
+                context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+            )
+        return endpoint
+
+    @staticmethod
+    def _entity_partition_source(
+        table_name: str,
+        partition: ParsedPartition,
+        analysis_services: Dict[str, Optional[RemoteModelReference]],
+    ) -> EntityPartitionSource:
+        """An `entity` partition is DirectLake over a Fabric SQL endpoint
+        unless the shared expression it names is an AnalysisServices call:
+        then it is a DirectQuery table of a Power BI semantic model (linked
+        with extract_composite_model_lineage) or of some other Analysis
+        Services server (never linked)."""
+        if partition.expression_source in analysis_services:
+            return EntityPartitionSource(
+                storage_mode=Constant.DIRECT_QUERY,
+                remote_model=analysis_services[partition.expression_source],
+                remote_table_name=partition.entity_name or table_name,
+            )
+        if partition.mode is not None and partition.mode != PARTITION_MODE_DIRECT_LAKE:
+            # A non-DirectLake entity partition whose shared expression was not
+            # recognised: not a Fabric SQL endpoint table, so no OneLake edge.
+            return EntityPartitionSource(
+                storage_mode=PARTITION_MODE_TO_STORAGE_MODE.get(
+                    partition.mode, partition.mode
+                ),
+            )
+        return EntityPartitionSource(
+            storage_mode=Constant.DIRECT_LAKE,
+            source_schema=partition.schema_name,
+            source_expression=partition.entity_name,
+        )
 
     def _table_from_parsed(
         self,
@@ -1214,51 +1864,12 @@ class PowerBiAPI:
         dataset: PowerBIDataset,
         dataset_name: str,
         parsed_table: ParsedTable,
+        analysis_services: Dict[str, Optional[RemoteModelReference]],
     ) -> Table:
-        partition = parsed_table.partition
-        expression: Optional[str] = None
-        calculated_expression: Optional[str] = None
-        storage_mode: Optional[str] = None
-        source_schema: Optional[str] = None
-        source_expression: Optional[str] = None
-        if partition is not None:
-            if partition.kind == PARTITION_KIND_M:
-                expression = partition.source
-            elif partition.kind == PARTITION_KIND_CALCULATED:
-                calculated_expression = partition.source
-            elif partition.kind == PARTITION_KIND_ENTITY:
-                storage_mode = Constant.DIRECT_LAKE
-                source_schema = partition.schema_name
-                source_expression = partition.entity_name
-            # `query` partitions hold native SQL, which the M parser cannot
-            # consume; the table is emitted without an expression or lineage.
-
-        columns = [
-            Column(
-                name=column.name,
-                dataType=column.data_type or Constant.NULL_DATA_TYPE,
-                isHidden=column.is_hidden,
-                datahubDataType=FIELD_TYPE_MAPPING.get(
-                    column.data_type or Constant.NULL_DATA_TYPE,
-                    FIELD_TYPE_MAPPING[Constant.NULL_DATA_TYPE],
-                ),
-                columnType=Constant.COLUMN_TYPE_CALCULATED
-                if column.expression
-                else Constant.COLUMN_TYPE_DATA,
-                expression=column.expression,
-                description=column.description,
-            )
-            for column in parsed_table.columns
-        ]
+        partition = _partition_fields(parsed_table, analysis_services)
+        columns = [self._column_from_parsed(column) for column in parsed_table.columns]
         measures = [
-            Measure(
-                name=measure.name,
-                expression=measure.expression,
-                isHidden=measure.is_hidden,
-                description=measure.description,
-                references=measure.references,
-            )
-            for measure in parsed_table.measures
+            self._measure_from_parsed(measure) for measure in parsed_table.measures
         ]
         return Table(
             name=parsed_table.name,
@@ -1268,18 +1879,98 @@ class PowerBiAPI:
                 dataset_name=dataset_name,
                 table_name=parsed_table.name,
             ),
-            expression=expression,
+            expression=partition.expression,
             columns=columns,
             measures=measures,
             dataset=dataset,
             row_count=None,
             column_count=None,
-            storage_mode=storage_mode,
-            source_schema=source_schema,
-            source_expression=source_expression,
-            calculated_expression=calculated_expression,
+            storage_mode=partition.storage_mode,
+            source_schema=partition.source_schema,
+            source_expression=partition.source_expression,
+            calculated_expression=partition.calculated_expression,
             description=parsed_table.description,
+            partition_count=parsed_table.partition_count,
+            refresh_policy=parsed_table.refresh_policy,
+            remote_model=partition.remote_model,
+            remote_table_name=partition.remote_table_name,
         )
+
+    @staticmethod
+    def _column_from_parsed(column: ParsedColumn) -> Column:
+        data_type = column.data_type or Constant.NULL_DATA_TYPE
+        return Column(
+            name=column.name,
+            dataType=data_type,
+            isHidden=column.is_hidden,
+            datahubDataType=FIELD_TYPE_MAPPING.get(
+                data_type, FIELD_TYPE_MAPPING[Constant.NULL_DATA_TYPE]
+            ),
+            columnType=Constant.COLUMN_TYPE_CALCULATED
+            if column.is_calculated
+            else Constant.COLUMN_TYPE_DATA,
+            expression=column.expression,
+            description=column.description,
+            source_column=column.source_column,
+            references=column.references,
+            has_row_context_iterators=column.has_row_context_iterators,
+            model_properties=column.model_properties,
+        )
+
+    @staticmethod
+    def _measure_from_parsed(measure: ParsedMeasure) -> Measure:
+        return Measure(
+            name=measure.name,
+            expression=measure.expression,
+            isHidden=measure.is_hidden,
+            description=measure.description,
+            references=measure.references,
+            has_row_context_iterators=measure.has_row_context_iterators,
+            model_properties=measure.model_properties,
+        )
+
+    def _apply_model_properties(
+        self, parsed_model: ParsedModel, dataset: PowerBIDataset, context: str
+    ) -> None:
+        """extract_model_properties: attach RLS filters to the tables they
+        apply to and count what the mapper will emit. Role members are never
+        read from the definition."""
+        # Table names are case-insensitive in TMDL and DAX.
+        tables_by_name = {table.name.casefold(): table for table in dataset.tables}
+        for role in parsed_model.roles:
+            for table_name, dax_filter in role.table_permissions.items():
+                table = tables_by_name.get(table_name.casefold())
+                if table is None:
+                    self.reporter.rls_filters_unresolved += 1
+                    self.reporter.warning(
+                        title=Constant.RLS_FILTER_TABLE_NOT_FOUND,
+                        message="A row-level-security role filters a table that is not in the parsed model; that filter is not emitted.",
+                        context=f"{context}, role={role.name}, table={table_name}",
+                    )
+                    continue
+                table.rls_filters.append(
+                    RlsTableFilter(role=role.name, filter=dax_filter)
+                )
+        self.reporter.rls_roles_parsed += len(parsed_model.roles)
+        if parsed_model.failed_roles:
+            self.reporter.tmdl_roles_failed += len(parsed_model.failed_roles)
+            self.reporter.warning(
+                title=Constant.TMDL_ROLE_NOT_PARSED,
+                message="Some role parts of the semantic-model definition could not be parsed; row-level-security roles from them are not emitted.",
+                context=f"{context}, parts={parsed_model.failed_roles}",
+            )
+        self.reporter.dataset_parameters_emitted += len(dataset.parameters)
+        for parsed_table in parsed_model.tables:
+            if parsed_table.name.casefold() not in tables_by_name:
+                # A definition-only table is not emitted (admin-scan overlay).
+                continue
+            fields: List[Union[ParsedColumn, ParsedMeasure]] = [
+                *parsed_table.columns,
+                *parsed_table.measures,
+            ]
+            self.reporter.model_fields_with_properties += sum(
+                1 for field in fields if _field_has_properties(field)
+            )
 
     @staticmethod
     def _directlake_sql_endpoint_id(parsed_model: ParsedModel) -> Optional[str]:
@@ -1298,10 +1989,9 @@ class PowerBiAPI:
                 return shared.sql_endpoint_id
         return None
 
-    def _fill_dataset_from_definition(
-        self, workspace: Workspace, dataset: PowerBIDataset
-    ) -> None:
-        context = f"workspace={workspace.name}, dataset={dataset.name} id={dataset.id}"
+    def _fetch_semantic_model_definition(
+        self, workspace: Workspace, dataset: PowerBIDataset, context: str
+    ) -> Optional[ItemDefinition]:
         try:
             definition = self._require_fabric_resolver().get_item_definition(
                 workspace_id=workspace.id,
@@ -1309,37 +1999,36 @@ class PowerBiAPI:
                 item_kind=FABRIC_KIND_SEMANTIC_MODELS,
                 definition_format=FABRIC_FORMAT_TMDL,
             )
-            self.reporter.fabric_definitions_fetched += 1
-            self.reporter.semantic_model_definitions_fetched += 1
         except Exception as e:
             if is_unsupported_item_error(e):
                 self._report_definition_unsupported(context)
             else:
                 self._report_definition_failure(e, context, FABRIC_KIND_SEMANTIC_MODELS)
-            return
+                # A refused call (missing Contributor role) fails on every run;
+                # withholding then would leave the model with no lineage at all,
+                # so only a transient failure keeps the stored lineage.
+                if (
+                    self.__config.enrich_from_item_definitions
+                    and not data_resolver.is_permission_error(e)
+                ):
+                    dataset.definition_fetch_failed = True
+            return None
+        self.reporter.fabric_definitions_fetched += 1
+        self.reporter.semantic_model_definitions_fetched += 1
+        return definition
 
+    def _parse_semantic_model_definition(
+        self, definition: ItemDefinition, context: str
+    ) -> ParsedModel:
         parsed_model = parse_semantic_model(definition.parts)
-        failed_parts = definition.failed_parts + parsed_model.failed_parts
-        if failed_parts:
-            self.reporter.tmdl_parts_failed += len(failed_parts)
-            failed_tables = [
-                part for part in failed_parts if part.startswith(TMDL_TABLES_PREFIX)
-            ]
-            if failed_tables:
-                # A table part that did not parse is a table missing from this
-                # run; under stale-entity removal a green run would soft-delete
-                # it, so this is a failure like a refused definition.
-                self.reporter.failure(
-                    title="TMDL Table Not Parsed",
-                    message="Some table parts of the semantic-model definition could not be decoded or parsed; those tables are missing from this run.",
-                    context=f"{context}, parts={failed_tables}",
-                )
-            else:
-                self.reporter.warning(
-                    title="TMDL Part Not Parsed",
-                    message="Some non-table parts of the semantic-model definition could not be decoded or parsed; relationships or DirectLake lineage from them are missing.",
-                    context=f"{context}, parts={failed_parts}",
-                )
+        # A role part that could not be decoded is a lost role, reported with
+        # the roles that did not parse rather than as a generic part.
+        parsed_model.failed_roles.extend(
+            part for part in definition.failed_parts if is_role_part(part)
+        )
+        failed_parts = [
+            part for part in definition.failed_parts if not is_role_part(part)
+        ] + parsed_model.failed_parts
         if parsed_model.incomplete_parts:
             # The tables themselves are emitted; only some of their columns,
             # measures or partition sources are missing, so this is a warning.
@@ -1349,13 +2038,86 @@ class PowerBiAPI:
                 message="Some column, measure or partition lines in table parts of the semantic-model definition could not be parsed; those objects (or the table's lineage) are missing.",
                 context=f"{context}, parts={parsed_model.incomplete_parts}",
             )
-        dataset.dependent_on_artifact_id = self._directlake_sql_endpoint_id(
-            parsed_model
-        )
+        if not failed_parts:
+            return parsed_model
+        self.reporter.tmdl_parts_failed += len(failed_parts)
+        failed_tables = [
+            part for part in failed_parts if part.startswith(TMDL_TABLES_PREFIX)
+        ]
+        if not failed_tables:
+            self.reporter.warning(
+                title=Constant.TMDL_PART_NOT_PARSED,
+                message="Some non-table parts of the semantic-model definition could not be decoded or parsed; relationships or DirectLake lineage from them are missing.",
+                context=f"{context}, parts={failed_parts}",
+            )
+        elif self.__config.enrich_from_item_definitions:
+            self.reporter.warning(
+                title=Constant.TMDL_TABLE_NOT_PARSED,
+                message="Some table parts of the semantic-model definition could not be decoded or parsed; those tables keep their scan metadata without enrichment.",
+                context=f"{context}, parts={failed_tables}",
+            )
+        else:
+            # A table part that did not parse is a table missing from this
+            # run; under stale-entity removal a green run would soft-delete
+            # it, so this is a failure like a refused definition.
+            self.reporter.failure(
+                title=Constant.TMDL_TABLE_NOT_PARSED,
+                message="Some table parts of the semantic-model definition could not be decoded or parsed; those tables are missing from this run.",
+                context=f"{context}, parts={failed_tables}",
+            )
+        return parsed_model
+
+    def _apply_relationships(
+        self, parsed_model: ParsedModel, dataset: PowerBIDataset, context: str
+    ) -> None:
+        """extract_model_relationships: keep the model's relationships on the
+        dataset; the mapper turns them into foreign keys."""
+        if not self.__config.extract_model_relationships:
+            return
+        dataset.relationships = parsed_model.relationships
+        self.reporter.relationships_parsed += len(dataset.relationships)
+        if parsed_model.skipped_relationships:
+            self.reporter.relationships_skipped += len(
+                parsed_model.skipped_relationships
+            )
+            self.reporter.warning(
+                title=Constant.RELATIONSHIP_NOT_PARSED,
+                message="Some semantic-model relationships had unparseable fromColumn/toColumn references and are not emitted as foreign keys.",
+                context=f"{context}, relationships={parsed_model.skipped_relationships}",
+            )
+
+    def _apply_definition_enrichment(
+        self, parsed_model: ParsedModel, dataset: PowerBIDataset, context: str
+    ) -> None:
+        """The definition-derived steps both metadata API modes share once the
+        dataset's tables exist: DirectLake endpoint, model properties and
+        relationships. The scan's dependent artifact (when it had one) wins."""
+        if dataset.dependent_on_artifact_id is None:
+            dataset.dependent_on_artifact_id = self._directlake_sql_endpoint_id(
+                parsed_model
+            )
+        if self.__config.extract_model_properties:
+            self._apply_model_properties(parsed_model, dataset, context)
+        self._apply_relationships(parsed_model, dataset, context)
+
+    def _fill_dataset_from_definition(
+        self, workspace: Workspace, dataset: PowerBIDataset
+    ) -> None:
+        context = f"workspace={workspace.name}, dataset={dataset.name} id={dataset.id}"
+        definition = self._fetch_semantic_model_definition(workspace, dataset, context)
+        if definition is None:
+            return
+        parsed_model = self._parse_semantic_model_definition(definition, context)
         dataset_name = dataset.name if dataset.name is not None else dataset.id
+        analysis_services = analysis_services_targets(
+            {
+                name: shared.expression
+                for name, shared in parsed_model.shared_expressions.items()
+            }
+        )
         for parsed_table in parsed_model.tables:
             table = self._table_from_parsed(
-                workspace, dataset, dataset_name, parsed_table
+                workspace, dataset, dataset_name, parsed_table, analysis_services
             )
             if self.__config.profiling.enabled:
                 self.__regular_api_resolver.profile_dataset(
@@ -1363,18 +2125,214 @@ class PowerBiAPI:
                 )
             dataset.tables.append(table)
             self.reporter.tmdl_tables_parsed += 1
-        if self.__config.extract_model_relationships:
-            dataset.relationships = parsed_model.relationships
-            self.reporter.relationships_parsed += len(dataset.relationships)
-            if parsed_model.skipped_relationships:
-                self.reporter.relationships_skipped += len(
-                    parsed_model.skipped_relationships
-                )
+        self._apply_definition_enrichment(parsed_model, dataset, context)
+
+    def _enrich_workspace_from_definitions(self, workspace: Workspace) -> None:
+        """enrich_from_item_definitions: overlay each scanned model's TMDL
+        definition onto the tables the scan built. Nothing here can lose an
+        entity, so every problem is a warning."""
+        if self.__fabric_resolver is None:
+            # No Fabric token; reported once at startup.
+            self.reporter.scan_datasets_not_enriched += len(workspace.datasets)
+            return
+        for dataset in workspace.datasets.values():
+            context = (
+                f"workspace={workspace.name}, dataset={dataset.name} id={dataset.id}"
+            )
+            try:
+                self._enrich_dataset_from_definition(workspace, dataset, context)
+            except Exception as e:
+                # The overlay may have stopped half way; lineage from these
+                # tables would replace what an earlier enriched run stored.
+                dataset.definition_fetch_failed = True
+                self.reporter.scan_datasets_not_enriched += 1
                 self.reporter.warning(
-                    title="Relationship Not Parsed",
-                    message="Some semantic-model relationships had unparseable fromColumn/toColumn references and are not emitted as foreign keys.",
-                    context=f"{context}, relationships={parsed_model.skipped_relationships}",
+                    title=Constant.SEMANTIC_MODEL_NOT_ENRICHED,
+                    message="Unexpected error while overlaying this semantic model's definition; its scan metadata is kept without enrichment and its lineage is not emitted this run.",
+                    context=context,
+                    exc=e,
                 )
+
+    def _enrich_dataset_from_definition(
+        self, workspace: Workspace, dataset: PowerBIDataset, context: str
+    ) -> None:
+        definition = self._fetch_semantic_model_definition(workspace, dataset, context)
+        if definition is None:
+            self.reporter.scan_datasets_not_enriched += 1
+            return
+        parsed_model = self._parse_semantic_model_definition(definition, context)
+        unparsed_tables = {
+            part[len(TMDL_TABLES_PREFIX) : -len(TMDL_SUFFIX)].casefold()
+            for part in definition.failed_parts + parsed_model.failed_parts
+            if part.startswith(TMDL_TABLES_PREFIX) and part.endswith(TMDL_SUFFIX)
+        }
+        self._overlay_tables(parsed_model, dataset, context, unparsed_tables)
+        self._apply_definition_enrichment(parsed_model, dataset, context)
+        self.reporter.scan_datasets_enriched += 1
+
+    def _overlay_tables(
+        self,
+        parsed_model: ParsedModel,
+        dataset: PowerBIDataset,
+        context: str,
+        unparsed_tables: Set[str],
+    ) -> None:
+        """The scan is the source of truth for the table set: tables are
+        matched by name (case-insensitively, as TMDL and DAX names are),
+        never added or removed; both differences are counted and reported."""
+        parsed_by_name = {table.name.casefold(): table for table in parsed_model.tables}
+        scan_by_name = {table.name.casefold(): table for table in dataset.tables}
+        analysis_services = analysis_services_targets(
+            {
+                name: shared.expression
+                for name, shared in parsed_model.shared_expressions.items()
+            }
+        )
+        for name, table in scan_by_name.items():
+            parsed_table = parsed_by_name.get(name)
+            if parsed_table is not None:
+                self._overlay_table(table, parsed_table, analysis_services, context)
+        # A table whose part did not parse is in the definition; it was
+        # already reported as TMDL_TABLE_NOT_PARSED.
+        scan_only = sorted(
+            scan_by_name[key].name
+            for key in set(scan_by_name) - set(parsed_by_name) - unparsed_tables
+        )
+        if scan_only:
+            self.reporter.scan_tables_not_in_definition += len(scan_only)
+            self.reporter.warning(
+                title=Constant.SCAN_TABLE_NOT_IN_DEFINITION,
+                message="Some scanned tables are not in the semantic-model definition; they keep their scan metadata without enrichment.",
+                context=f"{context}, tables={scan_only}",
+            )
+        definition_only = sorted(
+            parsed_by_name[key].name for key in set(parsed_by_name) - set(scan_by_name)
+        )
+        if definition_only:
+            self.reporter.definition_tables_not_in_scan += len(definition_only)
+            self.reporter.warning(
+                title=Constant.DEFINITION_TABLE_NOT_IN_SCAN,
+                message="Some tables of the semantic-model definition are not in the admin scan; the scan is the source of truth, so they are not added.",
+                context=f"{context}, tables={definition_only}",
+            )
+
+    def _overlay_table(
+        self,
+        table: Table,
+        parsed_table: ParsedTable,
+        analysis_services: Dict[str, Optional[RemoteModelReference]],
+        context: str,
+    ) -> None:
+        """TMDL enrichment on a scan-built table. The scan keeps its name,
+        field set and every value it carries (M expression, data types,
+        descriptions, isHidden); the definition supplies what the scan does
+        not model and fills what the scan left empty. Fields are matched by
+        name; fields on one side only are counted and reported."""
+        if not table.description:
+            table.description = parsed_table.description
+        table.partition_count = parsed_table.partition_count
+        table.refresh_policy = parsed_table.refresh_policy
+        partition = _partition_fields(parsed_table, analysis_services)
+        table.calculated_expression = partition.calculated_expression
+        if table.expression is None:
+            table.expression = partition.expression
+        if table.source_schema is None:
+            table.source_schema = partition.source_schema
+        if table.source_expression is None:
+            table.source_expression = partition.source_expression
+        if table.storage_mode is None:
+            table.storage_mode = partition.storage_mode
+        # The scan does not model composite-model connections; the definition
+        # is the only source for them (extract_composite_model_lineage).
+        table.remote_model = partition.remote_model
+        table.remote_table_name = partition.remote_table_name
+        columns_by_name = {
+            column.name.casefold(): column for column in table.columns or []
+        }
+        measures_by_name = {
+            measure.name.casefold(): measure for measure in table.measures or []
+        }
+        # Keyed by (kind, name): a column and a measure are separate fields
+        # even if their names collide.
+        matched: Set[Tuple[str, str]] = set()
+        for parsed_column in parsed_table.columns:
+            column = columns_by_name.get(parsed_column.name.casefold())
+            if column is not None:
+                matched.add((FIELD_KIND_COLUMN, parsed_column.name.casefold()))
+                self._overlay_column(column, parsed_column)
+        for parsed_measure in parsed_table.measures:
+            measure = measures_by_name.get(parsed_measure.name.casefold())
+            if measure is not None:
+                matched.add((FIELD_KIND_MEASURE, parsed_measure.name.casefold()))
+                self._overlay_measure(measure, parsed_measure)
+        scan_names = {
+            (FIELD_KIND_COLUMN, key): column.name
+            for key, column in columns_by_name.items()
+        }
+        scan_names.update(
+            {
+                (FIELD_KIND_MEASURE, key): measure.name
+                for key, measure in measures_by_name.items()
+            }
+        )
+        definition_names = {
+            (FIELD_KIND_COLUMN, column.name.casefold()): column.name
+            for column in parsed_table.columns
+        }
+        definition_names.update(
+            {
+                (FIELD_KIND_MEASURE, measure.name.casefold()): measure.name
+                for measure in parsed_table.measures
+            }
+        )
+        self._report_field_mismatches(
+            scan_only=sorted(
+                name for key, name in scan_names.items() if key not in matched
+            ),
+            definition_only=sorted(
+                name for key, name in definition_names.items() if key not in matched
+            ),
+            context=f"{context}, table={table.name}",
+        )
+
+    def _report_field_mismatches(
+        self, scan_only: List[str], definition_only: List[str], context: str
+    ) -> None:
+        if scan_only:
+            self.reporter.scan_fields_not_in_definition += len(scan_only)
+            self.reporter.warning(
+                title=Constant.SCAN_FIELD_NOT_IN_DEFINITION,
+                message="Some scanned columns or measures have no field of that name in the semantic-model definition (renamed, or dropped from the model); they keep their scan metadata without enrichment.",
+                context=f"{context}, fields={scan_only}",
+            )
+        if definition_only:
+            self.reporter.definition_fields_not_in_scan += len(definition_only)
+            self.reporter.warning(
+                title=Constant.DEFINITION_FIELD_NOT_IN_SCAN,
+                message="Some columns or measures of the semantic-model definition are not in the admin scan's table; the scan is the source of truth, so they are not added.",
+                context=f"{context}, fields={definition_only}",
+            )
+
+    @staticmethod
+    def _overlay_column(column: Column, parsed: ParsedColumn) -> None:
+        column.source_column = parsed.source_column
+        column.references = parsed.references
+        column.has_row_context_iterators = parsed.has_row_context_iterators
+        if parsed.is_calculated:
+            column.columnType = Constant.COLUMN_TYPE_CALCULATED
+            if column.expression is None:
+                column.expression = parsed.expression
+        if not column.description:
+            column.description = parsed.description
+        column.model_properties = parsed.model_properties
+
+    @staticmethod
+    def _overlay_measure(measure: Measure, parsed: ParsedMeasure) -> None:
+        measure.references = parsed.references
+        measure.has_row_context_iterators = parsed.has_row_context_iterators
+        if not measure.description:
+            measure.description = parsed.description
+        measure.model_properties = parsed.model_properties
 
     def _fill_workspace_datasets_from_definitions(self, workspace: Workspace) -> None:
         try:
@@ -1440,7 +2398,13 @@ class PowerBiAPI:
                 )
                 continue
             workspace.datasets[dataset.id] = dataset
-        self.dataset_registry.update(workspace.datasets)
+        self.dataset_registry.update(
+            {
+                registry_key(dataset_id): dataset
+                for dataset_id, dataset in workspace.datasets.items()
+            }
+        )
+        self._index_datasets_by_name(workspace)
 
     def fill_metadata_from_definitions(self, workspaces: List[Workspace]) -> Set[str]:
         """workspace_apis-mode counterpart of fill_metadata_from_scan_result.
@@ -1466,20 +2430,159 @@ class PowerBiAPI:
                 workspace.fabric_artifacts = self._fabric_artifacts_from_items(
                     workspace, items
                 )
+                if self.__config.extract_dataflows:
+                    self._fill_workspace_dataflows(workspace, items)
             except Exception as e:
                 self.log_http_error(
                     message=f"Unable to list Fabric items for workspace {workspace.name}"
                 )
-                self.reporter.warning(
-                    title="Fabric Items Not Listed",
-                    message="The Fabric item listing failed; DirectLake lineage will be missing for this workspace.",
-                    context=f"workspace={workspace.name} id={workspace.id}",
-                    exc=e,
-                )
+                if self.__config.extract_dataflows:
+                    # The listing is the only way to discover dataflows, so
+                    # losing it loses their entities, not just enrichment.
+                    self.dataflow_listing_failed_workspaces.add(workspace.id.lower())
+                    if not data_resolver.is_permission_error(e):
+                        self.dataflow_listing_transient_failed_workspaces.add(
+                            workspace.id.lower()
+                        )
+                    self.reporter.failure(
+                        title="Fabric Items Not Listed",
+                        message="The Fabric item listing failed; this workspace's dataflows and DirectLake lineage are missing from this run.",
+                        context=f"workspace={workspace.name} id={workspace.id}",
+                        exc=e,
+                    )
+                else:
+                    self.reporter.warning(
+                        title="Fabric Items Not Listed",
+                        message="The Fabric item listing failed; DirectLake lineage will be missing for this workspace.",
+                        context=f"workspace={workspace.name} id={workspace.id}",
+                        exc=e,
+                    )
 
             self._fill_workspace_datasets_from_definitions(workspace)
 
         return excluded_ids
+
+    def _fill_workspace_dataflows(
+        self, workspace: Workspace, items: List[FabricItem]
+    ) -> None:
+        """Dataflow Gen2 items with their mashup queries, registered for
+        cross-workspace references."""
+        workspace.dataflows = {}
+        for item in items:
+            if item.type != FABRIC_ITEM_DATAFLOW:
+                continue
+            self.dataflows_listed.add(item.id.lower())
+            dataflow = self._dataflow_from_item(workspace, item)
+            if dataflow is None:
+                continue
+            workspace.dataflows[dataflow.id] = dataflow
+            self.dataflow_registry[dataflow.id.lower()] = dataflow
+
+    def _dataflow_from_item(
+        self, workspace: Workspace, item: FabricItem
+    ) -> Optional[Dataflow]:
+        """A dataflow whose definition cannot be fetched, whose mashup yields
+        no query at all, or that has a member which cannot be parsed is a
+        failure: the member may be a load-enabled entity, and a missing
+        entity must keep stale-entity removal disarmed. The parsed members
+        are still emitted. An unreadable query-metadata part only degrades
+        the result (``shared`` keyword fallback) and is a warning."""
+        context = (
+            f"workspace={workspace.name}, dataflow={item.display_name} id={item.id}"
+        )
+        try:
+            definition = self._require_fabric_resolver().get_item_definition(
+                workspace_id=workspace.id,
+                item_id=item.id,
+                item_kind=FABRIC_KIND_DATAFLOWS,
+            )
+            self.reporter.dataflow_definitions_fetched += 1
+        except Exception as e:
+            self._report_definition_failure(e, context, FABRIC_KIND_DATAFLOWS)
+            # A refused call fails on every run; withholding lineage then
+            # would keep stale edges forever.
+            if not data_resolver.is_permission_error(e):
+                self.dataflows_failed.add(item.id.lower())
+            return None
+
+        parsed = parse_dataflow_definition(definition.parts)
+        failed_parts = definition.failed_parts + parsed.failed_parts
+        if not parsed.has_mashup or (parsed.failed_members and not parsed.queries):
+            self.reporter.failure(
+                title="Dataflow Mashup Not Parsed",
+                message="The dataflow definition has no readable mashup.pq part, or none of its members could be parsed; its entities and lineage are missing from this run.",
+                context=f"{context}, parts={failed_parts or [MASHUP_PART_SUFFIX]}, members={parsed.failed_members}",
+            )
+            self.dataflows_failed.add(item.id.lower())
+            return None
+        if failed_parts:
+            self.reporter.warning(
+                title="Dataflow Part Not Parsed",
+                message="Some parts of the dataflow definition could not be decoded or parsed; entities are told apart from helper queries by the `shared` keyword alone.",
+                context=f"{context}, parts={failed_parts}",
+            )
+        if parsed.failed_members:
+            self.dataflows_failed.add(item.id.lower())
+        for failed_member in parsed.failed_members:
+            self.reporter.dataflow_queries_unparseable += 1
+            self.reporter.failure(
+                title="Dataflow Query Not Parsed",
+                message="A statement of the dataflow mashup is not a recognisable query; it is skipped, so the entity it may define and lineage through it are missing from this run.",
+                context=f"{context}, statement={failed_member!r}",
+            )
+
+        dataflow = Dataflow(
+            id=item.id,
+            name=item.display_name or item.id,
+            description=item.description,
+            workspace_name=workspace.name,
+            queries=parsed.queries,
+            webUrl=(
+                f"{workspace.webUrl}/{Constant.DATAFLOWS_URL_SEGMENT}/{item.id}"
+                if workspace.webUrl
+                else None
+            ),
+        )
+        self.reporter.dataflows_fetched += 1
+        self.reporter.dataflow_entities_parsed += len(dataflow.entities())
+        return dataflow
+
+    def get_ingested_dataflow(self, dataflow_id: str) -> Optional[Dataflow]:
+        return self.dataflow_registry.get(dataflow_id.lower())
+
+    def was_dataflow_listed(self, dataflow_id: str) -> bool:
+        return dataflow_id.lower() in self.dataflows_listed
+
+    def was_dataflow_listing_failed(self, workspace_id: Optional[str]) -> bool:
+        return (
+            workspace_id is not None
+            and workspace_id.lower() in self.dataflow_listing_failed_workspaces
+        )
+
+    def register_fabric_workspace_items(self, workspace: Workspace) -> None:
+        self.fabric_workspace_items[workspace.id.lower()] = (
+            FabricWorkspaceItems.from_workspace(workspace)
+        )
+
+    def get_fabric_workspace_items(
+        self, workspace_id: str
+    ) -> Optional[FabricWorkspaceItems]:
+        return self.fabric_workspace_items.get(workspace_id.lower())
+
+    def did_dataflow_fail(self, dataflow_id: str, workspace_id: Optional[str]) -> bool:
+        """Whether a dataflow could not be fully read this run, or could not
+        be discovered because its workspace's item listing failed, for a
+        reason that does not repeat on every run. A refused call does: it
+        would keep stale lineage forever. A reference that names no
+        workspace may point into any workspace whose listing failed, unless
+        the dataflow was listed, which its workspace's listing did."""
+        if dataflow_id.lower() in self.dataflows_failed:
+            return True
+        if self.was_dataflow_listed(dataflow_id):
+            return False
+        if workspace_id is None:
+            return bool(self.dataflow_listing_transient_failed_workspaces)
+        return workspace_id.lower() in self.dataflow_listing_transient_failed_workspaces
 
     def report_if_no_definitions_fetched(self) -> None:
         """Call once after every batch has been processed: with every
@@ -1487,14 +2590,30 @@ class PowerBiAPI:
         semantic-model metadata at all while looking healthy. Report
         definitions are left out, since they neither replace nor cause that loss."""
         if (
-            self.reporter.semantic_model_definitions_failed
-            and not self.reporter.semantic_model_definitions_fetched
+            not self.reporter.semantic_model_definitions_failed
+            or self.reporter.semantic_model_definitions_fetched
         ):
-            self.reporter.failure(
-                title="No Item Definitions Fetched",
-                message="Every semantic model getDefinition call failed; no semantic-model schema or lineage has been ingested. Check the Contributor role, the 'Service principals can use Fabric APIs' tenant setting and scan_timeout.",
-                context=f"failed={self.reporter.semantic_model_definitions_failed}",
+            return
+        permission_hint = (
+            "Check the Contributor role, the 'Service principals can use Fabric "
+            "APIs' tenant setting and scan_timeout."
+        )
+        context = (
+            f"failed={self.reporter.semantic_model_definitions_failed}, "
+            f"hint={permission_hint}"
+        )
+        if self.__config.enrich_from_item_definitions:
+            self.reporter.warning(
+                title=Constant.NO_ITEM_DEFINITIONS_FETCHED,
+                message="Every semantic model getDefinition call failed; the scan metadata is ingested without definition-derived enrichment. Check the permissions in the context.",
+                context=context,
             )
+            return
+        self.reporter.failure(
+            title=Constant.NO_ITEM_DEFINITIONS_FETCHED,
+            message="Every semantic model getDefinition call failed; no semantic-model schema or lineage has been ingested. Check the permissions in the context.",
+            context=context,
+        )
 
     def fill_metadata_from_scan_result(
         self,
@@ -1581,8 +2700,19 @@ class PowerBiAPI:
                 workspace_metadata
             )
             cur_workspace.datasets = self._get_workspace_datasets(cur_workspace)
+            if self.__config.enrich_from_item_definitions:
+                self._enrich_workspace_from_definitions(cur_workspace)
+                # Composite models name their source by workspace and model
+                # name; the index lets extract_composite_model_lineage resolve
+                # them in admin_scan mode too.
+                self._index_datasets_by_name(cur_workspace)
             # collect all datasets in the registry
-            self.dataset_registry.update(cur_workspace.datasets)
+            self.dataset_registry.update(
+                {
+                    registry_key(dataset_id): dataset
+                    for dataset_id, dataset in cur_workspace.datasets.items()
+                }
+            )
 
         # Surface workspaces the scan API silently omitted. They still reach
         # Phase 2 with empty scan metadata, but ingesters need visibility into
@@ -1704,7 +2834,9 @@ class PowerBiAPI:
                     # https://learn.microsoft.com/en-us/fabric/admin/portal-workspace#use-semantic-models-across-workspaces
                     # That's why the global 'dataset_registry' is required
                     if tile.dataset_id:
-                        tile.dataset = self.dataset_registry.get(tile.dataset_id)
+                        tile.dataset = self.dataset_registry.get(
+                            registry_key(tile.dataset_id)
+                        )
                         if tile.dataset is None:
                             self.reporter.info(
                                 title="Missing Dataset Lineage For Tile",

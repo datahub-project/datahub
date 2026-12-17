@@ -1992,17 +1992,14 @@ public class UpdateIndicesV3Strategy implements UpdateIndicesStrategy {
               envelopedAspect.getAspect().getValue(),
               envelopedAspect.getAspect().getContentType(),
               aspectSpec);
-      if (envelopedAspect.getSystemMetadata() != null) {
-        latestSystemMetadata.add(envelopedAspect.getSystemMetadata());
+      final SystemMetadata systemMetadata =
+          envelopedAspect.hasSystemMetadata() ? envelopedAspect.getSystemMetadata() : null;
+      if (systemMetadata != null) {
+        latestSystemMetadata.add(systemMetadata);
       }
       Optional<V3SearchDocumentProjector.ProjectedAspect> projectedAspect =
           searchDocumentProjector.projectStoredAspect(
-              opContext,
-              urn,
-              entitySpec,
-              aspectSpec,
-              recordTemplate,
-              envelopedAspect.getSystemMetadata());
+              opContext, urn, entitySpec, aspectSpec, recordTemplate, systemMetadata);
       if (projectedAspect.isPresent()) {
         searchDocumentProjector.applyProjection(combinedDocument, projectedAspect.get());
         projectedAspectNames.add(entry.getKey());

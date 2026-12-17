@@ -867,6 +867,64 @@ public class IncrementalReindexStateTest {
         java.util.Optional.of(IncrementalReindexState.Status.IN_PROGRESS));
   }
 
+  @Test
+  public void testClearAndMergeCatchUpStateRemovesAllCursorKeys() {
+    Map<String, String> state = new HashMap<>();
+    state.put(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_STATUS, "FAILED");
+    state.put(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_URN, "urn:li:dataset:a");
+    state.put(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_ASPECT, "status");
+    state.put(
+        ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON,
+        "2026-12-16T00:00:00Z");
+    state.put(
+        ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_URN, "urn:li:dataset:b");
+    state.put(
+        ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_ASPECT,
+        "datasetProperties");
+    state.put(
+        ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON,
+        "2026-12-16T01:00:00Z");
+    state.put("chartindex_v2." + IncrementalReindexState.CATCH_UP_STATUS, "COMPLETED");
+    state.put("chartindex_v2." + IncrementalReindexState.CATCH_UP_LAST_URN, "urn:li:chart:1");
+    state.put(
+        "chartindex_v2." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON,
+        "2026-12-16T02:00:00Z");
+
+    Map<String, String> cleared = IncrementalReindexState.clearCatchUpStatus(state, ENTITY_INDEX);
+    assertFalse(cleared.containsKey(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_STATUS));
+    assertFalse(
+        cleared.containsKey(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_URN));
+    assertFalse(
+        cleared.containsKey(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_ASPECT));
+    assertFalse(
+        cleared.containsKey(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON));
+    assertFalse(
+        cleared.containsKey(
+            ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_URN));
+    assertFalse(
+        cleared.containsKey(
+            ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_ASPECT));
+    assertFalse(
+        cleared.containsKey(
+            ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON));
+    assertEquals(
+        cleared.get("chartindex_v2." + IncrementalReindexState.CATCH_UP_LAST_URN),
+        "urn:li:chart:1");
+    assertEquals(
+        cleared.get("chartindex_v2." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON),
+        "2026-12-16T02:00:00Z");
+
+    Map<String, String> merged = IncrementalReindexState.mergeCatchUpState(state, cleared);
+    assertFalse(
+        merged.containsKey(ENTITY_INDEX + "." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON));
+    assertFalse(
+        merged.containsKey(
+            ENTITY_INDEX + ".dataset." + IncrementalReindexState.CATCH_UP_LAST_ASPECT));
+    assertEquals(
+        merged.get("chartindex_v2." + IncrementalReindexState.CATCH_UP_LAST_CREATED_ON),
+        "2026-12-16T02:00:00Z");
+  }
+
   private static Map<String, String> timeseriesPhase1State(
       long reindexStart, long dualWriteStart, String oldBacking) {
     Map<String, String> phase1State =

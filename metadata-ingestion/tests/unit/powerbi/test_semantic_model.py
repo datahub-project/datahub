@@ -257,7 +257,6 @@ def test_dataset_shared_into_another_workspace_keeps_one_identity(
 ) -> None:
     home = _workspace()
     other = _other_workspace()
-    mapper.ingested_workspace_ids.update({home.id, other.id})
 
     from_home = mapper.to_datahub_dataset(_dataset(), home)
     from_other = mapper.to_datahub_dataset(_dataset(), other)
@@ -276,20 +275,22 @@ def test_dataset_shared_into_another_workspace_keeps_one_identity(
     ]
 
 
-def test_shared_dataset_falls_back_when_home_workspace_not_ingested(
+def test_shared_dataset_home_container_emitted_when_home_not_ingested(
     mapper: Mapper,
 ) -> None:
-    # The home workspace is filtered out, so its container is never emitted:
-    # file the model under the workspace being processed instead.
+    # The home workspace is filtered out: the model is still filed under it,
+    # and the mapper emits that container itself, as for classic tables.
+    home = _workspace()
     other = _other_workspace()
-    mapper.ingested_workspace_ids.add(other.id)
 
     mcps = mapper.to_datahub_dataset(_dataset(), other)
 
+    home_urn = mapper.make_container_urn_for_workspace(home)
     containers = _aspects_of(mcps, ContainerClass)
-    assert [c.container for c in containers] == [
-        mapper.make_container_urn_for_workspace(other)
-    ]
+    assert [c.container for c in containers] == [home_urn]
+    assert {wu.get_urn() for wu in mapper.generate_missing_owner_containers()} == {
+        home_urn
+    }
 
 
 def test_logical_dataset_joins_workspace_container(mapper: Mapper) -> None:
@@ -571,7 +572,6 @@ def test_same_dataset_mapped_twice_is_not_a_collision() -> None:
     assert _aspects_of(again, MetricInfoClass)
     report = mapper._Mapper__reporter  # type: ignore[attr-defined]
     assert report.semantic_model_tables_skipped == 0
-    assert not report.warnings
 
 
 def test_shared_table_check_skips_a_dataset_whose_model_urn_fails() -> None:

@@ -30,6 +30,7 @@ import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.config.SystemMetadataServiceConfig;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
@@ -42,19 +43,25 @@ import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
+import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
+import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.BackfillHeaders;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
+import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.service.IncrementalReindexWriteTargets;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
+import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.systemmetadata.ElasticSearchSystemMetadataService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
@@ -799,6 +806,27 @@ public class IncrementalReindexCatchUpStepTest {
     return persisted.getValue();
   }
 
+  /**
+   * The last catch-up status any checkpoint of the run recorded for the index. Every checkpoint is
+   * read, not only the last: each per-index checkpoint starts from the stored result, which the
+   * mocked upgrade never updates, so statuses do not accumulate across checkpoints.
+   */
+  private Optional<IncrementalReindexState.CatchUpStatus> persistedCatchUpStatus(String indexName) {
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> persisted = ArgumentCaptor.forClass(Map.class);
+    verify(upgrade, atLeastOnce())
+        .setUpgradeResult(any(), any(), any(), any(), persisted.capture());
+    Optional<IncrementalReindexState.CatchUpStatus> status = Optional.empty();
+    for (Map<String, String> checkpoint : persisted.getAllValues()) {
+      Optional<IncrementalReindexState.CatchUpStatus> recorded =
+          IncrementalReindexState.getCatchUpStatus(checkpoint, indexName);
+      if (recorded.isPresent()) {
+        status = recorded;
+      }
+    }
+    return status;
+  }
+
   @Test
   public void testSkipsWhenMissingReindexStartTime() {
     // Manually build state without reindexStartTime
@@ -1026,25 +1054,95 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testGlobalIndexCatchUpUsesUnscopedUrnLike() {
-    // Graph index is a "global" index — catch-up should emit MCLs for ALL entities (urnLike = "%")
+    // With the graph and system metadata on Elasticsearch, both of their indices are "global":
+    // catch-up emits MCLs for ALL entities (urnLike = "%"). The expected names are the ones the
+    // step used to hard-code, so the Elasticsearch services' own names must match them.
     IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
     String graphIndexName =
         indexConvention.getIndexName(
             opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
+    String systemMetadataIndexName =
+        indexConvention.getIndexName(
+            opContext,
+            SearchComponent.SYSTEM_METADATA,
+            ElasticSearchSystemMetadataService.INDEX_NAME);
+    setupGlobalIndexPhase1State(graphIndexName, systemMetadataIndexName);
 
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            graphIndexName,
-            graphIndexName + "_next",
-            graphIndexName + "_old",
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
-    phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, graphIndexName, 2000L);
+    IncrementalReindexCatchUpStep defaultStep =
+        stepWithIndexedServices(
+            List.of(
+                indexedService,
+                esGraphService(indexConvention),
+                esSystemMetadataService(indexConvention)));
 
+    UpgradeStepResult result = defaultStep.executable().apply(upgradeContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(aspectDao, times(2))
+        .streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
+    assertTrue(argsCaptor.getAllValues().stream().allMatch(args -> "%".equals(args.urnLike)));
+    assertEquals(
+        persistedCatchUpStatus(graphIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.COMPLETED));
+    assertEquals(
+        persistedCatchUpStatus(systemMetadataIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.COMPLETED));
+  }
+
+  @Test
+  public void testGraphIndexIsNotGlobalWhenGraphServiceIsNotOnElasticsearch() {
+    // A graph on another backend (e.g. Neo4j) is filtered out of the indexed services, so the ES
+    // graph index name is not caught up as global; the system metadata index still is.
+    IndexConvention indexConvention = opContext.getSearchContext().getIndexConvention();
+    String graphIndexName =
+        indexConvention.getIndexName(
+            opContext, SearchComponent.GRAPH, ElasticSearchGraphService.INDEX_NAME);
+    String systemMetadataIndexName =
+        indexConvention.getIndexName(
+            opContext,
+            SearchComponent.SYSTEM_METADATA,
+            ElasticSearchSystemMetadataService.INDEX_NAME);
+    setupGlobalIndexPhase1State(graphIndexName, systemMetadataIndexName);
+
+    IncrementalReindexCatchUpStep nonEsGraphStep =
+        stepWithIndexedServices(List.of(indexedService, esSystemMetadataService(indexConvention)));
+
+    UpgradeStepResult result = nonEsGraphStep.executable().apply(upgradeContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    // Only the system metadata index is replayed (unscoped); the graph index resolves as nothing
+    // and is skipped.
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(aspectDao, times(1))
+        .streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
+    assertEquals(argsCaptor.getValue().urnLike, "%");
+    assertEquals(
+        persistedCatchUpStatus(graphIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.SKIPPED));
+    assertEquals(
+        persistedCatchUpStatus(systemMetadataIndexName),
+        Optional.of(IncrementalReindexState.CatchUpStatus.COMPLETED));
+  }
+
+  private void setupGlobalIndexPhase1State(String... indexNames) {
+    Map<String, String> phase1State = null;
+    for (String indexName : indexNames) {
+      phase1State =
+          IncrementalReindexState.setPhase1State(
+              phase1State,
+              indexName,
+              indexName + "_next",
+              indexName + "_old",
+              1000L,
+              0L,
+              null,
+              true,
+              IncrementalReindexState.Status.COMPLETED);
+      phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, indexName, 2000L);
+    }
     setupPhase1Result(phase1State);
 
     when(aspectDao.streamAspectBatches(any(OperationContext.class), any(), any()))
@@ -1056,15 +1154,42 @@ public class IncrementalReindexCatchUpStepTest {
                         PartitionedStream.<EbeanAspectV2>builder()
                             .delegateStream(Stream.empty())
                             .build()));
+  }
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+  private ElasticSearchGraphService esGraphService(IndexConvention indexConvention) {
+    return new ElasticSearchGraphService(
+        mock(LineageRegistry.class),
+        mock(ESBulkProcessor.class),
+        indexConvention,
+        mock(ESGraphWriteDAO.class),
+        mock(ESGraphQueryDAO.class),
+        indexBuilder,
+        "MD5");
+  }
 
-    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
-        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
-    verify(aspectDao).streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
-    RestoreIndicesArgs capturedArgs = argsCaptor.getValue();
-    assertEquals(capturedArgs.urnLike, "%");
+  private ElasticSearchSystemMetadataService esSystemMetadataService(
+      IndexConvention indexConvention) {
+    return new ElasticSearchSystemMetadataService(
+        mock(ESBulkProcessor.class),
+        indexConvention,
+        mock(ESSystemMetadataDAO.class),
+        indexBuilder,
+        "MD5",
+        mock(SystemMetadataServiceConfig.class));
+  }
+
+  private IncrementalReindexCatchUpStep stepWithIndexedServices(
+      List<ElasticSearchIndexed> indexedServices) {
+    return new IncrementalReindexCatchUpStep(
+        opContext,
+        entityService,
+        aspectDao,
+        indexedServices,
+        Set::of,
+        UPGRADE_VERSION,
+        new BuildIndicesConfiguration(),
+        updateIndicesService,
+        allEnabledConfig());
   }
 
   @Test
@@ -2157,5 +2282,231 @@ public class IncrementalReindexCatchUpStepTest {
     assertFalse(
         IncrementalReindexWriteTargets.rollbackTargetsIn(persistedPhase1State)
             .containsKey(retiredV3Alias));
+  }
+
+  @Test
+  public void testCatchUpPaginatesByCreatedOnKeysetAndResumesFromCheckpoint() throws Exception {
+    Map<String, String> phase1State =
+        IncrementalReindexState.setPhase1State(
+            null,
+            INDEX_NAME,
+            "datasetindex_v2_0_14_0-0_100",
+            null,
+            1000L,
+            0L,
+            null,
+            true,
+            IncrementalReindexState.Status.COMPLETED);
+    phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 5000L);
+    setupPhase1Result(phase1State);
+
+    BuildIndicesConfiguration config = new BuildIndicesConfiguration();
+    config.setCatchUpSqlPageSize(2);
+    config.setCatchUpFlushInterval(2);
+    IncrementalReindexCatchUpStep pagedStep =
+        new IncrementalReindexCatchUpStep(
+            opContext,
+            entityService,
+            aspectDao,
+            List.of(indexedService),
+            Set::of,
+            UPGRADE_VERSION,
+            config,
+            updateIndicesService,
+            allEnabledConfig());
+
+    Timestamp ts1 = Timestamp.from(java.time.Instant.ofEpochMilli(1100L));
+    Timestamp ts2 = Timestamp.from(java.time.Instant.ofEpochMilli(1200L));
+    Timestamp ts3 = Timestamp.from(java.time.Instant.ofEpochMilli(1300L));
+    List<EbeanAspectV2> allRows =
+        List.of(
+            new EbeanAspectV2(
+                "urn:li:dataset:ds0", "datasetProperties", 0L, "{}", ts1, "t", null, null),
+            new EbeanAspectV2(
+                "urn:li:dataset:ds1", "datasetProperties", 0L, "{}", ts1, "t", null, null),
+            new EbeanAspectV2(
+                "urn:li:dataset:ds2", "datasetProperties", 0L, "{}", ts2, "t", null, null),
+            new EbeanAspectV2(
+                "urn:li:dataset:ds3", "datasetProperties", 0L, "{}", ts2, "t", null, null),
+            new EbeanAspectV2(
+                "urn:li:dataset:ds4", "datasetProperties", 0L, "{}", ts3, "t", null, null));
+
+    List<RestoreIndicesArgs> capturedCalls = new ArrayList<>();
+    when(aspectDao.streamAspectBatches(any(OperationContext.class), any(), any()))
+        .thenAnswer(
+            inv -> {
+              RestoreIndicesArgs a = inv.getArgument(1);
+              capturedCalls.add(a);
+              int startIdx = capturedCalls.size() == 1 ? 0 : capturedCalls.size() == 2 ? 2 : 4;
+              int endIdx = Math.min(startIdx + a.limit, allRows.size());
+              List<EbeanAspectV2> slice =
+                  startIdx < allRows.size() ? allRows.subList(startIdx, endIdx) : List.of();
+              return ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                      inv.getArgument(2))
+                  .apply(
+                      PartitionedStream.<EbeanAspectV2>builder()
+                          .delegateStream(slice.stream())
+                          .build());
+            });
+
+    when(entityService.alwaysProduceMCLAsync(any(), any(), any(), any(MetadataChangeLog.class)))
+        .thenReturn(Pair.of(CompletableFuture.completedFuture(null), true));
+
+    try (MockedStatic<EntityUtils> entityUtilsMock = mockStatic(EntityUtils.class)) {
+      entityUtilsMock
+          .when(() -> EntityUtils.toSystemAspectFromEbeanAspects(any(), any(), any()))
+          .thenAnswer(
+              inv -> {
+                List<EbeanAspectV2> page = inv.getArgument(2);
+                return page.stream()
+                    .map(
+                        row -> {
+                          SystemAspect sa = createMockSystemAspect(row.getUrn());
+                          when(sa.getAspectSpec().getName()).thenReturn(row.getAspect());
+                          return sa;
+                        })
+                    .collect(java.util.stream.Collectors.toList());
+              });
+
+      UpgradeStepResult result = pagedStep.executable().apply(upgradeContext);
+      assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    }
+
+    assertEquals(capturedCalls.size(), 3, "5 rows with limit 2 should execute 3 bounded SQL pages");
+    for (RestoreIndicesArgs call : capturedCalls) {
+      assertTrue(call.orderByCreatedOn, "catch-up must order by createdOn to avoid filesort");
+      assertEquals(call.limit, 2, "each SQL query must be bounded by LIMIT");
+    }
+    assertNull(capturedCalls.get(0).lastCreatedOn);
+    assertEquals(capturedCalls.get(1).lastCreatedOn, ts1);
+    assertEquals(capturedCalls.get(1).lastUrn, "urn:li:dataset:ds1");
+    assertEquals(capturedCalls.get(1).lastAspect, "datasetProperties");
+    assertEquals(capturedCalls.get(2).lastCreatedOn, ts2);
+    assertEquals(capturedCalls.get(2).lastUrn, "urn:li:dataset:ds3");
+    assertEquals(capturedCalls.get(2).lastAspect, "datasetProperties");
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> checkpointCaptor = ArgumentCaptor.forClass(Map.class);
+    verify(upgrade, atLeastOnce())
+        .setUpgradeResult(any(), any(), any(), any(), checkpointCaptor.capture());
+    Map<String, String> lastFlushCheckpoint =
+        checkpointCaptor.getAllValues().stream()
+            .filter(
+                m -> m.containsKey(INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY))
+            .reduce((first, second) -> second)
+            .orElseThrow();
+    assertEquals(
+        lastFlushCheckpoint.get(INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY),
+        "urn:li:dataset:ds4");
+    assertEquals(
+        lastFlushCheckpoint.get(INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_ASPECT_KEY),
+        "datasetProperties");
+    assertEquals(
+        lastFlushCheckpoint.get(
+            INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY),
+        ts3.toInstant().toString());
+  }
+
+  @Test
+  public void testCatchUpResumesFromCreatedOnCheckpoint() {
+    Map<String, String> phase1State =
+        IncrementalReindexState.setPhase1State(
+            null,
+            INDEX_NAME,
+            "datasetindex_v2_0_14_0-0_100",
+            null,
+            1000L,
+            0L,
+            null,
+            true,
+            IncrementalReindexState.Status.COMPLETED);
+    phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 5000L);
+
+    DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
+    when(phase1Result.getResult()).thenReturn(new StringMap(phase1State));
+    when(phase1Result.getState()).thenReturn(DataHubUpgradeState.SUCCEEDED);
+
+    String resumeInstantStr = "2026-12-16T00:00:01.123456Z";
+    DataHubUpgradeResult prevCatchUp = mock(DataHubUpgradeResult.class);
+    when(prevCatchUp.getState()).thenReturn(DataHubUpgradeState.IN_PROGRESS);
+    when(prevCatchUp.getResult())
+        .thenReturn(
+            new StringMap(
+                Map.of(
+                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY,
+                    "urn:li:dataset:ds2",
+                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_ASPECT_KEY,
+                    "datasetProperties",
+                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY,
+                    resumeInstantStr)));
+
+    when(upgrade.getUpgradeResult(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                inv.getArgument(1).toString().contains("BuildIndicesIncremental")
+                    ? Optional.of(phase1Result)
+                    : Optional.of(prevCatchUp));
+    mockEmptyAspectStream();
+
+    UpgradeStepResult result = step.executable().apply(upgradeContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(aspectDao).streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
+    RestoreIndicesArgs resumed = argsCaptor.getValue();
+    assertTrue(resumed.orderByCreatedOn);
+    assertEquals(resumed.lastCreatedOn, Timestamp.from(java.time.Instant.parse(resumeInstantStr)));
+    assertEquals(resumed.lastUrn, "urn:li:dataset:ds2");
+    assertEquals(resumed.lastAspect, "datasetProperties");
+  }
+
+  @Test
+  public void testCatchUpFallsBackWhenCheckpointTimestampInvalid() {
+    Map<String, String> phase1State =
+        IncrementalReindexState.setPhase1State(
+            null,
+            INDEX_NAME,
+            "datasetindex_v2_0_14_0-0_100",
+            null,
+            1000L,
+            0L,
+            null,
+            true,
+            IncrementalReindexState.Status.COMPLETED);
+    phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 5000L);
+
+    DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
+    when(phase1Result.getResult()).thenReturn(new StringMap(phase1State));
+    when(phase1Result.getState()).thenReturn(DataHubUpgradeState.SUCCEEDED);
+
+    DataHubUpgradeResult prevCatchUp = mock(DataHubUpgradeResult.class);
+    when(prevCatchUp.getState()).thenReturn(DataHubUpgradeState.IN_PROGRESS);
+    when(prevCatchUp.getResult())
+        .thenReturn(
+            new StringMap(
+                Map.of(
+                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY,
+                    "urn:li:dataset:ds2",
+                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY,
+                    "not-a-timestamp")));
+
+    when(upgrade.getUpgradeResult(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                inv.getArgument(1).toString().contains("BuildIndicesIncremental")
+                    ? Optional.of(phase1Result)
+                    : Optional.of(prevCatchUp));
+    mockEmptyAspectStream();
+
+    UpgradeStepResult result = step.executable().apply(upgradeContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(aspectDao).streamAspectBatches(any(OperationContext.class), argsCaptor.capture(), any());
+    assertNull(
+        argsCaptor.getValue().lastCreatedOn,
+        "Malformed checkpoint timestamp should fall back to null so the window replays cleanly");
   }
 }
