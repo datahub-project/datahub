@@ -27,6 +27,7 @@
     "editor.command.editLink": "编辑链接",
     "editor.command.insertImage": "图片",
     "editor.command.insertLink": "链接",
+    "editor.command.openLink": "打开链接",
     "editor.command.toggleBulletList": "项目符号列表",
     "editor.command.toggleLink": "移除链接",
     "editor.command.updateLink": "更新链接",

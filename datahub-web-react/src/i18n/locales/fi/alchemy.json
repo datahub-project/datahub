@@ -27,6 +27,7 @@
     "editor.command.editLink": "Muokkaa linkkiä",
     "editor.command.insertImage": "Kuva",
     "editor.command.insertLink": "Linkki",
+    "editor.command.openLink": "Avaa linkki",
     "editor.command.toggleBulletList": "Ranskalaiset viivat",
     "editor.command.toggleLink": "Poista linkki",
     "editor.command.updateLink": "Päivitä linkki",

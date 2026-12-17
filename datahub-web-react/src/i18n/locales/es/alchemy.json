@@ -27,6 +27,7 @@
     "editor.command.editLink": "Editar enlace",
     "editor.command.insertImage": "Imagen",
     "editor.command.insertLink": "Enlace",
+    "editor.command.openLink": "Abrir enlace",
     "editor.command.toggleBulletList": "Lista con viñetas",
     "editor.command.toggleLink": "Quitar enlace",
     "editor.command.updateLink": "Actualizar enlace",
