@@ -56,10 +56,18 @@ import lombok.extern.slf4j.Slf4j;
  * written in a hidden stage is not visible, and a member whose stage alone changes is a candidate
  * too ({@link LifecycleVersionSideEffect} leaves such sets to this side effect). Every written
  * version gets an explicit isLatest, so default search, which hides a version only when isLatest is
- * false, shows exactly the latest.
+ * false, shows exactly the latest. A written version's flag is set on its own write (the incoming
+ * item), so each version is written once and its change log already carries the flag; a re-send
+ * whose flag doesn't change is then a no-op write. Only other members' flags and the set's pointer
+ * are written as separate items.
+ *
+ * <p>A status write counts only when it changes the entity's soft delete or lifecycle stage, and is
+ * read as a candidate only when it makes the entity visible: a member that becomes hidden matters
+ * only as the pointer, which is read anyway.
  *
  * <p>A re-send, or a link below a visible latest, decides from the stored pointer alone. The set is
- * searched only when its pointer is gone, hidden, left the set or moved down.
+ * searched only when its pointer is gone, hidden, left the set or moved down, and then index-first
+ * ({@link VersioningSideEffectSupport#findLatest}).
  *
  * <p>After a rollback restores a version's versionProperties or its set's pointer, the version is
  * re-sent so the rule re-decides its set ({@link #postMCPSideEffect}).
@@ -110,15 +118,13 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
         continue;
       }
       if (VERSION_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
-        final VersionProperties restored = mcl.getAspect(VersionProperties.class);
-        if (restored != null) {
+        // The stored row, not the change log's copy: the re-send applies only to that row.
+        final SystemAspect row =
+            VersioningSideEffectSupport.storedVersionPropertiesRow(
+                operationContext, mcl.getUrn(), retrieverContext);
+        if (row != null) {
           VersioningSideEffectSupport.rollbackResend(
-                  operationContext,
-                  mcl.getUrn(),
-                  restored,
-                  runIdOf(mcl.getSystemMetadata()),
-                  mcl.getAuditStamp(),
-                  retrieverContext)
+                  operationContext, mcl.getUrn(), row, mcl.getAuditStamp(), retrieverContext)
               .ifPresent(resends::add);
         }
       } else if (VERSION_SET_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
@@ -143,19 +149,13 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
         VersioningSideEffectSupport.rollbackResend(
                 operationContext,
                 restored.getLatest(),
-                pointerProperties,
-                runIdOf(pointer.getSystemMetadata()),
+                pointer,
                 mcl.getAuditStamp(),
                 retrieverContext)
             .ifPresent(resends::add);
       }
     }
     return resends.stream();
-  }
-
-  @Nullable
-  private static String runIdOf(@Nullable SystemMetadata systemMetadata) {
-    return systemMetadata != null && systemMetadata.hasRunId() ? systemMetadata.getRunId() : null;
   }
 
   /** A versionProperties write of this batch, with the member it makes. */
@@ -168,6 +168,8 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     private final RetrieverContext retrieverContext;
     private final Map<Urn, ChangeMCP> writes;
     private final Map<Urn, Status> pendingStatus = new LinkedHashMap<>();
+    // URNs whose last status write of the batch changes their soft delete or lifecycle stage.
+    private final Set<Urn> visibilityChanged = new LinkedHashSet<>();
     private final Map<Urn, Boolean> stageCache = new HashMap<>();
     private final Map<Urn, Optional<SystemAspect>> storedSets = new HashMap<>();
     private final Map<Urn, List<Pending>> joining = new LinkedHashMap<>();
@@ -187,6 +189,12 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
           final Status status = item.getAspect(Status.class);
           if (status != null) {
             pendingStatus.put(item.getUrn(), status);
+            if (VersioningSideEffectSupport.visibilityFieldsChanged(
+                item.getPreviousAspect(Status.class), status)) {
+              visibilityChanged.add(item.getUrn());
+            } else {
+              visibilityChanged.remove(item.getUrn());
+            }
           }
         }
       }
@@ -251,12 +259,25 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     }
 
     /**
-     * Members of a decided set whose stage alone changes in this batch: their new visibility makes
-     * them candidates (a published draft can become latest, a hidden latest must give way).
+     * Members of a decided set that this batch makes visible by a status write alone (a published
+     * or restored draft): they are candidates. Only those are read. A status that leaves the
+     * visibility fields as stored changes nothing; one that hides a member matters only when that
+     * member is the pointer, which is read with this batch's status anyway. An entity of a type no
+     * decided set holds is not read either, so other entities in the batch cost nothing.
      */
     private void collectStatusCandidates() {
-      final Set<Urn> statusOnly = new LinkedHashSet<>(pendingStatus.keySet());
-      statusOnly.removeAll(writes.keySet());
+      final Set<String> decidedTypes = new HashSet<>();
+      joining.keySet().forEach(set -> decidedTypes.add(memberTypeOf(set)));
+      leaving.keySet().forEach(set -> decidedTypes.add(memberTypeOf(set)));
+      final Set<Urn> statusOnly = new LinkedHashSet<>();
+      for (Urn urn : visibilityChanged) {
+        if (!writes.containsKey(urn)
+            && decidedTypes.contains(urn.getEntityType())
+            && VersioningSideEffectSupport.isVisible(
+                ctx, pendingStatus.get(urn), retrieverContext, stageCache)) {
+          statusOnly.add(urn);
+        }
+      }
       if (statusOnly.isEmpty()) {
         return;
       }
@@ -346,6 +367,9 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
         if (head != null) {
           excluded.add(head);
         }
+        // A HEAD set whose pointer still names a member keeps it when nothing is visible, so it
+        // needs no hidden member.
+        final boolean includeHidden = head == null || current == null;
         VersioningSideEffectSupport.findLatest(
                 ctx,
                 set,
@@ -353,7 +377,8 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
                 excluded,
                 pendingStatus,
                 retrieverContext,
-                stageCache)
+                stageCache,
+                includeHidden)
             .ifPresent(m -> candidates.putIfAbsent(m.urn(), m));
       }
       if (candidates.isEmpty()) {
@@ -401,27 +426,26 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
                 .systemMetadata(VersioningSideEffectSupport.systemMetadataFor(set, null, trigger))
                 .build(retrieverContext.getAspectRetriever()));
         final boolean winnerInBatch =
-            pendingByUrn.containsKey(winner.urn()) || stageChangedByUrn.containsKey(winner.urn());
+            pendingByUrn.containsKey(winner.urn())
+                || stageChangedByUrn.containsKey(winner.urn())
+                || (current != null && current.urn().equals(winner.urn()));
         if (!winnerInBatch && flagDiffers(winner, isLatest(winner, winner))) {
           changes.add(otherMemberFlag(winner, isLatest(winner, winner), trigger));
         }
-        if (current != null
-            && !current.urn().equals(winner.urn())
-            && !pendingByUrn.containsKey(current.urn())
-            && !stageChangedByUrn.containsKey(current.urn())
-            && flagDiffers(current, false)) {
-          changes.add(otherMemberFlag(current, false, trigger));
-        }
       }
-      // Every written version gets an explicit flag, so default search hides all but the latest.
+      // The pointer's flag when the pointer moves away, or when this batch's status changes its
+      // visibility (it is not read as a stage-changed candidate when it becomes hidden).
+      if (current != null
+          && !pendingByUrn.containsKey(current.urn())
+          && !stageChangedByUrn.containsKey(current.urn())
+          && (!target.equals(pointer) || visibilityChanged.contains(current.urn()))
+          && flagDiffers(current, isLatest(current, winner))) {
+        changes.add(otherMemberFlag(current, isLatest(current, winner), trigger));
+      }
+      // Every written version gets an explicit flag, set on its own write, so default search
+      // hides all but the latest and each version is written once.
       for (Pending p : pending) {
-        changes.add(
-            buildIsLatestChange(
-                p.member().urn(),
-                p.member().properties(),
-                isLatest(p.member(), winner),
-                p.item(),
-                retrieverContext));
+        setDecidedFlag(p.item(), isLatest(p.member(), winner));
       }
       for (Member m : stageChanged) {
         if (flagDiffers(m, isLatest(m, winner))) {
@@ -504,13 +528,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
               .systemMetadata(setMetadata)
               .build(retrieverContext.getAspectRetriever()));
       for (Pending p : pending) {
-        changes.add(
-            buildIsLatestChange(
-                p.member().urn(),
-                p.member().properties(),
-                isLatest(p.member(), winner),
-                p.item(),
-                retrieverContext));
+        setDecidedFlag(p.item(), isLatest(p.member(), winner));
       }
       return changes;
     }
@@ -581,6 +599,12 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return statuses;
     }
 
+    /** The entity type of {@code set}'s members: {@code urn:li:versionSet:(id,entityType)}. */
+    @Nonnull
+    private static String memberTypeOf(@Nonnull Urn set) {
+      return set.getEntityKey().get(1);
+    }
+
     @Nonnull
     private static String entityTypeOf(
         @Nonnull Urn set,
@@ -596,8 +620,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       if (pointer != null) {
         return pointer.getEntityType();
       }
-      // urn:li:versionSet:(id,entityType)
-      return set.getEntityKey().get(1);
+      return memberTypeOf(set);
     }
   }
 
@@ -663,25 +686,18 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   }
 
   /**
-   * Builds a new ChangeItemImpl that writes the entity's versionProperties with the given isLatest,
-   * using a shallow copy of the DataMap so the original ChangeItemImpl.recordTemplate is not
-   * mutated.
+   * Sets the decided isLatest on a versionProperties write of the batch itself, before it is
+   * persisted. The item's aspect wraps the item's own record, so the flag is what gets written, and
+   * a write whose flag and body equal the stored row stays a no-op (no new version, no change log).
+   * Proposal validation, which rejects a caller's isLatest, ran when the batch was built; a retry
+   * reuses the validated items without validating them again. Deciding twice (a retry) sets the
+   * same flag.
    */
-  private static ChangeMCP buildIsLatestChange(
-      @Nonnull Urn entityUrn,
-      @Nonnull VersionProperties versionProperties,
-      boolean isLatest,
-      @Nonnull ChangeMCP changeMCP,
-      @Nonnull RetrieverContext retrieverContext) {
-    VersionProperties withIsLatest =
-        new VersionProperties(new DataMap(versionProperties.data())).setIsLatest(isLatest);
-    return ChangeItemImpl.builder()
-        .urn(entityUrn)
-        .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
-        .changeType(ChangeType.UPSERT)
-        .recordTemplate(withIsLatest)
-        .auditStamp(changeMCP.getAuditStamp())
-        .systemMetadata(changeMCP.getSystemMetadata())
-        .build(retrieverContext.getAspectRetriever());
+  private static void setDecidedFlag(@Nonnull ChangeMCP item, boolean isLatest) {
+    final VersionProperties properties = item.getAspect(VersionProperties.class);
+    if (!properties.hasIsLatest() || properties.isIsLatest() != isLatest) {
+      properties.setIsLatest(isLatest);
+      item.invalidateSemanticNoOp();
+    }
   }
 }

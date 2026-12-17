@@ -159,13 +159,8 @@ public class VersionSetLatestRuleTest {
     assertEquals(results.size(), 1, describe(results));
     assertEquals(flagWritten(results, V0), Boolean.FALSE);
     assertTrue(setWrites(results, S).isEmpty());
-    assertFalse(
-        scenario.batch().get(0).getAspect(VersionProperties.class).hasIsLatest(),
-        "the incoming record must not be mutated");
-    assertEquals(
-        results.get(0).getSystemMetadata(),
-        scenario.batch().get(0).getSystemMetadata(),
-        "the trigger's own flag write keeps the trigger's metadata");
+    assertSame(
+        results.get(0), scenario.batch().get(0), "the flag is set on the incoming write itself");
   }
 
   @Test
@@ -450,7 +445,7 @@ public class VersionSetLatestRuleTest {
     assertEquals(
         results.get(0).getAspect(VersionProperties.class),
         version(S, "a", false),
-        "the extra write equals the stored aspect");
+        "the write itself equals the stored aspect, so persisting it is a no-op");
   }
 
   // ---------------------------------------------------------------------------
@@ -628,6 +623,196 @@ public class VersionSetLatestRuleTest {
     assertEquals(flagWritten(results, S1), Boolean.FALSE);
     assertEquals(flagWritten(results, S2), Boolean.TRUE);
     assertTrue(versionWrites(results, H).isEmpty());
+  }
+
+  // ---------------------------------------------------------------------------
+  // One write per version: the flag is decided on the write itself
+  // ---------------------------------------------------------------------------
+
+  @Test
+  public void testTheWrittenVersionCarriesItsFlagWithoutASecondWrite() {
+    final Scenario scenario = linkBelowLatest();
+    final ChangeItemImpl trigger = scenario.batch().get(0);
+    final RetrieverContext context = scenario.fixture().context();
+    final OperationFingerprint ctx = mock(OperationFingerprint.class);
+
+    final List<ChangeMCP> added =
+        scenario.fixture().versionPropertiesSideEffectItems(ctx, context, scenario.batch());
+
+    assertTrue(versionWrites(added, V0).isEmpty(), "no second write for v0:\n" + describe(added));
+    assertEquals(trigger.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+
+    // A retry runs the side effect again on the same item: same flag, still one write.
+    final List<ChangeMCP> retried =
+        scenario.fixture().versionPropertiesSideEffectItems(ctx, context, scenario.batch());
+    assertTrue(versionWrites(retried, V0).isEmpty(), describe(retried));
+    assertEquals(trigger.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+  }
+
+  @Test
+  public void testANewSetFlagsItsMembersOnTheirOwnWrites() {
+    final Scenario scenario = newSetInOneBatch();
+    final List<ChangeMCP> added =
+        scenario
+            .fixture()
+            .versionPropertiesSideEffectItems(
+                mock(OperationFingerprint.class), scenario.fixture().context(), scenario.batch());
+
+    assertTrue(
+        added.stream().noneMatch(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName())),
+        describe(added));
+    assertEquals(
+        scenario.batch().get(0).getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+    assertEquals(
+        scenario.batch().get(1).getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+    assertEquals(
+        scenario.batch().get(2).getAspect(VersionProperties.class).isIsLatest(), Boolean.TRUE);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Cost: status writes of other entities, large sets
+  // ---------------------------------------------------------------------------
+
+  private static final Urn D1 = dataset("unversioned-1");
+  private static final Urn D2 = dataset("unversioned-2");
+  private static final Urn D3 = dataset("unversioned-3");
+
+  @Test
+  public void testUnchangedStatusesInABatchWithAVersionWriteReadNoVersionProperties() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture().stored(S, classicSet(V2)).stored(V2, version(S, "b", true));
+    final List<ChangeMCP> results =
+        fixture.bothSideEffects(
+            List.of(
+                versionWrite(V1, version(S, "a")),
+                statusWrite(D1, new Status(), new Status()),
+                statusWrite(D2, new Status().setRemoved(false), new Status()),
+                statusWrite(D3, new Status(), new Status().setRemoved(false))));
+
+    assertEquals(flagWritten(results, V1), Boolean.FALSE);
+    final List<Urn> read = fixture.reads(VERSION_PROPERTIES_ASPECT_NAME);
+    assertFalse(read.contains(D1), "read " + read);
+    assertFalse(read.contains(D2), "read " + read);
+    assertFalse(read.contains(D3), "read " + read);
+  }
+
+  @Test
+  public void testStatusHidingAnotherEntityReadsNoVersionProperties() {
+    // A member that becomes hidden only matters when it is the pointer, which is read anyway.
+    final VersionSetFixture fixture =
+        new VersionSetFixture().stored(S, classicSet(V2)).stored(V2, version(S, "b", true));
+    final List<ChangeMCP> results =
+        fixture.versionPropertiesSideEffect(
+            List.of(
+                versionWrite(V1, version(S, "a")),
+                statusWrite(D1, hidden(), new Status()),
+                statusWrite(D2, new Status().setRemoved(true), new Status())));
+
+    assertEquals(flagWritten(results, V1), Boolean.FALSE);
+    final List<Urn> read = fixture.reads(VERSION_PROPERTIES_ASPECT_NAME);
+    assertFalse(read.contains(D1), "read " + read);
+    assertFalse(read.contains(D2), "read " + read);
+  }
+
+  @Test
+  public void testStatusOfAnotherEntityTypeReadsNoVersionProperties() {
+    final Urn chart = com.linkedin.common.urn.UrnUtils.getUrn("urn:li:chart:(looker,c1)");
+    final VersionSetFixture fixture =
+        new VersionSetFixture().stored(S, classicSet(V2)).stored(V2, version(S, "b", true));
+    fixture.versionPropertiesSideEffect(
+        List.of(versionWrite(V1, version(S, "a")), statusWrite(chart, new Status(), hidden())));
+
+    assertFalse(fixture.reads(VERSION_PROPERTIES_ASPECT_NAME).contains(chart));
+  }
+
+  @Test
+  public void testABatchWithoutStatusWritesReadsNoSetInTheLifecycleStep() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture().stored(S, classicSet(V2)).stored(V2, version(S, "b", true));
+    fixture.lifecycleSideEffect(
+        mock(OperationFingerprint.class),
+        fixture.context(),
+        List.of(versionWrite(V1, version(S, "a"))));
+
+    assertTrue(
+        fixture.reads(VERSION_SET_PROPERTIES_ASPECT_NAME).isEmpty(),
+        "read " + fixture.reads(VERSION_SET_PROPERTIES_ASPECT_NAME));
+  }
+
+  private static final int LARGE_SET = 250;
+
+  /**
+   * 250 members of S, m000 (lowest) to m249, indexed highest first, all hidden but {@code
+   * visibleMember}.
+   */
+  private static VersionSetFixture largeHiddenSet(
+      VersionSetFixture fixture, boolean snapshots, Urn visibleMember) {
+    final List<Urn> indexed = new ArrayList<>();
+    for (int i = LARGE_SET - 1; i >= 0; i--) {
+      final Urn member = dataset(String.format("m%03d", i));
+      final VersionProperties properties =
+          snapshots
+              ? snapshot(S, String.valueOf(i + 1), String.format("AAAAA%03d", i))
+              : version(S, String.format("m%03d", i));
+      fixture.stored(
+          member,
+          properties.setIsLatest(false),
+          member.equals(visibleMember) ? new Status() : hidden());
+      indexed.add(member);
+    }
+    return fixture.indexed(S, indexed.toArray(new Urn[0]));
+  }
+
+  @Test
+  public void testAllHiddenSetIsNotWalkedOnEveryWrite() {
+    final Urn highest = dataset("m249");
+    final Urn draft = dataset("new-draft");
+    final VersionSetFixture fixture =
+        largeHiddenSet(new VersionSetFixture().stored(S, classicSet(highest)), false, null);
+    final List<ChangeMCP> results =
+        fixture.bothSideEffects(
+            List.of(statusWrite(draft, hidden(), null), versionWrite(draft, version(S, "n"))));
+
+    assertSetLatest(results, S, draft);
+    assertEquals(flagWritten(results, draft), Boolean.FALSE);
+    assertTrue(fixture.scrolls() <= 2, "scrolls " + fixture.scrolls());
+  }
+
+  @Test
+  public void testAllHiddenHeadSetKeepsItsPointerWithoutAWalk() {
+    final Urn highest = dataset("m249");
+    final Urn draft = dataset("new-snapshot");
+    final VersionSetFixture fixture =
+        largeHiddenSet(
+            new VersionSetFixture().stored(S, headSet(H, highest)).stored(H, head(S)), true, null);
+    final List<ChangeMCP> results =
+        fixture.bothSideEffects(
+            List.of(
+                statusWrite(draft, hidden(), null),
+                versionWrite(draft, snapshot(S, "251", "AAAAZZZZ"), null, markedFor(draft))));
+
+    assertTrue(setWrites(results, S).isEmpty(), describe(results));
+    assertEquals(flagWritten(results, draft), Boolean.FALSE);
+    assertTrue(versionWrites(results, H).isEmpty());
+    assertTrue(fixture.scrolls() <= 2, "scrolls " + fixture.scrolls());
+  }
+
+  @Test
+  public void testTheOneVisibleMemberOfALargeSetWinsFromTheFirstPage() {
+    final Urn highest = dataset("m249");
+    final Urn visible = dataset("m099");
+    final Urn draft = dataset("new-draft");
+    final VersionSetFixture fixture =
+        largeHiddenSet(new VersionSetFixture().stored(S, classicSet(highest)), false, visible);
+    // m099, ranked 151st in the index, is the only visible member.
+    final List<ChangeMCP> results =
+        fixture.bothSideEffects(
+            List.of(statusWrite(draft, hidden(), null), versionWrite(draft, version(S, "n"))));
+
+    assertSetLatest(results, S, visible);
+    assertEquals(flagWritten(results, visible), Boolean.TRUE);
+    assertEquals(flagWritten(results, draft), Boolean.FALSE);
+    assertEquals(fixture.scrolls(), 1, "one page of visible members");
   }
 
   // ---------------------------------------------------------------------------

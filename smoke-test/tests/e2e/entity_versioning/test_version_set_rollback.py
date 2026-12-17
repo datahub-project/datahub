@@ -12,6 +12,8 @@ Covered scenarios:
   - v4 published by run D, everything re-sent by run E; rolling back D puts v4 back in
     draft and v3 becomes latest again
   - Runs A, B add v1, v2; rolling back B removes v2 and v1 is latest again
+  - Run A writes v2's status, run B changes it and links v2; rolling back B leaves v2
+    unversioned (the re-send for the restored status doesn't bring back B's link)
 """
 
 from __future__ import annotations
@@ -263,3 +265,60 @@ class TestVersionSetRollback:
             )
 
         _v1_latest_again()
+
+    def test_rolling_back_a_link_does_not_bring_it_back(self):
+        """Run A writes v2 in draft; run B publishes and links it. Roll back B.
+
+        Rollback restores v2's status (A's draft) before it removes B's versionProperties.
+        The re-send queued for the restored status must not write B's link back.
+        """
+        self._add_version(1, self._run("setup"))
+        _emit(
+            self.graph_client,
+            self.urns[2],
+            GlossaryTermInfoClass(
+                definition="Rollback smoke test v2",
+                name=self.names[2],
+                termSource="INTERNAL",
+            ),
+            self._run("A"),
+        )
+        _emit(
+            self.graph_client,
+            self.urns[2],
+            StatusClass(removed=False, lifecycleStage=DRAFT_URN),
+            self._run("A"),
+        )
+        wait_for_writes_to_sync()
+        _emit(
+            self.graph_client,
+            self.urns[2],
+            StatusClass(removed=False, lifecycleStage=None),
+            self._run("B"),
+        )
+        _emit(
+            self.graph_client,
+            self.urns[2],
+            _version(self.vs_urn, "AAAAAAA2", "v2"),
+            self._run("B"),
+        )
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _v2_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.urns[2]
+
+        _v2_latest()
+
+        _rollback(self.auth_session, self._run("B"))
+
+        @with_test_retry(max_attempts=12)
+        def _v2_unlinked():
+            assert (
+                self.graph_client.get_aspect(self.urns[2], VersionPropertiesClass)
+                is None
+            ), "the re-send must not bring back the rolled-back link"
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.urns[1]
+            assert _get_is_latest(self.graph_client, self.urns[1]) is True
+
+        _v2_unlinked()

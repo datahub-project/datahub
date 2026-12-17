@@ -20,7 +20,9 @@ import javax.annotation.Nullable;
 public abstract class MCPSideEffect extends PluginSpec {
 
   /**
-   * Given the list of MCP upserts, output additional upserts
+   * Given the list of MCP upserts, output additional upserts. A side effect may also fill
+   * server-computed fields of its input items in place (they are persisted as changed); proposal
+   * validation ran before, and retries reuse the items without validating them again.
    *
    * @param operationContext operation context
    * @param changeMCPS list

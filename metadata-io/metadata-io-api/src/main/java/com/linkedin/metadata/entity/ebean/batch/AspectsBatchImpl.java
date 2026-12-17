@@ -211,7 +211,9 @@ public class AspectsBatchImpl implements AspectsBatch {
       // (VersionProperties, LifecycleVersion) decide each version set once per batch, using the
       // batch's other versionProperties and status items; here each item decides its set alone,
       // as it did before they grouped the batch, which can leave a set with two versions flagged
-      // latest until its next write. Any other non-item-local in-transaction side effect would
+      // latest until its next write. VersionProperties sets a written version's isLatest on the
+      // input item itself (the same object here), so that flag is never a derived MCP. Any other
+      // non-item-local in-transaction side effect would
       // diverge here vs the whole-batch path and must not be added without revisiting this.
       for (ChangeMCP parent : upsertBatchItems) {
         applyMCPSideEffects(operationContext, List.of(parent))

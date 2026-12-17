@@ -23,6 +23,7 @@ import com.linkedin.lifecycle.LifecycleStageSettings;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
@@ -844,7 +845,8 @@ public class LifecycleVersionSideEffectTest {
     final VersionSetFixture fixture =
         new VersionSetFixture()
             .stored(set, VersionSetFixture.classicSet(v4))
-            .stored(v4, VersionSetFixture.version(set, "4", true), VersionSetFixture.hidden())
+            .stored(v4, VersionSetFixture.hidden())
+            .stored(v4, VersionSetFixture.version(set, "4", true), VersionSetFixture.runId("run-C"))
             .stored(v3, VersionSetFixture.version(set, "3", false))
             .indexed(set, v4, v3);
     final LifecycleVersionSideEffect sideEffect = new LifecycleVersionSideEffect();
@@ -918,5 +920,98 @@ public class LifecycleVersionSideEffectTest {
                 fixture.context())
             .count(),
         0L);
+  }
+
+  private List<MCPItem> afterRollback(VersionSetFixture fixture, MCLItem... changeLogs) {
+    final LifecycleVersionSideEffect sideEffect = new LifecycleVersionSideEffect();
+    sideEffect.setConfig(TEST_PLUGIN_CONFIG);
+    return sideEffect
+        .postMCPSideEffect(
+            VersionSetFixture.rollbackContext(), List.of(changeLogs), fixture.context())
+        .collect(Collectors.toList());
+  }
+
+  @Test
+  public void testRollbackResendIsBuiltFromTheVersionPropertiesRowItself() {
+    // Run A wrote v's status; run B wrote its status and linked it (versionProperties). Rolling
+    // back B restores A's status first. The re-send must stay owned by run B and apply only to
+    // the row it was read from: skipped once B's versionProperties are rolled back, failed when a
+    // newer write replaced them.
+    final Urn set = VersionSetFixture.versionSet("rollback-row");
+    final Urn v = VersionSetFixture.dataset("rollback-row-v");
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(set, VersionSetFixture.classicSet(v))
+            .stored(
+                v,
+                VersionSetFixture.version(set, "b", true),
+                VersionSetFixture.runId("run-B").setVersion("3"));
+    final List<MCPItem> resends =
+        afterRollback(
+            fixture,
+            VersionSetFixture.changeLog(
+                v,
+                STATUS_ASPECT_NAME,
+                ChangeType.UPSERT,
+                new Status().setRemoved(true),
+                new Status(),
+                VersionSetFixture.runId("run-A")));
+
+    assertEquals(resends.size(), 1);
+    final MCPItem resend = resends.get(0);
+    assertEquals(resend.getSystemMetadata().getRunId(), "run-B");
+    assertEquals(resend.getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null), "3");
+    assertEquals(resend.getHeader(MCPItem.HTTP_HEADER_IF_MATCH).orElse(null), MCPItem.IF_MATCH_ANY);
+    assertTrue(resend.requiresExistingAspect());
+  }
+
+  @Test
+  public void testRollbackRestoreOfAnUnchangedStatusReadsNothing() {
+    final Urn set = VersionSetFixture.versionSet("rollback-same");
+    final Urn v = VersionSetFixture.dataset("rollback-same-v");
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(set, VersionSetFixture.classicSet(v))
+            .stored(v, VersionSetFixture.version(set, "b", true));
+    final List<MCPItem> resends =
+        afterRollback(
+            fixture,
+            VersionSetFixture.changeLog(
+                v,
+                STATUS_ASPECT_NAME,
+                ChangeType.UPSERT,
+                new Status().setRemoved(false),
+                new Status(),
+                VersionSetFixture.runId("run-A")),
+            VersionSetFixture.changeLog(
+                VersionSetFixture.dataset("rollback-unversioned"),
+                STATUS_ASPECT_NAME,
+                ChangeType.UPSERT,
+                new Status(),
+                new Status(),
+                VersionSetFixture.runId("run-A")));
+
+    assertTrue(resends.isEmpty());
+    assertTrue(
+        fixture.reads(VERSION_PROPERTIES_ASPECT_NAME).isEmpty(),
+        "read " + fixture.reads(VERSION_PROPERTIES_ASPECT_NAME));
+  }
+
+  @Test
+  public void testRollbackRestoreOfAStatusOfAnUnversionableEntityReadsNothing() {
+    final Urn chart = UrnUtils.getUrn("urn:li:chart:(looker,rollback)");
+    final VersionSetFixture fixture = new VersionSetFixture();
+    assertTrue(
+        afterRollback(
+                fixture,
+                VersionSetFixture.changeLog(
+                    chart,
+                    STATUS_ASPECT_NAME,
+                    ChangeType.UPSERT,
+                    new Status().setRemoved(true),
+                    new Status(),
+                    VersionSetFixture.runId("run-A")))
+            .isEmpty());
+    assertTrue(fixture.reads(VERSION_PROPERTIES_ASPECT_NAME).isEmpty());
   }
 }

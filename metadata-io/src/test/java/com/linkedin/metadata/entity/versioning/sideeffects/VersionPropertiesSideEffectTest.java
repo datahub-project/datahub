@@ -45,7 +45,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.stream.Collectors;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -201,8 +200,8 @@ public class VersionPropertiesSideEffectTest {
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    // Verify results: key, set properties, and isLatest=true write for the entity
-    assertEquals(sideEffectResults.size(), 3, "Expected three mcps: key, set properties, isLatest");
+    // Verify results: key and set properties; isLatest=true is set on the entity's own write
+    assertEquals(sideEffectResults.size(), 2, "Expected two mcps: key, set properties");
 
     MCPItem keyMCP = sideEffectResults.get(0);
     assertEquals(keyMCP.getUrn(), NON_EXISTENT_VERSION_SET_URN);
@@ -219,13 +218,8 @@ public class VersionPropertiesSideEffectTest {
     assertEquals(versionSetProperties.getLatest(), ENTITY_URN);
     assertEquals(versionSetProperties.getVersioningScheme(), VersioningScheme.LEXICOGRAPHIC_STRING);
 
-    // isLatest=true is written as a separate ChangeItemImpl targeting the entity, not via
-    // in-place mutation of the incoming recordTemplate.
-    MCPItem setIsLatestMCP = sideEffectResults.get(2);
-    assertEquals(setIsLatestMCP.getUrn(), ENTITY_URN);
-    VersionProperties entityVersionProperties = setIsLatestMCP.getAspect(VersionProperties.class);
-    assertNotNull(entityVersionProperties);
-    assertTrue(entityVersionProperties.isIsLatest());
+    // isLatest=true is set on the incoming write itself: one write for the entity.
+    assertTrue(changeItem.getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
@@ -257,11 +251,10 @@ public class VersionPropertiesSideEffectTest {
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    // Verify results: set properties, old-latest patch, and isLatest=true write for new entity
+    // Verify results: set properties and the old latest's flag; the new entity's isLatest=true is
+    // set on its own write
     assertEquals(
-        sideEffectResults.size(),
-        3,
-        "Expected three mcps: set properties, old latest patch, and isLatest write");
+        sideEffectResults.size(), 2, "Expected two mcps: set properties and old latest's flag");
 
     MCPItem setPropertiesMCP = sideEffectResults.get(0);
     assertEquals(setPropertiesMCP.getUrn(), HAS_SET_PROPERTIES_VERSION_SET_URN);
@@ -277,11 +270,7 @@ public class VersionPropertiesSideEffectTest {
     assertNotNull(oldLatestVersionProperties);
     assertFalse(oldLatestVersionProperties.isIsLatest());
 
-    MCPItem setIsLatestMCP = sideEffectResults.get(2);
-    assertEquals(setIsLatestMCP.getUrn(), ENTITY_URN);
-    VersionProperties entityVersionProperties = setIsLatestMCP.getAspect(VersionProperties.class);
-    assertNotNull(entityVersionProperties);
-    assertTrue(entityVersionProperties.isIsLatest());
+    assertTrue(changeItem.getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
@@ -314,12 +303,9 @@ public class VersionPropertiesSideEffectTest {
             .collect(Collectors.toList());
 
     // A version linked below latest is written explicitly not latest, so default search hides it.
-    assertFalse(properties.hasIsLatest(), "Incoming recordTemplate must not be mutated");
-    assertEquals(sideEffectResults.size(), 1, "Expected only the trigger's own isLatest=false");
-    MCPItem flag = sideEffectResults.get(0);
-    assertEquals(flag.getUrn(), ENTITY_URN);
-    assertEquals(flag.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
-    assertEquals(flag.getSystemMetadata(), changeItem.getSystemMetadata());
+    // The flag is set on the write itself; nothing else is written.
+    assertEquals(properties.isIsLatest(), Boolean.FALSE, "the write itself carries isLatest=false");
+    assertEquals(sideEffectResults.size(), 0, "Expected no second write");
   }
 
   @Test
@@ -351,8 +337,8 @@ public class VersionPropertiesSideEffectTest {
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    // Verify results: key, set properties, and isLatest=true write for the entity
-    assertEquals(sideEffectResults.size(), 3, "Expected three mcps: key, set properties, isLatest");
+    // Verify results: key and set properties; isLatest=true is set on the entity's own write
+    assertEquals(sideEffectResults.size(), 2, "Expected two mcps: key, set properties");
 
     MCPItem keyMCP = sideEffectResults.get(0);
     assertEquals(keyMCP.getUrn(), MISSING_SET_PROPERTIES_VERSION_SET_URN);
@@ -369,11 +355,7 @@ public class VersionPropertiesSideEffectTest {
     assertEquals(versionSetProperties.getLatest(), ML_MODEL_URN);
     assertEquals(versionSetProperties.getVersioningScheme(), VersioningScheme.LEXICOGRAPHIC_STRING);
 
-    MCPItem setIsLatestMCP = sideEffectResults.get(2);
-    assertEquals(setIsLatestMCP.getUrn(), ML_MODEL_URN);
-    VersionProperties entityVersionProperties = setIsLatestMCP.getAspect(VersionProperties.class);
-    assertNotNull(entityVersionProperties);
-    assertTrue(entityVersionProperties.isIsLatest());
+    assertTrue(changeItem.getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
@@ -405,8 +387,8 @@ public class VersionPropertiesSideEffectTest {
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    // Verify results: set properties and isLatest=true write for the entity
-    assertEquals(sideEffectResults.size(), 2, "Expected two mcps: set properties and isLatest");
+    // Verify results: set properties; isLatest=true is set on the entity's own write
+    assertEquals(sideEffectResults.size(), 1, "Expected one mcp: set properties");
 
     MCPItem setPropertiesMCP = sideEffectResults.get(0);
     assertEquals(setPropertiesMCP.getUrn(), INVALID_VERSION_SET_URN);
@@ -415,11 +397,7 @@ public class VersionPropertiesSideEffectTest {
     assertEquals(versionSetProperties.getLatest(), ENTITY_URN);
     assertEquals(versionSetProperties.getVersioningScheme(), VersioningScheme.LEXICOGRAPHIC_STRING);
 
-    MCPItem setIsLatestMCP = sideEffectResults.get(1);
-    assertEquals(setIsLatestMCP.getUrn(), ENTITY_URN);
-    VersionProperties entityVersionProperties = setIsLatestMCP.getAspect(VersionProperties.class);
-    assertNotNull(entityVersionProperties);
-    assertTrue(entityVersionProperties.isIsLatest());
+    assertTrue(changeItem.getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
@@ -451,7 +429,7 @@ public class VersionPropertiesSideEffectTest {
   }
 
   @Test
-  public void testOriginalRecordTemplateNotMutatedOnCreateVersionSet() {
+  public void testRetryOfACreateVersionSetSetsTheSameFlagOnTheWrite() {
     VersionProperties properties =
         new VersionProperties()
             .setVersionSet(NON_EXISTENT_VERSION_SET_URN)
@@ -476,26 +454,20 @@ public class VersionPropertiesSideEffectTest {
         .applyMCPSideEffect(mockOpContext, Collections.singletonList(changeItem), retrieverContext)
         .collect(Collectors.toList());
 
-    // The incoming recordTemplate must not have isLatest set — if it were mutated here,
-    // validateProposedAspects on a retry would reject it with "IsLatest should not be specified".
-    assertFalse(
-        properties.hasIsLatest(),
-        "Side effect must not mutate the incoming VersionProperties DataMap");
+    // The decided flag is set on the incoming write. A retry reuses the item without validating
+    // it again as a proposal (which would reject isLatest from a caller).
+    assertEquals(properties.isIsLatest(), Boolean.TRUE);
 
-    // Second pass (simulated transaction retry) — must produce the same result without error
+    // Second pass (simulated transaction retry) — same items, same flag, no second write
     List<MCPItem> retryResults =
         sideEffect
             .applyMCPSideEffect(
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    assertEquals(retryResults.size(), 3, "Retry must produce the same three MCPs");
-
-    // isLatest=true must still be communicated via the returned ChangeItemImpl, not via mutation
-    Optional<MCPItem> setIsLatestMCP =
-        retryResults.stream().filter(item -> item.getUrn().equals(ENTITY_URN)).findFirst();
-    assertTrue(setIsLatestMCP.isPresent());
-    assertTrue(setIsLatestMCP.get().getAspect(VersionProperties.class).isIsLatest());
+    assertEquals(retryResults.size(), 2, "Retry must produce the same two MCPs");
+    assertTrue(retryResults.stream().noneMatch(item -> item.getUrn().equals(ENTITY_URN)));
+    assertEquals(properties.isIsLatest(), Boolean.TRUE);
   }
 
   @Test
@@ -531,15 +503,14 @@ public class VersionPropertiesSideEffectTest {
                 retrieverContext)
             .collect(Collectors.toList());
 
-    // It is written explicitly not latest, and no version is flagged latest. (The set's stored
-    // latest is a version of another set, so the set is repaired to name its only member.)
-    final List<MCPItem> flags =
+    // It is written explicitly not latest (on its own write), and no version is flagged latest.
+    // (The set's stored latest is a version of another set, so the set is repaired to name its
+    // only member.)
+    assertTrue(
         sideEffectResults.stream()
-            .filter(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
-            .collect(Collectors.toList());
-    assertEquals(flags.size(), 1, "Entity in a hidden lifecycle stage must not be promoted");
-    assertEquals(flags.get(0).getUrn(), HIDDEN_STAGE_ENTITY_URN);
-    assertEquals(flags.get(0).getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+            .noneMatch(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName())),
+        "Entity in a hidden lifecycle stage must not be promoted");
+    assertEquals(properties.isIsLatest(), Boolean.FALSE);
   }
 
   @Test
@@ -608,16 +579,14 @@ public class VersionPropertiesSideEffectTest {
 
     assertEquals(
         sideEffectResults.size(),
-        3,
+        2,
         "Entity in a non-hidden lifecycle stage should still be promoted normally");
 
-    MCPItem setIsLatestMCP = sideEffectResults.get(2);
-    assertEquals(setIsLatestMCP.getUrn(), ENTITY_URN);
-    assertTrue(setIsLatestMCP.getAspect(VersionProperties.class).isIsLatest());
+    assertTrue(changeItem.getAspect(VersionProperties.class).isIsLatest());
   }
 
   @Test
-  public void testOriginalRecordTemplateNotMutatedOnUpdateLatest() {
+  public void testRetryOfAnUpdateLatestSetsTheSameFlagOnTheWrite() {
     VersionProperties properties =
         new VersionProperties()
             .setVersionSet(HAS_SET_PROPERTIES_VERSION_SET_URN)
@@ -642,23 +611,18 @@ public class VersionPropertiesSideEffectTest {
         .applyMCPSideEffect(mockOpContext, Collections.singletonList(changeItem), retrieverContext)
         .collect(Collectors.toList());
 
-    assertFalse(
-        properties.hasIsLatest(),
-        "Side effect must not mutate the incoming VersionProperties DataMap");
+    assertEquals(properties.isIsLatest(), Boolean.TRUE);
 
-    // Second pass (simulated retry) — must succeed without error
+    // Second pass (simulated retry) — same flag on the write, no second write
     List<MCPItem> retryResults =
         sideEffect
             .applyMCPSideEffect(
                 mockOpContext, Collections.singletonList(changeItem), retrieverContext)
             .collect(Collectors.toList());
 
-    assertEquals(retryResults.size(), 3, "Retry must produce the same three MCPs");
-
-    Optional<MCPItem> setIsLatestMCP =
-        retryResults.stream().filter(item -> item.getUrn().equals(ENTITY_URN)).findFirst();
-    assertTrue(setIsLatestMCP.isPresent());
-    assertTrue(setIsLatestMCP.get().getAspect(VersionProperties.class).isIsLatest());
+    assertEquals(retryResults.size(), 2, "Retry must produce the same two MCPs");
+    assertTrue(retryResults.stream().noneMatch(item -> item.getUrn().equals(ENTITY_URN)));
+    assertEquals(properties.isIsLatest(), Boolean.TRUE);
   }
 
   private static final Urn SNAPSHOT_SET_URN = UrnUtils.getUrn("urn:li:versionSet:(snap,dataset)");
@@ -721,9 +685,15 @@ public class VersionPropertiesSideEffectTest {
             .aspectRetriever(aspectRetriever)
             .graphRetriever(mock(GraphRetriever.class))
             .build();
-    return sideEffect
-        .applyMCPSideEffect(fingerprint, List.copyOf(triggers), context)
-        .collect(Collectors.toList());
+    // What the batch writes: the side effect's items, then the triggers that now carry a flag.
+    final List<MCPItem> results =
+        sideEffect
+            .applyMCPSideEffect(fingerprint, List.copyOf(triggers), context)
+            .collect(Collectors.toList());
+    triggers.stream()
+        .filter(t -> t.getAspect(VersionProperties.class).hasIsLatest())
+        .forEach(results::add);
+    return results;
   }
 
   private ChangeItemImpl versionPropertiesItem(
@@ -1008,7 +978,10 @@ public class VersionPropertiesSideEffectTest {
         new VersionSetFixture()
             .stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V3))
             .stored(RB_V3, VersionSetFixture.version(ROLLBACK_SET, "c", true))
-            .stored(RB_V1, VersionSetFixture.version(ROLLBACK_SET, "a", true));
+            .stored(
+                RB_V1,
+                VersionSetFixture.version(ROLLBACK_SET, "a", true),
+                VersionSetFixture.runId("run-A"));
     final List<MCPItem> results =
         afterCommit(
             VersionSetFixture.rollbackContext(),
@@ -1134,5 +1107,78 @@ public class VersionPropertiesSideEffectTest {
                     null,
                     VersionSetFixture.runId("run-A")))
             .isEmpty());
+  }
+
+  @Test
+  public void testRollbackResendOfAMemberAppliesOnlyToTheRowItWasReadFrom() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V3))
+            .stored(RB_V3, VersionSetFixture.version(ROLLBACK_SET, "c", true))
+            .stored(
+                RB_V1,
+                VersionSetFixture.version(ROLLBACK_SET, "a", true),
+                VersionSetFixture.runId("run-A").setVersion("3"));
+    final List<MCPItem> results =
+        afterCommit(
+            VersionSetFixture.rollbackContext(),
+            fixture,
+            VersionSetFixture.changeLog(
+                RB_V1,
+                VERSION_PROPERTIES_ASPECT_NAME,
+                ChangeType.UPSERT,
+                VersionSetFixture.version(ROLLBACK_SET, "a", true),
+                VersionSetFixture.version(ROLLBACK_SET, "a", false),
+                VersionSetFixture.runId("run-other")));
+
+    assertEquals(results.size(), 1);
+    final MCPItem resend = results.get(0);
+    assertEquals(resend.getSystemMetadata().getRunId(), "run-A", "the row's own run");
+    assertEquals(resend.getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null), "3");
+    assertTrue(resend.requiresExistingAspect(), "skipped when the row is gone");
+  }
+
+  @Test
+  public void testRollbackRestoreOfARowAlreadyGoneIsNotResent() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture().stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V3));
+    assertTrue(
+        afterCommit(
+                VersionSetFixture.rollbackContext(),
+                fixture,
+                VersionSetFixture.changeLog(
+                    RB_V1,
+                    VERSION_PROPERTIES_ASPECT_NAME,
+                    ChangeType.UPSERT,
+                    VersionSetFixture.version(ROLLBACK_SET, "a", true),
+                    null,
+                    VersionSetFixture.runId("run-A")))
+            .isEmpty());
+  }
+
+  @Test
+  public void testRollbackRestoreOfTheSetPointerResendIsConditionalOnThePointersRow() {
+    final VersionSetFixture fixture =
+        new VersionSetFixture()
+            .stored(ROLLBACK_SET, VersionSetFixture.classicSet(RB_V2))
+            .stored(
+                RB_V2,
+                VersionSetFixture.version(ROLLBACK_SET, "b", false),
+                VersionSetFixture.runId("run-B").setVersion("7"));
+    final List<MCPItem> results =
+        afterCommit(
+            VersionSetFixture.rollbackContext(),
+            fixture,
+            VersionSetFixture.changeLog(
+                ROLLBACK_SET,
+                VERSION_SET_PROPERTIES_ASPECT_NAME,
+                ChangeType.UPSERT,
+                VersionSetFixture.classicSet(RB_V2),
+                VersionSetFixture.classicSet(RB_V3),
+                VersionSetFixture.runId("run-B")));
+
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null), "7");
+    assertTrue(results.get(0).requiresExistingAspect());
   }
 }

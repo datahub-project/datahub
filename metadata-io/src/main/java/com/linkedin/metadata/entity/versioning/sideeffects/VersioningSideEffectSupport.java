@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_FIELD_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SORT_ID_FIELD_NAME;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -22,6 +23,7 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
@@ -45,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -66,12 +69,15 @@ public final class VersioningSideEffectSupport {
 
   private static final String LIFECYCLE_STAGE_TYPE_INFO_ASPECT_NAME = "lifecycleStageTypeInfo";
 
-  /** Page size of the set walk in {@link #findLatest}. */
+  /** Page size of the set queries in {@link #findLatest} and {@link #scanMembers}. */
   static final int FIND_LATEST_PAGE_SIZE = 100;
 
+  /** Counts {@link #findLatest} calls whose visible-members query needed more than one page. */
+  static final String FIND_LATEST_MULTI_PAGE_METRIC = "version_set_find_latest_multi_page";
+
   /**
-   * Every member of a set, hidden and soft-deleted ones included, uncached: the walk decides
-   * visibility from the primary store, not from the index.
+   * Every member of a set, hidden and soft-deleted ones included, uncached: visibility is decided
+   * from the primary store, not from the index.
    */
   private static final SearchFlags ALL_MEMBERS_FLAGS =
       new SearchFlags()
@@ -83,6 +89,21 @@ public final class VersioningSideEffectSupport {
           .setIncludeRestricted(false)
           .setFilterNonLatestVersions(false)
           .setIncludeHiddenLifecycleStages(true);
+
+  /**
+   * The members default search shows (not soft-deleted, not in a hidden stage), apart from their
+   * isLatest flag, uncached. Each hit is still confirmed from the primary store.
+   */
+  private static final SearchFlags VISIBLE_MEMBERS_FLAGS =
+      new SearchFlags()
+          .setFulltext(false)
+          .setSkipCache(true)
+          .setSkipAggregates(true)
+          .setSkipHighlighting(true)
+          .setIncludeSoftDeleted(false)
+          .setIncludeRestricted(false)
+          .setFilterNonLatestVersions(false)
+          .setIncludeHiddenLifecycleStages(false);
 
   /**
    * A version of a set as the latest rule sees it.
@@ -190,6 +211,26 @@ public final class VersioningSideEffectSupport {
     return operationFingerprint instanceof OperationContext opContext
         && opContext.getValidationContext() != null
         && opContext.getValidationContext().isRollbackDeletion();
+  }
+
+  /**
+   * Whether a status write can change its entity's visibility: its soft delete or its lifecycle
+   * stage differs from the status it replaces. Nothing else in a status decides a latest.
+   *
+   * @param previous the status replaced, or null when there was none
+   * @param next the status written, or null when it is removed
+   */
+  public static boolean visibilityFieldsChanged(@Nullable Status previous, @Nullable Status next) {
+    return removed(previous) != removed(next) || !Objects.equals(stageOf(previous), stageOf(next));
+  }
+
+  private static boolean removed(@Nullable Status status) {
+    return status != null && status.isRemoved();
+  }
+
+  @Nullable
+  private static Urn stageOf(@Nullable Status status) {
+    return status != null && status.hasLifecycleStage() ? status.getLifecycleStage() : null;
   }
 
   /** The versionProperties the write replaces, or null when the entity had none. */
@@ -333,12 +374,16 @@ public final class VersioningSideEffectSupport {
 
   /**
    * The member of {@code set} the latest rule ranks first ({@link #LATEST_FIRST}), apart from
-   * {@code excluded}. Walks the whole set in the index (hidden and soft-deleted members included)
-   * and confirms each page from the primary store, so a member whose index entry is stale (moved to
-   * another set, unversioned) is dropped and visibility comes from stored status.
+   * {@code excluded}, read index-first: the members default search shows, highest first, stopping
+   * at the first page with a member the primary store confirms visible. Only when there is none,
+   * and {@code includeHidden}, one page of every member, highest first: when nothing is visible a
+   * set without a HEAD names its highest member. Every hit is confirmed from the primary store, so
+   * a member whose index entry is stale (moved to another set, unversioned, hidden) is dropped or
+   * judged by its stored status.
    *
    * @param entityType the set's entity type
    * @param excluded URNs not to consider (the batch's own members, members leaving, HEAD)
+   * @param includeHidden whether to fall back to hidden members when none is visible
    */
   @Nonnull
   public static Optional<Member> findLatest(
@@ -348,9 +393,104 @@ public final class VersioningSideEffectSupport {
       @Nonnull Set<Urn> excluded,
       @Nonnull Map<Urn, Status> pendingStatus,
       @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Map<Urn, Boolean> stageCache,
+      boolean includeHidden) {
+    final Scan visible =
+        scan(
+            operationFingerprint,
+            set,
+            entityType,
+            excluded,
+            pendingStatus,
+            retrieverContext,
+            stageCache,
+            VISIBLE_MEMBERS_FLAGS,
+            Integer.MAX_VALUE,
+            true);
+    if (visible.pages() > 1 && operationFingerprint instanceof OperationContext opContext) {
+      opContext
+          .getMetricUtils()
+          .ifPresent(
+              metrics ->
+                  metrics.increment(
+                      VersioningSideEffectSupport.class, FIND_LATEST_MULTI_PAGE_METRIC, 1));
+    }
+    if (visible.best() != null && visible.best().visible()) {
+      return Optional.of(visible.best());
+    }
+    if (!includeHidden) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(
+        scan(
+                operationFingerprint,
+                set,
+                entityType,
+                excluded,
+                pendingStatus,
+                retrieverContext,
+                stageCache,
+                ALL_MEMBERS_FLAGS,
+                1,
+                false)
+            .best());
+  }
+
+  /**
+   * {@link #findLatest} over every member of {@code set}: walks the whole set in the index (hidden
+   * and soft-deleted members included) and confirms each page from the primary store. For callers
+   * that must see every member, such as a repair of the whole set; a write decides with {@link
+   * #findLatest}.
+   */
+  @Nonnull
+  public static Optional<Member> scanMembers(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull String entityType,
+      @Nonnull Set<Urn> excluded,
+      @Nonnull Map<Urn, Status> pendingStatus,
+      @Nonnull RetrieverContext retrieverContext,
       @Nonnull Map<Urn, Boolean> stageCache) {
+    return Optional.ofNullable(
+        scan(
+                operationFingerprint,
+                set,
+                entityType,
+                excluded,
+                pendingStatus,
+                retrieverContext,
+                stageCache,
+                ALL_MEMBERS_FLAGS,
+                Integer.MAX_VALUE,
+                false)
+            .best());
+  }
+
+  /** The best member a scan found, and how many pages it read. */
+  private record Scan(@Nullable Member best, int pages) {}
+
+  /**
+   * Scrolls the members of {@code set} the flags select, highest first, and confirms each page from
+   * the primary store.
+   *
+   * @param maxPages pages to read at most
+   * @param stopAtVisible stop after the first page that has a confirmed visible member
+   */
+  @Nonnull
+  private static Scan scan(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull String entityType,
+      @Nonnull Set<Urn> excluded,
+      @Nonnull Map<Urn, Status> pendingStatus,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Map<Urn, Boolean> stageCache,
+      @Nonnull SearchFlags flags,
+      int maxPages,
+      boolean stopAtVisible) {
     Member best = null;
     String scrollId = null;
+    int pages = 0;
     do {
       final ScrollResult page =
           retrieverContext
@@ -367,7 +507,8 @@ public final class VersioningSideEffectSupport {
                           .setField(VERSION_SORT_ID_FIELD_NAME)
                           .setOrder(SortOrder.DESCENDING),
                       new SortCriterion().setField("urn").setOrder(SortOrder.DESCENDING)),
-                  ALL_MEMBERS_FLAGS);
+                  flags);
+      pages++;
       if (page == null || page.getEntities() == null || page.getEntities().isEmpty()) {
         break;
       }
@@ -384,9 +525,12 @@ public final class VersioningSideEffectSupport {
           best = member;
         }
       }
+      if (stopAtVisible && best != null && best.visible()) {
+        break;
+      }
       scrollId = page.getScrollId();
-    } while (scrollId != null);
-    return Optional.ofNullable(best);
+    } while (scrollId != null && pages < maxPages);
+    return new Scan(best, pages);
   }
 
   /**
@@ -468,11 +612,15 @@ public final class VersioningSideEffectSupport {
    * time and runs no in-transaction side effect, so without this a rolled-back run can leave two
    * versions latest, or none visible.
    *
+   * <p>The re-send is built from the stored versionProperties row and applies to that row only: it
+   * keeps the row's run id (a later rollback of that run still removes it), is skipped when the row
+   * is gone ({@code If-Match: *}; the same rollback may remove it after this was queued), and fails
+   * when a newer write replaced it ({@code If-Version-Match}; that write re-decided the set).
+   *
    * <p>Only for sets without a HEAD: rollback can't remove a HEAD set's own rows, and snapshots are
    * read-only, so they are never re-sent.
    *
-   * @param runId run id of the restored row; the re-send keeps the row owned by that run, so a
-   *     later rollback of the same run still removes it
+   * @param row the member's stored versionProperties row
    * @return the re-send, or empty when the member's set has a HEAD, doesn't exist, or the member is
    *     a snapshot
    */
@@ -480,10 +628,15 @@ public final class VersioningSideEffectSupport {
   public static Optional<MCPItem> rollbackResend(
       @Nonnull OperationFingerprint operationFingerprint,
       @Nonnull Urn member,
-      @Nonnull VersionProperties properties,
-      @Nullable String runId,
+      @Nonnull SystemAspect row,
       @Nullable AuditStamp auditStamp,
       @Nonnull RetrieverContext retrieverContext) {
+    final VersionProperties properties;
+    try {
+      properties = new VersionProperties(row.getRecordTemplate().data().copy());
+    } catch (CloneNotSupportedException e) {
+      throw new IllegalStateException(e);
+    }
     if (isSnapshot(properties) || !properties.hasVersionSet()) {
       return Optional.empty();
     }
@@ -492,26 +645,38 @@ public final class VersioningSideEffectSupport {
     if (storedSet == null || setPropertiesOf(storedSet).hasHead()) {
       return Optional.empty();
     }
-    final VersionProperties resent;
-    try {
-      resent = new VersionProperties(properties.data().copy());
-    } catch (CloneNotSupportedException e) {
-      throw new IllegalStateException(e);
-    }
-    resent.removeIsLatest();
+    properties.removeIsLatest();
     final SystemMetadata systemMetadata =
         new SystemMetadata().setLastObserved(System.currentTimeMillis());
-    if (runId != null) {
-      systemMetadata.setRunId(runId);
+    final SystemMetadata rowMetadata = row.getSystemMetadata();
+    if (rowMetadata != null && rowMetadata.hasRunId()) {
+      systemMetadata.setRunId(rowMetadata.getRunId());
     }
     return Optional.of(
         ChangeItemImpl.builder()
             .urn(member)
             .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
             .changeType(ChangeType.UPSERT)
-            .recordTemplate(resent)
+            .recordTemplate(properties)
+            .headers(
+                Map.of(
+                    MCPItem.HTTP_HEADER_IF_MATCH,
+                    MCPItem.IF_MATCH_ANY,
+                    HTTP_HEADER_IF_VERSION_MATCH,
+                    String.valueOf(ConditionalWriteValidator.resolveAspectVersion(row))))
             .auditStamp(auditStamp == null ? AuditStampUtils.createDefaultAuditStamp() : auditStamp)
             .systemMetadata(systemMetadata)
             .build(retrieverContext.getAspectRetriever()));
+  }
+
+  /** The stored versionProperties row of {@code urn}, or null. */
+  @Nullable
+  public static SystemAspect storedVersionPropertiesRow(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn urn,
+      @Nonnull RetrieverContext retrieverContext) {
+    return retrieverContext
+        .getAspectRetriever()
+        .getLatestSystemAspect(operationFingerprint, urn, VERSION_PROPERTIES_ASPECT_NAME);
   }
 }

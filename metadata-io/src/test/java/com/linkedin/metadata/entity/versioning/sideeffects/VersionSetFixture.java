@@ -30,6 +30,7 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
@@ -88,6 +89,10 @@ public final class VersionSetFixture {
   private final Map<Urn, Map<String, SystemMetadata>> systemMetadata = new HashMap<>();
   private final Map<Urn, List<Urn>> index = new HashMap<>();
   private final AtomicInteger scrolls = new AtomicInteger();
+  private final List<Read> reads = new ArrayList<>();
+
+  /** One aspect of one URN read from the primary store. */
+  public record Read(Urn urn, String aspectName) {}
 
   public VersionSetFixture() {
     stored(
@@ -227,6 +232,33 @@ public final class VersionSetFixture {
     return scrolls.get();
   }
 
+  /** The URNs whose {@code aspectName} was read from the primary store, in read order. */
+  public List<Urn> reads(String aspectName) {
+    return reads.stream().filter(r -> r.aspectName().equals(aspectName)).map(Read::urn).toList();
+  }
+
+  private void recordReads(Set<Urn> urns, Set<String> aspectNames) {
+    for (Urn urn : urns) {
+      for (String aspectName : aspectNames) {
+        reads.add(new Read(urn, aspectName));
+      }
+    }
+  }
+
+  /**
+   * Whether {@code urn} is visible by its stored status, as the index's default visibility filters
+   * see it: not soft-deleted and not in {@link #HIDDEN_STAGE}.
+   */
+  private boolean storedVisible(Urn urn) {
+    for (RecordTemplate aspect : data.getOrDefault(urn, List.of())) {
+      if (aspect instanceof Status status) {
+        return !status.isRemoved()
+            && !(status.hasLifecycleStage() && HIDDEN_STAGE.equals(status.getLifecycleStage()));
+      }
+    }
+    return true;
+  }
+
   public MockAspectRetriever aspectRetriever() {
     final MockAspectRetriever retriever =
         new MockAspectRetriever(data) {
@@ -234,6 +266,7 @@ public final class VersionSetFixture {
           @Override
           public Map<Urn, Map<String, Aspect>> getLatestAspectObjects(
               @Nonnull OperationFingerprint context, Set<Urn> urns, Set<String> aspectNames) {
+            recordReads(urns, aspectNames);
             if (urns.contains(UNREADABLE_STAGE)) {
               throw new IllegalStateException("stage settings unavailable");
             }
@@ -244,6 +277,7 @@ public final class VersionSetFixture {
           @Override
           public Map<Urn, Map<String, SystemAspect>> getLatestSystemAspects(
               @Nonnull OperationFingerprint context, Map<Urn, Set<String>> urnAspectNames) {
+            urnAspectNames.forEach((urn, aspectNames) -> recordReads(Set.of(urn), aspectNames));
             final Map<Urn, Map<String, SystemAspect>> result =
                 new HashMap<>(super.getLatestSystemAspects(context, urnAspectNames));
             systemMetadata.forEach(
@@ -281,14 +315,32 @@ public final class VersionSetFixture {
             invocation -> {
               scrolls.incrementAndGet();
               final Urn set = versionSetOf(invocation.getArgument(1));
+              final String scrollId = invocation.getArgument(2);
+              final int count = invocation.getArgument(3);
+              final SearchFlags flags = invocation.getArgument(5);
+              // Default visibility (soft-deleted and hidden-stage members left out) follows the
+              // stored status; asking for them includes every indexed member.
+              final boolean defaultVisibility =
+                  flags != null
+                      && Boolean.FALSE.equals(flags.isIncludeSoftDeleted())
+                      && Boolean.FALSE.equals(flags.isIncludeHiddenLifecycleStages());
+              final List<Urn> matching =
+                  index.getOrDefault(set, List.of()).stream()
+                      .filter(member -> !defaultVisibility || storedVisible(member))
+                      .toList();
+              final int from = scrollId == null ? 0 : Integer.parseInt(scrollId);
+              final int to = Math.min(matching.size(), from + count);
               final SearchEntityArray entities = new SearchEntityArray();
-              for (Urn member : index.getOrDefault(set, List.of())) {
+              for (Urn member : matching.subList(Math.min(from, to), to)) {
                 entities.add(new SearchEntity().setEntity(member));
               }
               final ScrollResult result = new ScrollResult();
               result.setEntities(entities);
-              result.setNumEntities(entities.size());
+              result.setNumEntities(matching.size());
               result.setPageSize(entities.size());
+              if (to < matching.size()) {
+                result.setScrollId(String.valueOf(to));
+              }
               return result;
             });
     return search;
@@ -402,7 +454,28 @@ public final class VersionSetFixture {
   // Running the side effects
   // ---------------------------------------------------------------------------
 
+  /**
+   * What the batch writes for the version step: the side effect's own items, then the batch's
+   * versionProperties writes that carry an isLatest. The side effect sets a written version's flag
+   * on the write itself, so those writes are part of the result; a URN written twice in the result
+   * fails {@link #flagWritten}.
+   */
   public List<ChangeMCP> versionPropertiesSideEffect(
+      OperationFingerprint ctx, RetrieverContext context, List<? extends ChangeMCP> batch) {
+    final List<ChangeMCP> results =
+        new ArrayList<>(versionPropertiesSideEffectItems(ctx, context, batch));
+    for (ChangeMCP item : batch) {
+      if (VERSION_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())
+          && item.getAspect(VersionProperties.class) != null
+          && item.getAspect(VersionProperties.class).hasIsLatest()) {
+        results.add(item);
+      }
+    }
+    return results;
+  }
+
+  /** Only the items the version step adds to the batch. */
+  public List<ChangeMCP> versionPropertiesSideEffectItems(
       OperationFingerprint ctx, RetrieverContext context, List<? extends ChangeMCP> batch) {
     final VersionPropertiesSideEffect sideEffect = new VersionPropertiesSideEffect();
     sideEffect.setConfig(VERSION_PROPERTIES_CONFIG);
