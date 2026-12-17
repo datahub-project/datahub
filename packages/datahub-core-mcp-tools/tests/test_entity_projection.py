@@ -5,13 +5,16 @@ identity projected away, or something withheld without saying it exists. Both fa
 quietly, so these cover the floor and the omitted-fields manifest.
 """
 
+import json
+import re
 from copy import deepcopy
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from datahub_core_mcp_tools.entity_cleaning import clean_get_entities_response
+from datahub_core_mcp_tools.search_filter_parser import parse_filter_string
 from datahub_core_mcp_tools.tools.entities import (
     _ACCEPTED_FIELDS,
     _ADVERTISED_FIELDS,
@@ -323,6 +326,26 @@ def test_related_assets_are_capped_with_a_total():
     assert out["relatedAssetsTotal"] == 40
 
 
+def test_a_datasets_ai_context_is_returned_whatever_fields_are_named():
+    entity = {
+        "urn": DATASET_URN,
+        "aiContext": {
+            "instructions": "Use for revenue analysis.",
+            "customInstructions": "- Do not join without tenant_id.",
+            "examples": ["Q: How is revenue defined? A: SUM(amount)."],
+            "attribution": {
+                "source": {"urn": "urn:li:dataContract:orders", "type": "DATA_CONTRACT"}
+            },
+        },
+        "ownership": {"owners": []},
+    }
+
+    # Owner-written guidance for agents: dropping it when a caller names other fields
+    # would have the agent answer against rules it never saw.
+    for fields in (None, ["ownership"], ["aiContext"]):
+        assert project_entity(entity, fields)["aiContext"] == entity["aiContext"]
+
+
 def test_every_nameable_field_is_actually_honoured():
     entity = {
         "urn": DATASET_URN,
@@ -420,6 +443,7 @@ def test_always_present_set_matches_what_the_projection_actually_does():
         "parentDomains": {"domains": [{"urn": "urn:li:domain:parent"}]},
         "dataProduct": {"relationships": []},
         "deprecation": {"deprecated": True},
+        "aiContext": {"instructions": "Use for revenue analysis."},
         "subTypes": {"typeNames": ["View"]},
         "definition": {"qualifiedName": "prop"},
         "siblings": ["urn:li:dataset:(urn:li:dataPlatform:dbt,orders,PROD)"],
@@ -761,3 +785,162 @@ def test_structured_properties_are_not_named_unless_asked():
     out = project_entity(entity, None)
 
     assert "structuredProperties" in out["omittedFields"]
+
+
+DOMAIN_URN = "urn:li:domain:sales"
+DATA_PRODUCT_URN = "urn:li:dataProduct:orders"
+
+
+def _domain(assets: Optional[int], data_products: int, children: int) -> dict[str, Any]:
+    return {
+        "urn": DOMAIN_URN,
+        "properties": {"name": "Sales"},
+        "entities": None if assets is None else {"total": assets},
+        "dataProducts": {"total": data_products},
+        "children": {"total": children},
+    }
+
+
+def _data_product(total: int) -> dict[str, Any]:
+    return {
+        "urn": DATA_PRODUCT_URN,
+        "properties": {"name": "Orders"},
+        "entities": {
+            "total": total,
+            "searchResults": [{"entity": {"urn": DATASET_URN}}],
+        },
+    }
+
+
+def _members(entity: dict[str, Any]) -> dict[str, Any]:
+    return project_entity(entity, None, include_members=True)
+
+
+def test_domain_member_counts_come_back_without_being_named():
+    # Agents asked "what is in this domain" and saw the counts only as withheld
+    # field names they could not request.
+    out = _members(_domain(assets=13, data_products=2, children=1))
+
+    assert out["entities"] == {"total": 13}
+    assert out["dataProducts"] == {"total": 2}
+    assert out["children"] == {"total": 1}
+    hint = out["membersHint"]
+    assert f"domain WITHIN '{DOMAIN_URN}'" in hint
+    assert f"entity_type = dataProduct AND domain = '{DOMAIN_URN}'" in hint
+    assert f"parent_domain = '{DOMAIN_URN}'" in hint
+
+
+def test_parent_domain_with_assets_only_in_children_is_pointed_at_within():
+    out = _members(_domain(assets=0, data_products=0, children=3))
+
+    assert f"domain WITHIN '{DOMAIN_URN}'" in out["membersHint"]
+
+
+def test_unresolved_count_still_gets_a_hint():
+    # GMS can fail one count; that is not an empty domain.
+    out = _members(_domain(assets=None, data_products=0, children=0))
+
+    assert f"domain WITHIN '{DOMAIN_URN}'" in out["membersHint"]
+
+
+def test_empty_domain_has_no_members_hint():
+    out = _members(_domain(assets=0, data_products=0, children=0))
+
+    assert "membersHint" not in out
+
+
+def test_data_product_returns_a_count_not_unchecked_members():
+    # The fetched page has not been checked against the caller's View; search has.
+    out = _members(_data_product(total=45))
+
+    assert out["entities"] == {"total": 45}
+    assert f"data_product = '{DATA_PRODUCT_URN}'" in out["membersHint"]
+
+
+def test_domain_hint_says_an_empty_search_is_not_an_empty_domain():
+    # The counts include assets the View hides, so a domain with members can
+    # search empty; the agent must not report it as empty.
+    hint = _members(_domain(assets=3, data_products=0, children=0))["membersHint"]
+
+    assert "rather than that the domain is empty" in hint
+
+
+def test_data_product_hint_names_every_cause_of_an_empty_search():
+    # Blaming only the server version would mislead an agent whose View hides
+    # the assets, or whose search index has not caught up with the count.
+    hint = _members(_data_product(total=45))["membersHint"]
+
+    assert "rather than that the data product is empty" in hint
+    for cause in ("a View, if one applies", "search index", "DataHub 1.8"):
+        assert cause in hint
+
+
+@pytest.mark.parametrize(
+    "urn",
+    [
+        "urn:li:domain:it's a AND b=c",
+        "urn:li:domain:ends in a backslash\\",
+        'urn:li:domain:say "hi"',
+    ],
+)
+def test_hint_filters_parse_for_urns_with_filter_syntax_in_them(urn):
+    entity = {**_domain(assets=1, data_products=1, children=1), "urn": urn}
+
+    # The hint shows each filter as a JSON string, the form the tool call takes.
+    hint = _members(entity)["membersHint"]
+    literals = re.findall(r'filter=("(?:[^"\\]|\\.)*")', hint)
+    assert len(literals) == 3
+    for literal in literals:
+        filter_text = json.loads(literal)
+        rules = parse_filter_string(filter_text).compile()[0]["and"]
+        assert urn in {v for rule in rules for v in rule.values}
+
+
+@pytest.mark.parametrize("fields", [None, ["entities"]])
+def test_lineage_nodes_do_not_carry_members(fields):
+    # Naming the field must not return the page of members no View check has seen.
+    out = project_entity(_data_product(total=45), fields)
+
+    assert "entities" not in out
+    assert "membersHint" not in out
+
+
+def test_member_field_named_on_another_entity_type_is_not_applicable():
+    # Not "notReturned": that would read as a dataset in no data product.
+    out = project_entity(FULL_DATASET, ["dataProducts"])
+
+    assert out["notApplicableFields"] == ["dataProducts"]
+    assert "notReturnedFields" not in out
+
+
+@pytest.mark.parametrize("total", ["missing", None, True, -1])
+def test_unresolved_count_is_reported_not_returned(total):
+    entity = _domain(assets=1, data_products=1, children=1)
+    if total == "missing":
+        # Response cleanup drops a null count before projection.
+        del entity["entities"]
+    else:
+        entity["entities"] = {"total": total}
+
+    out = _members(entity)
+
+    assert "entities" not in out
+    assert out["notReturnedFields"] == ["entities"]
+    assert "domain WITHIN" in out["membersHint"]
+
+
+def test_member_field_a_data_product_does_not_have_is_not_applicable():
+    out = project_entity(_data_product(total=3), ["children"], include_members=True)
+
+    assert out["notApplicableFields"] == ["children"]
+    assert "notReturnedFields" not in out
+
+
+def test_lineage_node_neither_returns_nor_advertises_members():
+    out = project_entity(_domain(assets=2, data_products=1, children=1), ["entities"])
+
+    assert out["notApplicableFields"] == ["entities"]
+    assert not any(
+        entry.split()[0] in {"entities", "dataProducts", "children"}
+        for entry in out.get("omittedFields", [])
+    )

@@ -46,14 +46,9 @@ from datahub.emitter.mce_builder import (
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import (
     CatalogKey,
-    CatalogKeyWithMetastore,
-    ContainerKey,
-    MetastoreKey,
     NotebookKey,
     UnitySchemaKey,
-    UnitySchemaKeyWithMetastore,
     UnityVolumeKey,
-    UnityVolumeKeyWithMetastore,
     add_dataset_to_container,
     add_entity_to_container,
     gen_containers,
@@ -107,6 +102,9 @@ from datahub.ingestion.source.unity.connection import (
     get_sql_connection_params,
 )
 from datahub.ingestion.source.unity.connection_test import UnityCatalogConnectionTest
+from datahub.ingestion.source.unity.data_quality import (
+    UnityCatalogDataQualityExtractor,
+)
 from datahub.ingestion.source.unity.genie import GenieSpaceExtractor
 from datahub.ingestion.source.unity.hive_metastore_proxy import (
     HIVE_METASTORE,
@@ -124,6 +122,9 @@ from datahub.ingestion.source.unity.metric_view_spec import (
     merge_column_metadata,
     parse_metric_view_spec,
 )
+from datahub.ingestion.source.unity.pipeline_expectations import (
+    UnityCatalogPipelineExpectationsExtractor,
+)
 from datahub.ingestion.source.unity.platform_resource_repository import (
     UnityCatalogPlatformResourceRepository,
 )
@@ -136,7 +137,6 @@ from datahub.ingestion.source.unity.proxy_types import (
     Column,
     CustomCatalogType,
     HiveTableType,
-    Metastore,
     Model,
     ModelVersion,
     Notebook,
@@ -171,7 +171,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     BrowsePathEntryClass,
-    BrowsePathsClass,
+    BrowsePathsV2Class,
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
@@ -286,7 +286,6 @@ def _parse_metric_view_source(
     raw: str,
     *,
     default_catalog: str,
-    default_metastore: Optional[str],
 ) -> Optional[TableReference]:
     # Returns None for subqueries, 1-part names, or malformed input so the caller falls back to REST lineage.
     if not raw:
@@ -318,11 +317,16 @@ def _parse_metric_view_source(
         logger.debug("metric view source rejected (empty part after split): %r", raw)
         return None
     return TableReference(
-        metastore=default_metastore,
         catalog=catalog,
         schema=schema,
         table=name,
     )
+
+
+def _notebook_folder_browse_path(path: str) -> List[BrowsePathEntryClass]:
+    # The folders holding the notebook, not the notebook itself, as for datasets.
+    folders = [part for part in path.split("/") if part][:-1]
+    return [BrowsePathEntryClass(id=folder) for folder in folders]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -394,8 +398,7 @@ class _ExternalSchemaKey:
 class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     """
     This plugin extracts the following metadata from Databricks Unity Catalog:
-    - metastores
-    - schemas
+    - catalogs and schemas
     - tables and column lineage
     - model and model versions
     - Genie agents (opt-in)
@@ -404,7 +407,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     config: UnityCatalogSourceConfig
     unity_catalog_api_proxy: UnityCatalogApiProxy
     platform: str = "databricks"
-    platform_instance_name: Optional[str]
     sql_parser_schema_resolver: SchemaResolver
     view_lineage_schema_resolver: Optional[SchemaResolver] = None
     platform_resource_repository: Optional[UnityCatalogPlatformResourceRepository] = (
@@ -446,15 +448,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         self.external_url_base = urljoin(self.config.workspace_url, "/explore/data")
 
-        # Determine the platform_instance_name
-        self.platform_instance_name = self.config.platform_instance
-        if self.config.include_metastore:
-            self.platform_instance_name = (
-                config.workspace_name
-                if config.workspace_name is not None
-                else config.workspace_url.split("//")[1].split(".")[0]
-            )
-
         if self.config.domain:
             self.domain_registry = DomainRegistry(
                 cached_domains=[k for k in self.config.domain], graph=self.ctx.graph
@@ -470,13 +463,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of tables, for profiling
         self.tables: FileBackedDict[Table] = FileBackedDict()
+        # Data quality matches results by table_id at a later stage; keeping only the
+        # reference avoids a second full copy of every Table.
+        self.dq_tables: FileBackedDict[TableReference] = FileBackedDict()
         # Semantic-model mode only: dataset URNs processed so far, and lineage
         # held back because an upstream not processed yet may be a metric view.
         self._processed_dataset_urns: Set[str] = set()
         self._deferred_lineage: FileBackedDict[UpstreamLineageClass] = FileBackedDict()
         if self.ctx.graph:
             self.platform_resource_repository = UnityCatalogPlatformResourceRepository(
-                self.ctx.graph, platform_instance=self.platform_instance_name
+                self.ctx.graph, platform_instance=self.config.platform_instance
             )
         else:
             self.platform_resource_repository = None
@@ -491,6 +487,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         if self.config._forced_disable_hive_metastore_extraction:
             self.report.warning(
                 message="Hive Metastore Extraction is disabled due to missing warehouse_id in config",
+                context="configuration-conflicts",
+                log=False,
+            )
+
+        if self.config._forced_disable_data_quality_extraction:
+            self.report.warning(
+                message="Data Quality assertion extraction is disabled due to missing warehouse_id in config",
                 context="configuration-conflicts",
                 log=False,
             )
@@ -620,16 +623,23 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         config = UnityCatalogSourceConfig.model_validate(config_dict)
         return cls(ctx=ctx, config=config)
 
-    def _start_warehouse_or_report_failure(self) -> bool:
-        """Start the warehouse and wait for it; report a failure and return False."""
+    def _start_warehouse_or_report_failure(
+        self, report_as_warning: bool = False
+    ) -> bool:
+        """Start the warehouse and wait for it; report a failure and return False.
+
+        report_as_warning is for optional stages, whose missing warehouse should not
+        fail the run.
+        """
         warehouse_id = self.config.profiling.warehouse_id
+        report = self.report.warning if report_as_warning else self.report.failure
         try:
             wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
         except TimeoutError as e:
             # The Databricks SDK raises a plain TimeoutError (not a DatabricksError)
             # once its retry budget is exhausted on the start request itself, e.g.
             # when the workspace host is unreachable at the network layer.
-            self.report.failure(
+            report(
                 message="Timed out reaching the Databricks workspace to start the SQL warehouse",
                 context=(
                     f"SQL warehouse {warehouse_id}: verify network connectivity to "
@@ -639,7 +649,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
             return False
         if wait_on_warehouse is None:
-            self.report.failure(
+            report(
                 message="SQL warehouse not found",
                 context=f"SQL warehouse {warehouse_id} not found",
             )
@@ -650,7 +660,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         # OperationFailed (a RuntimeError, not a DatabricksError) is raised when the
         # warehouse lands in a failure state such as STOPPED or DELETED.
         except (TimeoutError, DatabricksError, OperationFailed) as e:
-            self.report.failure(
+            report(
                 message="Failed to start the Databricks SQL warehouse",
                 context=(
                     f"SQL warehouse {warehouse_id} did not reach a running state "
@@ -679,7 +689,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             with self.report.new_stage("Ingest notebooks"):
                 yield from self.process_notebooks()
 
-        yield from self.process_metastores()
+        yield from self.process_catalogs()
+        yield from self.process_genie_spaces()
         yield from self._gen_deferred_lineage()
 
         yield from self.get_view_lineage()
@@ -705,38 +716,98 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.table_refs | self.view_refs
                 )
 
-        if self.config.is_profiling_enabled():
-            with self.report.new_stage("Start warehouse"):
-                # Need to start the warehouse again for profiling, as it may have
-                # been stopped after ingestion.
-                if not self._start_warehouse_or_report_failure():
-                    return
+        # Pipeline expectations are REST-only and independent of the SQL warehouse, so
+        # extract them before the warehouse-gated profiling block (which returns early
+        # if the warehouse can't start).
+        if self.config.pipeline_expectations.enabled:
+            yield from self._gen_pipeline_expectation_workunits()
 
-            with self.report.new_stage("Profiling"):
-                if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
-                    logger.info(
-                        "Using UnityCatalogAnalyzeProfiler (ANALYZE TABLE method)"
-                    )
-                    yield from UnityCatalogAnalyzeProfiler(
-                        self.config.profiling,
-                        self.report,
-                        self.unity_catalog_api_proxy,
-                        self.gen_dataset_urn,
-                    ).get_workunits(self.table_refs)
-                elif isinstance(
-                    self.config.profiling, UnityCatalogSQLAlchemyProfilerConfig
-                ):
-                    logger.info(
-                        "Using UnityCatalogProfiler with SQLAlchemyProfiler (method: sqlalchemy)"
-                    )
-                    # Use GenericProfiler which will use SQLAlchemyProfiler internally
-                    yield from UnityCatalogProfiler(
-                        config=self.config,
-                        profiling_config=self.config.profiling,
-                        report=self.report,
-                    ).get_workunits(list(self.tables.values()))
-                else:
-                    raise ValueError("Unknown profiling config method")
+        if self.config.is_profiling_enabled():
+            yield from self._gen_profiling_workunits()
+
+        if self.config.data_quality.enabled:
+            yield from self._gen_data_quality_workunits()
+
+    def _gen_pipeline_expectation_workunits(self) -> Iterable[MetadataWorkUnit]:
+        # Restrict expectations to datasets actually ingested this run. Table
+        # ingestion (process_catalogs) has already populated table_refs/view_refs by
+        # this point, applying every filter that gates a dataset — the catalogs
+        # allowlist, catalog/schema/table patterns, include_views/view_pattern, and
+        # include_tables. Key the ingested refs case-insensitively (ignoring
+        # TableReference.last_updated) so a Lakeflow/Unity Catalog casing difference
+        # still matches, and resolve to the canonical ingested ref so the URN uses the
+        # catalog's casing rather than the event log's.
+        ingested_by_key = {
+            str(ref).lower(): ref for ref in (self.table_refs | self.view_refs)
+        }
+
+        def resolve_ingested_ref(ref: TableReference) -> Optional[TableReference]:
+            return ingested_by_key.get(str(ref).lower())
+
+        with self.report.new_stage("Ingest pipeline expectations"):
+            extractor = UnityCatalogPipelineExpectationsExtractor(
+                config=self.config.pipeline_expectations,
+                report=self.report,
+                proxy=self.unity_catalog_api_proxy,
+                dataset_urn_builder=self.gen_dataset_urn,
+                resolve_ingested_ref=resolve_ingested_ref,
+                start_time=self.config.start_time,
+                end_time=self.config.end_time,
+                platform_instance=self.config.platform_instance,
+            )
+            yield from extractor.get_workunits()
+
+    def _gen_profiling_workunits(self) -> Iterable[MetadataWorkUnit]:
+        with self.report.new_stage("Start warehouse"):
+            # Need to start the warehouse again for profiling, as it may have
+            # been stopped after ingestion.
+            if not self._start_warehouse_or_report_failure():
+                return
+
+        with self.report.new_stage("Profiling"):
+            if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
+                logger.info("Using UnityCatalogAnalyzeProfiler (ANALYZE TABLE method)")
+                yield from UnityCatalogAnalyzeProfiler(
+                    self.config.profiling,
+                    self.report,
+                    self.unity_catalog_api_proxy,
+                    self.gen_dataset_urn,
+                ).get_workunits(self.table_refs)
+            elif isinstance(
+                self.config.profiling, UnityCatalogSQLAlchemyProfilerConfig
+            ):
+                logger.info(
+                    "Using UnityCatalogProfiler with SQLAlchemyProfiler (method: sqlalchemy)"
+                )
+                # Use GenericProfiler which will use SQLAlchemyProfiler internally
+                yield from UnityCatalogProfiler(
+                    config=self.config,
+                    profiling_config=self.config.profiling,
+                    report=self.report,
+                ).get_workunits(list(self.tables.values()))
+            else:
+                raise ValueError("Unknown profiling config method")
+
+    def _gen_data_quality_workunits(self) -> Iterable[MetadataWorkUnit]:
+        if not self.dq_tables:
+            # Nothing to match results against, so skip the warehouse cold start.
+            return
+        # Data quality is optional, so an unavailable warehouse is a warning here
+        # rather than a failure of the whole run.
+        with self.report.new_stage("Start warehouse"):
+            if not self._start_warehouse_or_report_failure(report_as_warning=True):
+                return
+
+        with self.report.new_stage("Ingest data quality"):
+            dq_extractor = UnityCatalogDataQualityExtractor(
+                config=self.config.data_quality,
+                report=self.report,
+                proxy=self.unity_catalog_api_proxy,
+                dataset_urn_builder=self.gen_dataset_urn,
+                end_time=self.config.end_time,
+                platform_instance=self.config.platform_instance,
+            )
+            yield from dq_extractor.get_workunits(self.dq_tables)
 
     def build_service_principal_map(self) -> None:
         try:
@@ -796,7 +867,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     ),
                 ),
                 SubTypesClass(typeNames=[DatasetSubTypes.NOTEBOOK]),
-                BrowsePathsClass(paths=notebook.path.split("/")),
+                BrowsePathsV2Class(path=_notebook_folder_browse_path(notebook.path)),
                 self._create_data_platform_instance_aspect(),
             ],
         )
@@ -887,42 +958,26 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
         return kept
 
-    def process_metastores(self) -> Iterable[MetadataWorkUnit]:
-        metastore: Optional[Metastore] = None
-        if self.config.include_metastore:
-            metastore = self.unity_catalog_api_proxy.assigned_metastore()
-            if not metastore:
-                self.report.failure(
-                    message="Metastore not found",
-                    context="Metastore",
-                )
-                return
-            yield from self.gen_metastore_containers(metastore)
-        yield from self.process_catalogs(metastore)
-        if self.config.include_genie_spaces:
-            with self.report.new_stage("Ingest Genie agents"):
-                yield from GenieSpaceExtractor(
-                    config=self.config,
-                    client=self.unity_catalog_api_proxy.genie,
-                    report=self.report,
-                    table_urn_builder=self.gen_dataset_urn,
-                    metric_view_urns_builder=(
-                        self._metric_view_semantic_model_mapper.logical_dataset_urns
-                        if self._metric_view_semantic_model_mapper is not None
-                        else None
-                    ),
-                    platform_instance=self.platform_instance_name,
-                    metastore=metastore.id if metastore else None,
-                    preserve_urn=self._preserve_genie_agent_urn,
-                    preserve_all_urns=self._preserve_all_genie_agent_urns,
-                ).get_workunits()
-        if metastore and self.config.include_metastore:
-            self.report.metastores.processed(metastore.id)
+    def process_genie_spaces(self) -> Iterable[MetadataWorkUnit]:
+        if not self.config.include_genie_spaces:
+            return
+        with self.report.new_stage("Ingest Genie agents"):
+            yield from GenieSpaceExtractor(
+                config=self.config,
+                client=self.unity_catalog_api_proxy.genie,
+                report=self.report,
+                table_urn_builder=self.gen_dataset_urn,
+                metric_view_urns_builder=(
+                    self._metric_view_semantic_model_mapper.logical_dataset_urns
+                    if self._metric_view_semantic_model_mapper is not None
+                    else None
+                ),
+                preserve_urn=self._preserve_genie_agent_urn,
+                preserve_all_urns=self._preserve_all_genie_agent_urns,
+            ).get_workunits()
 
-    def process_catalogs(
-        self, metastore: Optional[Metastore]
-    ) -> Iterable[MetadataWorkUnit]:
-        for catalog in self._get_catalogs(metastore):
+    def process_catalogs(self) -> Iterable[MetadataWorkUnit]:
+        for catalog in self._get_catalogs():
             with self.report.new_stage(f"Ingest catalog {catalog.id}"):
                 if not self.config.catalog_pattern.allowed(catalog.id):
                     self.report.catalogs.dropped(catalog.id)
@@ -933,17 +988,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
                 self.report.catalogs.processed(catalog.id)
 
-    def _get_catalogs(self, metastore: Optional[Metastore]) -> Iterable[Catalog]:
+    def _get_catalogs(self) -> Iterable[Catalog]:
         pinned = self.config.pinned_catalogs()
         if pinned is not None:
             for catalog_name in pinned:
-                catalog = self.unity_catalog_api_proxy.catalog(
-                    catalog_name, metastore=metastore
-                )
+                catalog = self.unity_catalog_api_proxy.catalog(catalog_name)
                 if catalog:
                     yield catalog
         else:
-            yield from self.unity_catalog_api_proxy.catalogs(metastore=metastore)
+            yield from self.unity_catalog_api_proxy.catalogs()
 
     def process_schemas(self, catalog: Catalog) -> Iterable[MetadataWorkUnit]:
         for schema in self.unity_catalog_api_proxy.schemas(catalog=catalog):
@@ -1033,6 +1086,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 and not table.is_view
             ):
                 self.tables[table.ref.qualified_table_name] = table
+            # Kept apart from the profiler's tables so enabling data quality never
+            # widens what the profiler consumes. Hive metastore tables are left out:
+            # anomaly-detection results only exist for Unity Catalog table ids.
+            if (
+                self.config.data_quality.enabled
+                and not table.is_view
+                and table.table_id
+                and table.ref.catalog != HIVE_METASTORE
+            ):
+                self.dq_tables[table.table_id] = table.ref
 
             if table.is_view:
                 self.view_refs.add(table.ref)
@@ -1277,7 +1340,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             id=ml_model.id,
             name=ml_model.name,
             platform=self.platform,
-            platform_instance=schema.name,
+            platform_instance=self.config.platform_instance,
             env=self.config.env,
             description=ml_model.description,
             created=ml_model.created_at,
@@ -1323,6 +1386,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             description=ml_model_version.description,
             model_group=ml_model_urn,
             platform=self.platform,
+            platform_instance=self.config.platform_instance,
             env=self.config.env,
             last_modified=ml_model_version.updated_at,
             training_metrics=cast(
@@ -1525,21 +1589,26 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def gen_dataset_urn(self, table_ref: TableReference) -> str:
         return make_dataset_urn_with_platform_instance(
             platform=self.platform,
-            platform_instance=self.platform_instance_name,
+            platform_instance=self.config.platform_instance,
             name=str(table_ref),
             env=self.config.env,
         )
 
-    def gen_volume_key(self, volume: Volume) -> ContainerKey:
+    def gen_volume_key(self, volume: Volume) -> UnityVolumeKey:
         schema_key = self.gen_schema_key(volume.schema)
-        if isinstance(schema_key, UnitySchemaKeyWithMetastore):
-            return UnityVolumeKeyWithMetastore(
-                **schema_key.model_dump(), volume=volume.name
-            )
-        assert isinstance(schema_key, UnitySchemaKey)
         return UnityVolumeKey(**schema_key.model_dump(), volume=volume.name)
 
     def gen_ml_model_urn(self, name: str) -> str:
+        # The platform instance is deliberately not part of the ML model group URN
+        # built here, nor of the version URN the SDK MLModel builds: adding it would
+        # change every existing URN (a breaking change), and the ML URN builders and
+        # keys have no instance field. Other ML sources don't put it in the URN
+        # either: MLflow and SageMaker have no platform instance, and Vertex AI sets
+        # it only in dataPlatformInstance. Both entities carry it there
+        # (process_ml_model, process_ml_model_version). Leaving it out means two
+        # workspaces sharing a metastore ingest the same models, so the last run
+        # wins their aspects (documented as a known issue). Revisit if users ask
+        # for per-instance ML URNs.
         return make_ml_model_group_urn(
             platform=self.platform,
             group_name=name,
@@ -1603,22 +1672,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             tags=[tag.to_datahub_tag_urn().name for tag in schema_tags]
             if schema_tags
             else None,
-        )
-
-    def gen_metastore_containers(
-        self, metastore: Metastore
-    ) -> Iterable[MetadataWorkUnit]:
-        domain_urn = self._gen_domain_urn(metastore.name)
-
-        metastore_container_key = self.gen_metastore_key(metastore)
-        yield from gen_containers(
-            container_key=metastore_container_key,
-            name=metastore.name,
-            sub_types=[DatasetContainerSubTypes.DATABRICKS_METASTORE],
-            domain_urn=domain_urn,
-            description=metastore.comment,
-            owner_urn=self.get_owner_urn(metastore.owner),
-            external_url=self.external_url_base,
         )
 
     def _resolve_federation(
@@ -2060,11 +2113,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             name=catalog.name,
             sub_types=[DatasetContainerSubTypes.CATALOG],
             domain_urn=domain_urn,
-            parent_container_key=(
-                self.gen_metastore_key(catalog.metastore)
-                if self.config.include_metastore and catalog.metastore
-                else None
-            ),
             description=catalog.comment,
             owner_urn=self.get_owner_urn(catalog.owner),
             external_url=f"{self.external_url_base}/{catalog.name}",
@@ -2074,51 +2122,22 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             structured_properties=structured_properties,
         )
 
-    def gen_schema_key(self, schema: Schema) -> ContainerKey:
-        if self.config.include_metastore:
-            assert schema.catalog.metastore
-            return UnitySchemaKeyWithMetastore(
-                unity_schema=schema.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                catalog=schema.catalog.name,
-                metastore=schema.catalog.metastore.name,
-                env=self.config.env,
-            )
-        else:
-            return UnitySchemaKey(
-                unity_schema=schema.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                catalog=schema.catalog.name,
-                env=self.config.env,
-            )
+    def gen_schema_key(self, schema: Schema) -> UnitySchemaKey:
+        return UnitySchemaKey(
+            unity_schema=schema.name,
+            platform=self.platform,
+            instance=self.config.platform_instance,
+            catalog=schema.catalog.name,
+            env=self.config.env,
+        )
 
-    def gen_metastore_key(self, metastore: Metastore) -> MetastoreKey:
-        return MetastoreKey(
-            metastore=metastore.name,
+    def gen_catalog_key(self, catalog: Catalog) -> CatalogKey:
+        return CatalogKey(
+            catalog=catalog.name,
             platform=self.platform,
             instance=self.config.platform_instance,
             env=self.config.env,
         )
-
-    def gen_catalog_key(self, catalog: Catalog) -> ContainerKey:
-        if self.config.include_metastore:
-            assert catalog.metastore
-            return CatalogKeyWithMetastore(
-                catalog=catalog.name,
-                metastore=catalog.metastore.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                env=self.config.env,
-            )
-        else:
-            return CatalogKey(
-                catalog=catalog.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                env=self.config.env,
-            )
 
     def _gen_domain_urn(self, dataset_name: str) -> Optional[str]:
         domain_urn: Optional[str] = None
@@ -2278,21 +2297,17 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
         return None
 
-    def _create_data_platform_instance_aspect(
-        self,
-    ) -> Optional[DataPlatformInstanceClass]:
-        if self.config.ingest_data_platform_instance_aspect:
-            return DataPlatformInstanceClass(
-                platform=make_data_platform_urn(self.platform),
-                instance=(
-                    make_dataplatform_instance_urn(
-                        self.platform, self.platform_instance_name
-                    )
-                    if self.platform_instance_name
-                    else None
-                ),
-            )
-        return None
+    def _create_data_platform_instance_aspect(self) -> DataPlatformInstanceClass:
+        return DataPlatformInstanceClass(
+            platform=make_data_platform_urn(self.platform),
+            instance=(
+                make_dataplatform_instance_urn(
+                    self.platform, self.config.platform_instance
+                )
+                if self.config.platform_instance
+                else None
+            ),
+        )
 
     def _create_table_sub_type_aspect(self, table: Table) -> SubTypesClass:
         # Classification is always accurate regardless of include_metric_views: a
@@ -2402,12 +2417,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 UnityMetricViewSemanticModelMapper(
                     config=self.config,
                     report=self.report,
-                    platform_instance=self.platform_instance_name,
                     dataset_urn_builder=self.gen_dataset_urn,
                     resolve_source=lambda raw, table: _parse_metric_view_source(
                         raw,
                         default_catalog=table.ref.catalog,
-                        default_metastore=table.ref.metastore,
                     ),
                 )
             )
@@ -2474,19 +2487,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
+        # Semantic models, metrics and logical datasets have no container chain
+        # for the processor to walk, so the instance entry is added here too,
+        # keeping them apart per instance when generate_browse_path_v2 is off.
+        # AutoBrowsePathV2Processor skips prepending an entry that is already there.
         entries: List[BrowsePathEntryClass] = []
-        if self.platform_instance_name:
+        if self.config.platform_instance:
             instance_urn = make_dataplatform_instance_urn(
-                self.platform, self.platform_instance_name
+                self.platform, self.config.platform_instance
             )
             entries.append(BrowsePathEntryClass(id=instance_urn, urn=instance_urn))
-        container_urns: List[str] = []
-        if self.config.include_metastore and schema.catalog.metastore:
-            container_urns.append(
-                self.gen_metastore_key(schema.catalog.metastore).as_urn()
-            )
-        container_urns.append(self.gen_catalog_key(schema.catalog).as_urn())
-        container_urns.append(self.gen_schema_key(schema).as_urn())
+        container_urns = [
+            self.gen_catalog_key(schema.catalog).as_urn(),
+            self.gen_schema_key(schema).as_urn(),
+        ]
         entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
         return entries
 
@@ -2605,14 +2619,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         default_catalog = table.ref.catalog
-        default_metastore = table.ref.metastore
         upstreams: List[UpstreamClass] = []
         unparseable: List[str] = []
         for raw in source_names:
             ref = _parse_metric_view_source(
                 raw,
                 default_catalog=default_catalog,
-                default_metastore=default_metastore,
             )
             if ref is None:
                 unparseable.append(raw)
@@ -2663,13 +2675,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self, table: Table, spec: MetricViewSpec
     ) -> List[FineGrainedLineage]:
         default_catalog = table.ref.catalog
-        default_metastore = table.ref.metastore
         alias_map: Dict[str, TableReference] = {}
         if spec.source is not None:
             source_ref = _parse_metric_view_source(
                 spec.source,
                 default_catalog=default_catalog,
-                default_metastore=default_metastore,
             )
             if source_ref is not None:
                 alias_map[SOURCE_KEY] = source_ref
@@ -2681,7 +2691,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             ref = _parse_metric_view_source(
                 join.raw_source,
                 default_catalog=default_catalog,
-                default_metastore=default_metastore,
             )
             if ref is None:
                 joins_skipped += 1
@@ -2893,7 +2902,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     # Use optimized helper method that combines ID creation and entity retrieval
                     unity_catalog_tag = self.get_or_create_from_unity_tag(
                         tag,
-                        self.platform_instance_name,
+                        self.config.platform_instance,
                         managed_by_datahub=False,
                     )
                     logger.debug(
@@ -2975,7 +2984,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         )
                         continue
                     parent_ref = TableReference(
-                        metastore=table.ref.metastore,
                         catalog=parent_parts[0],
                         schema=parent_parts[1],
                         table=parent_parts[2],

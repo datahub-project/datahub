@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ExtendedSchemaFields } from '@app/entityV2/dataset/profile/schema/utils/types';
 import {
+    countTopLevelFields,
     getParentPath,
     groupByFieldPath,
     hasNestedSchemaRows,
@@ -247,5 +248,40 @@ describe('hasNestedSchemaRows', () => {
 
     it('is true when a row itself has depth greater than zero', () => {
         expect(hasNestedSchemaRows([{ ...field('street'), depth: 1 }])).toBe(true);
+    });
+});
+
+describe('countTopLevelFields', () => {
+    it('counts only the columns the schema table shows at the top level', () => {
+        const fields = [
+            field('[version=2.0].[type=struct].[type=long].visitid'),
+            field('[version=2.0].[type=struct].[type=struct].totals'),
+            field('[version=2.0].[type=struct].[type=struct].totals.[type=long].visits'),
+            field('[version=2.0].[type=struct].[type=array].[type=struct].hits'),
+            field('[version=2.0].[type=struct].[type=array].[type=struct].hits.[type=struct].page'),
+            field('[version=2.0].[type=struct].[type=array].[type=struct].hits.[type=struct].page.[type=string].path'),
+        ];
+        expect(countTopLevelFields(fields)).toBe(3);
+    });
+
+    it('counts a nested field whose parent was not ingested as top-level, like the table does', () => {
+        expect(countTopLevelFields([field('[version=2.0].[type=struct].[type=struct].a.[type=long].b')])).toBe(1);
+    });
+
+    it('counts every field of a flat schema', () => {
+        expect(countTopLevelFields([field('a'), field('b')])).toBe(2);
+    });
+
+    it('leaves out key schema fields, which the table hides when there is a value schema', () => {
+        const fields = [
+            field('[version=2.0].[key=True].[type=struct].[type=string].id'),
+            field('[version=2.0].[type=struct].[type=string].id'),
+            field('[version=2.0].[type=struct].[type=long].ts'),
+        ];
+        expect(countTopLevelFields(fields)).toBe(2);
+    });
+
+    it('counts the key schema when there is no value schema, as the table then shows it', () => {
+        expect(countTopLevelFields([field('[version=2.0].[key=True].[type=struct].[type=string].id')])).toBe(1);
     });
 });

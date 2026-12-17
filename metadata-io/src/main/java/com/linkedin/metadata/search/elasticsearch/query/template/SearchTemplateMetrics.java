@@ -25,8 +25,14 @@ public final class SearchTemplateMetrics {
   public static final String CACHE_AGE = "search.template.cache.age";
   public static final String CACHE = "search.template.cache";
   public static final String SHADOW = "search.template.shadow";
+  public static final String VIEW_TEMPLATE_SKIPPED = "search.template.viewTemplateSkipped";
 
   public static final String SLOT_CALLER = "caller";
+
+  /**
+   * The template the View the search runs through names, which selection treats as the caller's.
+   */
+  public static final String SLOT_VIEW = "view";
 
   private static final Set<String> SURFACES =
       Set.of(
@@ -43,7 +49,8 @@ public final class SearchTemplateMetrics {
           "opensearch2",
           "opensearch3",
           "postgres",
-          SLOT_CALLER);
+          SLOT_CALLER,
+          SLOT_VIEW);
 
   private SearchTemplateMetrics() {}
 
@@ -76,6 +83,22 @@ public final class SearchTemplateMetrics {
 
   public static void fallback(@Nonnull OperationContext opContext, @Nonnull String kind) {
     counter(opContext, FALLBACK, "kind", kind);
+  }
+
+  /**
+   * A search on {@code surface} left out the template its View names, because that template cannot
+   * serve the surface: semantic search with a template that reaches no vector rung. The View's
+   * filter still applied.
+   */
+  public static void viewTemplateSkipped(
+      @Nonnull OperationContext opContext, @Nonnull String urn, @Nullable String surface) {
+    counter(
+        opContext,
+        VIEW_TEMPLATE_SKIPPED,
+        "template",
+        templateLabel(urn),
+        "surface",
+        surfaceLabel(surface));
   }
 
   /**

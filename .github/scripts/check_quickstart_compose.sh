@@ -3,6 +3,7 @@
 # This script runs generateQuickstartComposeConfig and fails if it modifies the output file
 
 set -euo pipefail
+# The generator sorts map keys, so the output does not depend on the local Docker Compose version.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -75,7 +76,7 @@ for expr in \
     '${DATAHUB_MAPPED_FRONTEND_PORT:-9002}' \
     '${DATAHUB_MAPPED_AI_PORT:-9005}' \
     '${DATAHUB_AI_MCP_ENABLED:-true}' \
-    '${MCP_SERVER_ENABLED:-false}' \
+    '${MCP_SERVER_ENABLED:-true}' \
     '${DATAHUB_AI_IMAGE:-acryldata/datahub-ai-service}' \
     '${DATAHUB_AI_VERSION:-'; do
     if ! grep -qF -- "$expr" "$OUTPUT_FILE"; then

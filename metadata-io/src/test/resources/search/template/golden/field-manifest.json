@@ -263,6 +263,12 @@
         "field" : "title"
       } ]
     },
+    "customFabricType" : {
+      "queryFields" : [ {
+        "boost" : 1.0,
+        "field" : "note"
+      } ]
+    },
     "dashboard" : {
       "queryFields" : [ {
         "boost" : 0.5,
@@ -914,6 +920,15 @@
         "field" : "source"
       } ]
     },
+    "relationshipType" : {
+      "queryFields" : [ {
+        "boost" : 2.0,
+        "field" : "id"
+      }, {
+        "boost" : 10.0,
+        "field" : "name"
+      } ]
+    },
     "repository" : {
       "queryFields" : [ {
         "boost" : 0.5,
@@ -966,7 +981,13 @@
       } ]
     },
     "searchTemplate" : {
-      "queryFields" : [ ]
+      "queryFields" : [ {
+        "boost" : 10.0,
+        "field" : "name"
+      }, {
+        "boost" : 1.0,
+        "field" : "description"
+      } ]
     },
     "semanticModel" : {
       "queryFields" : [ {

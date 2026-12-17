@@ -12,6 +12,7 @@ import tarfile
 import time
 import traceback
 import urllib.request
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -523,6 +524,19 @@ def update_airbyte_database_id(
     )
 
 
+def wait_for_workspace(timeout_seconds: int, poll_seconds: int = 5) -> bool:
+    """Poll the workspace lookup that connection setup relies on, so setup starts as
+    soon as onboarding has taken effect. The v1 workspaces/list probe in
+    wait_for_airbyte_ready answers 403 to basic auth once onboarding is done."""
+    deadline = time.time() + timeout_seconds
+    while not try_direct_api_setup():
+        if time.time() >= deadline:
+            print(f"ERROR: No Airbyte workspace after {timeout_seconds}s")
+            return False
+        time.sleep(poll_seconds)
+    return True
+
+
 def try_direct_api_setup() -> Optional[str]:
     """Hit a couple of Airbyte API base paths, locate the first responsive workspace,
     cache the API URL for later calls, and return the workspace ID."""
@@ -692,7 +706,12 @@ def create_airbyte_test_setup(workspace_id: str) -> Dict[str, Optional[str]]:
 
         if mysql_source_id:
             _create_mysql_connection(
-                api_url, auth, mysql_source_id, postgres_dest_id, created_ids
+                api_url,
+                auth,
+                workspace_id,
+                mysql_source_id,
+                postgres_dest_id,
+                created_ids,
             )
 
         print("Triggering sync jobs for connections...")
@@ -753,8 +772,44 @@ def _discover_schema(
     return {"streams": []}
 
 
+# Creating the connection can take over a minute on a busy runner, and the server may
+# finish it after the client has given up waiting.
+_CONNECTION_CREATE_TIMEOUT_SECONDS = 120
+_CONNECTION_CREATE_ATTEMPTS = 3
+_CONNECTION_CREATE_RETRY_WAIT_SECONDS = 15
+_CONNECTION_LIST_TIMEOUT_SECONDS = 30
+
+
+def _find_connection(
+    api_url: str, auth: tuple, workspace_id: str, source_id: str, dest_id: str
+) -> Optional[str]:
+    try:
+        response = requests.post(
+            f"{api_url}/connections/list",
+            auth=auth,
+            json={"workspaceId": workspace_id},
+            timeout=_CONNECTION_LIST_TIMEOUT_SECONDS,
+        )
+        if response.status_code != HTTPStatus.OK:
+            return None
+        for connection in response.json().get("connections", []):
+            if (
+                connection.get("sourceId") == source_id
+                and connection.get("destinationId") == dest_id
+            ):
+                return connection.get("connectionId")
+    except requests.exceptions.RequestException as e:
+        print(f"Could not list Airbyte connections: {e}")
+    return None
+
+
 def _create_mysql_connection(
-    api_url: str, auth: tuple, source_id: str, dest_id: str, created_ids: Dict
+    api_url: str,
+    auth: tuple,
+    workspace_id: str,
+    source_id: str,
+    dest_id: str,
+    created_ids: Dict,
 ) -> None:
     sync_catalog = _discover_schema(api_url, auth, source_id, "MySQL")
 
@@ -770,13 +825,50 @@ def _create_mysql_connection(
         "syncCatalog": sync_catalog,
     }
 
-    connection_response = requests.post(
-        f"{api_url}/connections/create", auth=auth, json=connection_config, timeout=30
-    )
+    for attempt in range(1, _CONNECTION_CREATE_ATTEMPTS + 1):
+        try:
+            connection_response = requests.post(
+                f"{api_url}/connections/create",
+                auth=auth,
+                json=connection_config,
+                timeout=_CONNECTION_CREATE_TIMEOUT_SECONDS,
+            )
+            status = connection_response.status_code
+            if status in (HTTPStatus.OK, HTTPStatus.CREATED):
+                created_ids["mysql_to_pg_connection_id"] = (
+                    connection_response.json().get("connectionId")
+                )
+                return
+            print(
+                f"Connection create attempt {attempt} returned "
+                f"{connection_response.status_code}: {connection_response.text[:200]}"
+            )
+            if status == HTTPStatus.CONFLICT:
+                existing_id = _find_connection(
+                    api_url, auth, workspace_id, source_id, dest_id
+                )
+                if existing_id:
+                    created_ids["mysql_to_pg_connection_id"] = existing_id
+                    return
+            if 400 <= status < 500 and status not in (
+                HTTPStatus.REQUEST_TIMEOUT,
+                HTTPStatus.TOO_MANY_REQUESTS,
+            ):
+                # Airbyte rejected the request itself; sending it again cannot help.
+                break
+        except requests.exceptions.RequestException as e:
+            print(f"Connection create attempt {attempt} failed: {e}")
 
-    if connection_response.status_code in [200, 201]:
-        connection_id = connection_response.json().get("connectionId")
-        created_ids["mysql_to_pg_connection_id"] = connection_id
+        # A create that timed out may still complete. Look for it after the wait, so
+        # one that lands during it is reused rather than created a second time.
+        time.sleep(_CONNECTION_CREATE_RETRY_WAIT_SECONDS)
+        existing_id = _find_connection(api_url, auth, workspace_id, source_id, dest_id)
+        if existing_id:
+            print(f"Found the connection created by attempt {attempt}: {existing_id}")
+            created_ids["mysql_to_pg_connection_id"] = existing_id
+            return
+
+    print("ERROR: Failed to create the MySQL to Postgres connection")
 
 
 def _trigger_sync_jobs(api_url: str, auth: tuple, created_ids: Dict) -> None:
@@ -811,6 +903,13 @@ def setup_airbyte_connections(test_resources_dir: Path) -> Dict[str, Optional[st
     time.sleep(5)
 
     created_ids = create_airbyte_test_setup(workspace_id)
+    if not created_ids.get("mysql_to_pg_connection_id"):
+        # Without the connection every test fails later as a golden-file mismatch,
+        # which hides the real cause; fail the setup with it instead.
+        raise RuntimeError(
+            "Airbyte setup did not create the MySQL to Postgres connection; "
+            "see the setup output above for the failing step"
+        )
 
     _update_ids_to_static(kubeconfig, created_ids)
     _restart_airbyte_server(kubeconfig)
@@ -1235,8 +1334,7 @@ def complete_airbyte_onboarding() -> bool:
                 )
 
                 if response.status_code in [200, 201]:
-                    print("Onboarding completed, waiting 15 seconds...")
-                    time.sleep(15)
+                    print("Onboarding completed")
                     return True
 
             except requests.RequestException:

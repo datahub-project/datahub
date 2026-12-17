@@ -8,6 +8,10 @@ import com.linkedin.common.EntityRelationship;
 import com.linkedin.common.EntityRelationships;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.GetMode;
+import com.linkedin.datacontract.DataContractState;
+import com.linkedin.datacontract.DataContractStatus;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.entity.EntityResponse;
@@ -35,6 +39,12 @@ public class DataContractUtils {
   static final String CONTRACT_FOR_RELATIONSHIP = "ContractFor";
   static final int CONTRACT_PAGE_SIZE = 100;
 
+  /** A retired contract: kept for its history, never the one an entity is shown with. */
+  static final Urn ARCHIVED_STAGE = UrnUtils.getUrn("urn:li:lifecycleStageType:ARCHIVED");
+
+  static final Urn PUBLISHED_STAGE = UrnUtils.getUrn("urn:li:lifecycleStageType:PUBLISHED");
+  static final Urn DEPRECATED_STAGE = UrnUtils.getUrn("urn:li:lifecycleStageType:DEPRECATED");
+
   /** What the soft-delete check and DataContractMapper read. */
   static final Set<String> CONTRACT_ASPECTS =
       ImmutableSet.of(
@@ -57,10 +67,14 @@ public class DataContractUtils {
   }
 
   /**
-   * The contract an entity is shown with: of its contracts that exist and aren't soft-deleted, the
-   * first by urn. A soft-deleted contract keeps its ContractFor relationship, and so can one
-   * deleted outright, so without the checks either can hide the live contract. The graph returns
-   * relationships in no set order, so they are sorted to keep the pick stable.
+   * The contract an entity is shown with, of its contracts that exist and are neither soft-deleted
+   * nor archived. A soft-deleted or archived contract keeps its ContractFor relationship, and so
+   * can one deleted outright, so without the checks any of them can hide the live contract.
+   *
+   * <p>An entity can have several, for example a deprecated contract next to its replacement, so
+   * the most current one wins: an active contract before a pending one, and within each, no
+   * lifecycle stage (or Published) before Deprecated before any other stage, such as Draft or In
+   * Review. The graph returns relationships in no set order, so ties go to the first by urn.
    */
   @Nullable
   public static EntityResponse selectContract(
@@ -109,13 +123,15 @@ public class DataContractUtils {
                 + " fully written).",
             urn,
             entityUrn);
-      } else if (!isSoftDeleted(response)) {
+      } else if (!isRemovedOrArchived(response)) {
         contracts.add(response);
       }
     }
+    // Stable sort: equally current contracts keep their urn order.
+    contracts.sort(Comparator.comparingInt(DataContractUtils::preference));
     if (contracts.size() > 1) {
       log.warn(
-          "Found {} contracts for entity {}; using the first by urn, {}.",
+          "Found {} contracts for entity {}; using the most current, {}.",
           contracts.size(),
           entityUrn,
           contracts.get(0).getUrn());
@@ -123,9 +139,41 @@ public class DataContractUtils {
     return contracts.isEmpty() ? null : contracts.get(0);
   }
 
-  private static boolean isSoftDeleted(final EntityResponse response) {
+  private static boolean isRemovedOrArchived(final EntityResponse response) {
+    final Status status = status(response);
+    return status != null
+        && (status.isRemoved() || ARCHIVED_STAGE.equals(status.getLifecycleStage()));
+  }
+
+  /**
+   * Lower is more current: the state first, then the lifecycle stage. Only the built-in stages are
+   * recognised here and in {@link #isRemovedOrArchived}: an operator-defined stage ranks after
+   * Published and Deprecated, level with Draft and In Review, and is never skipped.
+   */
+  private static int preference(final EntityResponse response) {
+    final EnvelopedAspect contractStatus =
+        response.getAspects().get(Constants.DATA_CONTRACT_STATUS_ASPECT_NAME);
+    final boolean active =
+        contractStatus != null
+            && new DataContractStatus(contractStatus.getValue().data()).getState(GetMode.NULL)
+                == DataContractState.ACTIVE;
+    final Status status = status(response);
+    final Urn stage = status == null ? null : status.getLifecycleStage();
+    final int stageRank;
+    if (stage == null || PUBLISHED_STAGE.equals(stage)) {
+      stageRank = 0;
+    } else if (DEPRECATED_STAGE.equals(stage)) {
+      stageRank = 1;
+    } else {
+      stageRank = 2;
+    }
+    return (active ? 0 : 3) + stageRank;
+  }
+
+  @Nullable
+  private static Status status(final EntityResponse response) {
     final EnvelopedAspect status = response.getAspects().get(Constants.STATUS_ASPECT_NAME);
-    return status != null && new Status(status.getValue().data()).isRemoved();
+    return status == null ? null : new Status(status.getValue().data());
   }
 
   private DataContractUtils() {}

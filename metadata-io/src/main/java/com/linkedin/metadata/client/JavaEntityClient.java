@@ -33,6 +33,7 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.PersistedAspects;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.validation.ValidationUtils;
 import com.linkedin.metadata.event.EventProducer;
@@ -72,6 +73,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -856,6 +858,10 @@ public class JavaEntityClient implements EntityClient {
    * Implements {@code SystemEntityClient#ingestValidProposals}: one write per {@code
    * batchIngestSize} group, as in {@link #batchIngestProposals}, of the proposals in it that pass
    * proposal validation.
+   *
+   * <p>When a group write is rejected because one of its proposals adds a reference to an entity
+   * type this version doesn't know, that proposal is rejected and the rest of the group is written
+   * one proposal at a time (see {@link #ingestOneAtATime}).
    */
   @Nonnull
   public List<Pair<MetadataChangeProposal, Exception>> ingestValidProposals(
@@ -864,21 +870,127 @@ public class JavaEntityClient implements EntityClient {
     List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
     for (List<MetadataChangeProposal> group :
         Lists.partition(proposals, Math.max(1, entityClientConfig.getBatchIngestSize()))) {
-      AspectsBatchImpl aspectsBatch =
-          AspectsBatchImpl.builder()
-              .mcpsRecordingRejected(
-                  group,
-                  auditStamp,
-                  opContext.getRetrieverContext(),
-                  opContext.getValidationContext().isAlternateValidation(),
-                  opContext.isSystemAuth())
-              .buildSkippingRejected(opContext);
-      rejected.addAll(aspectsBatch.getRejectedProposals());
-      if (!aspectsBatch.getItems().isEmpty()) {
+      AspectsBatchImpl aspectsBatch = buildValid(opContext, group, auditStamp, rejected);
+      if (aspectsBatch.getItems().isEmpty()) {
+        continue;
+      }
+      try {
         entityService.ingestProposal(opContext, aspectsBatch, false);
+      } catch (UnknownReferenceAddedException e) {
+        ingestOneAtATime(
+            opContext, restAfterRejection(group, aspectsBatch, e, rejected), auditStamp, rejected);
       }
     }
     return rejected;
+  }
+
+  /**
+   * The batch of the proposals that pass proposal validation; the others go to {@code rejected}.
+   */
+  @Nonnull
+  private static AspectsBatchImpl buildValid(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MetadataChangeProposal> proposals,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    final AspectsBatchImpl aspectsBatch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                proposals,
+                auditStamp,
+                opContext.getRetrieverContext(),
+                opContext.getValidationContext().isAlternateValidation(),
+                opContext.isSystemAuth())
+            .buildSkippingRejected(opContext);
+    rejected.addAll(aspectsBatch.getRejectedProposals());
+    return aspectsBatch;
+  }
+
+  /**
+   * Handles a group write that failed because a proposal adds a reference to an entity type this
+   * version doesn't know. That is only thrown when unknown entity types are tolerated, and found
+   * while the group is written, after proposal validation. The group's versioned aspects are
+   * written in one transaction, so none of them was written: the proposal that adds the reference
+   * is rejected, and the proposals left to write are returned.
+   *
+   * <p>Timeseries aspects were written before that transaction, so they are left out rather than
+   * written again.
+   */
+  @Nonnull
+  private static List<MetadataChangeProposal> restAfterRejection(
+      @Nonnull List<MetadataChangeProposal> group,
+      @Nonnull AspectsBatchImpl attempted,
+      @Nonnull UnknownReferenceAddedException rejection,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    final List<MetadataChangeProposal> rest = new ArrayList<>(group);
+    // By identity, as indexOfAddingProposal matches: proposals with the same content are still
+    // separate proposals.
+    final Set<MetadataChangeProposal> alreadyRejected =
+        Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Pair<MetadataChangeProposal, Exception> rejectedProposal :
+        attempted.getRejectedProposals()) {
+      alreadyRejected.add(rejectedProposal.getFirst());
+    }
+    rest.removeIf(alreadyRejected::contains);
+    attempted.getItems().stream()
+        .filter(item -> item.getAspectSpec() != null && item.getAspectSpec().isTimeseries())
+        .forEach(item -> rest.removeIf(mcp -> writes(mcp, item.getUrn(), item.getAspectName())));
+    final int adding = indexOfAddingProposal(rest, rejection);
+    rejected.add(Pair.of(rest.remove(adding), rejection));
+    return rest;
+  }
+
+  /**
+   * The position in {@code remaining} of the proposal the rejection names. The rejection carries
+   * the proposal its write was built from, matched by identity: a group can hold several proposals
+   * for the same urn and aspect, and only one of them added the reference. When it is none of them,
+   * the write was derived from the group (a side effect or a write hook added the reference), so
+   * the rejection is rethrown and the group fails as a whole, rather than rejecting a proposal that
+   * may be valid.
+   */
+  private static int indexOfAddingProposal(
+      @Nonnull List<MetadataChangeProposal> remaining,
+      @Nonnull UnknownReferenceAddedException rejection) {
+    for (int i = 0; i < remaining.size(); i++) {
+      if (remaining.get(i) == rejection.getProposal()) {
+        return i;
+      }
+    }
+    throw rejection;
+  }
+
+  /**
+   * Writes each proposal in its own transaction, in order, after a group write was rejected for one
+   * of its proposals. Writing the rest as a group again would repeat the whole group for each
+   * further proposal that adds such a reference; one at a time, each proposal is written at most
+   * once more. Each write commits on its own, so a failure, in building the write or in writing it,
+   * rejects only its proposal: failing the group would also send the proposals already written to
+   * the failure topic. That includes an {@link Error} and a checked exception thrown sneakily; only
+   * a failure of the JVM itself ({@link VirtualMachineError}) is rethrown.
+   */
+  private void ingestOneAtATime(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MetadataChangeProposal> proposals,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
+    for (MetadataChangeProposal proposal : proposals) {
+      try {
+        final AspectsBatchImpl single =
+            buildValid(opContext, List.of(proposal), auditStamp, rejected);
+        if (!single.getItems().isEmpty()) {
+          entityService.ingestProposal(opContext, single, false);
+        }
+      } catch (VirtualMachineError e) {
+        throw e;
+      } catch (Throwable t) {
+        rejected.add(Pair.of(proposal, t instanceof Exception e ? e : new RuntimeException(t)));
+      }
+    }
+  }
+
+  private static boolean writes(
+      @Nonnull MetadataChangeProposal mcp, @Nonnull Urn urn, @Nonnull String aspectName) {
+    return urn.equals(mcp.getEntityUrn()) && aspectName.equals(mcp.getAspectName());
   }
 
   @Override
