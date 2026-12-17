@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from boto3.session import Session
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from pydantic import ValidationError
 
 from datahub.emitter.mce_builder import make_dataset_urn
@@ -17,6 +17,7 @@ from datahub.ingestion.source.aws.aws_common import (
     AwsConnectionConfig,
     AwsEnvironment,
 )
+from datahub.ingestion.source.aws.s3_boto_utils import list_folders_path
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.s3.config import DataLakeSourceConfig
 from datahub.ingestion.source.s3.s3_probe import s3_probe_refusal
@@ -301,6 +302,82 @@ def test_failing_path_spec_does_not_skip_the_accounts_other_specs(s3: Session) -
     assert [f.title for f in source.report.failures] == [
         "Unexpected error while ingesting an AWS account"
     ]
+
+
+def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None:
+    _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
+    _seed_account(s3, ROLE_A, "bucket-a2", ["curated/file.csv"])
+    source = S3Source.create(
+        _config(aws_accounts=[{"aws_role": ROLE_A}]),
+        PipelineContext(run_id="multi-account"),
+    )
+
+    def drop_bucket_a1(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        if path.startswith("s3://bucket-a1/"):
+            raise ConnectionClosedError(endpoint_url="https://bucket-a1")
+        return list_folders_path(path, *args, **kwargs)
+
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        side_effect=drop_bucket_a1,
+    ):
+        containers = _containers_by_name(
+            _final_aspects(source.get_workunits_internal())
+        )
+
+    # The bucket itself is listed from ListBuckets; only its folders are missing.
+    assert set(containers) == {ACCOUNT_A, "bucket-a1", "bucket-a2", "curated"}
+    # The skipped bucket keeps its datasets, so the account is not failed.
+    assert not source.report.aws_accounts_failed
+    assert source.report.aws_accounts_ingested == 1
+    assert not source.report.failures
+    [warning] = [
+        w for w in source.report.warnings if w.title == "Failed to list S3 path"
+    ]
+    assert f"account={ACCOUNT_A}, path=s3://bucket-a1/" in warning.context[0]
+
+
+def test_account_where_every_listing_failed_is_failed(s3: Session) -> None:
+    _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
+    source = S3Source.create(
+        _config(
+            path_specs=[FOLDERS_ONLY_SPECS[1]], aws_accounts=[{"aws_role": ROLE_A}]
+        ),
+        PipelineContext(run_id="multi-account"),
+    )
+
+    def drop_every_bucket(path: str, *args: Any, **kwargs: Any) -> Iterable[Any]:
+        if path.startswith("s3://bucket-"):
+            raise ConnectionClosedError(endpoint_url="https://bucket-a1")
+        return list_folders_path(path, *args, **kwargs)
+
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        side_effect=drop_every_bucket,
+    ):
+        list(source.get_workunits_internal())
+
+    assert source.report.aws_accounts_failed == [ACCOUNT_A]
+    assert "Nothing ingested from an AWS account after failed listings" in [
+        f.title for f in source.report.failures
+    ]
+
+
+def test_account_whose_bucket_list_fails_is_failed(s3: Session) -> None:
+    _seed_account(s3, ROLE_A, "bucket-a1", ["raw/file.csv"])
+    source = S3Source.create(
+        _config(aws_accounts=[{"aws_role": ROLE_A}]),
+        PipelineContext(run_id="multi-account"),
+    )
+
+    with patch(
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
+        side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "ListBuckets"),
+    ):
+        list(source.get_workunits_internal())
+
+    assert source.report.aws_accounts_failed == [ACCOUNT_A]
+    assert [f.title for f in source.report.failures] == ["Failed to list S3 buckets"]
 
 
 def test_account_that_matches_nothing_is_warned_about(s3: Session) -> None:

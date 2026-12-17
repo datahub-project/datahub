@@ -1,7 +1,3 @@
-"""Metadata-only probe over S3, through the AwsConnectionConfig, listing helpers
-and path_specs S3Source ingests with. The listings themselves live in the
-shared S3-compatible base; this adds what only native S3 has."""
-
 import re
 from typing import Dict, List, Optional
 
@@ -9,7 +5,11 @@ from botocore.exceptions import ClientError
 
 from datahub.ingestion.agent.probe_methods import probe_method
 from datahub.ingestion.agent.verdicts import ProbeArgumentError
-from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig, aws_error_code
+from datahub.ingestion.source.aws.aws_common import (
+    AwsConnectionConfig,
+    aws_error_code,
+    is_aws_credential_error,
+)
 from datahub.ingestion.source.aws.s3_boto_utils import (
     OBJECT_TAGGING_NOT_IMPLEMENTED,
     get_bucket_tag_set,
@@ -130,7 +130,7 @@ class S3MetadataProbe(S3CompatibleMetadataProbe):
                         bucket, self._aws_config, flags.verify_ssl
                     )
                 except ClientError as exc:
-                    if self._is_credential_error(exc):
+                    if is_aws_credential_error(exc):
                         raise
                     # get_s3_tags catches every ClientError of this read,
                     # logs it and attaches no bucket tags. NoSuchTagSet is
