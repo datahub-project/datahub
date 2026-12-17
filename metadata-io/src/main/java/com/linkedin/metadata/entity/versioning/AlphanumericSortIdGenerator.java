@@ -58,8 +58,8 @@ public class AlphanumericSortIdGenerator {
     throw new RuntimeException("Unexpected error in increment operation");
   }
 
-  /** The largest number an 8-letter id can hold: 26^8 - 1. */
-  private static final long MAX_NUMBER = 208_827_064_575L;
+  /** The largest number an 8-letter id can hold: 26^8 - 1, "ZZZZZZZZ". */
+  public static final long MAX_NUMBER = 208_827_064_575L;
 
   /**
    * The 8-letter base-26 id of {@code n}, with A = 0: {@code fromNumber(0)} is "AAAAAAAA" and

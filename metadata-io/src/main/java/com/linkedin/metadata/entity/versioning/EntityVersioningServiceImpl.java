@@ -276,9 +276,16 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
    * soft-deleted and orphaned ones included, so no older version can tie with or shadow it once it
    * becomes visible again. The members come from the index, confirmed in the primary store; the
    * stored latest also counts, for when the index lags. SortIds not in the generated 8-letter form
-   * are ignored.
+   * are ignored, except a latest that would still sort above the new version: the link is refused
+   * rather than leave the new version below it, as before (increment threw on such a latest).
+   *
+   * <p>A version linked a moment ago that is hidden (a draft, or already soft-deleted) is neither
+   * the latest nor maybe in the index yet, so a link right after it can take the same sortId. That
+   * window (about one index refresh) is accepted, as it is for unlink.
    *
    * @param versionSetProperties the stored set, or null when it doesn't exist or has no properties
+   * @throws IllegalArgumentException when the latest's sortId sorts at or above the new one (it is
+   *     not generated, or the generated range is used up)
    */
   @Nonnull
   private static String nextSortId(
@@ -290,6 +297,7 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
     VersioningSideEffectSupport.highestSortId(
             opContext, versionSet, entityType, opContext.getRetrieverContext())
         .ifPresent(floors::add);
+    String latestSortId = null;
     if (versionSetProperties != null && versionSetProperties.hasLatest()) {
       // Null when the latest was hard-deleted.
       final SystemAspect latest =
@@ -298,7 +306,7 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
               .getLatestSystemAspect(
                   opContext, versionSetProperties.getLatest(), VERSION_PROPERTIES_ASPECT_NAME);
       if (latest != null) {
-        final String latestSortId =
+        latestSortId =
             RecordUtils.toRecordTemplate(VersionProperties.class, latest.getRecordTemplate().data())
                 .getSortId();
         if (AlphanumericSortIdGenerator.isGenerated(latestSortId)) {
@@ -306,10 +314,19 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
         }
       }
     }
-    return floors.stream()
-        .max(Comparator.naturalOrder())
-        .map(AlphanumericSortIdGenerator::increment)
-        .orElse(INITIAL_VERSION_SORT_ID);
+    final String sortId =
+        floors.stream()
+            .max(Comparator.naturalOrder())
+            .map(AlphanumericSortIdGenerator::increment)
+            .orElse(INITIAL_VERSION_SORT_ID);
+    if (latestSortId != null && latestSortId.compareTo(sortId) >= 0) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Can't link a new latest version into %s: its latest %s has sortId %s, which sorts"
+                  + " at or above the next generated sortId %s",
+              versionSet, versionSetProperties.getLatest(), latestSortId, sortId));
+    }
+    return sortId;
   }
 
   /**

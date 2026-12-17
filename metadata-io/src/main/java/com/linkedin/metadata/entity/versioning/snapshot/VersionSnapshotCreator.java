@@ -52,6 +52,7 @@ import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -392,15 +393,31 @@ final class VersionSnapshotCreator {
           UUID.randomUUID().toString());
     }
     final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
-    // The label is above the set's label high-water mark, and every earlier server snapshot's
-    // sortId is at most the id of its own label, so the label's id sorts above all of them, hidden,
-    // soft-deleted and hard-deleted ones included. Also above the latest member (it may be a
-    // regular version), as before.
-    final String fromLabel = AlphanumericSortIdGenerator.fromNumber(Long.parseLong(label));
+    final long labelNumber = Long.parseLong(label);
+    if (labelNumber > AlphanumericSortIdGenerator.MAX_NUMBER) {
+      throw new VersionSnapshotException(
+          Code.LABEL_EXISTS, "Server label " + label + " is past the largest sortId");
+    }
+    // Label N's id (base-26 of N) unless that is not above every member of the set (hidden,
+    // soft-deleted and regular ones included, as the index and the primary store show them) and
+    // the stored latest (which the index may not show yet). In a pure snapshot set the label's id
+    // is already the highest, so ~N keeps sorting at base-26 of N. A latest sortId not in the
+    // generated form is not raised past; checkAgainstLatest refuses the create if it sorts above.
+    final String fromLabel = AlphanumericSortIdGenerator.fromNumber(labelNumber);
     final String aboveLatest =
         AlphanumericSortIdGenerator.increment(
-            latestSortId == null ? INITIAL_VERSION_SORT_ID : latestSortId);
-    final String sortId = fromLabel.compareTo(aboveLatest) >= 0 ? fromLabel : aboveLatest;
+            AlphanumericSortIdGenerator.isGenerated(latestSortId)
+                ? latestSortId
+                : INITIAL_VERSION_SORT_ID);
+    final String aboveMembers =
+        VersioningSideEffectSupport.highestSortId(
+                primary, versionSetUrn, liveUrn.getEntityType(), primary.getRetrieverContext())
+            .map(AlphanumericSortIdGenerator::increment)
+            .orElse(INITIAL_VERSION_SORT_ID);
+    final String sortId =
+        Stream.of(fromLabel, aboveLatest, aboveMembers)
+            .max(Comparator.naturalOrder())
+            .orElseThrow();
     return new Target(
         false,
         versionSetUrn,

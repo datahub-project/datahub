@@ -1530,6 +1530,47 @@ public class EntityVersioningServiceTest {
   }
 
   @Test(dataProvider = "snapshotting")
+  public void testLinkRefusedWhenLatestSortIdIsNotGeneratedAndSortsAbove(boolean snapshotting) {
+    // The visible latest was ingested with a sortId no generated id can sort above.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB")),
+            V2, List.of(version("beta").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V2, V1),
+        true,
+        7L);
+
+    final IllegalArgumentException error =
+        expectThrows(
+            IllegalArgumentException.class,
+            () ->
+                service(snapshotting)
+                    .linkLatestVersion(
+                        mockOpContext,
+                        TEST_VERSION_SET_URN,
+                        V3,
+                        new VersionPropertiesInput("comment", "label", null, null)));
+    assertTrue(error.getMessage().contains("beta"), error.getMessage());
+    verify(mockEntityService, never()).ingestProposal(any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testLinkAboveNonGeneratedLatestThatSortsBelow() {
+    // "1.0" sorts below every generated id, so the new version still lands on top.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB"), removed()),
+            V2, List.of(version("1.0").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V1, V2),
+        true,
+        7L);
+
+    assertEquals(link(true, V3), "AAAAAAAC");
+  }
+
+  @Test(dataProvider = "snapshotting")
   public void testLinkIntoDeletedSetStillSortsAboveOrphanedMembers(boolean snapshotting) {
     // The set was deleted while v1 still names it.
     store(Map.of(V1, List.of(version("AAAAAAAA"))), List.of(V1), false, 7L);
