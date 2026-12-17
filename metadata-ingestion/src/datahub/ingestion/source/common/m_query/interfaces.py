@@ -3,7 +3,6 @@ from typing import Mapping, Optional, Protocol, Sequence, Union
 from datahub.configuration.source_common import PlatformDetail
 from datahub.ingestion.source.common.m_query.config import (
     BigQueryExternalQueryPlatformDetail,
-    DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
 )
@@ -61,9 +60,7 @@ class MQueryLineageConfig(Protocol):
     @property
     def server_to_platform_instance(
         self,
-    ) -> Mapping[
-        str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
-    ]: ...
+    ) -> Mapping[str, Union[OraclePlatformDetail, PlatformDetail]]: ...
 
     @property
     def dsn_to_platform_name(self) -> Mapping[str, str]: ...

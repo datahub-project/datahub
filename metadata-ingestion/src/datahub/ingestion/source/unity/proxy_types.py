@@ -128,17 +128,7 @@ class CommonProperty:
 
 
 @dataclass
-class Metastore(CommonProperty):
-    global_metastore_id: Optional[str]  # Global across clouds and regions
-    metastore_id: Optional[str]
-    owner: Optional[str]
-    cloud: Optional[str]
-    region: Optional[str]
-
-
-@dataclass
 class Catalog(CommonProperty):
-    metastore: Optional[Metastore]
     owner: Optional[str]
     type: Optional[Union[CatalogType, CustomCatalogType]]
     connection_name: Optional[str] = None
@@ -220,7 +210,7 @@ class ServicePrincipal:
 
 
 def escape_unity_name(value: str) -> str:
-    """A metastore, catalog or schema name as it appears in the ids that
+    """A catalog or schema name as it appears in the ids that
     catalog_pattern and schema_pattern are matched against.
 
     Shared by UnityCatalogApiProxy, which builds those ids, and by the recipe
@@ -242,7 +232,6 @@ def qualified_table_name(catalog: str, schema: str, table: str) -> str:
 
 @dataclass(frozen=True, order=True)
 class TableReference:
-    metastore: Optional[str]
     catalog: str
     schema: str
     table: str
@@ -251,23 +240,15 @@ class TableReference:
     @classmethod
     def create(cls, table: "Table") -> "TableReference":
         return cls(
-            (
-                table.schema.catalog.metastore.id
-                if table.schema.catalog.metastore
-                else None
-            ),
             table.schema.catalog.name,
             table.schema.name,
             table.name,
         )
 
     @classmethod
-    def create_from_lineage(
-        cls, d: dict, metastore: Optional[Metastore]
-    ) -> Optional["TableReference"]:
+    def create_from_lineage(cls, d: dict) -> Optional["TableReference"]:
         try:
             return cls(
-                metastore.id if metastore else None,
                 d["catalog_name"],
                 d["schema_name"],
                 d.get("table_name", d["name"]),  # column vs table query output
@@ -278,10 +259,7 @@ class TableReference:
             return None
 
     def __str__(self) -> str:
-        if self.metastore:
-            return f"{self.metastore}.{self.catalog}.{self.schema}.{self.table}"
-        else:
-            return self.qualified_table_name
+        return self.qualified_table_name
 
     @property
     def qualified_table_name(self) -> str:

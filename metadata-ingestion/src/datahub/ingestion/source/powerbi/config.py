@@ -2,6 +2,7 @@ import logging
 from dataclasses import dataclass, field as dataclass_field
 from typing import (
     Annotated,
+    Any,
     Dict,
     List,
     Literal,
@@ -38,11 +39,11 @@ from datahub.ingestion.source.common.m_query import config as m_query_config
 from datahub.ingestion.source.common.m_query.config import (
     AthenaPlatformOverride as AthenaPlatformOverride,
     BigQueryExternalQueryPlatformDetail as BigQueryExternalQueryPlatformDetail,
-    DataBricksPlatformDetail as DataBricksPlatformDetail,
     DataPlatformPair as DataPlatformPair,
     OraclePlatformDetail as OraclePlatformDetail,
     PowerBIPlatformDetail as PowerBIPlatformDetail,
     SupportedDataPlatform as SupportedDataPlatform,
+    drop_removed_databricks_metastore,
     reject_case_insensitive_duplicate_dsn_keys,
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
@@ -447,7 +448,7 @@ class PowerBiDashboardSourceConfig(
     )
     # PowerBI datasource's server to platform instance mapping
     server_to_platform_instance: Dict[
-        str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
+        str, Union[OraclePlatformDetail, PlatformDetail]
     ] = pydantic.Field(
         default={},
         description="Mapping from a PowerBI datasource server to the DataHub platform instance "
@@ -456,7 +457,7 @@ class PowerBiDashboardSourceConfig(
         "non-standard ports); for Google BigQuery it is the project name, for Databricks Unity "
         "Catalog the workspace FQDN, and for Oracle the EZ-Connect host, bare TNS alias, or "
         "descriptor SERVICE_NAME (case-insensitive). The value is a platform-detail object; Oracle "
-        "servers may add `default_schema`/`default_database` and Databricks servers `metastore`.",
+        "servers may add `default_schema`/`default_database`.",
     )
     # ODBC DSN to platform mapping
     dsn_to_platform_name: Dict[str, str] = pydantic.Field(
@@ -922,6 +923,11 @@ class PowerBiDashboardSourceConfig(
             enable_advance_lineage_sql_construct=self.enable_advance_lineage_sql_construct,
         )
         return self
+
+    @field_validator("server_to_platform_instance", mode="before")
+    @classmethod
+    def _drop_removed_databricks_metastore(cls, value: Any) -> Any:
+        return drop_removed_databricks_metastore(value)
 
     @field_validator("server_to_platform_instance", mode="after")
     @classmethod

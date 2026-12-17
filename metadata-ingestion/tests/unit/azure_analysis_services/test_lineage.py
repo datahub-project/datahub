@@ -2,6 +2,9 @@ from types import SimpleNamespace
 from typing import Dict
 from unittest import mock
 
+import pytest
+
+from datahub.configuration.common import ConfigurationWarning
 from datahub.emitter import mce_builder as builder
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.azure_analysis_services import constants
@@ -561,10 +564,15 @@ def test_databricks_sql_partition_uses_server_to_platform_instance() -> None:
     ]
 
 
-def test_databricks_sql_partition_applies_metastore() -> None:
-    extractor = _extractor(
-        server_to_platform_instance={"adb-1.example": {"metastore": "hive_metastore"}}
-    )
+def test_databricks_sql_partition_ignores_removed_metastore() -> None:
+    # The removed `metastore` warns, naming the server, and no longer
+    # prefixes the catalog.
+    with pytest.warns(ConfigurationWarning, match="adb-1.example"):
+        extractor = _extractor(
+            server_to_platform_instance={
+                "adb-1.example": {"metastore": "hive_metastore"}
+            }
+        )
     table = AasTable(
         name="FactOpex",
         partitions=[
@@ -580,7 +588,7 @@ def test_databricks_sql_partition_applies_metastore() -> None:
     )
     result = extractor.extract_upstream_for_table(table, dataset_urn)
     assert [u.dataset for u in result.upstreams] == [
-        builder.make_dataset_urn("databricks", "hive_metastore.prod.finance.factopex")
+        builder.make_dataset_urn("databricks", "prod.finance.factopex")
     ]
 
 
@@ -647,25 +655,6 @@ def test_sql_partition_strips_tsql_batch_statements() -> None:
         builder.make_dataset_urn("mssql", "my_db.dbo.sales")
     ]
     assert extractor.report.sql_partitions_without_lineage == 0
-
-
-def test_databricks_sql_partition_leaves_two_part_name_unprefixed() -> None:
-    # The metastore belongs ahead of a catalog; a name without one is left
-    # as the Databricks connector emits it.
-    extractor = _extractor(
-        server_to_platform_instance={"adb-1.example": {"metastore": "hive_metastore"}}
-    )
-    source = AasDataSource(
-        id=1, name="dbx", platform="databricks", server="adb-1.example"
-    )
-    table = _sql_partition_table("SELECT col_a FROM my_schema.events", source)
-    dataset_urn = builder.make_dataset_urn(
-        "azure-analysis-services", "SalesModel.Sales"
-    )
-    result = extractor.extract_upstream_for_table(table, dataset_urn)
-    assert [u.dataset for u in result.upstreams] == [
-        builder.make_dataset_urn("databricks", "my_schema.events")
-    ]
 
 
 def test_failed_partition_parse_does_not_put_credentials_in_report() -> None:

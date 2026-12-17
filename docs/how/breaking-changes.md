@@ -15,6 +15,24 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
+
+**Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
+
+Invite links used to work until an admin generated a new one. They now expire 7 days after
+they are created. Opening the Invite Users dialog after a link has expired shows a new link.
+
+Links created before this release have no expiry of their own. They keep working for 7 days
+after they were created, so a link older than that stops working when you upgrade. Share a
+new link from the Invite Users dialog.
+
+Both periods can be changed on `datahub-gms`, in milliseconds: `INVITE_TOKEN_TTL_MS` for new
+links and `INVITE_TOKEN_LEGACY_GRACE_PERIOD_MS` for links created before this release.
+
+Invite and password-reset links now carry the token after `#` instead of `?`
+(`/signup#invite_token=…`, `/reset#reset_token=…`), so browsers do not send it to the server
+or record it in access logs. Links in the old form still work.
+
 ### Power BI: M-Query lineage modules moved to a shared package ([#18610](https://github.com/datahub-project/datahub/pull/18610))
 
 **Affected:** only custom Python code that imports DataHub's M-Query parsing modules
@@ -43,6 +61,68 @@ resolved in the owning workspace. Entity URNs do not change.
 
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
+
+### Azure Data Factory and Power BI: Databricks metastore setting removed ([#22290](https://github.com/datahub-project/datahub/pull/22290))
+
+**(Ingestion / Azure Data Factory, Power BI)**
+
+Unity Catalog's `include_metastore` has been deprecated since 0.13.0 and is removed in
+[#22282](https://github.com/datahub-project/datahub/pull/22282). The `metastore` setting in Azure
+Data Factory and Power BI only existed to match the URNs of Unity Catalog recipes with
+`include_metastore: true`, so it is removed too, for consistency. Upgrade your Unity Catalog and
+Azure Data Factory or Power BI recipes together.
+
+- **Recipes that don't set `metastore`:** no change.
+- **Recipes that set `metastore`:** the setting is ignored, with a warning that names the linked
+  service or server. Unlike Unity Catalog's `include_metastore: true`, it does not fail the run. It took the metastore
+  name, with spaces replaced by underscores, and only matched Unity Catalog recipes with
+  `include_metastore: true`. Those Unity Catalog recipes now have to drop the flag (#22282), and
+  their URNs become `catalog.schema.table` under their configured platform instance. Once both
+  sides re-run, lineage matches again, provided both use the same platform instance:
+  - **Azure Data Factory:** the platform instance is no longer derived from the workspace URL
+    (such as `adb-1234567890123456`). If the Unity Catalog recipe sets `platform_instance`, set the
+    same value in `platform_instance_map` for that linked service.
+  - **Power BI:** keep `platform_instance` in the `server_to_platform_instance` entry equal to the
+    Unity Catalog recipe's.
+  - **Azure Data Factory:** the per-pair sibling DataJobs for Databricks tables get new URNs. With
+    stateful ingestion the old ones are removed; without it they stay as duplicates.
+- **Azure Analysis Services:** `metastore` in a `server_to_platform_instance` entry is ignored the
+  same way, with a warning. Azure Analysis Services is new in this release, so no existing recipes
+  are affected.
+- **Python code:** `DataBricksPlatformDetail` is removed, including its re-export from
+  `datahub.ingestion.source.powerbi.config`. Code that imports it must drop that import; Databricks
+  entries are plain `PlatformDetail`.
+
+### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
+
+**(Ingestion / Databricks Unity Catalog)**
+
+- Notebooks are now browsed by the folders that hold them, under the platform instance when one is
+  set, such as `my_instance / Users / someone / etl`. They used to sit directly under the platform
+  instance, or at the top level when none was set. Browse paths include the platform instance only
+  when `generate_browse_path_v2` is on, which is the default.
+- ML model groups and versions now report the configured `platform_instance` (or none) in their
+  platform instance aspect, instead of their schema name. Their URNs do not change.
+
+### Unity Catalog: `include_metastore`, `workspace_name` and `ingest_data_platform_instance_aspect` removed ([#22282](https://github.com/datahub-project/datahub/pull/22282))
+
+**(Ingestion / Databricks Unity Catalog)**
+
+- **`include_metastore`:** a recipe that sets it to `false` only gets a warning, and its URNs
+  do not change. A recipe that sets it to `true` now fails validation. Once you remove it from
+  such a recipe, every Databricks URN changes: no workspace-name platform instance, no metastore
+  prefix in dataset names (the metastore name with spaces replaced by underscores, not its UUID),
+  and no metastore container. With stateful ingestion the new
+  entities replace the old ones, and the old ones (with any metadata added in the UI) are
+  soft-deleted. If `fail_safe_threshold` stops the run, raise it for that one run. No setting
+  reproduces the old URNs. Set `platform_instance` if you ingest several metastores; workspaces
+  that share a metastore must use the same `platform_instance`, or every table gets two URNs.
+- **`workspace_name`:** removed; it only applied with `include_metastore`. The recipe still
+  loads, with a warning.
+- **`ingest_data_platform_instance_aspect`:** removed. Tables, views and notebooks now always
+  carry the platform instance aspect. The recipe still loads, with a warning.
+- **Python SDK:** `MetastoreKey`, `CatalogKeyWithMetastore`, `UnitySchemaKeyWithMetastore` and
+  `UnityVolumeKeyWithMetastore` are removed from `datahub.emitter.mcp_builder`.
 
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
@@ -168,6 +248,49 @@ through it. On the first on-prem run after upgrading, these datasets appear in t
 Pattern datasets an earlier run created are then soft-deleted only with stateful ingestion's stale
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
+
+### S3, GCS and Azure Blob Storage: a wildcard inside a folder name matches whole folder names ([#22230](https://github.com/datahub-project/datahub/pull/22230))
+
+A wildcard that covers only part of a folder name, such as `data/*_raw/` or
+`data/{dept}_raw/`, now matches whole folder names on all three sources:
+
+| Path spec     | S3 and GCS before          | Azure Blob Storage before     | Now                                                 |
+| ------------- | -------------------------- | ----------------------------- | --------------------------------------------------- |
+| `data/*_raw/` | usually nothing            | usually nothing               | folders ending in `_raw`, such as `data/sales_raw/` |
+| `data/ev*/`   | folders starting with `ev` | the folders inside `data/ev/` | folders starting with `ev`, such as `data/events/`  |
+
+The same applies to a bucket name on S3 and GCS: `s3://data-*-prod/{table}/` used to
+resolve to nothing, and now lists the buckets whose names match, so it starts producing
+datasets. A folder whose own name contains `*` is matched as a name and not expanded again.
+
+On S3 and GCS the old walk listed `data/<folder>/_raw/`, which the path spec then rejected,
+so such a path spec matched nothing in most recipes.
+
+**Action:** None for most recipes. If a path spec was meant to read `data/<folder>/_raw/`,
+write it as `data/*/_raw/`. On Azure Blob Storage,
+if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`. Rewrite such
+a path spec before the first run on the new version: with stale-metadata removal enabled,
+that run soft-deletes the datasets the old reading found and the new one does not.
+
+### Azure Blob Storage: a missing container fails the run ([#22229](https://github.com/datahub-project/datahub/pull/22229))
+
+When the container a recipe names does not exist in the storage account, the run now
+fails with `Missing container`, and nothing is soft-deleted. Before, the run stopped with
+an unhandled `ResourceNotFoundError`.
+
+**Action:** If you deleted the container on purpose, remove the recipe or point it at
+another container; until then every run fails.
+
+### S3 and GCS: a missing bucket's datasets are soft-deleted, and a recipe that can read none of its buckets fails ([#22228](https://github.com/datahub-project/datahub/pull/22228))
+
+A bucket that a path spec names but that no longer exists is now skipped with the
+warning `Missing bucket`, and stale-metadata removal soft-deletes its datasets. If no
+bucket the path specs name can be read, because each one is missing or its listings failed
+before returning anything, the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
+That usually means the endpoint, region or credentials point at a different store.
+
+**Action:** If you deleted a bucket that is the only one a recipe names, remove it from
+the recipe; until then every run fails.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 

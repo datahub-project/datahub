@@ -39,7 +39,6 @@ from datahub.ingestion.source.common.m_query.config import (
     M_QUERY_NAVIGATION_UNRESOLVED,
     M_QUERY_NULL,
     SQL_PARSING_FAILURE,
-    DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
     PowerBIPlatformDetail,
@@ -1503,26 +1502,7 @@ class DatabricksLineage(AbstractLineage):
         table_reference: ReferencedTable,
         data_platform_pair: DataPlatformPair,
     ) -> str:
-        platform_detail: PlatformDetail = (
-            self.platform_instance_resolver.get_platform_instance(
-                PowerBIPlatformDetail(
-                    data_platform_pair=data_platform_pair,
-                    data_platform_server=table_reference.warehouse,
-                )
-            )
-        )
-
-        metastore: Optional[str] = None
-
-        qualified_table_name: str = f"{table_reference.database}.{table_reference.schema}.{table_reference.table}"
-
-        if isinstance(platform_detail, DataBricksPlatformDetail):
-            metastore = platform_detail.metastore
-
-        if metastore is not None:
-            return f"{metastore}.{qualified_table_name}"
-
-        return qualified_table_name
+        return f"{table_reference.database}.{table_reference.schema}.{table_reference.table}"
 
     def create_lineage(
         self, data_access_func_detail: DataAccessFunctionDetail
@@ -2463,56 +2443,7 @@ class OdbcLineage(AbstractLineage):
         )
         logger.debug(f"ODBC query lineage generated {len(result.upstreams)} upstreams")
 
-        result = self._prefix_databricks_metastore(
-            result, platform_pair, platform_detail
-        )
         return self._post_process_athena(result, platform_pair, platform_detail, dsn)
-
-    def _prefix_databricks_metastore(
-        self,
-        lineage: Lineage,
-        platform_pair: DataPlatformPair,
-        platform_detail: PlatformDetail,
-    ) -> Lineage:
-        """Prefix a configured metastore to catalog.schema.table names, as ODBC
-        navigation and Databricks.Catalogs do, so SQL and navigation emit the same
-        URN. Names without a catalog are left alone."""
-        if platform_pair.datahub_data_platform_name != DATABRICKS_PLATFORM or (
-            not isinstance(platform_detail, DataBricksPlatformDetail)
-        ):
-            return lineage
-        # Lowercased like the rest of the name, as make_urn does for navigation.
-        metastore = urn_to_lowercase(
-            platform_detail.metastore, self.config.convert_lineage_urns_to_lowercase
-        )
-        platform_instance = platform_detail.platform_instance
-
-        def prefix_metastore(urn: str) -> str:
-            try:
-                parsed = DatasetUrn.from_string(urn)
-            except InvalidUrnError as e:
-                self.reporter.warning(
-                    title="Failed to apply Databricks metastore prefix",
-                    message=(
-                        "Could not parse a Databricks upstream URN to prefix the "
-                        "configured metastore; the emitted URN may not match the "
-                        "Databricks connector."
-                    ),
-                    context=f"table-name={self.table.full_name}, urn={urn}",
-                    exc=e,
-                )
-                return urn
-            split_name = self._split_platform_instance_prefix(
-                parsed.name, platform_instance
-            )
-            if len(split_name.table_name.split(".")) != 3:
-                return urn
-            name = f"{metastore}.{split_name.table_name}"
-            if split_name.instance_prefix:
-                name = f"{split_name.instance_prefix}.{name}"
-            return str(DatasetUrn(platform=parsed.platform, name=name, env=parsed.env))
-
-        return self._transform_lineage_urns(lineage, prefix_metastore)
 
     def _post_process_athena(
         self,
@@ -3104,13 +3035,6 @@ class OdbcLineage(AbstractLineage):
         if qualified_table_name is None:
             return Lineage.empty()
 
-        if data_platform == DATABRICKS_PLATFORM and isinstance(
-            platform_detail, DataBricksPlatformDetail
-        ):
-            # Same as DatabricksLineage: a configured metastore prefixes the
-            # catalog (legacy include_metastore=true Unity Catalog URNs).
-            qualified_table_name = f"{platform_detail.metastore}.{qualified_table_name}"
-
         logger.debug(
             f"ODBC Platform {data_platform} found qualified table name {qualified_table_name}"
         )
@@ -3167,8 +3091,7 @@ def native_sql_lineage(
     schema: Optional[str],
 ) -> Lineage:
     # Runs SQL found outside an M expression through the native-SQL path, so
-    # the T-SQL cleanup, EXTERNAL_QUERY handling and Databricks metastore
-    # prefixing stay in one place. The ODBC handler is used because its
+    # the T-SQL cleanup and EXTERNAL_QUERY handling stay in one place. The ODBC handler is used because its
     # platform is chosen at runtime, as here.
     handler = OdbcLineage(
         ctx=ctx,
@@ -3178,7 +3101,7 @@ def native_sql_lineage(
         platform_instance_resolver=platform_instance_resolver,
     )
     platform_detail = handler._resolve_platform_detail(server, platform_pair)
-    lineage = handler.parse_custom_sql(
+    return handler.parse_custom_sql(
         query=query,
         server=server,
         database=database,
@@ -3187,7 +3110,6 @@ def native_sql_lineage(
         platform_detail=platform_detail,
         report_empty_result=True,
     )
-    return handler._prefix_databricks_metastore(lineage, platform_pair, platform_detail)
 
 
 class SupportedPattern(Enum):
