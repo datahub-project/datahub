@@ -1,4 +1,4 @@
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
@@ -18,9 +18,9 @@ from datahub.ingestion.source.azure_analysis_services.endpoint import (
 from datahub.ingestion.source.common.m_query.config import (
     AthenaPlatformOverride,
     BigQueryExternalQueryPlatformDetail,
-    DataBricksPlatformDetail,
     DataPlatformPair,
     OraclePlatformDetail,
+    drop_removed_databricks_metastore,
     reject_case_insensitive_duplicate_dsn_keys,
     reject_case_insensitive_duplicate_server_keys,
     validate_athena_platform_overrides,
@@ -246,7 +246,7 @@ class AzureAnalysisServicesConfig(
 
     # Shared M-Query engine surface (MQueryLineageConfig protocol)
     server_to_platform_instance: Dict[
-        str, Union[OraclePlatformDetail, DataBricksPlatformDetail, PlatformDetail]
+        str, Union[OraclePlatformDetail, PlatformDetail]
     ] = Field(
         default_factory=dict,
         description=(
@@ -318,6 +318,11 @@ class AzureAnalysisServicesConfig(
         if value is None:
             return None
         return value.strip() or None
+
+    @field_validator("server_to_platform_instance", mode="before")
+    @classmethod
+    def _drop_removed_databricks_metastore(cls, value: Any) -> Any:
+        return drop_removed_databricks_metastore(value)
 
     @field_validator("server_to_platform_instance", mode="after")
     @classmethod

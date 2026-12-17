@@ -1,6 +1,8 @@
+import warnings
 from dataclasses import dataclass
 from enum import Enum
 from typing import (
+    Any,
     Callable,
     Dict,
     Final,
@@ -18,7 +20,7 @@ from pydantic import field_validator, model_validator
 from typing_extensions import LiteralString
 
 import datahub.emitter.mce_builder as builder
-from datahub.configuration.common import ConfigModel
+from datahub.configuration.common import ConfigModel, ConfigurationWarning
 from datahub.configuration.source_common import PlatformDetail
 from datahub.ingestion.source.common.m_query.odbc import (
     normalize_dsn_key,
@@ -119,16 +121,6 @@ class SupportedDataPlatform(Enum):
     FABRIC_ONELAKE = DataPlatformPair(
         powerbi_data_platform_name="FabricOneLake",
         datahub_data_platform_name="fabric-onelake",
-    )
-
-
-class DataBricksPlatformDetail(PlatformDetail):
-    """
-    metastore is an additional field used in Databricks connector to generate the dataset urn
-    """
-
-    metastore: str = pydantic.Field(
-        description="Databricks Unity Catalog metastore name.",
     )
 
 
@@ -373,6 +365,30 @@ def validate_athena_platform_overrides(
 
 
 _V = TypeVar("_V")
+
+
+def drop_removed_databricks_metastore(value: Any) -> Any:
+    """``mode="before"`` helper for ``server_to_platform_instance``: drops the
+    removed Databricks ``metastore`` from each entry with a warning naming it.
+
+    It used to prefix the catalog to match Unity Catalog recipes with
+    ``include_metastore``, which was removed; old recipes still load.
+    """
+    if not isinstance(value, dict):
+        return value
+    cleaned: Dict[Any, Any] = {}
+    for server, detail in value.items():
+        if isinstance(detail, dict) and "metastore" in detail:
+            warnings.warn(
+                f"server_to_platform_instance[{server!r}]: `metastore` was "
+                "removed on December 2026 and is ignored, please remove it "
+                "from your recipe.",
+                ConfigurationWarning,
+                stacklevel=2,
+            )
+            detail = {k: v for k, v in detail.items() if k != "metastore"}
+        cleaned[server] = detail
+    return cleaned
 
 
 def reject_case_insensitive_duplicate_server_keys(

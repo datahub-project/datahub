@@ -62,6 +62,37 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
+### Azure Data Factory and Power BI: Databricks metastore setting removed ([#22290](https://github.com/datahub-project/datahub/pull/22290))
+
+**(Ingestion / Azure Data Factory, Power BI)**
+
+Unity Catalog's `include_metastore` has been deprecated since 0.13.0 and is removed in
+[#22282](https://github.com/datahub-project/datahub/pull/22282). The `metastore` setting in Azure
+Data Factory and Power BI only existed to match the URNs of Unity Catalog recipes with
+`include_metastore: true`, so it is removed too, for consistency. Upgrade your Unity Catalog and
+Azure Data Factory or Power BI recipes together.
+
+- **Recipes that don't set `metastore`:** no change.
+- **Recipes that set `metastore`:** the setting is ignored, with a warning that names the linked
+  service or server. Unlike Unity Catalog's `include_metastore: true`, it does not fail the run. It took the metastore
+  name, with spaces replaced by underscores, and only matched Unity Catalog recipes with
+  `include_metastore: true`. Those Unity Catalog recipes now have to drop the flag (#22282), and
+  their URNs become `catalog.schema.table` under their configured platform instance. Once both
+  sides re-run, lineage matches again, provided both use the same platform instance:
+  - **Azure Data Factory:** the platform instance is no longer derived from the workspace URL
+    (such as `adb-1234567890123456`). If the Unity Catalog recipe sets `platform_instance`, set the
+    same value in `platform_instance_map` for that linked service.
+  - **Power BI:** keep `platform_instance` in the `server_to_platform_instance` entry equal to the
+    Unity Catalog recipe's.
+  - **Azure Data Factory:** the per-pair sibling DataJobs for Databricks tables get new URNs. With
+    stateful ingestion the old ones are removed; without it they stay as duplicates.
+- **Azure Analysis Services:** `metastore` in a `server_to_platform_instance` entry is ignored the
+  same way, with a warning. Azure Analysis Services is new in this release, so no existing recipes
+  are affected.
+- **Python code:** `DataBricksPlatformDetail` is removed, including its re-export from
+  `datahub.ingestion.source.powerbi.config`. Code that imports it must drop that import; Databricks
+  entries are plain `PlatformDetail`.
+
 ### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
 
 **(Ingestion / Databricks Unity Catalog)**

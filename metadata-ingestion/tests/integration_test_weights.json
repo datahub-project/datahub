@@ -116,7 +116,7 @@
     "duration": "0.058s"
   },
   {
-    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_catalog_map_full_urn",
+    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_catalog_map_ignores_removed_metastore",
     "duration": "0.070s"
   },
   {
@@ -124,11 +124,15 @@
     "duration": "0.067s"
   },
   {
-    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_platform_instance_not_derived_without_metastore[default_recipe_has_no_platform_instance]",
+    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_platform_instance_comes_from_platform_instance_map[default_recipe_has_no_platform_instance]",
     "duration": "0.069s"
   },
   {
-    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_platform_instance_not_derived_without_metastore[empty_platform_instance_map_entry_opts_out]",
+    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_platform_instance_comes_from_platform_instance_map[empty_platform_instance_map_entry_opts_out]",
+    "duration": "0.071s"
+  },
+  {
+    "testId": "tests.integration.azure_data_factory.test_adf_source::test_adf_source_databricks_platform_instance_comes_from_platform_instance_map[platform_instance_map_entry_sets_instance]",
     "duration": "0.071s"
   },
   {
@@ -17884,6 +17888,10 @@
     "duration": "0.024s"
   },
   {
+    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_databricks_catalog_map_ignores_removed_metastore",
+    "duration": "0.021s"
+  },
+  {
     "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_ddl_target_table_not_double_qualified_on_two_tier_platform",
     "duration": "0.022s"
   },
@@ -17902,34 +17910,6 @@
   {
     "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_ddl_target_table_skips_statements_naming_other_objects[TRUNCATE TABLE dbo.sales-my_db.dbo.sales]",
     "duration": "0.023s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_from_literal_domain",
-    "duration": "0.022s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_other_self_reference_shapes[@linkedService().dbx_domain]",
-    "duration": "0.023s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_other_self_reference_shapes[domain1]",
-    "duration": "0.021s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_other_self_reference_shapes[domain2]",
-    "duration": "0.022s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_unresolvable_returns_none",
-    "duration": "0.021s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_via_activity_global_parameter",
-    "duration": "0.021s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_derive_databricks_platform_instance_via_linked_service_default",
-    "duration": "0.022s"
   },
   {
     "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_expression_resolved_via_activity_parameter_override",
@@ -18026,10 +18006,6 @@
   {
     "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_resolve_default_database_databricks_catalog_map_falls_back_to_default",
     "duration": "0.022s"
-  },
-  {
-    "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_resolve_default_database_databricks_catalog_map_with_metastore",
-    "duration": "0.021s"
   },
   {
     "testId": "tests.unit.azure_data_factory.test_adf_source.TestExpressionParameterResolution::test_resolve_default_database_databricks_unset_by_default",
@@ -76072,7 +76048,7 @@
     "duration": "0.018s"
   },
   {
-    "testId": "tests.unit.powerbi.test_mquery_lineage_patterns::test_databricks_single_step_navigation_with_metastore_prefix",
+    "testId": "tests.unit.powerbi.test_mquery_lineage_patterns::test_databricks_single_step_navigation",
     "duration": "0.010s"
   },
   {
@@ -76776,15 +76752,11 @@
     "duration": "0.014s"
   },
   {
-    "testId": "tests.unit.powerbi.test_odbc_navigation::test_odbc_query_databricks_prefixes_metastore[catalog-schema-table]",
+    "testId": "tests.unit.powerbi.test_odbc_navigation::test_odbc_query_databricks_ignores_removed_metastore[catalog-schema-table]",
     "duration": "0.015s"
   },
   {
-    "testId": "tests.unit.powerbi.test_odbc_navigation::test_odbc_query_databricks_prefixes_metastore[mixed-case-metastore]",
-    "duration": "0.013s"
-  },
-  {
-    "testId": "tests.unit.powerbi.test_odbc_navigation::test_odbc_query_databricks_prefixes_metastore[no-catalog]",
+    "testId": "tests.unit.powerbi.test_odbc_navigation::test_odbc_query_databricks_ignores_removed_metastore[no-catalog]",
     "duration": "0.014s"
   },
   {
@@ -77256,11 +77228,7 @@
     "duration": "0.009s"
   },
   {
-    "testId": "tests.unit.powerbi.test_pattern_handler::test_odbc_databricks_metastore_prefix_keeps_unparseable_urn_and_warns",
-    "duration": "0.011s"
-  },
-  {
-    "testId": "tests.unit.powerbi.test_pattern_handler::test_odbc_databricks_nav_prepends_metastore",
+    "testId": "tests.unit.powerbi.test_pattern_handler::test_odbc_databricks_nav_uses_catalog_schema_table",
     "duration": "0.010s"
   },
   {
