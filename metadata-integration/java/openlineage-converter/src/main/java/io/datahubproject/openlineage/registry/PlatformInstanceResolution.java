@@ -31,6 +31,8 @@ public final class PlatformInstanceResolution {
   // once however many datasets reach it.
   private static final Set<String> REPORTED_DRIFT = ConcurrentHashMap.newKeySet();
   private static final int MAX_REPORTED_DRIFT = 1000;
+  // Connection ids already reported as conflicted, bounded the same way.
+  private static final Set<String> REPORTED_CONFLICTS = ConcurrentHashMap.newKeySet();
 
   private PlatformInstanceResolution() {}
 
@@ -69,8 +71,11 @@ public final class PlatformInstanceResolution {
       if (key == null || (platform != null && !key.platform().equalsIgnoreCase(platform))) {
         return Optional.empty();
       }
-      return Optional.ofNullable(registry.get(key.platform(), key.id()))
-          .map(claim -> new Found(key.id(), claim));
+      PlatformInstanceRegistry.Claim claim = registry.get(key.platform(), key.id());
+      if (claim == null) {
+        reportConflict(registry.conflict(key.platform(), key.id()), key.id(), label);
+      }
+      return Optional.ofNullable(claim).map(c -> new Found(key.id(), c));
     } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds an instance; failing to read it must not fail the dataset. A
       // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
@@ -85,6 +90,25 @@ public final class PlatformInstanceResolution {
   /** The claimed env, built-in or custom, when it is well formed; otherwise {@code fallback}. */
   private static String claimEnv(PlatformInstanceRegistry.Claim claim, String fallback) {
     return claim.env() == null ? fallback : FabricTypeNames.canonical(claim.env()).orElse(fallback);
+  }
+
+  /**
+   * Says why a connection did not resolve when recipes disagree on its instance, so whoever owns
+   * this job's lineage can find the cause instead of seeing a plain miss.
+   */
+  private static void reportConflict(@Nullable String conflict, String keyId, String label) {
+    if (conflict == null) {
+      return;
+    }
+    if (REPORTED_CONFLICTS.size() < MAX_REPORTED_DRIFT && REPORTED_CONFLICTS.add(keyId)) {
+      log.warn(
+          "Platform instance not resolved for {}: {}. See"
+              + " https://docs.datahub.com/docs/platform-instances/",
+          label,
+          conflict);
+    } else {
+      log.debug("Platform instance not resolved for {}: {}", label, conflict);
+    }
   }
 
   // Logs name the dataset, never the connection: a namespace parsed the wrong way could put
