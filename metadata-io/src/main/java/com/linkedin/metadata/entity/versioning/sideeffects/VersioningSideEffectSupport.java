@@ -761,6 +761,12 @@ public final class VersioningSideEffectSupport {
       if (leaving.isEmpty() && decided.isEmpty()) {
         return Optional.empty();
       }
+      if (leaving.isEmpty() && stored.hasHead()) {
+        // A restore never moves a HEAD set's latest: its guard accepts a move only off a stored
+        // latest that no longer exists. A snapshot restored by a status upsert is decided in that
+        // write's transaction instead.
+        return Optional.empty();
+      }
       final Urn pointer = stored.hasLatest() ? stored.getLatest() : null;
       final Optional<LatestDecision> decision =
           decideLatest(

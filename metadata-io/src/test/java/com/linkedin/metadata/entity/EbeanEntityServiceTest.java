@@ -22,6 +22,7 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.util.RecordUtils;
@@ -1702,6 +1703,73 @@ public class EbeanEntityServiceTest
     _entityServiceImpl.deleteUrn(ctx, plain);
 
     assertTrue(capture.seen.isEmpty(), capture.seen.toString());
+  }
+
+  /** A service like {@code _entityServiceImpl} over a spy of its DAO, to count reads. */
+  private EntityServiceImpl serviceOver(EbeanAspectDao dao) {
+    final PreProcessHooks preProcessHooks = new PreProcessHooks();
+    preProcessHooks.setUiEnabled(true);
+    final EntityServiceImpl service =
+        new EntityServiceImpl(
+            dao,
+            _mockProducer,
+            preProcessHooks,
+            new EntityServiceConfiguration()
+                .setAlwaysEmitChangeLog(false)
+                .setCdcModeChangeLog(cdcModeChangeLog)
+                .setEnableBrowseV2(true),
+            metricUtils);
+    service.setUpdateIndicesService(_mockUpdateIndicesService);
+    service.setRetentionService(_retentionService);
+    return service;
+  }
+
+  /** The reads of {@code urn}'s latest rows that asked for versionProperties alone. */
+  private static long versionPropertiesOnlyReads(EbeanAspectDao dao, Urn urn) {
+    return org.mockito.Mockito.mockingDetails(dao).getInvocations().stream()
+        .filter(i -> i.getMethod().getName().startsWith("getLatestAspects"))
+        .map(i -> (Map<?, ?>) i.getArgument(1))
+        .filter(
+            byUrn ->
+                java.util.Set.of(com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME)
+                    .equals(byUrn.get(urn.toString())))
+        .count();
+  }
+
+  @Test
+  public void testHardDeleteUnversionedDataset_noExtraVersionPropertiesRead() {
+    final EbeanAspectDao dao = spy(_aspectDao);
+    final EntityServiceImpl service = serviceOver(dao);
+    final Urn plain = versionedDataset("unversioned-delete-reads");
+    ingestWith(service, opContext, plain, new Status().setRemoved(false), null);
+    org.mockito.Mockito.clearInvocations(dao);
+
+    service.deleteUrn(opContext, plain);
+
+    assertEquals(versionPropertiesOnlyReads(dao, plain), 0L);
+    assertNull(service.getLatestAspect(opContext, plain, STATUS_ASPECT_NAME));
+  }
+
+  @Test
+  public void testHardRollbackOfUnversionedDataset_noExtraVersionPropertiesRead() {
+    final EbeanAspectDao dao = spy(_aspectDao);
+    final EntityServiceImpl service = serviceOver(dao);
+    final Urn plain = versionedDataset("unversioned-rollback-reads");
+    ingestWith(
+        service,
+        opContext,
+        plain,
+        new Status().setRemoved(false),
+        AspectGenerationUtils.createSystemMetadata(1625792689, "run-P"));
+    org.mockito.Mockito.clearInvocations(dao);
+
+    final AspectRowSummary key = new AspectRowSummary();
+    key.setRunId("run-P");
+    key.setAspectName(opContext.getKeyAspectName(plain));
+    key.setUrn(plain.toString());
+    service.rollbackRun(opContext, ImmutableList.of(key), "run-P", true);
+
+    assertEquals(versionPropertiesOnlyReads(dao, plain), 0L);
   }
 
   @Test

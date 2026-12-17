@@ -1045,7 +1045,7 @@ public class LifecycleVersionSideEffectTest {
   }
 
   @Test
-  public void testVisibilityUnchanged_noReads() {
+  public void testVisibilityUnchanged_noSetRead() {
     final VersionSetFixture fixture =
         churn().stored(C3, new Status().setLifecycleStage(VersionSetFixture.VISIBLE_STAGE));
 
@@ -1057,10 +1057,11 @@ public class LifecycleVersionSideEffectTest {
                     VersionSetFixture.inStage(VersionSetFixture.STAGE_WITHOUT_SETTINGS),
                     VersionSetFixture.inStage(VersionSetFixture.VISIBLE_STAGE))));
 
+    // The versionProperties read comes first (so unversioned entities resolve no stage); the
+    // stages then show nothing changed, so the set is neither read nor searched.
     assertTrue(results.isEmpty());
     assertEquals(fixture.scrolls(), 0);
-    assertTrue(
-        fixture.reads(VERSION_PROPERTIES_ASPECT_NAME).isEmpty(), "no versionProperties read");
+    assertEquals(fixture.reads(VERSION_PROPERTIES_ASPECT_NAME), List.of(C3));
     assertTrue(fixture.reads(VERSION_SET_PROPERTIES_ASPECT_NAME).isEmpty(), "no set read");
   }
 
@@ -1070,6 +1071,55 @@ public class LifecycleVersionSideEffectTest {
     final VersionSetFixture fixture = new VersionSetFixture();
     assertTrue(fixture.lifecycleSideEffect(List.of(softDelete(plain))).isEmpty());
     assertTrue(fixture.lifecycleSideEffect(List.of(restore(plain))).isEmpty());
+    assertEquals(fixture.scrolls(), 0);
+  }
+
+  private static final String STAGE_INFO = "lifecycleStageTypeInfo";
+
+  @Test
+  public void testSoftDeleteRestoreAndStageOfTypeWithoutVersioning_readNothing() {
+    // A chart can't have versionProperties: its status writes cost no read at all.
+    final Urn chart = UrnUtils.getUrn("urn:li:chart:(looker,c1)");
+    final VersionSetFixture fixture = new VersionSetFixture();
+
+    assertTrue(fixture.lifecycleSideEffect(List.of(softDelete(chart))).isEmpty());
+    assertTrue(fixture.lifecycleSideEffect(List.of(restore(chart))).isEmpty());
+    assertTrue(
+        fixture
+            .lifecycleSideEffect(
+                List.of(
+                    VersionSetFixture.statusWrite(
+                        chart,
+                        new Status().setRemoved(true).setLifecycleStage(HIDDEN_STAGE_URN),
+                        new Status().setLifecycleStage(VISIBLE_STAGE_URN))))
+            .isEmpty());
+
+    assertTrue(
+        fixture.reads(VERSION_PROPERTIES_ASPECT_NAME).isEmpty(),
+        "read " + fixture.reads(VERSION_PROPERTIES_ASPECT_NAME));
+    assertTrue(fixture.reads(STAGE_INFO).isEmpty(), "read " + fixture.reads(STAGE_INFO));
+    assertEquals(fixture.scrolls(), 0);
+  }
+
+  @Test
+  public void testStageChangeOfUnversionedDataset_readsNoStage() {
+    // A dataset can be versioned, so its versionProperties are read (one batched read); it has
+    // none, so the stages are never resolved.
+    final Urn plain = VersionSetFixture.dataset("plain");
+    final VersionSetFixture fixture = new VersionSetFixture();
+
+    assertTrue(
+        fixture
+            .lifecycleSideEffect(
+                List.of(
+                    VersionSetFixture.statusWrite(
+                        plain,
+                        VersionSetFixture.inStage(HIDDEN_STAGE_URN),
+                        VersionSetFixture.inStage(VISIBLE_STAGE_URN))))
+            .isEmpty());
+
+    assertEquals(fixture.reads(VERSION_PROPERTIES_ASPECT_NAME), List.of(plain));
+    assertTrue(fixture.reads(STAGE_INFO).isEmpty(), "read " + fixture.reads(STAGE_INFO));
     assertEquals(fixture.scrolls(), 0);
   }
 
