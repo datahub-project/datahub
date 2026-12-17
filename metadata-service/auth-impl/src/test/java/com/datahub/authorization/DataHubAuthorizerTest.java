@@ -44,6 +44,8 @@ import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.authorization.ApiGroup;
+import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.DomainWriteAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.SearchRetriever;
@@ -62,6 +64,7 @@ import com.linkedin.policy.PolicyMatchCondition;
 import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
+import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.ActorContext;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
@@ -69,6 +72,8 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.metadata.context.ServicesRegistryContext;
 import io.datahubproject.metadata.context.ValidationContext;
+import io.datahubproject.test.metadata.context.TestAuthSession;
+import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -599,6 +604,56 @@ public class DataHubAuthorizerTest {
             Collections.emptyList());
 
     assertEquals(_dataHubAuthorizer.authorize(request).getType(), AuthorizationResult.Type.ALLOW);
+  }
+
+  @Test
+  public void testSystemActorAuthorizedForSystemEntityApis() throws Exception {
+    // Entities restricted to platform privileges in API_ENTITY_PRIVILEGE_MAP stay reachable by
+    // the system actor (GMS, system-update), and stay closed to a user without those privileges.
+    final List<Urn> systemEntityUrns =
+        List.of(
+            UrnUtils.getUrn("urn:li:dataHubConnection:test-connection"),
+            UrnUtils.getUrn("urn:li:dataHubRetention:test-retention"),
+            UrnUtils.getUrn("urn:li:dataHubUpgrade:test-upgrade"));
+    final AuthorizationSession systemSession =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, DATAHUB_SYSTEM_CLIENT_ID), ""),
+            _dataHubAuthorizer);
+    final AuthorizationSession userSession =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, "test"), ""), _dataHubAuthorizer);
+
+    // AuthUtil only enforces the API privilege map when REST API authorization is enabled.
+    final Field restApiAuthEnabled =
+        AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+    restApiAuthEnabled.setAccessible(true);
+    final boolean previous = restApiAuthEnabled.getBoolean(null);
+    restApiAuthEnabled.setBoolean(null, true);
+    try {
+      for (Urn urn : systemEntityUrns) {
+        assertTrue(
+            AuthUtil.isAPIAuthorizedEntityUrns(systemSession, ApiOperation.READ, List.of(urn)),
+            "System actor should be able to read " + urn);
+        assertFalse(
+            AuthUtil.isAPIAuthorizedEntityUrns(userSession, ApiOperation.READ, List.of(urn)),
+            "User without platform privileges must not read " + urn);
+        for (ChangeType changeType :
+            List.of(ChangeType.UPSERT, ChangeType.CREATE_ENTITY, ChangeType.DELETE)) {
+          assertEquals(
+              AuthUtil.isAPIAuthorizedUrns(
+                  systemSession, ApiGroup.ENTITY, List.of(Pair.of(changeType, urn))),
+              Map.of(Pair.of(changeType, urn), 200),
+              "System actor should be able to " + changeType + " " + urn);
+          assertEquals(
+              AuthUtil.isAPIAuthorizedUrns(
+                  userSession, ApiGroup.ENTITY, List.of(Pair.of(changeType, urn))),
+              Map.of(Pair.of(changeType, urn), 403),
+              "User without platform privileges must not " + changeType + " " + urn);
+        }
+      }
+    } finally {
+      restApiAuthEnabled.setBoolean(null, previous);
+    }
   }
 
   @Test
