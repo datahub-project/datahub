@@ -6,6 +6,10 @@ import requests
 from requests import HTTPError
 
 from datahub.configuration.common import OperationalError
+from datahub.emitter.mce_builder import (
+    make_data_platform_urn,
+    make_dataplatform_instance_urn,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.connection_registry.claims import (
@@ -26,6 +30,7 @@ from datahub.ingestion.graph.client import (
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
+    DataPlatformConnectionConflictClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
 )
@@ -883,6 +888,36 @@ def test_precedence_matches_the_vectors_shared_with_the_server() -> None:
     assert {str(origin): rank for origin, rank in _PRECEDENCE.items()} == vectors[
         "claimPrecedence"
     ]
+
+
+def test_conflict_rule_matches_the_vectors_shared_with_the_server() -> None:
+    vectors = json.loads(
+        (pathlib.Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )
+
+    def instance_urn(instance: Optional[str]) -> Optional[str]:
+        return (
+            make_dataplatform_instance_urn("postgres", instance) if instance else None
+        )
+
+    for case in vectors["conflictRule"]:
+        info = DataPlatformConnectionInfoClass(
+            platform=make_data_platform_urn("postgres"),
+            connectionNamespace="postgres://pg.internal:5432",
+            instance=instance_urn(case["instance"]),
+            origin=case["origin"],
+            state=case["state"],
+            established=case["established"],
+            conflicts=[
+                DataPlatformConnectionConflictClass(
+                    pipeline=f"other_{i}", instance=instance_urn(instance)
+                )
+                for i, instance in enumerate(case["conflicts"])
+            ],
+        )
+
+        assert is_disputed(info) == case["disputed"], case["name"]
+        assert is_conflicted(info) == case["conflicted"], case["name"]
 
 
 def test_custom_env_is_claimed_as_written() -> None:
