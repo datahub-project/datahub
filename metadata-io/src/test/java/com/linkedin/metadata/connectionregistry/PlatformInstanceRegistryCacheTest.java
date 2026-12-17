@@ -16,6 +16,8 @@ import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.FabricTypeNames;
@@ -37,9 +39,11 @@ import com.linkedin.metadata.query.ExtraInfo;
 import com.linkedin.metadata.query.ExtraInfoArray;
 import com.linkedin.metadata.query.ListResultMetadata;
 import io.datahubproject.metadata.context.OperationContext;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -399,5 +403,55 @@ public class PlatformInstanceRegistryCacheTest {
       verify(entityService, times(1))
           .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
     }
+  }
+
+  @Test
+  public void testConflictRuleMatchesTheSharedVectors() throws Exception {
+    JsonNode cases =
+        new ObjectMapper()
+            .readTree(
+                Path.of(
+                        "../metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+                    .toFile())
+            .get("conflictRule");
+    assertTrue(cases.size() > 0);
+    for (JsonNode c : cases) {
+      String name = c.get("name").asText();
+      List<DataPlatformConnectionConflict> conflicts = new ArrayList<>();
+      int i = 0;
+      for (JsonNode other : c.get("conflicts")) {
+        DataPlatformConnectionConflict conflict =
+            new DataPlatformConnectionConflict().setPipeline("other_" + i++);
+        if (!other.isNull()) {
+          conflict.setInstance(instanceUrn(other.asText()));
+        }
+        conflicts.add(conflict);
+      }
+      DataPlatformConnectionInfo info =
+          info()
+              .setOrigin(DataPlatformConnectionClaimOrigin.valueOf(c.get("origin").asText()))
+              .setState(DataPlatformConnectionClaimState.valueOf(c.get("state").asText()))
+              .setEstablished(c.get("established").asBoolean())
+              .setConflicts(new DataPlatformConnectionConflictArray(conflicts));
+      if (c.get("instance").isNull()) {
+        info.removeInstance();
+      } else {
+        info.setInstance(instanceUrn(c.get("instance").asText()));
+      }
+
+      assertEquals(
+          PlatformInstanceRegistryCache.isDisputed(info, conflicts),
+          c.get("disputed").asBoolean(),
+          name);
+      assertEquals(
+          PlatformInstanceRegistryCache.isConflicted(info, conflicts),
+          c.get("conflicted").asBoolean(),
+          name);
+    }
+  }
+
+  private static Urn instanceUrn(String instance) {
+    return UrnUtils.getUrn(
+        "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres," + instance + ")");
   }
 }
