@@ -1256,7 +1256,7 @@ def test_failed_view_is_skipped_and_carried_forward(
         assert not failures
         assert source.report.num_metric_views_yaml_parse_failures == 1
     kept = source.state_provider.stale_removal_keeps.select(previous)
-    assert sorted(kept.urns) == sorted(failing_urns)
+    assert sorted(kept) == sorted(failing_urns)
 
 
 @pytest.mark.parametrize("kind", FAILURE_KINDS)
