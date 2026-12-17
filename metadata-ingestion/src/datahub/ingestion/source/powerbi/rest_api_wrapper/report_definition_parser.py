@@ -46,6 +46,7 @@ KEY_VISUAL = "visual"
 KEY_QUERY = "query"
 KEY_FILTER_CONFIG = "filterConfig"
 KEY_VISUAL_CONTAINER_OBJECTS = "visualContainerObjects"
+KEY_OBJECTS = "objects"
 KEY_LEGACY_VC_OBJECTS = "vcObjects"
 KEY_TITLE = "title"
 KEY_PROPERTIES = "properties"
@@ -651,15 +652,26 @@ def _parse_legacy(report_json: str) -> ParsedReportDefinition:
         for index, container in enumerate(section.get(KEY_VISUAL_CONTAINERS) or []):
             label = f"{LEGACY_REPORT_PATH}#{page_name}/{index}"
             failed_before = len(parsed.failed_parts)
-            config = _loads_json(
-                container.get(KEY_CONFIG), {}, label, parsed.failed_parts
-            )
+            raw_config = container.get(KEY_CONFIG)
+            if raw_config is None:
+                # A container without its config is a visual whose fields
+                # are unknown, unlike an absent (optional) filters string.
+                parsed.failed_parts.append(label)
+            config = _loads_json(raw_config, {}, label, parsed.failed_parts)
             # Only the config decides whether the visual is known; a broken
             # filters string loses just those filters.
             definition_failed = len(parsed.failed_parts) > failed_before
             single_visual = config.get(KEY_SINGLE_VISUAL) or {}
+            prototype_query = single_visual.get(KEY_PROTOTYPE_QUERY)
             fields: List[PageFieldReference] = []
-            _collect_field_refs(single_visual.get(KEY_PROTOTYPE_QUERY), fields)
+            _collect_field_refs(prototype_query, fields)
+            # Dynamic titles and conditional formatting bind fields in the
+            # formatting objects, resolved against the query's aliases.
+            query_aliases = _from_aliases(_dict_at(prototype_query).get(KEY_FROM), {})
+            for objects_key in (KEY_LEGACY_VC_OBJECTS, KEY_OBJECTS):
+                _collect_field_refs(
+                    single_visual.get(objects_key), fields, query_aliases
+                )
             failed_filter_json = len(parsed.failed_parts)
             visual_filters = _loads_json(
                 container.get(KEY_FILTERS), [], label, parsed.failed_parts
@@ -735,6 +747,9 @@ def _parse_pbir(parts: List[DefinitionPart]) -> ParsedReportDefinition:
         fields: List[PageFieldReference] = []
         _collect_field_refs(visual.get(KEY_QUERY), fields)
         _collect_field_refs(visual_json.get(KEY_FILTER_CONFIG), fields)
+        # Dynamic titles and conditional formatting bind fields here.
+        for objects_key in (KEY_VISUAL_CONTAINER_OBJECTS, KEY_OBJECTS):
+            _collect_field_refs(visual.get(objects_key), fields)
         page.visuals.append(
             ParsedVisual(
                 name=visual_json.get(KEY_NAME) or match.group(2),
