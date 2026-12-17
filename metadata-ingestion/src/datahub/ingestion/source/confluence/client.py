@@ -1,7 +1,9 @@
 from typing import Any, Iterator, List, Optional
 
 from atlassian import Confluence
+from atlassian.errors import ApiError
 from pydantic import ValidationError
+from requests import HTTPError
 
 from datahub.ingestion.source.confluence.config import (
     ConfluenceSourceConfig,
@@ -21,6 +23,7 @@ from datahub.ingestion.source.confluence.models import (
     PageBatch,
     SpaceBatch,
 )
+from datahub.ingestion.source.confluence.page_state import ConfluencePageState
 from datahub.ingestion.source.confluence.report import (
     ConfluenceSourceReport,
 )
@@ -55,9 +58,15 @@ class ConfluenceClient:
     raised to the caller, which knows what a failure means for the run.
     """
 
-    def __init__(self, api: Confluence, report: ConfluenceSourceReport):
+    def __init__(
+        self,
+        api: Confluence,
+        report: ConfluenceSourceReport,
+        page_state: Optional[ConfluencePageState] = None,
+    ):
         self.api = api
         self.report = report
+        self.page_state = page_state
 
     def list_spaces(self, start: int, limit: int) -> SpaceBatch:
         response = self.api.get_all_spaces(start=start, limit=limit) or {}
@@ -107,6 +116,24 @@ class ConfluenceClient:
         raw = self.api.get_page_by_id(page_id, expand=expand)
         pages = self._parse_pages([raw]) if raw else []
         return pages[0] if pages else None
+
+    def page_exists(self, page_id: str) -> bool:
+        """False only when Confluence answers 404: the page was deleted or the
+        API user can no longer view it, which a listing would miss as well.
+        Other errors are raised."""
+        try:
+            raw = self.api.get_page_by_id(page_id, expand=PAGE_PROBE_EXPAND)
+        except (ApiError, HTTPError) as e:
+            # The client wraps a 404 in an ApiError whose reason is the HTTPError.
+            http_error = e.reason if isinstance(e, ApiError) else e
+            if (
+                isinstance(http_error, HTTPError)
+                and http_error.response is not None
+                and http_error.response.status_code == 404
+            ):
+                return False
+            raise
+        return bool(raw)
 
     def get_page_view(self, page_id: str) -> str:
         """The page rendered as HTML, as Confluence shows it."""
@@ -161,18 +188,37 @@ class ConfluenceClient:
             try:
                 pages.append(ConfluencePage.model_validate(raw))
             except ValidationError as e:
-                # A failure, not a warning: the page (and in a recursive crawl,
-                # everything under it) was not read, so stale removal must not
-                # soft-delete what was ingested for it before.
-                self.report.failure(
-                    title="Skipped malformed page",
-                    message="The Confluence API returned a page this source "
-                    "could not read, so it and any pages under it were not "
-                    "ingested. Stale removal is skipped for this run.",
-                    context=str(raw.get("id")) if isinstance(raw, dict) else None,
-                    exc=e,
-                )
+                self._report_malformed_page(raw, e)
         return pages
+
+    def _report_malformed_page(self, raw: Any, exc: ValidationError) -> None:
+        """The page (and in a recursive crawl, everything under it) was not
+        read, so stale removal must not soft-delete what was ingested for it
+        before: it is kept when the last run recorded the page, and otherwise
+        the run fails."""
+        page_id = str(raw["id"]) if isinstance(raw, dict) and raw.get("id") else None
+        if (
+            page_id is not None
+            and self.page_state is not None
+            and self.page_state.keep_subtree(page_id, include_root=True)
+        ):
+            self.report.warning(
+                title="Skipped malformed page",
+                message="The Confluence API returned a page this source could "
+                "not read, so it and any pages under it were not ingested. What "
+                "was ingested for them before is kept rather than soft-deleted.",
+                context=page_id,
+                exc=exc,
+            )
+            return
+        self.report.failure(
+            title="Skipped malformed page",
+            message="The Confluence API returned a page this source "
+            "could not read, so it and any pages under it were not "
+            "ingested. Stale removal is skipped for this run.",
+            context=page_id,
+            exc=exc,
+        )
 
 
 def _has_next(response: Any) -> bool:

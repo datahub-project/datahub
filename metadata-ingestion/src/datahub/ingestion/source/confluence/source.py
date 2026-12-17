@@ -37,6 +37,7 @@ from datahub.ingestion.source.confluence.hierarchy import (
 )
 from datahub.ingestion.source.confluence.jira import ConfluenceJiraLinker
 from datahub.ingestion.source.confluence.models import ConfluencePage
+from datahub.ingestion.source.confluence.page_state import ConfluencePageState
 from datahub.ingestion.source.confluence.report import ConfluenceSourceReport
 from datahub.ingestion.source.confluence.storage_format import (
     storage_to_markdown,
@@ -83,10 +84,22 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         self.config = config
         self.report = ConfluenceSourceReport()
 
-        self.confluence_client = create_atlassian_client(config)
-        self.client = ConfluenceClient(self.confluence_client, self.report)
-        self.crawler = ConfluenceCrawler(self.client, config, self.report)
         self.documents = ConfluenceDocumentBuilder(config)
+        self.page_state = ConfluencePageState(
+            state_provider=self.state_provider,
+            stateful_config=config.stateful_ingestion,
+            platform=self.platform,
+            pipeline_name=ctx.pipeline_name,
+            run_id=ctx.run_id,
+            document_urn=self.documents.page_urn,
+        )
+        self.confluence_client = create_atlassian_client(config)
+        self.client = ConfluenceClient(
+            self.confluence_client, self.report, self.page_state
+        )
+        self.crawler = ConfluenceCrawler(
+            self.client, config, self.report, self.page_state
+        )
         datahub_users = (
             DataHubUserMatcher(ctx.graph, self.report)
             if config.link_mentions_to_datahub_users and ctx.graph
@@ -120,6 +133,15 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         # Pages are collected before any is emitted: a page links to its parent
         # only when the parent is ingested too, which needs the full set.
         pages = list(self.crawler.iter_pages())
+        if self.page_state.is_too_large():
+            self.report.warning(
+                title="Confluence page record too large to save",
+                message="The record of which space and parent each page has is "
+                "over stateful_ingestion.max_checkpoint_state_size, so it is not "
+                "saved. Next run, a space or page whose listing fails will fail "
+                "the run instead of keeping its pages. Raise the limit to keep "
+                "this protection.",
+            )
         if not pages:
             logger.warning("No pages collected for ingestion")
             return

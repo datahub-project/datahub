@@ -168,7 +168,9 @@ class ConfluenceSourceConfig(
     max_pages_per_space: int = Field(
         default=1000,
         description="Maximum number of pages to ingest per space. If a space has more pages, the run "
-        "reports a failure and skips stale removal, so the pages left out are not soft-deleted.",
+        "reports a warning and keeps the space's previously ingested pages from stale removal, so the "
+        "pages left out are not soft-deleted. When the last run left no record of the space, the run "
+        "reports a failure and skips stale removal instead.",
     )
     recursive: bool = Field(
         default=True,
