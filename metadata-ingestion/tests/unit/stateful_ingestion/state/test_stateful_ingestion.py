@@ -23,7 +23,10 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
     StatefulStaleMetadataRemovalConfig,
 )
-from datahub.ingestion.source.state.stale_removal_keeps import StaleRemovalKeeps
+from datahub.ingestion.source.state.stale_removal_keeps import (
+    KeepMatcherError,
+    StaleRemovalKeeps,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
     StatefulIngestionSourceBase,
@@ -636,14 +639,13 @@ def test_a_broken_keep_matcher_stops_the_selection() -> None:
 
     keeps.add("first", lambda urn: urn == "urn:li:corpuser:user1")
     keeps.add("s3://bkt/data", broken)
-    selection = keeps.select(
-        ["urn:li:corpuser:user1", "urn:li:corpuser:user2", "urn:li:corpuser:user3"]
-    )
+    with pytest.raises(KeepMatcherError) as raised:
+        keeps.select(
+            ["urn:li:corpuser:user1", "urn:li:corpuser:user2", "urn:li:corpuser:user3"]
+        )
 
-    assert selection.urns == ["urn:li:corpuser:user1"]
     assert calls == ["urn:li:corpuser:user2"]
-    assert selection.broken is not None
-    assert (selection.broken.scope, selection.broken.urn) == (
+    assert (raised.value.scope, raised.value.urn) == (
         "s3://bkt/data",
         "urn:li:corpuser:user2",
     )

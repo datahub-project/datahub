@@ -14,6 +14,7 @@ from datahub.ingestion.source.state.entity_removal_state import (
     STATEFUL_INGESTION_IGNORED_ENTITY_TYPES,
     GenericCheckpointState,
 )
+from datahub.ingestion.source.state.stale_removal_keeps import KeepMatcherError
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfig,
     StatefulIngestionConfigBase,
@@ -402,27 +403,27 @@ class StaleEntityRemovalHandler(
         if self.report.failures:
             return set()
 
-        selection = keeps.select(
-            last_checkpoint_state.get_urns_not_in(
-                type="*", other_checkpoint_state=cur_checkpoint_state
+        try:
+            selected = keeps.select(
+                last_checkpoint_state.get_urns_not_in(
+                    type="*", other_checkpoint_state=cur_checkpoint_state
+                )
             )
-        )
-        if selection.broken:
+        except KeepMatcherError as e:
             # A failure, so the whole previous state is copied forward and nothing
-            # is soft-deleted: a matcher that raises cannot be trusted for the URNs
-            # it already rejected either.
+            # is soft-deleted.
             self.report.failure(
                 title="Could not check entities against a skipped scope",
                 message="Checking previous entities against a part of the source "
                 "this run skipped raised an error, so stale entity removal was "
                 "skipped for this run.",
-                context=f"scope={selection.broken.scope}, urn={selection.broken.urn}",
-                exc=selection.broken.error,
+                context=f"scope={e.scope}, urn={e.urn}",
+                exc=e,
             )
             return set()
-        for urn in selection.urns:
+        for urn in selected:
             self.add_entity_to_state(guess_entity_type(urn), urn)
-        return set(selection.urns)
+        return set(selected)
 
     def _report_kept_entities(self, kept: int) -> None:
         # Counted per run: one report can serve several stale-removal runs.

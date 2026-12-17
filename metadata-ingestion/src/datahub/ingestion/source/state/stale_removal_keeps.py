@@ -1,5 +1,5 @@
-from dataclasses import dataclass, field
-from typing import Callable, Iterable, List, Optional
+from dataclasses import dataclass
+from typing import Callable, Iterable, List
 
 
 @dataclass(frozen=True)
@@ -10,19 +10,14 @@ class KeptScope:
     matches: Callable[[str], bool]
 
 
-@dataclass(frozen=True)
-class BrokenKeep:
-    scope: str
-    urn: str
-    error: Exception
+class KeepMatcherError(Exception):
+    """A keep's matcher raised. Stale removal must then delete nothing: a matcher
+    that fails cannot be trusted for the URNs it already rejected either."""
 
-
-@dataclass
-class KeepSelection:
-    urns: List[str] = field(default_factory=list)
-    # Set when a matcher raised. The selection stops there: a matcher that fails
-    # cannot be trusted for the URNs it already rejected either.
-    broken: Optional[BrokenKeep] = None
+    def __init__(self, scope: str, urn: str) -> None:
+        super().__init__(f"Keep matcher for {scope!r} raised on {urn}")
+        self.scope = scope
+        self.urn = urn
 
 
 class StaleRemovalKeeps:
@@ -53,21 +48,25 @@ class StaleRemovalKeeps:
     def covers(self, urn: str) -> bool:
         """Whether stale removal would keep `urn`. A broken matcher keeps
         everything, because the handler then copies the whole previous state."""
-        selection = self.select([urn])
-        return bool(selection.urns) or selection.broken is not None
+        try:
+            return bool(self.select([urn]))
+        except KeepMatcherError:
+            return True
 
-    def select(self, urns: Iterable[str]) -> KeepSelection:
-        """Select the URNs that any kept scope matches, stopping at the first
-        matcher that raises."""
-        selection = KeepSelection()
+    def select(self, urns: Iterable[str]) -> List[str]:
+        """The URNs that any kept scope matches.
+
+        Raises `KeepMatcherError`, caused by the matcher's own error, at the first
+        matcher that raises.
+        """
+        selected: List[str] = []
         for urn in urns:
             for kept in self._scopes:
                 try:
                     matched = kept.matches(urn)
                 except Exception as e:
-                    selection.broken = BrokenKeep(scope=kept.scope, urn=urn, error=e)
-                    return selection
+                    raise KeepMatcherError(kept.scope, urn) from e
                 if matched:
-                    selection.urns.append(urn)
+                    selected.append(urn)
                     break
-        return selection
+        return selected
