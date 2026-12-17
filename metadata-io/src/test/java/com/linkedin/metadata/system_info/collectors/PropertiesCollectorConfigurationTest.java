@@ -258,6 +258,8 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "authentication.excludedPaths",
           "authentication.logAuthenticatorExceptions",
           "authentication.passwordResetTokenExpirationMs",
+          "authentication.inviteTokens.ttlMs",
+          "authentication.inviteTokens.legacyGracePeriodMs",
           "authentication.sessionTokenDurationMs",
           "authentication.verboseAuthFailureLogging",
           "authentication.unavailableRetryAfterSeconds",

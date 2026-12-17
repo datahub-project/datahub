@@ -34,6 +34,10 @@ To invite new users, simply share the link with others inside your organization.
 
 When a new user visits the link, they will be directed to a sign up screen where they can create their DataHub account.
 
+Invite links expire 7 days after they are created. When the link has expired, opening the **Invite Users** dialog shows a
+new one. Clicking **Refresh** in the dialog replaces the link at once and the old one stops working. To change how long
+links last, set `INVITE_TOKEN_TTL_MS` on `datahub-gms` (milliseconds).
+
 ### Resetting User Passwords
 
 To reset a user's password, navigate to the Users & Groups tab, find the user who needs their password reset,

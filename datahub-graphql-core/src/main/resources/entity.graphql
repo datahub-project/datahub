@@ -12826,6 +12826,11 @@ type InviteToken {
   The invite token
   """
   inviteToken: String!
+
+  """
+  When the invite token stops being redeemable, in epoch milliseconds
+  """
+  expiresAt: Long
 }
 
 """
