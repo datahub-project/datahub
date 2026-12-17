@@ -338,6 +338,14 @@ class BoomiSource(StatefulIngestionSourceBase, TestableSource):
         process_jobs: Dict[str, DataJobUrn] = {}
         with self.report.new_stage(STAGE_PROCESSES):
             yield from self._emit_processes(index, deployments, process_jobs)
+        if self.lineage is not None:
+            unused = self.lineage.unused_operation_mappings()
+            if unused:
+                self.report.warning(
+                    title="Unused operation_to_dataset entries",
+                    message="These operation IDs matched no connector shape in the processes ingested this run. Check the IDs, or whether their processes were filtered out.",
+                    context=", ".join(unused),
+                )
         if self.config.include_execution_history:
             with self.report.new_stage(STAGE_EXECUTIONS):
                 yield from self._emit_executions(process_jobs)

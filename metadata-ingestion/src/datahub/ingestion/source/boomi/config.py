@@ -28,6 +28,10 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 )
 
 
+def normalize_component_id(component_id: str) -> str:
+    return component_id.strip().lower()
+
+
 def _normalize_env(value: Optional[str]) -> Optional[str]:
     # Same rule as EnvConfigMixin, so `dev` and the source's `DEV` give the
     # same dataset URNs.
@@ -83,7 +87,7 @@ class BoomiOperationDataset(ConfigModel):
         description="DataHub platform of the system the operation reads or writes, for example `hubspot`.",
     )
     name: str = Field(
-        description="Dataset name, used as given, for example `contacts`.",
+        description="Dataset name, for example `contacts`.",
     )
     platform_instance: Optional[str] = Field(
         default=None,
@@ -106,14 +110,20 @@ class BoomiOperationDataset(ConfigModel):
     def _validate_env(cls, value: Optional[str]) -> Optional[str]:
         return _normalize_env(value)
 
-    @field_validator("direction")
+    @field_validator("platform", "name")
     @classmethod
-    def _validate_direction(
-        cls, value: Optional[OperationDirection]
-    ) -> Optional[OperationDirection]:
-        if value == OperationDirection.UNKNOWN:
+    def _validate_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be empty")
+        return value.strip()
+
+    @field_validator("direction", mode="before")
+    @classmethod
+    def _validate_direction(cls, value: object) -> object:
+        normalized = value.lower() if isinstance(value, str) else value
+        if normalized == OperationDirection.UNKNOWN:
             raise ValueError("direction must be read or write")
-        return value
+        return normalized
 
 
 class BoomiSourceConfig(
@@ -270,6 +280,23 @@ class BoomiSourceConfig(
         default=None,
         description="Stateful ingestion and stale entity removal.",
     )
+
+    @field_validator("operation_to_dataset")
+    @classmethod
+    def _normalize_operation_ids(
+        cls, value: Dict[str, BoomiOperationDataset]
+    ) -> Dict[str, BoomiOperationDataset]:
+        # Component IDs are lowercase GUIDs; keys pasted with other casing or
+        # stray whitespace would otherwise never match.
+        normalized: Dict[str, BoomiOperationDataset] = {}
+        for operation_id, dataset in value.items():
+            key = normalize_component_id(operation_id)
+            if not key:
+                raise ValueError("operation_to_dataset keys must not be empty")
+            if key in normalized:
+                raise ValueError(f"operation_to_dataset has {key} more than once")
+            normalized[key] = dataset
+        return normalized
 
     @field_validator("api_url")
     @classmethod

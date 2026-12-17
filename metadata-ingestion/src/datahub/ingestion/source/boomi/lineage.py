@@ -32,6 +32,7 @@ from datahub.ingestion.source.boomi.component_parser import (
 from datahub.ingestion.source.boomi.config import (
     BoomiOperationDataset,
     BoomiSourceConfig,
+    normalize_component_id,
 )
 from datahub.ingestion.source.boomi.constants import (
     ACTION_TYPE_LISTEN,
@@ -362,6 +363,7 @@ class BoomiLineageResolver:
         self._operations: Dict[str, Optional[OperationComponent]] = {}
         self._profiles: Dict[str, Optional[ProfileComponent]] = {}
         self._maps: Dict[str, Optional[MapComponent]] = {}
+        self._mapped_operations_seen: Set[str] = set()
         # Dataset URN -> lowercased column name -> field path, or None when
         # DataHub has no schema for the dataset.
         self._schemas: Dict[str, Optional[Dict[str, str]]] = {}
@@ -386,8 +388,10 @@ class BoomiLineageResolver:
     def _resolve_shape(self, shape: ConnectorActionShape, edges: _ProcessEdges) -> None:
         # A mapped operation wins over everything read from its connection,
         # including the listen and non-dataset connector skips below.
-        mapped = self.config.operation_to_dataset.get(shape.operation_id or "")
+        mapped_id = normalize_component_id(shape.operation_id or "")
+        mapped = self.config.operation_to_dataset.get(mapped_id)
         if mapped is not None and shape.operation_id:
+            self._mapped_operations_seen.add(mapped_id)
             self._resolve_mapped_operation(shape.operation_id, mapped, edges)
             return
         # Listen shapes receive documents pushed to the runtime, so there is no
@@ -480,6 +484,11 @@ class BoomiLineageResolver:
                 target,
                 edges,
             )
+
+    def unused_operation_mappings(self) -> List[str]:
+        return sorted(
+            set(self.config.operation_to_dataset) - self._mapped_operations_seen
+        )
 
     def _resolve_mapped_operation(
         self, operation_id: str, mapped: BoomiOperationDataset, edges: _ProcessEdges

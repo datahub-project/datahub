@@ -1216,3 +1216,46 @@ def test_operation_to_dataset_unreadable_operation_marks_incomplete() -> None:
 def test_operation_to_dataset_rejects_invalid_entries(mapping: Dict[str, str]) -> None:
     with pytest.raises(ValidationError):
         _resolver({}, operation_to_dataset={"op-1": mapping})
+
+
+def test_operation_to_dataset_keys_match_ignoring_case_and_whitespace() -> None:
+    resolver, _, report = _resolver(
+        {},
+        operation_to_dataset={
+            " OP-HTTP ": {
+                "platform": "hubspot",
+                "name": "contacts",
+                "direction": "READ",
+            },
+            "op-unused": {"platform": "hubspot", "name": "deals", "direction": "write"},
+        },
+    )
+
+    lineage = resolver.resolve_process(_info(_shape("conn-http", "op-http")))
+
+    assert lineage.input_datasets == [
+        "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+    ]
+    assert resolver.unused_operation_mappings() == ["op-unused"]
+
+
+@pytest.mark.parametrize(
+    "operation_to_dataset",
+    [
+        pytest.param({"op-1": {"platform": " ", "name": "c"}}, id="blank_platform"),
+        pytest.param({"op-1": {"platform": "hubspot", "name": ""}}, id="blank_name"),
+        pytest.param({" ": {"platform": "hubspot", "name": "c"}}, id="blank_key"),
+        pytest.param(
+            {
+                "op-1": {"platform": "hubspot", "name": "c"},
+                "OP-1": {"platform": "hubspot", "name": "d"},
+            },
+            id="duplicate_key_after_normalizing",
+        ),
+    ],
+)
+def test_operation_to_dataset_rejects_blank_and_duplicate_entries(
+    operation_to_dataset: Dict[str, Dict[str, str]],
+) -> None:
+    with pytest.raises(ValidationError):
+        _resolver({}, operation_to_dataset=operation_to_dataset)
