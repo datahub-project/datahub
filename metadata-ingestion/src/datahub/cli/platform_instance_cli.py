@@ -11,6 +11,7 @@ import click
 from datahub.configuration.common import OperationalError
 from datahub.ingestion.connection_registry.claims import (
     is_conflicted,
+    is_disputed,
     release_pipeline_claim,
 )
 from datahub.ingestion.connection_registry.namespace import (
@@ -47,7 +48,10 @@ class ClaimRow:
     deleted: bool
     # Pipelines that ingest this server with another instance (None: no instance).
     conflicts: Dict[str, Optional[str]] = field(default_factory=dict)
-    # True while recipes disagree on the instance, so consumers do not resolve it.
+    # True while recipes disagree on the instance (no instance counts as one).
+    disputed: bool = False
+    # True while that disagreement keeps consumers from resolving it: the claim never
+    # resolved with every recipe agreeing. A disputed claim otherwise keeps resolving.
     conflicted: bool = False
 
 
@@ -96,6 +100,7 @@ def _claim_row(
         fingerprints=list(info.fingerprints),
         deleted=deleted,
         conflicts={c.pipeline: _instance_id(c.instance) for c in info.conflicts},
+        disputed=is_disputed(info),
         conflicted=is_conflicted(info),
     )
 
@@ -121,7 +126,7 @@ def list_claims(
             continue
         if claimed_by and claimed_by not in row.claimed_by + list(row.conflicts):
             continue
-        if conflicted_only and not row.conflicted:
+        if conflicted_only and not row.disputed:
             continue
         if state and row.state != state.upper():
             continue
@@ -235,7 +240,8 @@ def platform_instance() -> None:
 @click.option(
     "--conflicted",
     is_flag=True,
-    help="Only servers that recipes ingest with different platform instances.",
+    help="Only servers that recipes ingest with different platform instances, "
+    "whether or not they still resolve.",
 )
 @click.option(
     "--format",
@@ -322,6 +328,12 @@ def _echo_claim(row: ClaimRow) -> None:
         click.secho(
             "  not resolved  recipes disagree on the platform instance", fg="red"
         )
+    elif row.disputed:
+        click.secho(
+            "  disputed      recipes disagree; the claim keeps resolving to "
+            f"{row.instance or 'no instance'}",
+            fg="yellow",
+        )
     click.echo(f"  fingerprints  {', '.join(row.fingerprints) or '-'}")
     click.echo(click.style(f"  {row.urn}", dim=True))
 
@@ -398,16 +410,25 @@ def _describe_release(pipeline: str, before: ClaimRow, after: ClaimRow) -> str:
             "No pipeline holds the claim any more, so it is retired; the next recipe "
             "that reaches the server with an instance claims it."
         )
-    if after.conflicted:
+    if after.disputed:
         others = ", ".join(
             f"{p} uses {i or 'no instance'}" for p, i in sorted(after.conflicts.items())
         )
-        lines.append(f"Recipes still disagree on the platform instance: {others}.")
+        outcome = (
+            "consumers do not resolve the server"
+            if after.conflicted
+            else f"the claim keeps resolving to {after.instance or 'no instance'}"
+        )
+        lines.append(
+            f"Recipes still disagree on the platform instance ({others}); {outcome}."
+        )
     elif before.conflicted:
         lines.append(
             "Recipes no longer disagree on the platform instance, so consumers resolve "
             "the server again."
         )
+    elif before.disputed:
+        lines.append("Recipes no longer disagree on the platform instance.")
     lines.append(
         f"If {pipeline} still runs and reaches this server, its next run adds it back."
     )
