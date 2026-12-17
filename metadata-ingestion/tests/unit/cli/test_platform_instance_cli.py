@@ -260,6 +260,19 @@ def test_list_shows_and_filters_servers_recipes_disagree_on() -> None:
     assert "pipeline-adhoc uses no instance" in text
 
 
+def test_list_shows_a_disputed_claim_that_still_resolves() -> None:
+    graph = _FakeGraph()
+    disputed = _conflicted("pg.internal:5432")
+    disputed.established = True
+    graph.add(disputed)
+
+    [row] = json.loads(_run(graph, "list", "--conflicted", "--format", "json").output)
+    text = _run(graph, "list", "--conflicted").output
+
+    assert row["disputed"] and not row["conflicted"]
+    assert "keeps resolving to orders_prod" in text
+
+
 def test_resolve_explains_a_server_recipes_disagree_on() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
