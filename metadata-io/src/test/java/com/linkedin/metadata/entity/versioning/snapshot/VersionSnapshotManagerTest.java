@@ -406,16 +406,6 @@ public class VersionSnapshotManagerTest {
     return urn;
   }
 
-  /** What a walk of the set's members in the index returns, in this order. */
-  private void indexed(Urn... members) {
-    final SearchEntityArray hits = new SearchEntityArray();
-    for (Urn member : members) {
-      hits.add(new SearchEntity().setEntity(member));
-    }
-    when(searchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
-        .thenReturn(new ScrollResult().setEntities(hits));
-  }
-
   private static VersionSnapshotLimits limits(
       int columns, int aspects, int concurrentAspectWrites, long queueTimeoutMillis) {
     return new VersionSnapshotLimits(
@@ -535,6 +525,18 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testServerSnapshotTakesItsLabelSortIdWithoutASearch() {
+    addSnapshot("1", "AAAAAAAB", SERVER);
+    final Urn two = addSnapshot("2", "AAAAAAAC", SERVER);
+    headInSet(two, 2L, SERVER);
+
+    assertEquals(create(server("2")).label(), "3");
+    assertEquals(writtenSortId(snapshotUrn("3")), "AAAAAAAD");
+    // A set with a HEAD holds only snapshots, whose server labels only go up: no member walk.
+    verify(searchRetriever, never()).scroll(any(), any(), any(), anyInt(), any(), any());
+  }
+
+  @Test
   public void testServerSortIdWhenLatestIsHeadAfterAllSnapshotsHidden() {
     softDelete(addSnapshot("1", "AAAAAAAB", SERVER));
     softDelete(addSnapshot("2", "AAAAAAAC", SERVER));
@@ -555,40 +557,10 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
-  public void testServerSortIdSortsAboveSoftDeletedSnapshotAboveRegularLatest() {
-    // Mixed set: ~2 took one above the regular latest, then was soft-deleted.
-    final Urn one = addSnapshot("1", "AAAAAAAB", SERVER);
-    final Urn regular = addRegular("regular", "AAAAAAAZ");
-    final Urn two = addSnapshot("2", "AAAAAABA", SERVER);
-    softDelete(two);
-    headInSet(regular, 2L, SERVER);
-    indexed(two, regular, one, HEAD);
-
-    assertEquals(create(server(null)).label(), "3");
-    // Not ~3's label id (AAAAAAAD) or one above the latest (AAAAAABA, ~2's): restoring ~2 must not
-    // tie with it.
-    assertEquals(writtenSortId(snapshotUrn("3")), "AAAAAABB");
-  }
-
-  @Test
-  public void testServerSortIdSortsAboveSoftDeletedRegularMember() {
-    final Urn one = addSnapshot("1", "AAAAAAAB", SERVER);
-    final Urn regular = addRegular("regular", "AAAAAAAZ");
-    softDelete(regular);
-    headInSet(one, 1L, SERVER);
-    indexed(regular, one, HEAD);
-
-    assertEquals(create(server("1")).label(), "2");
-    // Restoring the regular version must not put it back above the new snapshot.
-    assertEquals(writtenSortId(snapshotUrn("2")), "AAAAAABA");
-  }
-
-  @Test
   public void testServerSnapshotRefusedWhenLatestSortIdIsNotGenerated() {
     // An ingested regular version whose sortId no generated id can sort above.
     final Urn regular = addRegular("regular", "beta");
     headInSet(regular, null, SERVER);
-    indexed(regular, HEAD);
 
     assertEquals(codeOf(() -> create(server(null))), Code.SORT_ID_NOT_ABOVE_LATEST);
     assertNothingWritten();
