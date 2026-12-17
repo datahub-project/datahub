@@ -512,6 +512,12 @@ public class GraphReadBackend {
             definition, component.coverage(), TraversalDirection.FORWARD)) {
       return null;
     }
+    // A seed missing from a fresh snapshot is either written after the build or a root with no
+    // children. A live build cannot add an edgeless root either, so report ABSENT and let the
+    // caller read aspects instead of serving an empty chain or rebuilding the whole graph.
+    if (!component.view().containsVertex(seed)) {
+      return AncestorWalkResult.miss(ReadMissReason.ABSENT);
+    }
     return AncestorWalkResult.fromAncestors(
         component
             .view()
@@ -526,7 +532,9 @@ public class GraphReadBackend {
       int maxDepth) {
     GraphComponentContext component =
         buildFullComponentAndWarm(definition, source, TraversalDirection.FORWARD);
-    if (component == null) {
+    // Even a fresh build omits childless roots and writes not yet refreshed in the index; report
+    // ABSENT so the caller reads aspects instead of trusting an empty chain.
+    if (component == null || !component.view().containsVertex(seed)) {
       return AncestorWalkResult.miss(ReadMissReason.ABSENT);
     }
     return AncestorWalkResult.fromAncestors(

@@ -264,6 +264,11 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
         .coverageSatisfies(definition, component.coverage(), TraversalDirection.FORWARD)) {
       return walkMiss(definition, ReadMissReason.INSUFFICIENT_COVERAGE);
     }
+    // Same contract as the FULL walk: a seed the component does not hold is ABSENT, so the caller
+    // reads the parent chain from aspects instead of serving an empty chain as a hit.
+    if (!component.view().containsVertex(seed)) {
+      return walkMiss(definition, ReadMissReason.ABSENT);
+    }
     AncestorWalkResult hit =
         AncestorWalkResult.fromAncestors(
             component
@@ -333,6 +338,9 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
           && partialBackend
               .shared()
               .coverageSatisfies(definition, component.coverage(), TraversalDirection.FORWARD)) {
+        if (!component.view().containsVertex(seed)) {
+          return AncestorWalkResult.miss(ReadMissReason.ABSENT);
+        }
         return AncestorWalkResult.fromAncestors(
             component
                 .view()
@@ -344,7 +352,7 @@ public class PartialGraphScopeReadStrategy implements GraphScopeReadStrategy {
     GraphComponentContext component =
         partialBackend.buildPartialComponentAndWarm(
             definition, source, Set.of(seed), TraversalDirection.FORWARD);
-    if (component == null) {
+    if (component == null || !component.view().containsVertex(seed)) {
       return AncestorWalkResult.miss(ReadMissReason.ABSENT);
     }
     return AncestorWalkResult.fromAncestors(
