@@ -128,7 +128,7 @@ When the recipe sets neither `database` nor `sqlalchemy_uri`, the connector list
 GRANT CONNECT ON DATABASE my_database TO datahub_user;
 ```
 
-Databases the user should not read belong in `database_pattern.deny`. Don't leave them to fail: a database the connector cannot connect to is skipped and reported as a failure. Other databases are still ingested, but the run ends with failures, and stateful ingestion skips stale-entity removal for the whole run until the database is reachable again or denied.
+Databases the user should not read belong in `database_pattern.deny`. Don't leave them to fail: a database the connector cannot connect to is skipped and reported as a warning on every run. Other databases are still ingested. If none of the allowed databases can be connected to, the run fails. With stateful ingestion, the skipped database's datasets and stored procedures from the previous run are kept rather than soft-deleted, and so are all of the source's database and schema containers until every database is read again. Stale-entity removal still runs for the datasets of the databases that were read. Once a database is denied, its entities are soft-deleted on the next run.
 
 ```yaml
 source:

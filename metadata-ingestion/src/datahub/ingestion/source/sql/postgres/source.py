@@ -9,6 +9,7 @@ from typing import (
     Iterable,
     List,
     Optional,
+    Set,
     Tuple,
     Type,
 )
@@ -590,6 +591,10 @@ class PostgresSource(SQLAlchemySource):
         # Cached so loop_tables and loop_profiler_requests skip the same tables,
         # including after a listing failure.
         self._table_partitions: Dict[Tuple[str, str], FrozenSet[str]] = {}
+        # get_inspectors runs once per pass (metadata, view lineage, query
+        # lineage, profiling); each problem is reported once per run.
+        self._unreachable_databases: Set[str] = set()
+        self._reported_no_reachable_database = False
 
         self.sql_aggregator: Optional[SqlParsingAggregator] = None
         if self.config.include_query_lineage:
@@ -694,10 +699,13 @@ class PostgresSource(SQLAlchemySource):
                 # spans the whole run's reflection and profiling.
                 databases = self.config.list_databases(conn)
 
-            for db_name in databases:
-                if not self.config.database_pattern.allowed(db_name):
-                    continue
-
+            allowed = [
+                db_name
+                for db_name in databases
+                if self.config.database_pattern.allowed(db_name)
+            ]
+            unreachable: List[str] = []
+            for db_name in allowed:
                 url = self.config.get_sql_alchemy_url(database=db_name)
                 db_engine = create_engine(url, **self._get_engine_options())
                 self._setup_rds_iam_event_listener(db_engine)
@@ -706,18 +714,8 @@ class PostgresSource(SQLAlchemySource):
                     try:
                         db_conn = db_engine.connect()
                     except OperationalError as e:
-                        # A failure (not a warning) on purpose: stateful
-                        # ingestion skips soft-deletion when the report has
-                        # failures, so the skipped database's entities are
-                        # not marked as removed.
-                        self.report.failure(
-                            title="Failed to connect to database",
-                            message="Skipping this database; other databases are still ingested. "
-                            "Check that the ingestion user can connect to it (e.g. has the CONNECT privilege), "
-                            "or exclude it with database_pattern.deny.",
-                            context=db_name,
-                            exc=e,
-                        )
+                        unreachable.append(db_name)
+                        self._report_unreachable_database(db_name, databases, e)
                         continue
                     with db_conn:
                         # Invariant: the caller must finish reflection and
@@ -729,11 +727,44 @@ class PostgresSource(SQLAlchemySource):
                     # Otherwise each engine's pool keeps a connection open
                     # per database for the whole run.
                     db_engine.dispose()
+            if (
+                allowed
+                and len(unreachable) == len(allowed)
+                and not self._reported_no_reachable_database
+            ):
+                # Each database alone is a warning, but a run that read none of
+                # them would otherwise look successful with nothing ingested.
+                self._reported_no_reachable_database = True
+                self.report.failure(
+                    title="No database could be connected to",
+                    message="Every database allowed by database_pattern was skipped, "
+                    "so nothing was ingested. Check that the ingestion user can connect to them.",
+                    context=", ".join(unreachable),
+                )
         finally:
             # Same reason, for the engine that listed the databases (or serves
             # the single database): its pooled connection would otherwise stay
             # open on the server for the rest of the run.
             engine.dispose()
+
+    def _report_unreachable_database(
+        self, db_name: str, databases: List[str], exc: Exception
+    ) -> None:
+        if db_name in self._unreachable_databases:
+            return
+        self._unreachable_databases.add(db_name)
+        self.report.warning(
+            title="Failed to connect to database",
+            message="Skipping this database; other databases are still ingested. "
+            "Its entities from the previous run are kept, not removed. "
+            "Check that the ingestion user can connect to it (e.g. has the CONNECT privilege), "
+            "or exclude it with database_pattern.deny.",
+            context=db_name,
+            exc=exc,
+        )
+        # Stale removal keeps what this database had last run, while the
+        # databases that were read still get it.
+        self.keep_unread_database_from_stale_removal(db_name, databases)
 
     def _get_view_names(self, inspector: Inspector, schema: str) -> List[str]:
         view_names = super()._get_view_names(inspector, schema)

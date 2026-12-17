@@ -1,6 +1,16 @@
 from io import StringIO
 from types import SimpleNamespace
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 from unittest import mock
 from unittest.mock import MagicMock, patch
 from urllib.parse import quote
@@ -18,10 +28,16 @@ from sqlalchemy.dialects.postgresql import (
 from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.exc import OperationalError
 
-from datahub.emitter.mce_builder import make_dataset_urn
+from datahub.emitter.mce_builder import (
+    make_data_flow_urn,
+    make_data_job_urn_with_flow,
+    make_dataset_urn,
+    make_dataset_urn_with_platform_instance,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.agent.probe_methods import _provider_class
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sql.postgres import PostgresConfig, PostgresSource
 from datahub.ingestion.source.sql.postgres.query import POSTGRES_SYSTEM_DATABASES
@@ -43,6 +59,12 @@ from datahub.ingestion.source.sql.postgres.source import (
 )
 from datahub.ingestion.source.sql.sql_common import get_column_type
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
+from datahub.ingestion.source.sql.sql_utils import gen_database_key, gen_schema_key
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
+    StatefulStaleMetadataRemovalConfig,
+)
 from datahub.masking.constants import REDACTED_PREFIX
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
@@ -839,29 +861,26 @@ def test_get_inspectors_skips_databases_denied_by_pattern(
     assert create_engine_mock.call_args_list[1][0][0].endswith("keep_me")
 
 
-def _engines_with_one_unreachable_database(
+def _engines_with_unreachable_databases(
     engines: Dict[str, List[MagicMock]],
     connection_db: Dict[FakeConnection, str],
+    listed: Sequence[str] = ("my_db_a", "my_db_denied", "my_db_b"),
+    unreachable: Collection[str] = ("my_db_denied",),
 ) -> Any:
-    """A create_engine stand-in for a server listing my_db_a, my_db_denied and
-    my_db_b, where connecting to my_db_denied fails."""
+    """A create_engine stand-in for a server listing `listed`, where connecting
+    to any of `unreachable` fails."""
 
     def make_engine(url: Any, **kwargs: Any) -> MagicMock:
         db_name = str(url).rsplit("/", 1)[-1]
         engine = MagicMock()
         engines.setdefault(db_name, []).append(engine)
-        if db_name == "my_db_denied":
+        if db_name in unreachable:
             engine.connect.side_effect = OperationalError(
                 "connect", {}, Exception("permission denied")
             )
         else:
             conn = FakeConnection(
-                {
-                    "pg_database": [
-                        {"datname": name}
-                        for name in ["my_db_a", "my_db_denied", "my_db_b"]
-                    ]
-                }
+                {"pg_database": [{"datname": name} for name in listed]}
             )
             connection_db[conn] = db_name
             engine.connect.return_value = conn
@@ -870,35 +889,243 @@ def _engines_with_one_unreachable_database(
     return make_engine
 
 
+def _source_with_unreachable_databases(
+    create_engine_mock: MagicMock,
+    inspect_mock: MagicMock,
+    config: Dict[str, Any],
+    listed: Sequence[str] = ("my_db_a", "my_db_denied", "my_db_b"),
+    unreachable: Collection[str] = ("my_db_denied",),
+) -> Tuple[PostgresSource, Dict[str, List[MagicMock]]]:
+    engines: Dict[str, List[MagicMock]] = {}
+    connection_db: Dict[FakeConnection, str] = {}
+    create_engine_mock.side_effect = _engines_with_unreachable_databases(
+        engines, connection_db, listed, unreachable
+    )
+    inspect_mock.side_effect = lambda conn: connection_db[conn]
+    source = PostgresSource(
+        PostgresConfig.model_validate({**_base_config(), **config}),
+        PipelineContext(run_id="test"),
+    )
+    return source, engines
+
+
+def _connect_warnings(source: PostgresSource) -> List[StructuredLogEntry]:
+    return [
+        w
+        for w in source.get_report().warnings
+        if w.title == "Failed to connect to database"
+    ]
+
+
 @patch("datahub.ingestion.source.sql.postgres.source.inspect")
 @patch("datahub.ingestion.source.sql.postgres.source.create_engine")
 def test_get_inspectors_skips_unreachable_database_and_reports_it(
     create_engine_mock: MagicMock, inspect_mock: MagicMock
 ) -> None:
-    engines: Dict[str, List[MagicMock]] = {}
-    connection_db: Dict[FakeConnection, str] = {}
-    create_engine_mock.side_effect = _engines_with_one_unreachable_database(
-        engines, connection_db
+    source, engines = _source_with_unreachable_databases(
+        create_engine_mock, inspect_mock, {"initial_database": "postgres"}
     )
-    inspect_mock.side_effect = lambda conn: connection_db[conn]
-    config = PostgresConfig.model_validate(
-        {**_base_config(), "initial_database": "postgres"}
-    )
-    source = PostgresSource(config, PipelineContext(run_id="test"))
 
-    # The databases around the unreachable one are still ingested.
+    # The databases around the unreachable one are still ingested, on every
+    # pass over the databases (metadata, lineage, profiling).
+    assert list(source.get_inspectors()) == ["my_db_a", "my_db_b"]
     assert list(source.get_inspectors()) == ["my_db_a", "my_db_b"]
 
-    # The skipped database is reported as a failure, which also stops stateful
-    # ingestion from soft-deleting its previously ingested entities.
-    failures = list(source.get_report().failures)
-    assert log_contexts(failures) == {"my_db_denied"}
-    assert len(failures[0].context) == 1
+    # The skipped database is a warning, once per run, not a failure: its
+    # entities are kept from stale removal instead of stopping stale removal
+    # for the whole run.
+    assert not source.get_report().failures
+    warnings = _connect_warnings(source)
+    assert log_contexts(warnings) == {"my_db_denied"}
+    assert len(warnings[0].context) == 1
+    assert source.state_provider.stale_removal_keeps.scopes == ["database my_db_denied"]
 
     # Every engine, including the one that listed the databases, is disposed
     # rather than holding a pooled connection open for the whole run.
     for db_name in ["postgres", "my_db_a", "my_db_denied", "my_db_b"]:
         assert all(e.dispose.called for e in engines[db_name])
+
+
+def _pg_dataset(name: str, platform_instance: Optional[str]) -> str:
+    return make_dataset_urn_with_platform_instance(
+        "postgres", name, platform_instance, "PROD"
+    )
+
+
+def _pg_database_container(database: str, platform_instance: Optional[str]) -> str:
+    return gen_database_key(database, "postgres", platform_instance, "PROD").as_urn()
+
+
+def _pg_schema_container(
+    database: str, schema: str, platform_instance: Optional[str]
+) -> str:
+    return gen_schema_key(
+        database, schema, "postgres", platform_instance, "PROD"
+    ).as_urn()
+
+
+def _soft_deleted_after_stale_removal(
+    source: PostgresSource, previous: List[str], emitted: List[str]
+) -> Tuple[Set[str], List[str]]:
+    """Run stale removal on `source` as the pipeline does once its work units
+    end, and return the soft-deleted URNs and the new checkpoint's URNs."""
+    state_provider = source.state_provider
+    current = GenericCheckpointState(urns=emitted)
+    with (
+        patch.object(
+            state_provider, "is_stateful_ingestion_configured", return_value=True
+        ),
+        patch.object(
+            state_provider,
+            "get_last_checkpoint",
+            return_value=MagicMock(state=GenericCheckpointState(urns=previous)),
+        ),
+        patch.object(
+            state_provider,
+            "get_current_checkpoint",
+            return_value=MagicMock(state=current),
+        ),
+    ):
+        handler = StaleEntityRemovalHandler(
+            state_provider=state_provider,
+            report=source.report,
+            config=MagicMock(
+                stateful_ingestion=StatefulStaleMetadataRemovalConfig(enabled=True)
+            ),
+            state_type_class=GenericCheckpointState,
+            pipeline_name="my_pipeline",
+            run_id="test",
+            platform="postgres",
+        )
+        source.report.events_produced = 1
+        removed = {wu.get_urn() for wu in handler.gen_removed_entity_workunits()}
+    return removed, current.urns
+
+
+@pytest.mark.parametrize(
+    "platform_instance, unreachable, lowercase_urns",
+    [
+        pytest.param(None, "my_db_denied", False, id="plain"),
+        pytest.param("my_instance", "my_db_denied", False, id="platform_instance"),
+        # Dataset names are lowercased, but container keys keep the database and
+        # schema names as listed (`My_Db_Denied`, `Sales`).
+        pytest.param(None, "My_Db_Denied", True, id="convert_urns_to_lowercase"),
+    ],
+)
+@patch("datahub.ingestion.source.sql.postgres.source.inspect")
+@patch("datahub.ingestion.source.sql.postgres.source.create_engine")
+def test_unreachable_database_keeps_its_entities_from_stale_removal(
+    create_engine_mock: MagicMock,
+    inspect_mock: MagicMock,
+    platform_instance: Optional[str],
+    unreachable: str,
+    lowercase_urns: bool,
+) -> None:
+    source, _ = _source_with_unreachable_databases(
+        create_engine_mock,
+        inspect_mock,
+        {
+            "platform_instance": platform_instance,
+            "convert_urns_to_lowercase": lowercase_urns,
+        },
+        listed=["my_db_a", unreachable, "my_db_b"],
+        unreachable=[unreachable],
+    )
+    assert list(source.get_inspectors()) == ["my_db_a", "my_db_b"]
+
+    def dataset(name: str) -> str:
+        return _pg_dataset(name.lower() if lowercase_urns else name, platform_instance)
+
+    procedures_flow = make_data_flow_urn(
+        "postgres", f"{unreachable}.public.stored_procedures", "PROD", platform_instance
+    )
+    kept = {
+        dataset(f"{unreachable}.public.events"),
+        dataset(f"{unreachable}.Sales.orders"),
+        _pg_database_container(unreachable, platform_instance),
+        _pg_schema_container(unreachable, "public", platform_instance),
+        _pg_schema_container(unreachable, "Sales", platform_instance),
+        # A schema without tables names no dataset to rebuild its container from.
+        _pg_schema_container(unreachable, "empty_schema", platform_instance),
+        procedures_flow,
+        make_data_job_urn_with_flow(procedures_flow, "my_procedure"),
+        # Containers cannot be told apart, so a dropped schema of a database that
+        # was read is kept too until every database is read again.
+        _pg_schema_container("my_db_a", "dropped_schema", platform_instance),
+    }
+    gone = {
+        dataset("my_db_a.public.dropped_table"),
+        # A database whose name only starts with the unreachable one's.
+        dataset(f"{unreachable}_old.public.events"),
+    }
+    emitted = [
+        dataset("my_db_a.public.events"),
+        _pg_database_container("my_db_a", platform_instance),
+        _pg_schema_container("my_db_a", "public", platform_instance),
+    ]
+
+    removed, new_state = _soft_deleted_after_stale_removal(
+        source, previous=sorted(kept | gone | set(emitted)), emitted=emitted
+    )
+
+    assert removed == gone
+    assert set(new_state) == kept | set(emitted)
+    assert not source.report.failures
+    assert source.report.stale_removal_kept_entities == len(kept)
+
+
+@patch("datahub.ingestion.source.sql.postgres.source.inspect")
+@patch("datahub.ingestion.source.sql.postgres.source.create_engine")
+def test_unreachable_database_keeps_only_its_own_name(
+    create_engine_mock: MagicMock, inspect_mock: MagicMock
+) -> None:
+    # Postgres database names are case-sensitive, and `my_db.x` is a database of
+    # its own, not a schema of `my_db`.
+    source, _ = _source_with_unreachable_databases(
+        create_engine_mock,
+        inspect_mock,
+        {},
+        listed=["my_db", "My_Db", "my_db.x"],
+        unreachable=["my_db"],
+    )
+    assert list(source.get_inspectors()) == ["My_Db", "my_db.x"]
+    kept = _pg_dataset("my_db.public.events", None)
+    gone = {
+        _pg_dataset("My_Db.public.dropped_table", None),
+        _pg_dataset("my_db.x.public.dropped_table", None),
+    }
+    emitted = [
+        _pg_dataset("My_Db.public.events", None),
+        _pg_dataset("my_db.x.public.events", None),
+    ]
+
+    removed, _ = _soft_deleted_after_stale_removal(
+        source, previous=sorted({kept} | gone | set(emitted)), emitted=emitted
+    )
+
+    assert removed == gone
+
+
+@patch("datahub.ingestion.source.sql.postgres.source.inspect")
+@patch("datahub.ingestion.source.sql.postgres.source.create_engine")
+def test_no_reachable_database_fails_the_run(
+    create_engine_mock: MagicMock, inspect_mock: MagicMock
+) -> None:
+    source, _ = _source_with_unreachable_databases(
+        create_engine_mock,
+        inspect_mock,
+        {},
+        listed=["my_db_a", "my_db_b"],
+        unreachable=["my_db_a", "my_db_b"],
+    )
+
+    assert list(source.get_inspectors()) == []
+    assert list(source.get_inspectors()) == []
+
+    failures = list(source.get_report().failures)
+    assert [f.title for f in failures] == ["No database could be connected to"]
+    assert log_contexts(failures) == {"my_db_a, my_db_b"}
+    assert log_contexts(_connect_warnings(source)) == {"my_db_a", "my_db_b"}
 
 
 # --- view lineage fallback for views sqlglot could not parse ---

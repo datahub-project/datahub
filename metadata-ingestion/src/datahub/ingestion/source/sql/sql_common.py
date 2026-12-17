@@ -65,6 +65,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.sql_utils import (
+    UnreadSqlDatabases,
     add_table_to_schema_container,
     downgrade_schema_from_v2,
     gen_database_container,
@@ -379,6 +380,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         # inspector's connection, which is the one a drop is reported against.
         self._unreachable_sql_connections: Set[Connection] = set()
         self._sql_object_in_progress: Optional[str] = None
+        self._unread_databases: Optional[UnreadSqlDatabases] = None
         self.profile_metadata_info: ProfileMetadata = ProfileMetadata()
 
         self.classification_handler = ClassificationHandler(self.config, self.report)
@@ -483,6 +485,28 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             # Close the pooled connections now; otherwise they stay open against the
             # database until the engine is garbage-collected.
             engine.dispose()
+
+    def keep_unread_database_from_stale_removal(
+        self, database: str, known_databases: Iterable[str] = ()
+    ) -> None:
+        """Keep the previous run's entities of `database`, which this run could
+        not read at all, from stale-entity removal; report why with a warning.
+
+        Pass the run's other databases as `known_databases` when they are listed,
+        so a database named like `<database>.x` keeps its own stale removal.
+        """
+        if self._unread_databases is None:
+            self._unread_databases = UnreadSqlDatabases(
+                platform=self.platform,
+                platform_instance=self.config.platform_instance,
+                env=self.config.env,
+                lowercase_urns=self.config.convert_urns_to_lowercase,
+            )
+        self._unread_databases.add(database, known_databases)
+        # The same matcher for every database: it is asked once per stale URN.
+        self.state_provider.keep_from_stale_removal(
+            f"database {database}", self._unread_databases
+        )
 
     def get_db_name(self, inspector: Inspector) -> str:
         engine = inspector.engine
