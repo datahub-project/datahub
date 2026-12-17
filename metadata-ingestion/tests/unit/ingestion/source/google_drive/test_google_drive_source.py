@@ -417,14 +417,12 @@ def test_unchanged_document_is_skipped_but_kept_in_state() -> None:
 
     svc = build_fixture_service()
     source = make_source(svc, graph=graph_returning(infos))
-    with mock.patch.object(
-        source.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
+    with mock.patch.object(source.state_provider, "record_as_emitted") as recorded:
         aspects = run(source)
 
     assert DOC_RUNBOOK not in exported_ids(svc)
     assert "documentInfo" not in aspects.get(make_document_urn(DOC_RUNBOOK), {})
-    add_to_state.assert_any_call("document", make_document_urn(DOC_RUNBOOK))
+    recorded.assert_any_call([make_document_urn(DOC_RUNBOOK)])
     assert source.report.documents_skipped_unchanged == 1
 
 
@@ -508,14 +506,12 @@ def test_unchanged_folders_are_skipped_but_kept_in_state() -> None:
     source = make_source(
         build_fixture_service(), graph=graph_returning(stored_infos(first))
     )
-    with mock.patch.object(
-        source.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
+    with mock.patch.object(source.state_provider, "record_as_emitted") as recorded:
         aspects = run(source)
 
     for folder_id in (ROOT_A, ENG, SPECS):
         assert "documentInfo" not in aspects.get(make_document_urn(folder_id), {})
-        add_to_state.assert_any_call("document", make_document_urn(folder_id))
+        recorded.assert_any_call([make_document_urn(folder_id)])
     assert source.report.folders_skipped_unchanged == 5
     assert source.report.folders_emitted == 0
 
@@ -745,12 +741,10 @@ def failing_export_service() -> FakeDriveService:
 
 def test_failed_export_keeps_the_stored_copy_and_the_run_continues() -> None:
     source = make_source(failing_export_service())
-    with mock.patch.object(
-        source.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
-        aspects = run(source)
+    aspects = run(source)
 
-    add_to_state.assert_any_call("document", make_document_urn(DOC_RUNBOOK))
+    keeps = source.state_provider.stale_removal_keeps
+    assert keeps.covers(make_document_urn(DOC_RUNBOOK))
     assert any(DOC_RUNBOOK in failed for failed in source.report.failed_documents)
     assert make_document_urn(DOC_B1) in aspects
 
@@ -763,16 +757,13 @@ def test_failed_export_stops_the_run_when_continue_on_failure_is_false() -> None
 
 def test_doc_too_large_to_export_is_skipped_even_without_continue_on_failure() -> None:
     source = make_source(build_fixture_service(), continue_on_failure=False)
-    with mock.patch.object(
-        source.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
+    with mock.patch.object(source.state_provider, "record_as_emitted") as recorded:
         aspects = run(source)
 
     # Left to stale removal: Drive will never export it.
-    assert (
-        mock.call("document", make_document_urn(DOC_HUGE))
-        not in add_to_state.call_args_list
-    )
+    huge = make_document_urn(DOC_HUGE)
+    assert not source.state_provider.stale_removal_keeps.covers(huge)
+    assert mock.call([huge]) not in recorded.call_args_list
     assert source.report.documents_export_failed == 1
     assert make_document_urn(DOC_B2) in aspects
 
@@ -781,13 +772,11 @@ def test_unparseable_doc_is_skipped_but_kept_in_state() -> None:
     svc = build_fixture_service()
     del svc.files_by_id[DOC_RUNBOOK]["name"]
     source = make_source(svc)
-    with mock.patch.object(
-        source.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
-        aspects = run(source)
+    aspects = run(source)
 
     assert make_document_urn(DOC_RUNBOOK) not in aspects
-    add_to_state.assert_any_call("document", make_document_urn(DOC_RUNBOOK))
+    keeps = source.state_provider.stale_removal_keeps
+    assert keeps.covers(make_document_urn(DOC_RUNBOOK))
     assert source.report.documents_unparseable == 1
     assert source.report.warnings
     assert not source.report.failures

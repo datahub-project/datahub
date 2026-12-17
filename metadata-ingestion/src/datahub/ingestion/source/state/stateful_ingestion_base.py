@@ -305,13 +305,6 @@ class StateProviderWrapper:
         handler = handlers[0]
         return handler if handler.is_checkpointing_enabled() else None
 
-    def stale_removal_job_id(self) -> Optional[JobId]:
-        """The job id stale removal checkpoints under right now, or None when
-        stale removal is off. Use it instead of rebuilding the id, which depends
-        on how the handler was made and on `set_job_id`."""
-        handler = self._active_stale_removal_handler()
-        return handler.job_id if handler else None
-
     def previous_stale_urns(self) -> Optional[FrozenSet[str]]:
         """The URNs in the previous run's stale-removal checkpoint: what this run
         can soft-delete.
@@ -337,6 +330,22 @@ class StateProviderWrapper:
                 frozenset(last.state.urns) if last else frozenset()
             )
         return self._previous_stale_urns[job_id]
+
+    def record_as_emitted(self, urns: Iterable[str]) -> None:
+        """Track `urns` in this run's stale-removal checkpoint as if the run had
+        emitted them.
+
+        For entities the source confirmed exist without emitting them, such as
+        unchanged objects an incremental run skips. Unlike a keep, a URN the last
+        run did not have is tracked too, and these count as present in the
+        `fail_safe_threshold` check. For what the source could not read, use
+        `keep_from_stale_removal`. Without stale removal it does nothing.
+        """
+        handler = self._active_stale_removal_handler()
+        if handler is None:
+            return
+        for urn in urns:
+            handler.add_entity_to_state("", urn)
 
     def keep_from_stale_removal(
         self,
@@ -367,8 +376,9 @@ class StateProviderWrapper:
         Only URNs in the previous run's checkpoint are kept either way.
 
         The matcher sees only the URN string, because that is all a checkpoint
-        stores. URNs that hash their key, such as containers, cannot be placed in a
-        scope, so a matcher has to keep all of them or none.
+        stores. URNs that hash their key, such as containers, cannot be read back;
+        a matcher can rebuild them from the previous run's other URNs, as
+        `SkippedPaths` does from dataset names, or keep them all.
 
         Keeps apply to every stale-removal run of this source, such as each
         per-workspace checkpoint. Without stateful ingestion they do nothing.

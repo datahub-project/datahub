@@ -227,12 +227,9 @@ def _carry_forward(
     current = GenericCheckpointState()
     provider = MagicMock()
     if has_current:
-        provider.get_current_checkpoint.return_value.state = current
         provider.previous_stale_urns.return_value = frozenset(previous or [])
     else:
-        # Stale removal is off: there is no job and no state to read.
-        provider.stale_removal_job_id.return_value = None
-        provider.get_current_checkpoint.return_value = None
+        # Stale removal is off: there is no state to read.
         provider.previous_stale_urns.return_value = None
 
     def apply_keep(scope: str, *, urns: Iterable[str]) -> None:
@@ -364,7 +361,6 @@ def test_primitives_carry_forward_is_noop_without_checkpoint() -> None:
     carry.keep_kind("p1", ["model"])
     carry.flush()
     assert current.urns == []
-    provider.previous_stale_urns.assert_not_called()
     provider.keep_from_stale_removal.assert_not_called()
     no_state = CarryForward(None, PLATFORM, report=VertexAISourceReport())
     no_state.keep_kind("p1", ["model"])
@@ -376,10 +372,7 @@ def test_primitives_carry_forward_is_noop_without_last_checkpoint() -> None:
     carry.keep_kind("p1", ["model"])
     carry.flush()
     assert current.urns == []
-    # The job id comes from the stale-removal handler, not rebuilt here.
-    provider.get_current_checkpoint.assert_called_with(
-        provider.stale_removal_job_id.return_value
-    )
+    provider.keep_from_stale_removal.assert_not_called()
 
 
 def test_primitives_carry_forward_loads_last_checkpoint_once() -> None:
@@ -3901,15 +3894,15 @@ def test_lost_read_names_rate_limit_switch_for_a_quota_error() -> None:
     )
 
 
-def test_report_counts_urns_carried_forward() -> None:
-    report = VertexAISourceReport()
-    carry, _, _ = _carry_forward(
-        [_model_urn("p1.model.a_1"), _model_urn("p2.model.b_1")], report=report
+def test_flush_keeps_only_the_lost_projects_urns() -> None:
+    carry, _, provider = _carry_forward(
+        [_model_urn("p1.model.a_1"), _model_urn("p2.model.b_1")]
     )
     carry.keep_kind("p1", [ResourceKinds.MODEL])
     carry.flush()
 
-    assert report.urns_carried_forward == 1
+    [call] = provider.keep_from_stale_removal.call_args_list
+    assert call.kwargs["urns"] == {_model_urn("p1.model.a_1")}
 
 
 def test_report_counts_items_kept_after_a_stop() -> None:
@@ -4035,27 +4028,14 @@ def test_kept_models_after_an_endpoint_stop_list_no_versions() -> None:
     assert source.report.items_kept_after_stop == 200
 
 
-def test_carried_forward_counter_counts_distinct_urns() -> None:
-    report = VertexAISourceReport()
-    carry, _, _ = _carry_forward([_model_urn("p1.model.a_1")], report=report)
-    carry.keep_kind("p1", [ResourceKinds.MODEL])
-    carry.flush()
-    carry.keep_urn(_model_urn("p1.model.a_1"))
-    carry.flush()
-
-    assert report.urns_carried_forward == 1
-
-
-def test_carried_forward_counter_skips_urns_the_run_wrote() -> None:
-    report = VertexAISourceReport()
+def test_carry_forward_leaves_urns_the_run_wrote_as_written() -> None:
     written, kept = _model_urn("p1.model.a_1"), _model_urn("p1.model.b_1")
-    carry, current, _ = _carry_forward([written, kept], report=report)
+    carry, current, _ = _carry_forward([written, kept])
     current.add_checkpoint_urn(type="mlModel", urn=written)
     carry.keep_kind("p1", [ResourceKinds.MODEL])
     carry.flush()
 
-    assert set(current.urns) == {written, kept}
-    assert report.urns_carried_forward == 1
+    assert current.urns == [written, kept]
 
 
 def test_quota_stop_warning_names_one_switch() -> None:

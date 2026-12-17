@@ -978,9 +978,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.mapper.tracks_metric_consumers
             and not self.config.emit_semantic_model_entities
         )
+        self.state_provider.record_as_emitted(previous.urns)
         for urn in previous.urns:
             entity_type = guess_entity_type(urn)
-            self.stale_entity_removal_handler.add_entity_to_state(entity_type, urn)
             if clears_links and entity_type in ("chart", "dataset"):
                 self.mapper.record_metric_consumer(urn, [])
         for target in previous.usage_targets:

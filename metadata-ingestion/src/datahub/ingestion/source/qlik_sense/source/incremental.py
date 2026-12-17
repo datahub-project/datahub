@@ -17,7 +17,6 @@ from datahub.ingestion.source.qlik_sense.report_text import (
 )
 from datahub.ingestion.source.qlik_sense.source.connections import DataConnectionMixin
 from datahub.metadata.schema_classes import ContainerPropertiesClass
-from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +58,7 @@ class IncrementalMixin(DataConnectionMixin):
         ).hexdigest()
 
     def _keep_in_stale_state(self, urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state(
-            guess_entity_type(urn), urn
-        )
+        self.state_provider.record_as_emitted([urn])
 
     def _load_checkpoint(
         self, app_id: str, failures: Optional[List[str]] = None

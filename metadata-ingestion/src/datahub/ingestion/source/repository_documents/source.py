@@ -1075,7 +1075,7 @@ class RepositoryDocumentsSourceBase(
         return chosen
 
     def _register_document_for_stale_removal(self, document_urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state("document", document_urn)
+        self.state_provider.record_as_emitted([document_urn])
 
     def _keep_previous_documents(self, scope: str) -> None:
         """Keep the last run's documents from stale removal.

@@ -86,8 +86,8 @@ Configs". On top of that:
   plus `state_provider.keep_from_stale_removal(scope, matcher)`, matching every URN under it.
   Pass `urns=` when the kept URNs are known; read the last run's with
   `state_provider.previous_stale_urns()`, never a hand-built job id.
-- `add_entity_to_state` is only for entities the source confirmed exist this run (such as
-  unchanged objects an incremental run skips); what it could not read goes through the keep.
+- Sources never write to `StaleEntityRemovalHandler`. `state_provider.record_as_emitted(urns)`
+  is for entities confirmed to exist this run; what could not be read goes through the keep.
 - Never drop data silently: every `except` on the ingestion path ends in a `report.*` call
   or a counter. No broad `except Exception: pass`.
 - Release per-run resources (connections, temp tables, warehouses) in `finally` or `close()`.

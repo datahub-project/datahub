@@ -1,7 +1,7 @@
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional, Type
+from typing import Any, Dict, Iterable, List, Optional, Type
 from unittest.mock import MagicMock, PropertyMock, create_autospec, patch
 
 import pytest
@@ -18,6 +18,7 @@ from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.s3.source import S3Source
 from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parquet
 from datahub.metadata.schema_classes import (
+    ContainerPropertiesClass,
     DataPlatformInstanceClass,
     DatasetPropertiesClass,
     GlobalTagsClass,
@@ -816,6 +817,53 @@ def test_a_skipped_table_keeps_the_urn_the_source_emitted_for_it(
     assert not second_run.state_provider.stale_removal_keeps.covers(
         orders_urn.replace("orders", "gone")
     )
+
+
+def _containers_by_name(aspects: Dict[str, List[Any]]) -> Dict[str, str]:
+    return {
+        aspect.name: urn
+        for urn, urn_aspects in aspects.items()
+        for aspect in urn_aspects
+        if isinstance(aspect, ContainerPropertiesClass)
+    }
+
+
+def test_a_skipped_folder_keeps_only_the_containers_its_tables_sit_in(
+    s3_client: S3Client,
+) -> None:
+    # Pins the containers rebuilt from dataset names to the ones the source emits.
+    s3_client.create_bucket(Bucket="bkt")
+    for key in ("Data/Events/1.csv", "Data/Orders/1.csv", "Other/Logs/1.csv"):
+        s3_client.put_object(Bucket="bkt", Key=key, Body=CSV_BODY)
+    config: Dict[str, Any] = {
+        "aws_config": AWS_CONFIG,
+        "platform_instance": "My_Instance",
+    }
+    path_spec = {"include": "s3://bkt/*/{table}/*.csv", "table_name": "{table}"}
+
+    first_run = aspects_by_urn(
+        make_s3_source(path_spec, **config).get_workunits_internal()
+    )
+    containers = _containers_by_name(first_run)
+    s3_client.delete_object(Bucket="bkt", Key="Other/Logs/1.csv")
+
+    second_run = make_s3_source(path_spec, **config)
+    get_folder_info = second_run.get_folder_info
+
+    def fail_events(spec: PathSpec, uri: str) -> Iterable[Any]:
+        if "/Events" in uri:
+            raise ConnectionClosedError(endpoint_url="https://bkt")
+        return get_folder_info(spec, uri)
+
+    second_run.skipped_paths.previous_urns = lambda: frozenset(first_run)
+    with patch.object(second_run, "get_folder_info", side_effect=fail_events):
+        list(second_run.get_workunits_internal())
+
+    keeps = second_run.state_provider.stale_removal_keeps
+    assert keeps.covers(containers["bkt"])
+    assert keeps.covers(containers["Data"])
+    # Only `Logs` sat in `Other`, and it is gone.
+    assert not keeps.covers(containers["Other"])
 
 
 def test_listing_error_in_one_table_skips_only_that_table(s3_client: S3Client) -> None:

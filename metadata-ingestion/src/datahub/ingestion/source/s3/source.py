@@ -301,8 +301,11 @@ class S3Source(StatefulIngestionSourceBase):
         # shows the endpoint is right: a bucket can be in all three.
         self._missing_buckets: Set[str] = set()
         self._unread_buckets: Set[str] = set()
-        self._skipped_paths = SkippedPaths(
-            self.source_config.platform, self.source_config.platform_instance
+        self.skipped_paths = SkippedPaths(
+            self.source_config.platform,
+            self.source_config.platform_instance,
+            self.source_config.env,
+            self.state_provider.previous_stale_urns,
         )
         self._read_buckets: Set[str] = set()
 
@@ -887,7 +890,7 @@ class S3Source(StatefulIngestionSourceBase):
         report_skipped_listing(
             self.report,
             self.state_provider,
-            self._skipped_paths,
+            self.skipped_paths,
             title="Failed to list S3 path",
             message="Listing this path failed, so it was skipped and its datasets from "
             "the previous run were kept from stale-metadata removal.",

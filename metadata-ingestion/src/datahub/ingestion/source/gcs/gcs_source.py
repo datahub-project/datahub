@@ -449,6 +449,11 @@ class GCSSource(StatefulIngestionSourceBase):
         self.report: GCSSourceReport = GCSSourceReport()
         self.platform: str = PLATFORM_GCS
         self.s3_source = self.create_equivalent_s3_source(ctx)
+        # The inner source has no checkpoint of its own: stale removal runs on
+        # this source's, so the containers of skipped folders are placed from it.
+        self.s3_source.skipped_paths.previous_urns = (
+            self.state_provider.previous_stale_urns
+        )
 
     @classmethod
     def create(cls, config_dict: dict, ctx: PipelineContext) -> "GCSSource":

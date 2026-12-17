@@ -1,6 +1,16 @@
 import functools
 import logging
-from typing import Iterable, Iterator, List, Optional, Set, Tuple
+from typing import (
+    AbstractSet,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+)
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict
@@ -328,19 +338,40 @@ class SkippedPaths:
     Every skipped listing adds a prefix here instead of registering its own
     matcher, so checking a stale URN costs one parse and a set lookup per level
     of its path, however many listings failed.
+
+    Bucket and folder container URNs hash their path, so they cannot be read
+    back. They are rebuilt instead from the dataset names of the last run: a
+    container is kept when a kept dataset sits in it, released when only
+    datasets that are gone did, and kept when no dataset names it (such as an
+    account container, or a path lowercased in the URNs).
     """
 
-    def __init__(self, platform: str, platform_instance: Optional[str]) -> None:
+    def __init__(
+        self,
+        platform: str,
+        platform_instance: Optional[str],
+        env: str,
+        previous_urns: Callable[[], Optional[AbstractSet[str]]],
+    ) -> None:
         self._platform = platform
+        self._platform_instance = platform_instance
         self._instance_prefix = (
             _comparable_name(f"{platform_instance}.") if platform_instance else ""
         )
+        self._container_keys = ContainerWUCreator(platform, platform_instance, env)
+        # Set by a source that reads the last run through another state provider,
+        # as GCS does for the S3 source it wraps.
+        self.previous_urns = previous_urns
         self._whole_instance = False
         self._prefixes: Set[str] = set()
         # Every folder above a skipped prefix.
         self._above_prefixes: Set[str] = set()
+        # Built on the first container asked about; a new prefix rebuilds them.
+        self._known_containers: Optional[Set[str]] = None
+        self._needed_containers: Set[str] = set()
 
     def add(self, dataset_name_prefix: str) -> None:
+        self._known_containers = None
         if not dataset_name_prefix:
             self._whole_instance = True
             return
@@ -351,11 +382,12 @@ class SkippedPaths:
     def __call__(self, urn: str) -> bool:
         entity_type = guess_entity_type(urn)
         if entity_type == "container":
-            # Container URNs hash their path, so they cannot be told apart by path;
-            # all are kept so the skipped datasets keep their browse path.
-            return True
+            return self._keeps_container(urn)
         if entity_type != "dataset":
             return False
+        return self._keeps_dataset(urn)
+
+    def _keeps_dataset(self, urn: str) -> bool:
         dataset = _comparable_dataset(urn)
         if dataset is None or dataset.platform != self._platform:
             return False
@@ -369,6 +401,63 @@ class SkippedPaths:
             # the folder skipped is a `{dept}` one, had files there that were not seen.
             or name in self._above_prefixes
         )
+
+    def _keeps_container(self, urn: str) -> bool:
+        if self._known_containers is None:
+            self._index_containers()
+        assert self._known_containers is not None
+        return urn not in self._known_containers or urn in self._needed_containers
+
+    def _index_containers(self) -> None:
+        known: Set[str] = set()
+        needed: Set[str] = set()
+        # Stale removal has already read this checkpoint, so this is cached. If it
+        # still raises, stale removal reports a failure and deletes nothing.
+        previous = self.previous_urns()
+        self._known_containers, self._needed_containers = known, needed
+        container_urns: Dict[str, str] = {}
+        for urn in previous or ():
+            if guess_entity_type(urn) != "dataset":
+                continue
+            paths = self._container_paths(urn)
+            if not paths:
+                continue
+            urns = [
+                container_urns.get(path) or self._container_urn(container_urns, path)
+                for path in paths
+            ]
+            known.update(urns)
+            if self._keeps_dataset(urn):
+                needed.update(urns)
+
+    def _container_paths(self, dataset_urn: str) -> List[str]:
+        """The bucket and the folder paths a dataset sits in, as the container keys
+        spell them: `bkt/a/b/t` gives `bkt`, `bkt/a` and `bkt/a/b`."""
+        try:
+            dataset = DatasetUrn.from_string(dataset_urn)
+        except InvalidUrnError:
+            return []
+        if dataset.get_data_platform_urn().platform_name != self._platform:
+            return []
+        name = unquote(dataset.name)
+        if self._platform_instance:
+            instance_prefix = f"{self._platform_instance}."
+            if not name.startswith(instance_prefix):
+                return []
+            name = name[len(instance_prefix) :]
+        parts = name.split("/")
+        if len(parts) < 2:
+            return []
+        return ["/".join(parts[:end]) for end in range(1, len(parts))]
+
+    def _container_urn(self, cache: Dict[str, str], path: str) -> str:
+        key = (
+            self._container_keys.gen_folder_key(path)
+            if "/" in path
+            else self._container_keys.gen_bucket_key(path)
+        )
+        cache[path] = key.as_urn()
+        return cache[path]
 
 
 def _folders_above(name: str) -> Iterator[str]:

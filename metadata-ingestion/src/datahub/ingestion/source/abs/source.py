@@ -170,7 +170,10 @@ class ABSSource(StatefulIngestionSourceBase):
         # A missing container is left out: it is its own failure.
         self._listing_errors = 0
         self._skipped_paths = SkippedPaths(
-            self.source_config.platform, self.source_config.platform_instance
+            self.source_config.platform,
+            self.source_config.platform_instance,
+            self.source_config.env,
+            self.state_provider.previous_stale_urns,
         )
         config_report = {
             config_option: config.model_dump().get(config_option)

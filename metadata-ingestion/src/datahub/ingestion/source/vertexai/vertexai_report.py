@@ -16,7 +16,6 @@ _COUNTER_LOCK = threading.Lock()
 
 @dataclass
 class VertexAISourceReport(StaleEntityRemovalSourceReport):
-    urns_carried_forward: int = 0
     items_kept_after_stop: int = 0
     pipeline_task_details_without_step: int = 0
     pipeline_task_details_extra_roots: int = 0
@@ -39,10 +38,6 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     temporary_error_retries: TopKDict[str, int] = field(default_factory=int_top_k_dict)
     # Every lost read by project, in full: warnings and failures keep only samples.
     lost_reads: Dict[str, List[str]] = field(default_factory=dict)
-
-    def report_urns_carried_forward(self, count: int) -> None:
-        with _COUNTER_LOCK:
-            self.urns_carried_forward += count
 
     def report_item_kept_after_stop(self) -> None:
         with _COUNTER_LOCK:

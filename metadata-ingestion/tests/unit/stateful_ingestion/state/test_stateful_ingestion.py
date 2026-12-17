@@ -847,7 +847,6 @@ def test_previous_stale_urns_reads_the_handlers_current_job() -> None:
 
     handler.set_job_id("ws_a")
     assert state_provider.previous_stale_urns() == {_dataset_urn("a")}
-    assert state_provider.stale_removal_job_id() == "dummy_stale_entity_removal_ws_a"
     handler.set_job_id("ws_b")
     assert state_provider.previous_stale_urns() == {_dataset_urn("b")}
     handler.set_job_id("ws_a")
@@ -861,7 +860,6 @@ def test_previous_stale_urns_is_none_when_stale_removal_is_off() -> None:
     state_provider.get_last_checkpoint = mock.Mock()  # type: ignore[method-assign]
 
     assert state_provider.previous_stale_urns() is None
-    assert state_provider.stale_removal_job_id() is None
     state_provider.get_last_checkpoint.assert_not_called()
 
 
