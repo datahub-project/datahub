@@ -87,6 +87,12 @@ class MQueryLineageConfig(Protocol):
         self, platform_pair: DataPlatformPair
     ) -> bool: ...
 
+    # Whether Power BI dataflows are ingested this run. A dataflow navigation
+    # with no literal dataflowId/entity step is only worth a warning then; a
+    # connector that never ingests dataflows returns False.
+    @property
+    def extract_dataflows(self) -> bool: ...
+
 
 class MQueryColumn(Protocol):
     name: str

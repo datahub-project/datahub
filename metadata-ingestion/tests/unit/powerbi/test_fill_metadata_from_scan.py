@@ -35,6 +35,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_user,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    auto_stale_entity_removal,
+)
 from datahub.utilities.file_backed_collections import FileBackedDict
 from tests.unit.powerbi.conftest import make_dataset, make_table, make_workspace
 
@@ -611,6 +614,46 @@ def test_get_workunits_internal_modified_since_branch_runs_per_workspace():
         f"set_job_id must be called once per workspace; got {job_ids}"
     )
     assert source._apply_workunit_processors.call_count == 2
+
+
+def test_modified_since_phase_2_failure_skips_that_workspaces_stale_removal():
+    """admin_scan reports a Phase 2 failure as a warning, which does not stop
+    stale-entity removal. Only the workspace container and dataflows are
+    emitted, so running removal for that workspace's checkpoint would
+    soft-delete its reports, dashboards and models."""
+    workspaces = [_make_workspace("WS-A"), _make_workspace("WS-B")]
+    source = _make_source(
+        workspaces_to_return=workspaces,
+        excluded_ids=set(),
+        modified_since="2024-01-01T00:00:00",
+    )
+    source.powerbi_client.fill_regular_metadata_detail = mock.MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda workspace: _raise_for(workspace, "WS-A")
+    )
+    source.stale_entity_removal_handler = mock.MagicMock()  # type: ignore[assignment]
+    source.state_provider = mock.MagicMock()  # type: ignore[assignment]
+    source._apply_workunit_processors = mock.MagicMock(return_value=iter([]))  # type: ignore[method-assign]
+
+    list(source.get_workunits_internal())
+
+    set_job_id = cast(mock.MagicMock, source.stale_entity_removal_handler.set_job_id)
+    assert [call.args[0] for call in set_job_id.call_args_list] == ["WS-B"]
+    applied = [
+        any(
+            getattr(processor, "func", None) is auto_stale_entity_removal
+            for processor in call.args[0]
+        )
+        for call in source._apply_workunit_processors.call_args_list
+    ]
+    assert applied == [False, True]
+    assert [w.title for w in source.reporter.warnings] == [
+        "Failed to Fetch Workspace Metadata"
+    ]
+
+
+def _raise_for(workspace: Workspace, failing_id: str) -> None:
+    if workspace.id == failing_id:
+        raise RuntimeError("phase 2 failed")
 
 
 def test_get_workunits_internal_batches_phase_1_by_scan_batch_size():

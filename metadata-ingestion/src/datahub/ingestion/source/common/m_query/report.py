@@ -43,6 +43,9 @@ class MQueryLineageReport(SourceReport):
     # the model table (a calculated column, or a column the model dropped).
     cll_dropped_not_a_source_column: int = 0
     cll_dropped_columns: LossyList[str] = field(default_factory=LossyList)
+    # PowerPlatform.Dataflows / PowerBI.Dataflows navigations without a
+    # literal dataflowId or entity step.
+    dataflow_references_unresolved: int = 0
 
     def report_athena_overrides_matched(self, indexes: Iterable[int]) -> None:
         self._athena_table_platform_overrides_matched.update(indexes)

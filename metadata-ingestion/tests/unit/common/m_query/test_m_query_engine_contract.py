@@ -42,6 +42,7 @@ class _Config:
         str, BigQueryExternalQueryPlatformDetail
     ] = field(default_factory=dict)
     athena_table_platform_override: Sequence[AthenaTableOverride] = ()
+    extract_dataflows: bool = False
 
     def is_upstream_platform_in_dataset_type_mapping(
         self, platform_pair: DataPlatformPair
