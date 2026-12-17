@@ -132,7 +132,7 @@ class GitLabDocumentsSource(RepositoryDocumentsSourceBase[GitLabDocumentsSourceC
         except Exception as exc:
             # The named projects can still be imported; the group's documents
             # from earlier runs are kept.
-            self._keep_previous_documents()
+            self._keep_previous_documents(f"projects of group {group}")
             self.report.warning(
                 title="Group projects not listed",
                 message=(
@@ -154,7 +154,9 @@ class GitLabDocumentsSource(RepositoryDocumentsSourceBase[GitLabDocumentsSourceC
             allowed=self.config.project_pattern.allowed,
         )
         if listing.truncated:
-            self._keep_previous_documents()
+            self._keep_previous_documents(
+                f"projects of group {group} past max_projects"
+            )
             self.report.warning(
                 title="Group projects truncated by max_projects",
                 message=(

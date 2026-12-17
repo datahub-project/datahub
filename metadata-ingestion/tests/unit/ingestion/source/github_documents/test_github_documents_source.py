@@ -277,18 +277,12 @@ def test_partial_listing_keeps_previous_documents(
         ],
         tree_truncated=tree_truncated,
     )
-    previous_urn = "urn:li:document:not-listed"
-    handler = source.stale_entity_removal_handler
-    handler.checkpointing_enabled = True
-    handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
-    source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
-        return_value=MagicMock(state=MagicMock(urns=[previous_urn]))
-    )
-
     list(source.get_workunits_internal())
 
     # Kept rather than soft-deleted, without failing the run.
-    handler.add_entity_to_state.assert_any_call("", previous_urn)
+    assert source.state_provider.stale_removal_keeps.covers(
+        "urn:li:document:not-listed"
+    )
     assert warning_title in {entry.title for entry in source.report.warnings}
     assert not source.report.failures
 

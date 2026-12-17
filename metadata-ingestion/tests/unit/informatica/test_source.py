@@ -1149,20 +1149,15 @@ class TestFilteringAndErrorHandling:
         flow_urn = str(source._make_taskflow(tf).urn)
         orchestrate_urn = str(DataJobUrn(flow_urn, "orchestrate"))
         other_urn = "urn:li:dataFlow:(informatica,other,PROD)"
-        source._previous_state_urns = {flow_urn, orchestrate_urn, other_urn}
         with (
             patch.object(source.client, "list_objects", return_value=iter([tf])),
             patch.object(source.client, "prefetch_taskflow_definitions"),
             patch.object(source, "_make_taskflow", side_effect=ValueError("bad")),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
             assert list(source._extract_taskflows()) == []
-        assert {c.args[1] for c in add_to_state.call_args_list} == {
-            flow_urn,
-            orchestrate_urn,
-        }
+        keeps = source.state_provider.stale_removal_keeps
+        kept = keeps.select([flow_urn, orchestrate_urn, other_urn])
+        assert set(kept) == {flow_urn, orchestrate_urn}
 
     def test_bad_folder_keeps_previous_containers(self):
         source = _make_source()
@@ -1170,21 +1165,16 @@ class TestFilteringAndErrorHandling:
             id="f-1", name="Sales", path="/Explore/P/Sales", object_type="Folder"
         )
         container_urn = "urn:li:container:abc"
-        source._previous_state_urns = {
-            container_urn,
-            "urn:li:dataFlow:(informatica,other,PROD)",
-        }
+        previous = [container_urn, "urn:li:dataFlow:(informatica,other,PROD)"]
         with (
             patch.object(source, "_iter_with_tags", return_value=iter([folder])),
             patch.object(
                 source, "_resolve_parent_project", side_effect=KeyError("bad")
             ),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
         ):
             list(source._emit_folders())
-        add_to_state.assert_called_once_with("", container_urn)
+        keeps = source.state_provider.stale_removal_keeps
+        assert keeps.select(previous) == [container_urn]
         assert not source.report.failures
 
     def test_extract_taskflows_batches_prefetch_into_single_call(self):
@@ -1451,45 +1441,30 @@ class TestTaskflowStepEmission:
         source = self._prepared_source()
         flow = source._make_taskflow(self.TF_OBJ)
         orchestrate_urn = str(DataJob(name="orchestrate", flow=flow).urn)
-        source._previous_state_urns = {orchestrate_urn}
-        with (
-            patch.object(source.client, "get_taskflow_definition", return_value=None),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
-        ):
+        with patch.object(source.client, "get_taskflow_definition", return_value=None):
             list(source._emit_taskflow_steps(self.TF_OBJ, flow))
-        add_to_state.assert_called_once_with("", orchestrate_urn)
+        keeps = source.state_provider.stale_removal_keeps
+        assert keeps.select([orchestrate_urn, "urn:li:dataFlow:(x,y,PROD)"]) == [
+            orchestrate_urn
+        ]
 
     def test_taskflow_without_id_does_not_keep_orchestrate_job(self):
         source = self._prepared_source()
         tf = IdmcObject(id="", name="daily_refresh", path="", object_type="TASKFLOW")
         flow = source._make_taskflow(tf)
-        source._previous_state_urns = {str(DataJob(name="orchestrate", flow=flow).urn)}
-        with (
-            patch.object(source.client, "get_taskflow_definition", return_value=None),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
-        ):
+        with patch.object(source.client, "get_taskflow_definition", return_value=None):
             list(source._emit_taskflow_steps(tf, flow))
-        add_to_state.assert_not_called()
+        assert not source.state_provider.stale_removal_keeps
 
     def test_stepless_definition_does_not_keep_orchestrate_job(self):
         source = self._prepared_source()
         flow = source._make_taskflow(self.TF_OBJ)
-        source._previous_state_urns = {str(DataJob(name="orchestrate", flow=flow).urn)}
         source.client._taskflow_definition_cache[self.TF_OBJ.id] = TaskflowDefinition(
             taskflow_id=self.TF_OBJ.id, taskflow_name=self.TF_OBJ.name
         )
-        with (
-            patch.object(source.client, "get_taskflow_definition", return_value=None),
-            patch.object(
-                source.stale_entity_removal_handler, "add_entity_to_state"
-            ) as add_to_state,
-        ):
+        with patch.object(source.client, "get_taskflow_definition", return_value=None):
             list(source._emit_taskflow_steps(self.TF_OBJ, flow))
-        add_to_state.assert_not_called()
+        assert not source.state_provider.stale_removal_keeps
 
     def test_chains_mts_and_orchestrate_sits_at_end(self):
         # Taskflow step order (s1 → s2) is surfaced as: MT2.inputDatajobs

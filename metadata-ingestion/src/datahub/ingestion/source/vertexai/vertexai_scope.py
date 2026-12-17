@@ -528,14 +528,22 @@ class CarryForward:
                 {s.project for s, t in unkept if t == _DATA_FLOW}, last_urns
             )
         prefixes = tuple(self._prefixes)
-        state = current.state
-        # Counted as a difference so URNs this run wrote itself are not counted.
-        urns_before = len(state.urns)
+        # The stream has ended, so what this run wrote is final: one pass decides
+        # the kept URNs, and stale removal, which applies the keep and leaves kept
+        # URNs out of its fail_safe_threshold check, only looks them up.
+        written = set(current.state.urns)
+        kept: Set[str] = set()
         for urn in last.state.urns:
+            if urn in written:
+                continue
             entity_type = guess_entity_type(urn)
             if entity_type in broad_types or self._keeps(urn, entity_type, prefixes):
-                state.add_checkpoint_urn(type=entity_type, urn=urn)
-        self._report.report_urns_carried_forward(len(state.urns) - urns_before)
+                kept.add(urn)
+        self._report.report_urns_carried_forward(len(kept))
+        if kept:
+            self._state_provider.keep_from_stale_removal(
+                "Vertex AI reads this run lost", kept.__contains__
+            )
 
     def _keeps(self, urn: str, entity_type: str, prefixes: Tuple[str, ...]) -> bool:
         if urn in self._urns:

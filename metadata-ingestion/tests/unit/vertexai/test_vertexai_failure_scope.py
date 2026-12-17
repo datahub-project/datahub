@@ -239,6 +239,15 @@ def _carry_forward(
         provider.get_last_checkpoint.return_value.state = GenericCheckpointState(
             urns=previous
         )
+
+    def apply_keep(scope: str, matches: Callable[[str], bool]) -> None:
+        # Stands in for StaleEntityRemovalHandler, which applies a keep to the
+        # last run's URNs that this run did not write.
+        for urn in previous or []:
+            if urn not in current.urns and matches(urn):
+                current.add_checkpoint_urn(type="", urn=urn)
+
+    provider.keep_from_stale_removal.side_effect = apply_keep
     carry = CarryForward(
         provider,
         PLATFORM,
