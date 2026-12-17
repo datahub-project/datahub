@@ -454,6 +454,17 @@ public class PlatformInstanceRegistryControllerTest {
             .getConnections();
 
     assertEquals(entries.stream().map(Entry::getKey).toList(), List.of("b".repeat(64)));
+    // Listed apart, so a consumer can say why the connection did not resolve.
+    assertEquals(
+        PlatformInstanceRegistryController.toConflicted(claims, null).stream()
+            .map(c -> c.getKey() + " " + c.getClaimedBy())
+            .toList(),
+        List.of("c".repeat(64) + " [pg-core]"));
+    Snapshot without = PlatformInstanceRegistryController.buildSnapshot(entries, true);
+    Snapshot with =
+        PlatformInstanceRegistryController.buildSnapshot(
+            entries, PlatformInstanceRegistryController.toConflicted(claims, null), true);
+    assertNotEquals(with.getVersion(), without.getVersion());
     // The disagreeing pipeline still finds it, so it can leave the conflict when it stops.
     assertEquals(
         adhoc.stream().map(ClaimedConnection::getUrn).toList(),

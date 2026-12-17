@@ -20,7 +20,11 @@ from datahub.ingestion.connection_registry.namespace import (
 from datahub.utilities.lossy_collections import LossyList, LossySet
 
 if TYPE_CHECKING:
-    from datahub.ingestion.graph.client import DataHubGraph, PlatformInstanceSnapshot
+    from datahub.ingestion.graph.client import (
+        DataHubGraph,
+        PlatformInstanceSnapshot,
+        PlatformInstanceSnapshotConflicted,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +56,23 @@ class Resolution:
 UNRESOLVED = Resolution(resolved=False)
 
 
+def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
+    """Who uses which instance on a claim recipes disagree on. Pipeline names and
+    instances are safe to report; the address is not part of the snapshot."""
+    uses = [
+        f"{pipeline} uses {raw.get('instance') or 'no instance'}"
+        for pipeline in raw.get("claimedBy") or []
+    ] + [
+        f"{c.get('pipeline')} uses {c.get('instance') or 'no instance'}"
+        for c in raw.get("conflicts") or []
+    ]
+    return (
+        "recipes disagree on its platform instance ("
+        + "; ".join(uses)
+        + "); see https://docs.datahub.com/docs/platform-instances/"
+    )
+
+
 @dataclass
 class PlatformInstanceRegistryReport(Report):
     snapshot_loaded: bool = False
@@ -73,6 +94,11 @@ class PlatformInstanceRegistryReport(Report):
     # address itself is never reported, since it was read from text that can carry
     # credentials.
     unresolved_connections: LossySet[str] = field(default_factory=LossySet)
+    # Connections whose claim does not resolve because recipes disagree on its
+    # instance, with who uses which. Counted apart from unresolved: the cause is known
+    # and the platform instances guide says how to fix it.
+    conflicted: int = 0
+    conflicted_connections: LossySet[str] = field(default_factory=LossySet)
     drift: LossyList[str] = field(default_factory=LossyList)
 
 
@@ -88,8 +114,11 @@ class PlatformInstanceResolver:
         entries: Dict[Tuple[str, str], RegistryEntry],
         report: PlatformInstanceRegistryReport,
         registry_overrides_config: bool = False,
+        conflicted: Optional[Dict[Tuple[str, str], str]] = None,
     ) -> None:
         self._entries = entries
+        # (platform, key) -> who uses which instance, for claims recipes disagree on.
+        self._conflicted = conflicted or {}
         self.report = report
         self.registry_overrides_config = registry_overrides_config
         # Drift is reported once per server, whichever consumer path saw it first.
@@ -169,10 +198,15 @@ class PlatformInstanceResolver:
                 f"{NORMALIZER_VERSION}: some of their connections may not resolve. Run "
                 "the producing pipelines with the same CLI version as this one."
             )
+        conflicted: Dict[Tuple[str, str], str] = {}
+        for raw_conflict in snapshot.get("conflicted") or []:
+            platform, key = raw_conflict.get("platform"), raw_conflict.get("key")
+            if platform and key:
+                conflicted[(platform, key)] = _describe_conflicted(raw_conflict)
         report.snapshot_loaded = True
         report.snapshot_entries = len(entries)
         report.snapshot_complete = bool(snapshot.get("complete", True))
-        return cls(entries, report, registry_overrides_config)
+        return cls(entries, report, registry_overrides_config, conflicted)
 
     @property
     def has_claims(self) -> bool:
@@ -225,6 +259,11 @@ class PlatformInstanceResolver:
         if found.resolved:
             self.report.resolved_from_registry += 1
             return found
+        reason = self._conflicted.get((key.platform, key.id)) if key else None
+        if reason is not None:
+            self.report.conflicted += 1
+            self.report.conflicted_connections.add(f"{label}: {reason}")
+            return UNRESOLVED
         if is_keyed_platform(platform):
             self.report.unresolved += 1
             self.report.unresolved_connections.add(label)

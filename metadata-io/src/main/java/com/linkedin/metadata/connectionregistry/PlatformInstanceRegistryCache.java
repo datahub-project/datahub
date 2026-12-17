@@ -255,21 +255,34 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
         .conflictingPipelines(
             conflicts.stream().map(DataPlatformConnectionConflict::getPipeline).toList())
+        .conflicts(
+            conflicts.stream()
+                .map(
+                    c ->
+                        new Conflict(
+                            c.getPipeline(),
+                            c.hasInstance() ? c.getInstance().getEntityKey().get(1) : null))
+                .toList())
         .conflicted(isConflicted(info, conflicts))
         .normalizerVersion(info.getNormalizerVersion())
         .build();
   }
 
   /**
-   * Whether pipelines reach this connection with another platform instance (or none), so it must
-   * not resolve: either instance would be wrong for the other recipe's tables. A manual claim
-   * resolves regardless, as it is how an operator pins such a server. Mirrored by is_conflicted in
-   * the Python claims module.
+   * Whether pipelines reach this connection with another platform instance (or none) and the claim
+   * must not resolve because of it. An established ACTIVE claim keeps resolving: consumers already
+   * use its instance, and a newcomer must not turn their lineage into ghosts. One that never
+   * resolved stays off until the recipes agree. A manual claim resolves regardless, as it is how an
+   * operator pins such a server. Mirrored by is_conflicted in the Python claims module.
    */
   private static boolean isConflicted(
       @Nonnull DataPlatformConnectionInfo info,
       @Nonnull List<DataPlatformConnectionConflict> conflicts) {
     if (info.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL) {
+      return false;
+    }
+    if (Boolean.TRUE.equals(info.isEstablished())
+        && info.getState() == DataPlatformConnectionClaimState.ACTIVE) {
       return false;
     }
     Urn instance = info.hasInstance() ? info.getInstance() : null;
@@ -307,9 +320,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** Pipelines that reach this connection with another platform instance, or with none. */
     @Builder.Default List<String> conflictingPipelines = List.of();
 
+    /** The same pipelines, each with the instance it uses (null for none). */
+    @Builder.Default List<Conflict> conflicts = List.of();
+
     /**
-     * True while pipelines disagree on the instance of a connector claim. Such a claim is left out
-     * of the snapshot, so consumers build URNs as they would without one.
+     * True while pipelines disagree on the instance of a connector claim that is not established.
+     * Such a claim is left out of the snapshot's entries, so consumers build URNs as they would
+     * without one, and listed as conflicted so they can say why.
      */
     boolean conflicted;
 
@@ -325,5 +342,12 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     public boolean isListing(@Nonnull String pipeline) {
       return claimedBy.contains(pipeline) || conflictingPipelines.contains(pipeline);
     }
+  }
+
+  /** A pipeline that reaches a connection with another platform instance (null for none). */
+  @Value
+  public static class Conflict {
+    String pipeline;
+    @Nullable String instance;
   }
 }

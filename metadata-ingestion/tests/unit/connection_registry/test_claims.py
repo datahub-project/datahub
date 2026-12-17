@@ -15,6 +15,7 @@ from datahub.ingestion.connection_registry.claims import (
     _is_authorization_error,
     claim_connections,
     is_conflicted,
+    is_disputed,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import (
@@ -235,7 +236,7 @@ def test_recipe_without_an_instance_conflicts_with_a_shared_claim() -> None:
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
     assert stored.claimedBy == ["sf-prod-usage"]
     assert [(c.pipeline, c.instance) for c in stored.conflicts] == [("sf-prod", None)]
-    assert is_conflicted(stored)
+    assert is_disputed(stored) and not is_conflicted(stored)
     assert len(report.claims_conflicted) == 1
 
 
@@ -248,7 +249,8 @@ def test_recipe_without_an_instance_conflicts_with_a_claim_it_never_held() -> No
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.claimedBy == ["sf-prod"]
-    assert is_conflicted(stored)
+    # A one-off recipe cannot take away the instance consumers already resolve.
+    assert is_disputed(stored) and not is_conflicted(stored)
     assert len(report.claims_conflicted) == 1
     assert len(again.claims_conflicted) == 1
     assert len(graph.writes) == 2
@@ -264,7 +266,7 @@ def test_only_claimant_can_change_the_env() -> None:
     assert list(report.claims_env_conflicts) == []
 
 
-def test_recipes_with_different_instances_conflict_and_neither_wins() -> None:
+def test_an_established_claim_keeps_resolving_when_another_recipe_disagrees() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"))
 
@@ -275,7 +277,8 @@ def test_recipes_with_different_instances_conflict_and_neither_wins() -> None:
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
     assert stored.claimedBy == ["sf-prod"]
     assert [c.pipeline for c in stored.conflicts] == ["other"]
-    assert is_conflicted(stored)
+    assert stored.established
+    assert is_disputed(stored) and not is_conflicted(stored)
     assert list(report.claims_rejected) == []
     assert list(report.claims_written) == []
     # Both recipes are told, not only the one that ran second.
@@ -429,6 +432,37 @@ def test_takeover_keeps_every_recipe_that_dropped_its_instance() -> None:
     stored = graph.store[_claim("prod_b").key.urn][0]
     assert [(c.pipeline, c.instance) for c in stored.conflicts] == [("first", None)]
     assert is_conflicted(stored)
+
+
+def test_a_holder_moving_its_instance_keeps_a_disputed_claim_resolving() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim(None), pipeline="adhoc")
+
+    _run(graph, _claim("prod_b"), pipeline="sf-prod")
+
+    # Its own tables now live under prod_b; switching the server off would turn their
+    # edges into ghosts because of a recipe that was already wrong under prod_a.
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_b)")
+    assert is_disputed(stored) and not is_conflicted(stored)
+
+
+def test_a_claim_that_healed_is_established_against_later_newcomers() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="first")
+    _run(graph, _claim(None), pipeline="adhoc")
+    _run(graph, _claim("prod_c"), pipeline="third")
+    claim_connections(graph, [], ConnectionClaimReport(), pipeline_name="first")
+    _run(graph, _claim("prod_c"), pipeline="third")
+    assert is_conflicted(graph.store[_claim("prod_c").key.urn][0])
+
+    claim_connections(graph, [], ConnectionClaimReport(), pipeline_name="adhoc")
+    _run(graph, _claim("prod_d"), pipeline="newcomer")
+
+    stored = graph.store[_claim("prod_c").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_c)")
+    assert is_disputed(stored) and not is_conflicted(stored)
 
 
 def test_conflict_heals_when_the_other_recipe_stops_ingesting_the_server() -> None:

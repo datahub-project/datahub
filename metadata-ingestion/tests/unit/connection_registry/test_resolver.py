@@ -100,6 +100,38 @@ def test_miss_is_reported_and_unresolved() -> None:
     assert list(resolver.report.unresolved_connections) == ["c"]
 
 
+def test_a_conflicted_claim_is_reported_with_who_uses_which_instance() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [],
+            "conflicted": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "pg_c",
+                    "claimedBy": ["analytics"],
+                    "conflicts": [{"pipeline": "reporting", "instance": None}],
+                }
+            ],
+        }
+    )
+
+    res = resolver.resolve("postgres", "pg.internal:5432", label="orders view")
+
+    assert not res.resolved
+    # Told apart from a plain miss, and named, so the lineage owner can find the cause.
+    assert resolver.report.unresolved == 0
+    assert resolver.report.conflicted == 1
+    (reported,) = list(resolver.report.conflicted_connections)
+    assert reported.startswith("orders view: ")
+    assert (
+        "analytics uses pg_c" in reported and "reporting uses no instance" in reported
+    )
+
+
 def test_a_withdrawn_claim_resolves_like_no_claim() -> None:
     # The recipe that claimed it dropped its platform_instance: the claim is retired
     # with no instance, and must not drift against or replace a consumer's instance.
