@@ -35,7 +35,7 @@ public class RepairVersionSetLatest implements NonBlockingSystemUpgrade {
                   opContext,
                   entityService,
                   aspectDao,
-                  new VersionSetLatestRepair(entityService, batchSize),
+                  new VersionSetLatestRepair(entityService, batchSize, delayMs),
                   batchSize,
                   delayMs,
                   limit,

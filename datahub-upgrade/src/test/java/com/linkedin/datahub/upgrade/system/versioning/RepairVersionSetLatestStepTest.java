@@ -2,6 +2,7 @@ package com.linkedin.datahub.upgrade.system.versioning;
 
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -41,6 +42,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatcher;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -84,16 +86,33 @@ public class RepairVersionSetLatestStepTest {
     return step(100, false);
   }
 
-  /** The SQL scan returns one versionSetProperties row per set, in this order. */
+  /**
+   * The SQL scan returns one versionSetProperties row per set, in this order, and, like the DAO,
+   * resumes at the cursor: from {@code lastUrn} on, and past it when {@code lastAspect} is the
+   * scanned aspect.
+   */
   @SuppressWarnings("unchecked")
   private void rows(Urn... sets) {
     when(aspectDao.streamAspectBatches(
             any(OperationContext.class), any(RestoreIndicesArgs.class), any(Function.class)))
         .thenAnswer(
             invocation -> {
-              scans.add(invocation.getArgument(1));
+              final RestoreIndicesArgs args = invocation.getArgument(1);
+              scans.add(args);
               final List<EbeanAspectV2> rows = new ArrayList<>();
               for (Urn set : sets) {
+                if (Boolean.TRUE.equals(args.urnBasedPagination())
+                    && args.lastUrn() != null
+                    && !args.lastUrn().isEmpty()) {
+                  final int cmp = set.toString().compareTo(args.lastUrn());
+                  final boolean pastLastAspect =
+                      args.lastAspect() == null
+                          || args.lastAspect().isEmpty()
+                          || VERSION_SET_PROPERTIES_ASPECT_NAME.compareTo(args.lastAspect()) > 0;
+                  if (cmp < 0 || (cmp == 0 && !pastLastAspect)) {
+                    continue;
+                  }
+                }
                 rows.add(
                     new EbeanAspectV2(
                         set.toString(),
@@ -203,6 +222,16 @@ public class RepairVersionSetLatestStepTest {
         .setUpgradeResult(any(), any(), any(), eq(DataHubUpgradeState.SUCCEEDED), any());
   }
 
+  /** A saved checkpoint: the last set scanned and the counters so far. */
+  private static ArgumentMatcher<Map<String, String>> checkpoint(
+      Urn lastUrn, String scanned, String failed) {
+    return map ->
+        map != null
+            && lastUrn.toString().equals(map.get("lastUrn"))
+            && scanned.equals(map.get("scanned"))
+            && failed.equals(map.get("failed"));
+  }
+
   /** U13: progress is saved after each batch, and the next run resumes from it. */
   @Test
   public void checkpointsAndResumes() {
@@ -217,14 +246,14 @@ public class RepairVersionSetLatestStepTest {
             eq(step().getUpgradeIdUrn()),
             eq(entityService),
             eq(DataHubUpgradeState.IN_PROGRESS),
-            eq(Map.of("lastUrn", SET_1.toString(), "failed", "0")));
+            argThat(checkpoint(SET_1, "1", "0")));
     verify(upgrade)
         .setUpgradeResult(
             any(),
             eq(step().getUpgradeIdUrn()),
             eq(entityService),
             eq(DataHubUpgradeState.IN_PROGRESS),
-            eq(Map.of("lastUrn", SET_2.toString(), "failed", "0")));
+            argThat(checkpoint(SET_2, "2", "0")));
 
     when(upgrade.getUpgradeResult(any(), any(), any()))
         .thenReturn(
@@ -237,8 +266,37 @@ public class RepairVersionSetLatestStepTest {
     final RestoreIndicesArgs resumed = scans.get(1);
     assertTrue(resumed.urnBasedPagination());
     assertEquals(resumed.lastUrn(), SET_1.toString());
+    assertEquals(resumed.lastAspect(), VERSION_SET_PROPERTIES_ASPECT_NAME, "starts after SET_1");
     // A set that failed before the interruption still fails the resumed run, so it reruns.
     assertEquals(resumedResult.result(), DataHubUpgradeState.FAILED);
+  }
+
+  /**
+   * A resumed run starts after the last set the interrupted run saved, so that set is neither
+   * repaired nor counted again, and its counters continue the interrupted run's.
+   */
+  @Test
+  public void resumeDoesNotRecountTheLastSavedSet() {
+    rows(SET_1, SET_2);
+    when(repair.repair(any(), eq(SET_1))).thenReturn(result(Outcome.FAILED));
+    when(repair.repair(any(), eq(SET_2))).thenReturn(result(Outcome.HEALTHY));
+    when(upgrade.getUpgradeResult(any(), any(), any()))
+        .thenReturn(
+            Optional.of(
+                new DataHubUpgradeResult()
+                    .setState(DataHubUpgradeState.IN_PROGRESS)
+                    .setResult(
+                        new StringMap(
+                            Map.of("lastUrn", SET_1.toString(), "scanned", "1", "failed", "1")))));
+
+    final UpgradeStepResult result = step().executable().apply(context);
+
+    verify(repair, never()).repair(any(), eq(SET_1));
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    final Map<String, String> counters = finalResult(DataHubUpgradeState.FAILED);
+    assertEquals(counters.get("failed"), "1", counters.toString());
+    assertEquals(counters.get("scanned"), "2", counters.toString());
+    assertEquals(counters.get("healthy"), "1", counters.toString());
   }
 
   /** A failed run scans everything again; only IN_PROGRESS carries a cursor. */

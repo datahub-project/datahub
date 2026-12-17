@@ -10,10 +10,12 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.*;
 
+import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
@@ -22,23 +24,31 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Outcome;
 import com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Result;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetFixture;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import javax.annotation.Nonnull;
 import org.testng.annotations.Test;
 
 /**
@@ -72,6 +82,7 @@ public class VersionSetLatestRepairTest {
      * on the item itself when it commits.
      */
     final Map<MCPItem, VersionProperties> sentAs = new IdentityHashMap<>();
+
     final OperationContext opContext;
 
     /**
@@ -79,12 +90,26 @@ public class VersionSetLatestRepairTest {
      *     is dropped, as a write whose precondition failed
      */
     Service(VersionSetFixture fixture, boolean commits) {
+      this(fixture, commits, Set.of());
+    }
+
+    /**
+     * @param invalid members whose re-send a proposal validator rejects (as the duplicate label or
+     *     sortId check does)
+     */
+    Service(VersionSetFixture fixture, boolean commits, Set<Urn> invalid) {
       this.fixture = fixture;
+      final EntityRegistry registry = spy(REGISTRY);
+      when(registry.getAllAspectPayloadValidators())
+          .thenReturn(invalid.isEmpty() ? List.of() : List.of(new RejectUrns(invalid)));
       // Reads always see what is stored now, including the repair's own committed writes.
       final AspectRetriever live =
           mock(
               AspectRetriever.class,
               invocation -> {
+                if ("getEntityRegistry".equals(invocation.getMethod().getName())) {
+                  return registry;
+                }
                 try {
                   return invocation
                       .getMethod()
@@ -132,7 +157,11 @@ public class VersionSetLatestRepairTest {
     }
 
     Result repair(int batchSize) {
-      return new VersionSetLatestRepair(entityService, batchSize).repair(opContext, S);
+      return repair(batchSize, 0);
+    }
+
+    Result repair(int batchSize, long delayMs) {
+      return new VersionSetLatestRepair(entityService, batchSize, delayMs).repair(opContext, S);
     }
 
     Result repair() {
@@ -161,6 +190,56 @@ public class VersionSetLatestRepairTest {
               .aspectRetriever()
               .getLatestAspectObject(opContext, set, VERSION_SET_PROPERTIES_ASPECT_NAME);
       return new VersionSetProperties(aspect.data());
+    }
+  }
+
+  /** A proposal validator that rejects the re-send of the given URNs. */
+  private static final class RejectUrns extends AspectPayloadValidator {
+    private final Set<Urn> rejected;
+    private AspectPluginConfig config =
+        AspectPluginConfig.builder()
+            .className(RejectUrns.class.getName())
+            .enabled(true)
+            .supportedOperations(List.of("UPSERT"))
+            .supportedEntityAspectNames(
+                List.of(
+                    AspectPluginConfig.EntityAspectName.builder()
+                        .entityName("*")
+                        .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+                        .build()))
+            .build();
+
+    RejectUrns(Set<Urn> rejected) {
+      this.rejected = rejected;
+    }
+
+    @Override
+    public AspectPluginConfig getConfig() {
+      return config;
+    }
+
+    @Override
+    public RejectUrns setConfig(@Nonnull AspectPluginConfig config) {
+      this.config = config;
+      return this;
+    }
+
+    @Override
+    protected Stream<AspectValidationException> validateProposedAspects(
+        @Nonnull OperationFingerprint operationContext,
+        @Nonnull Collection<? extends BatchItem> mcpItems,
+        @Nonnull com.linkedin.metadata.aspect.RetrieverContext retrieverContext) {
+      return mcpItems.stream()
+          .filter(item -> rejected.contains(item.getUrn()))
+          .map(item -> AspectValidationException.forItem(item, "duplicate version label"));
+    }
+
+    @Override
+    protected Stream<AspectValidationException> validatePreCommitAspects(
+        @Nonnull OperationFingerprint operationContext,
+        @Nonnull Collection<ChangeMCP> changeMCPs,
+        @Nonnull com.linkedin.metadata.aspect.RetrieverContext retrieverContext) {
+      return Stream.empty();
     }
   }
 
@@ -301,6 +380,70 @@ public class VersionSetLatestRepairTest {
     assertEquals(service.calls.get(0).size(), 100);
     assertEquals(service.calls.get(1).size(), 100);
     assertEquals(service.calls.get(2).size(), 50);
+  }
+
+  /**
+   * One rejected version doesn't stop the rest of its set: every other version of its chunk and of
+   * the later chunks is still re-sent and fixed; the set fails, naming the rejected version.
+   */
+  @Test
+  public void invalidVersionDoesNotStopTheRestOfTheSet() {
+    final VersionSetFixture fixture = new VersionSetFixture();
+    final List<Urn> highestFirst = new ArrayList<>();
+    for (int i = 6; i >= 0; i--) {
+      final Urn member = dataset("fix-invalid-" + i);
+      highestFirst.add(member);
+      fixture.stored(member, version(S, String.format("S%07d", i), i == 6 ? Boolean.TRUE : null));
+    }
+    fixture.stored(S, classicSet(highestFirst.get(0))).indexed(S, highestFirst.toArray(Urn[]::new));
+    // Six stale flags in chunks of two; the middle chunk holds the rejected version.
+    final Urn invalid = highestFirst.get(3);
+    final Service service = new Service(fixture, true, Set.of(invalid));
+
+    final Result result = service.repair(2);
+
+    assertEquals(result.outcome(), Outcome.FAILED, String.valueOf(result));
+    assertTrue(result.reason().contains(invalid.toString()), result.reason());
+    assertEquals(result.flagsWritten(), 5, String.valueOf(result));
+    for (Urn member : highestFirst.subList(1, highestFirst.size())) {
+      if (!member.equals(invalid)) {
+        assertEquals(
+            service.storedVersion(member).isIsLatest(), Boolean.FALSE, member + " was fixed");
+      }
+    }
+    assertFalse(service.storedVersion(invalid).hasIsLatest(), "the rejected version is unchanged");
+    assertTrue(
+        service.allWrites().stream().noneMatch(w -> w.getUrn().equals(invalid)),
+        "the rejected version is never handed to the entity service");
+  }
+
+  /** A large set is re-sent in chunks with a pause between two chunks, not in one burst. */
+  @Test
+  public void chunksOfOneSetArePaced() {
+    final VersionSetFixture fixture = new VersionSetFixture();
+    final List<Urn> highestFirst = new ArrayList<>();
+    for (int i = 6; i >= 0; i--) {
+      final Urn member = dataset("fix-paced-" + i);
+      highestFirst.add(member);
+      fixture.stored(member, version(S, String.format("S%07d", i), i == 6 ? Boolean.TRUE : null));
+    }
+    fixture.stored(S, classicSet(highestFirst.get(0))).indexed(S, highestFirst.toArray(Urn[]::new));
+    final Service service = new Service(fixture, true);
+
+    final long start = System.nanoTime();
+    final Result result = service.repair(2, 50);
+    final long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+
+    assertEquals(result.outcome(), Outcome.REPAIRED, String.valueOf(result));
+    assertEquals(service.calls.size(), 3, "three chunks");
+    assertTrue(elapsedMs >= 100, "two pauses between three chunks, took " + elapsedMs + "ms");
+  }
+
+  @Test
+  public void rejectsNegativeDelay() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new VersionSetLatestRepair(mock(EntityService.class), 100, -1));
   }
 
   /** U15, U16: a write that didn't land (rejected, or lost to a concurrent edit) fails the set. */

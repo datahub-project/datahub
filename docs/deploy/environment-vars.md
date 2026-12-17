@@ -1150,6 +1150,8 @@ Reference Links:
 | `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_ENABLED`    | `false` | Enable the one-time repair of classic version sets: each set's latest becomes its newest visible version, so search results change. Skips sets with a HEAD. Reruns on each system update while any set can't be repaired. | System Update |
 | `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_BATCH_SIZE` | `100`   | Version set repair batch size                                                                                                                                                                                             | System Update |
 | `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_DELAY_MS`   | `1000`  | Version set repair delay between batches in milliseconds                                                                                                                                                                  | System Update |
+| `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_LIMIT`      | `0`     | Version set repair: most sets to scan (0 = all). A capped run that completes counts as done; to scan more, raise or clear the limit and set `..._REPROCESS`                                                               | System Update |
+| `BOOTSTRAP_SYSTEM_UPDATE_VERSION_SET_LATEST_REPROCESS`  | `false` | Run the version set repair again even after a run completed                                                                                                                                                               | System Update |
 
 ### Domain Description Configuration
 
