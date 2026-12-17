@@ -10,6 +10,7 @@ from requests.adapters import HTTPAdapter
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.sigma.child_listing_state import ChildListingParent
 from datahub.ingestion.source.sigma.config import (
     Constant,
     SigmaSourceConfig,
@@ -3934,7 +3935,7 @@ class TestListingFailureWiring:
         api._paginated_raw_entries(
             "https://example.invalid/v2/dataModels/x/elements",
             "Unable to fetch elements for data model 'x'.",
-            scoped_to_parent=True,
+            child_listing_parent=ChildListingParent.data_model("x"),
             **kwargs,
         )
 
@@ -4043,7 +4044,7 @@ class TestListingFailureWiring:
     def test_the_child_counter_carries_an_explanation(self) -> None:
         """A bare "47" gives an operator no way to know why the run passed."""
         api = _create_sigma_api()
-        api._record_child_listing_failure()
+        api._record_child_listing_failure(ChildListingParent.data_model("x"))
 
         assert len(api.report.infos) == 1
 
@@ -4270,7 +4271,7 @@ class TestOneActionableEntryPerRunWideFailure:
             api._paginated_raw_entries(
                 "https://example.invalid/v2/dataModels/x/elements",
                 "Unable to fetch elements for data model 'x'.",
-                scoped_to_parent=True,
+                child_listing_parent=ChildListingParent.data_model("x"),
             )
 
         assert len(api.report.warnings) == 1
@@ -4709,7 +4710,7 @@ class TestPartialAndMalformedListings:
                 "https://example.invalid/v2/dataModels/x/elements",
                 SigmaDataModelElement,
                 "Unable to fetch elements for data model 'x'.",
-                scoped_to_parent=True,
+                child_listing_parent=ChildListingParent.data_model("x"),
             )
 
         assert api.report.pagination_malformed_entries_dropped == 1

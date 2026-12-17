@@ -23,6 +23,10 @@ from pydantic import BaseModel, ValidationError
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from datahub.ingestion.source.sigma.child_listing_state import (
+    ChildListingParent,
+    SigmaChildListingStateHandler,
+)
 from datahub.ingestion.source.sigma.config import (
     Constant,
     SigmaSourceConfig,
@@ -320,9 +324,15 @@ class _FilePathWalk:
 
 
 class SigmaAPI:
-    def __init__(self, config: SigmaSourceConfig, report: SigmaSourceReport) -> None:
+    def __init__(
+        self,
+        config: SigmaSourceConfig,
+        report: SigmaSourceReport,
+        child_listing_state: Optional[SigmaChildListingStateHandler] = None,
+    ) -> None:
         self.config = config
         self.report = report
+        self.child_listing_state = child_listing_state
         self.workspaces: Dict[str, Workspace] = {}
         # A token without /spec access fails every model: log the first only.
         self._spec_failure_logged = False
@@ -517,30 +527,60 @@ class SigmaAPI:
             context=f"{remedy} Could not list {what}: {context}",
         )
 
-    def _record_child_listing_failure(self) -> None:
-        """A listing scoped to ONE parent failed -- one workbook's pages, one
-        page's elements, one Data Model's elements.
+    def _record_child_listing_failure(
+        self,
+        parent: Optional[ChildListingParent],
+        unrecorded_scope: Optional[str] = None,
+    ) -> None:
+        """A listing scoped to ONE parent failed -- one workspace's or
+        folder's contents, one workbook's pages, one page's elements, one Data
+        Model's elements.
 
         Counted, not failed. The framework guard is run-wide and
         all-or-nothing, so failing here would let one flaky child call freeze
         soft-deletion for the whole tenant -- and on a tenant with thousands
-        of pages, at least one such failure per run is near certain. The loss
-        is bounded to one parent, and ``fail_safe_threshold`` still catches
-        enough of them failing to look like a mass deletion. Run-wide
-        listings do fail the run -- see :meth:`_record_enumeration_failure`.
+        of pages, at least one such failure per run is near certain. Instead
+        what the last run emitted beneath that parent is kept from stale
+        entity removal, when this connector recorded it. Run-wide listings do
+        fail the run -- see :meth:`_record_enumeration_failure`.
         """
         self.report.child_entity_listing_failed += 1
-        # One grouped entry: without it an operator reading
-        # "child_entity_listing_failed: 47" cannot tell why the run passed.
+        scope = parent.label if parent is not None else unrecorded_scope
+        if parent is None:
+            reason = "this connector does not record what such a parent holds"
+        elif self.child_listing_state is None:
+            reason = "stale metadata removal is off"
+        else:
+            keep = self.child_listing_state.keep(parent)
+            if keep.kept_urns is not None:
+                self.report.child_listing_failures_kept += 1
+                # One grouped entry: without it an operator reading
+                # "child_entity_listing_failed: 47" cannot tell why the run
+                # passed.
+                self.report.info(
+                    title="Sigma child entity listing failed",
+                    log=False,
+                    message="A listing scoped to one parent failed, so that "
+                    "parent's children are missing from this run. What the "
+                    "last run ingested beneath it is kept from stale entity "
+                    "removal rather than soft-deleted. This does not fail the "
+                    "run, which would stop stale entity removal for the whole "
+                    "tenant.",
+                    context=f"{scope}: {keep.kept_urns} entities kept",
+                )
+                return
+            reason = keep.reason
+        self.report.child_listing_failures_not_kept += 1
         self.report.info(
             title="Sigma child entity listing failed",
             log=False,
             message="A listing scoped to one parent failed, so that parent's "
-            "children are missing from this run. This does NOT fail the run: "
-            "the framework's stale-entity guard is run-wide, so failing here "
-            "would freeze soft-deletion for the whole tenant whenever a single "
-            "child call is flaky. fail_safe_threshold still covers the case "
-            "where enough of them fail to look like a mass deletion.",
+            "children are missing from this run, and the context says why "
+            "they could not be kept from stale entity removal: if it is on, "
+            "the ones the last run ingested are soft-deleted, within "
+            "fail_safe_threshold. This does not fail the run, which would stop "
+            "stale entity removal for the whole tenant.",
+            context=f"{scope}: {reason}",
         )
 
     def _log_http_error(self, message: str, *, report_warning: bool = True) -> str:
@@ -681,7 +721,9 @@ class SigmaAPI:
                 and workspace_id not in self._workspace_loss_counted
             ):
                 self._workspace_loss_counted.add(workspace_id)
-                self._record_child_listing_failure()
+                self._record_child_listing_failure(
+                    ChildListingParent.workspace(workspace_id)
+                )
         return None
 
     def fill_workspaces(self) -> None:
@@ -822,7 +864,11 @@ class SigmaAPI:
             return
         if ancestor_id not in self._file_path_loss_counted:
             self._file_path_loss_counted.add(ancestor_id)
-            self._record_child_listing_failure()
+            # Not recorded per folder: what a folder holds would repeat every
+            # entity once per folder above it.
+            self._record_child_listing_failure(
+                None, unrecorded_scope=f"contents of folder {ancestor_id}"
+            )
 
     # Pre-existing cache. It also means a failed fetch is recorded once per
     # file type rather than once per caller, since the partial map is cached.
@@ -1491,7 +1537,9 @@ class SigmaAPI:
             self._log_http_error(
                 message=f"Unable to fetch elements of page '{page.name}', workbook '{workbook.name}'. Exception: {e}"
             )
-            self._record_child_listing_failure()
+            self._record_child_listing_failure(
+                ChildListingParent.page(page.pageId, page.name, workbook.name)
+            )
             return []
 
     def get_workbook_pages(self, workbook: Workbook) -> List[Page]:
@@ -1526,7 +1574,9 @@ class SigmaAPI:
             self._log_http_error(
                 message=f"Unable to fetch pages of workbook '{workbook.name}'. Exception: {e}"
             )
-            self._record_child_listing_failure()
+            self._record_child_listing_failure(
+                ChildListingParent.workbook(workbook.workbookId, workbook.name)
+            )
             return []
 
     def _paginated_raw_entries(
@@ -1535,7 +1585,7 @@ class SigmaAPI:
         error_ctx: str,
         silent_statuses: Tuple[int, ...] = (),
         enumerates_entities: bool = False,
-        scoped_to_parent: bool = False,
+        child_listing_parent: Optional[ChildListingParent] = None,
         optional_feature: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """The dict rows of :meth:`_paginated_rows`."""
@@ -1546,7 +1596,7 @@ class SigmaAPI:
                 error_ctx,
                 silent_statuses=silent_statuses,
                 enumerates_entities=enumerates_entities,
-                scoped_to_parent=scoped_to_parent,
+                child_listing_parent=child_listing_parent,
                 optional_feature=optional_feature,
             )
             if isinstance(row, dict)
@@ -1558,7 +1608,7 @@ class SigmaAPI:
         error_ctx: str,
         silent_statuses: Tuple[int, ...] = (),
         enumerates_entities: bool = False,
-        scoped_to_parent: bool = False,
+        child_listing_parent: Optional[ChildListingParent] = None,
         optional_feature: Optional[str] = None,
     ) -> List[object]:
         """Page through a Sigma list endpoint and return every ``entries``
@@ -1573,7 +1623,7 @@ class SigmaAPI:
         a warning -- applied only to the first page so later-page
         failures still surface. ``enumerates_entities`` marks a RUN-WIDE listing
         whose rows ARE entities, so an abort fails the run rather than
-        warning; ``scoped_to_parent`` marks a listing of one parent's
+        warning; ``child_listing_parent`` marks a listing of one parent's
         children, which is counted instead -- see
         :meth:`_record_enumeration_failure` and
         :meth:`_record_child_listing_failure`.
@@ -1669,8 +1719,8 @@ class SigmaAPI:
                             f"partial_results={len(raw_entries)}, "
                             f"pages_read={pages_read}",
                         )
-                        if scoped_to_parent:
-                            self._record_child_listing_failure()
+                        if child_listing_parent is not None:
+                            self._record_child_listing_failure(child_listing_parent)
                     break
                 seen_cursors.add(cursor_key)
                 url = f"{base_url}{separator}{cursor}"
@@ -1714,8 +1764,8 @@ class SigmaAPI:
                     context=f"{where}, {detail}",
                     exc=e,
                 )
-                if scoped_to_parent:
-                    self._record_child_listing_failure()
+                if child_listing_parent is not None:
+                    self._record_child_listing_failure(child_listing_parent)
             return raw_entries
 
     # Cap per-endpoint malformed-entry warnings so a vendor regression
@@ -1731,7 +1781,7 @@ class SigmaAPI:
         error_ctx: str,
         dedup_key: Optional[Callable[[T], Hashable]] = None,
         enumerates_entities: bool = False,
-        scoped_to_parent: bool = False,
+        child_listing_parent: Optional[ChildListingParent] = None,
         optional_feature: Optional[str] = None,
     ) -> List[T]:
         """Page through a Sigma list endpoint, parsing each entry into
@@ -1757,7 +1807,7 @@ class SigmaAPI:
             base_url,
             error_ctx,
             enumerates_entities=enumerates_entities,
-            scoped_to_parent=scoped_to_parent,
+            child_listing_parent=child_listing_parent,
             optional_feature=optional_feature,
         ):
             try:
@@ -1815,7 +1865,7 @@ class SigmaAPI:
             SigmaDataModelElement,
             f"Unable to fetch elements for data model '{data_model_id}'.",
             dedup_key=lambda element: element.elementId,
-            scoped_to_parent=True,
+            child_listing_parent=ChildListingParent.data_model(data_model_id),
         )
 
     def _get_data_model_columns(self, data_model_id: str) -> List[SigmaDataModelColumn]:

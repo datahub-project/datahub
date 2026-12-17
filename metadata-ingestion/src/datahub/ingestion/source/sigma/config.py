@@ -492,12 +492,12 @@ class SigmaSourceReport(StaleEntityRemovalSourceReport):
     # Counted, not failed -- the framework guard is run-wide, so failing here
     # would freeze soft-deletion tenant-wide for one flaky call. The unit is
     # DISTINCT PARENTS; both lookup paths dedupe on their own counted-set.
-    #
-    # RESIDUAL RISK, accepted: with ingest_shared_entities False a failed
-    # workspace lookup drops that workspace's content and the run still
-    # passes, so it is soft-deleted, with only fail_safe_threshold behind it.
-    # Reached only for workspaces MISSING from the /workspaces listing.
     child_entity_listing_failed: int = 0
+    # Of those, the ones whose children from the last run were kept from stale
+    # entity removal, and the ones that could not be kept (no record from the
+    # last run, a folder, or kept for too many runs already).
+    child_listing_failures_kept: int = 0
+    child_listing_failures_not_kept: int = 0
 
     element_dm_edge: ElementDmEdgeReport = field(default_factory=ElementDmEdgeReport)
 
@@ -744,6 +744,15 @@ class SigmaSourceConfig(
     )
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = pydantic.Field(
         default=None, description="Sigma Stateful Ingestion Config."
+    )
+    max_failed_child_listing_runs_kept: int = pydantic.Field(
+        default=3,
+        ge=0,
+        description="With stateful ingestion and stale metadata removal, how many "
+        "consecutive runs a workspace, workbook, page or Data Model whose "
+        "contents cannot be listed keeps what an earlier run ingested beneath "
+        "it. After that, those entities are soft-deleted. Set to 0 to never "
+        "keep them.",
     )
     workbook_pattern: AllowDenyPattern = pydantic.Field(
         default=AllowDenyPattern.allow_all(),

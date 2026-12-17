@@ -3,6 +3,7 @@ import logging
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import partial
 from typing import (
     Any,
     Callable,
@@ -16,6 +17,8 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Type,
+    Union,
 )
 
 from sqlglot.errors import TokenError
@@ -41,15 +44,21 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import (
     CapabilityReport,
+    MetadataWorkUnitProcessor,
     SourceReport,
     TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.api.workunit_processor import WorkunitProcessor
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
     SourceCapabilityModifier,
+)
+from datahub.ingestion.source.sigma.child_listing_state import (
+    ChildListingParent,
+    SigmaChildListingStateHandler,
 )
 from datahub.ingestion.source.sigma.config import (
     PlatformDetail,
@@ -90,9 +99,15 @@ from datahub.ingestion.source.sigma.spec_parser import (
     SpecColumnRef,
     parse_data_model_spec,
 )
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
+    auto_stale_entity_removal,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
+from datahub.ingestion.workunit_processors import AutoStaleEntityRemovalProcessor
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     Status,
     SubTypes,
@@ -905,8 +920,30 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         # Per-connection set: connectionIds emitted without a
         # connection_to_platform_map entry; listed in the info message context.
         self._no_platform_map_conn_ids: Set[str] = set()
+        # Owned here rather than by the automatic processor, so the record of
+        # what each parent produced can be tied to the stale-removal state.
+        self.stale_entity_removal_handler = StaleEntityRemovalHandler(
+            state_provider=self.state_provider,
+            report=self.reporter,
+            config=self.config,
+            state_type_class=GenericCheckpointState,
+            pipeline_name=ctx.pipeline_name,
+            run_id=ctx.run_id,
+            platform=self.platform,
+        )
+        self.child_listing_state = SigmaChildListingStateHandler(
+            state_provider=self.state_provider,
+            pipeline_name=ctx.pipeline_name,
+            run_id=ctx.run_id,
+            stale_job_id=self.stale_entity_removal_handler.job_id
+            if self.stale_entity_removal_handler.is_checkpointing_enabled()
+            else None,
+            max_runs_kept=self.config.max_failed_child_listing_runs_kept,
+        )
         try:
-            self.sigma_api = SigmaAPI(self.config, self.reporter)
+            self.sigma_api = SigmaAPI(
+                self.config, self.reporter, self.child_listing_state
+            )
         except Exception as e:
             raise ConfigurationError("Unable to connect sigma API") from e
 
@@ -974,6 +1011,18 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
     def create(cls, config_dict, ctx):
         config = SigmaSourceConfig.model_validate(config_dict)
         return cls(config, ctx)
+
+    def get_excluded_workunit_processors(
+        self,
+    ) -> List[Union[str, Type[WorkunitProcessor]]]:
+        return [AutoStaleEntityRemovalProcessor]
+
+    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
+        processors = super().get_workunit_processors()
+        processors.append(
+            partial(auto_stale_entity_removal, self.stale_entity_removal_handler)
+        )
+        return processors
 
     def _gen_workbook_key(self, workbook_id: str) -> WorkbookKey:
         return WorkbookKey(
@@ -6100,17 +6149,21 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                     paths=paths + [workbook.name],
                 )
 
-            yield from self._gen_elements_workunit(
-                page.elements,
-                workbook,
-                all_input_fields,
-                paths,
-                elementId_to_chart_urn,
-                wb_element_index,
-                wb_warehouse_table_index,
-                customsql_extra_inputs or {},
-                workbook_dm_url_ids=workbook_dm_url_ids,
-                schema_refs=schema_refs,
+            yield from self.child_listing_state.scoped(
+                ChildListingParent.page(page.pageId, page.name, workbook.name).key,
+                {dashboard_urn},
+                self._gen_elements_workunit(
+                    page.elements,
+                    workbook,
+                    all_input_fields,
+                    paths,
+                    elementId_to_chart_urn,
+                    wb_element_index,
+                    wb_warehouse_table_index,
+                    customsql_extra_inputs or {},
+                    workbook_dm_url_ids=workbook_dm_url_ids,
+                    schema_refs=schema_refs,
+                ),
             )
 
             yield MetadataChangeProposalWrapper(
@@ -6289,6 +6342,17 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 ),
             ).as_workunit()
 
+    def _in_workspace(
+        self, workspace_id: Optional[str], workunits: Iterable[MetadataWorkUnit]
+    ) -> Iterable[MetadataWorkUnit]:
+        """Records `workunits` beneath their workspace, whose lookup can fail
+        on its own."""
+        if workspace_id is None:
+            return workunits
+        return self.child_listing_state.scoped(
+            ChildListingParent.workspace(workspace_id).key, set(), workunits
+        )
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:  # noqa: C901
         """DataHub Ingestion framework entry point."""
         logger.info("Sigma plugin execution is started")
@@ -6341,7 +6405,9 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             self.sigma_dataset_name_by_url_id[dataset.get_urn_part()] = dataset.name
 
         for dataset in datasets:
-            yield from self._gen_dataset_workunit(dataset)
+            yield from self._in_workspace(
+                dataset.workspaceId, self._gen_dataset_workunit(dataset)
+            )
         # Data Models are emitted before Workbooks so the workbook-to-DM
         # bridge is populated before workbook elements resolve upstreams.
         # Two-pass: populate bridges for every DM first, then emit. Required
@@ -6533,12 +6599,30 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 if data_model.dataModelId in emitted_data_model_ids:
                     continue
                 emitted_data_model_ids.add(data_model.dataModelId)
-                yield from self._gen_data_model_workunit(
-                    data_model, elementId_maps_by_dm[data_model.dataModelId]
+                yield from self._in_workspace(
+                    data_model.workspaceId,
+                    self.child_listing_state.scoped(
+                        ChildListingParent.data_model(data_model.dataModelId).key,
+                        {
+                            builder.make_container_urn(
+                                self._gen_data_model_key(data_model.dataModelId)
+                            )
+                        },
+                        self._gen_data_model_workunit(
+                            data_model, elementId_maps_by_dm[data_model.dataModelId]
+                        ),
+                    ),
                 )
                 self._dm_recovery_contexts.pop(data_model.dataModelId, None)
         for workbook in self.sigma_api.get_sigma_workbooks():
-            yield from self._gen_workbook_workunit(workbook)
+            yield from self._in_workspace(
+                workbook.workspaceId,
+                self.child_listing_state.scoped(
+                    ChildListingParent.workbook(workbook.workbookId, workbook.name).key,
+                    {self._gen_dashboard_urn(workbook.workbookId)},
+                    self._gen_workbook_workunit(workbook),
+                ),
+            )
 
         for workspace in self._get_allowed_workspaces():
             self.reporter.workspaces.processed(
@@ -6556,6 +6640,15 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 )
         yield from self._gen_sigma_dataset_upstream_lineage_workunit()
         yield from self._drain_sql_aggregators()
+        if self.child_listing_state.is_too_large():
+            self.reporter.warning(
+                title="Sigma child listing checkpoint too large",
+                message="The record of what each workspace, workbook, page and "
+                "Data Model emitted is over "
+                "stateful_ingestion.max_checkpoint_state_size, so it is not saved. "
+                "Until a run saves it, a failed child listing cannot keep that "
+                "parent's entities, and stale entity removal soft-deletes them.",
+            )
 
     def _close_customsql_state(self) -> None:
         """Close the SQL aggregators and schema resolvers so their SQLite temp files are released."""

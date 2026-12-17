@@ -105,6 +105,10 @@ def _make_source(config_overrides: Optional[dict] = None) -> SigmaSource:
     source.dm_element_urn_by_name = {}
     source._bridge_unresolved_warned = set()
     source._workbook_schema_shape_warned = False
+    source.child_listing_state = MagicMock()
+    source.child_listing_state.scoped.side_effect = lambda key, own, workunits: (
+        workunits
+    )
     return source
 
 

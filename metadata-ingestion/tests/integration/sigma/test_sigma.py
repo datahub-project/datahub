@@ -2115,6 +2115,470 @@ def test_a_dead_listing_does_not_soft_delete_what_it_could_not_list(
     assert soft_deletes(broken_path) == []
 
 
+_API = "https://aws-api.sigmacomputing.com/v2"
+_WORKBOOK_ID = "9bbbe3b0-c0c8-4fac-b6f1-8dfebfe74f8b"
+_OTHER_WORKBOOK_ID = "0c0c0c0c-0000-4000-8000-000000000002"
+_WORKSPACE_ID = "3ee61405-3be2-4000-ba72-60d36757b95b"
+# What run 1 emits beneath the first workbook: its two pages and their charts.
+_WORKBOOK_DESCENDANTS = [
+    "urn:li:dashboard:(sigma,OSnGLBzL1i)",
+    "urn:li:dashboard:(sigma,DFSieiAcgo)",
+    "urn:li:chart:(sigma,kH0MeihtGs)",
+    "urn:li:chart:(sigma,Ml9C5ezT5W)",
+    "urn:li:chart:(sigma,tQJu5N1l81)",
+]
+
+
+def _two_workbooks_overrides() -> Dict[str, Dict]:
+    """The default mock plus a second, empty workbook in the same workspace."""
+    other_file = {
+        "id": _OTHER_WORKBOOK_ID,
+        "urlId": "OtherWorkbookUrlId",
+        "name": "Other Workbook",
+        "type": "workbook",
+        "parentId": _WORKSPACE_ID,
+        "parentUrlId": "1UGFyEQCHqwPfQoAec3xJ9",
+        "permission": "edit",
+        "path": "Acryl Data",
+        "ownerId": "CPbEdA26GNQ2cM2Ra2BeO0fa5Awz1",
+        "createdBy": "CPbEdA26GNQ2cM2Ra2BeO0fa5Awz1",
+        "updatedBy": "CPbEdA26GNQ2cM2Ra2BeO0fa5Awz1",
+        "createdAt": "2024-04-15T13:44:51.477Z",
+        "updatedAt": "2024-04-15T13:51:57.302Z",
+        "isArchived": False,
+    }
+    first_file = {
+        **other_file,
+        "id": _WORKBOOK_ID,
+        "urlId": "4JRFW1HThPI1K3YTjouXI7",
+        "name": "Acryl Workbook",
+    }
+    other_workbook = {
+        "workbookId": _OTHER_WORKBOOK_ID,
+        "workbookUrlId": "OtherWorkbookUrlId",
+        "ownerId": "CPbEdA26GNQ2cM2Ra2BeO0fa5Awz1",
+        "createdBy": "CPbEdA26GNQ2cM2Ra2BeO0fa5Awz1",
+        "updatedBy": "CPbEdA26GNQ2cM2Ra2BeO0fa5Awz1",
+        "createdAt": "2024-04-15T13:44:51.477Z",
+        "updatedAt": "2024-04-15T13:51:57.302Z",
+        "name": "Other Workbook",
+        "url": "https://app.sigmacomputing.com/example/workbook/OtherWorkbookUrlId",
+        "path": "Acryl Data",
+        "latestVersion": 1,
+        "isArchived": False,
+        "workspaceId": _WORKSPACE_ID,
+    }
+    first_workbook = {
+        **other_workbook,
+        "workbookId": _WORKBOOK_ID,
+        "workbookUrlId": "4JRFW1HThPI1K3YTjouXI7",
+        "name": "Acryl Workbook",
+        "url": "https://app.sigmacomputing.com/acryldata/workbook/4JRFW1HThPI1K3YTjouXI7",
+    }
+
+    def listing(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+        return {
+            "method": "GET",
+            "status_code": 200,
+            "json": {"entries": entries, "total": len(entries), "nextPage": None},
+        }
+
+    return {
+        f"{_API}/files?typeFilters=workbook": listing([first_file, other_file]),
+        f"{_API}/workbooks": listing([first_workbook, other_workbook]),
+        f"{_API}/workbooks/{_OTHER_WORKBOOK_ID}/pages": listing([]),
+        f"{_API}/workbooks/{_OTHER_WORKBOOK_ID}/lineage": listing([]),
+        f"{_API}/workbooks/{_OTHER_WORKBOOK_ID}/columns": listing([]),
+    }
+
+
+def _first_workbook_pages_fail_and_second_is_gone() -> Dict[str, Dict]:
+    overrides = _two_workbooks_overrides()
+    for url in (f"{_API}/files?typeFilters=workbook", f"{_API}/workbooks"):
+        listing = overrides[url]["json"]
+        listing["entries"] = listing["entries"][:1]
+        listing["total"] = 1
+    overrides[f"{_API}/workbooks/{_WORKBOOK_ID}/pages"] = {
+        "method": "GET",
+        "status_code": 500,
+        "json": {},
+    }
+    return overrides
+
+
+def _run_stateful(
+    requests_mock: Any,
+    output_path: str,
+    overrides: Dict[str, Dict],
+    run_id: str = "sigma-test",
+    stateful: Optional[Dict[str, Any]] = None,
+    raise_from_status: bool = True,
+    **extra: Any,
+) -> Pipeline:
+    register_mock_api(request_mock=requests_mock, override_data=overrides)
+    config = _minimal_sigma_pipeline_config(output_path, **extra)
+    config["run_id"] = run_id
+    config["pipeline_name"] = "sigma_child_listing_test"
+    config["source"]["config"]["stateful_ingestion"] = {
+        "enabled": True,
+        "remove_stale_metadata": True,
+        "state_provider": {
+            "type": "datahub",
+            "config": {"datahub_api": {"server": "http://localhost:8080"}},
+        },
+        **(stateful or {}),
+    }
+    pipeline = Pipeline.create(config)
+    pipeline.run()
+    if raise_from_status:
+        pipeline.raise_from_status()
+    return pipeline
+
+
+def _soft_deleted(path: str) -> List[str]:
+    with open(path) as f:
+        return sorted(
+            mce["entityUrn"]
+            for mce in json.load(f)
+            if mce.get("aspectName") == "status"
+            and mce.get("aspect", {}).get("json", {}).get("removed") is True
+        )
+
+
+@pytest.mark.integration
+def test_a_failed_page_listing_keeps_the_workbooks_previous_pages(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    """Sigma URNs do not name their workbook, so stale removal cannot tell a
+    workbook's pages from any others. The connector records them itself, and a
+    run whose listing of one workbook's pages fails keeps them, while a
+    workbook that was really removed is still soft-deleted."""
+    with patch(
+        "datahub.ingestion.source.state_provider."
+        "datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+
+        healthy_path = f"{tmp_path}/run1.json"
+        _run_stateful(requests_mock, healthy_path, _two_workbooks_overrides())
+        assert _soft_deleted(healthy_path) == []
+
+        failing_path = f"{tmp_path}/run2.json"
+        failing = _run_stateful(
+            requests_mock,
+            failing_path,
+            _first_workbook_pages_fail_and_second_is_gone(),
+        )
+        # The removed workbook goes; the unlisted pages and charts stay.
+        assert _soft_deleted(failing_path) == [
+            f"urn:li:dashboard:(sigma,{_OTHER_WORKBOOK_ID})"
+        ]
+        report = _sigma_report(failing)
+        assert report.child_entity_listing_failed == 1
+        assert report.child_listing_failures_kept == 1
+        assert report.stale_removal_kept_entities == len(_WORKBOOK_DESCENDANTS)
+
+        # The failure persists: what run 2 kept is kept again.
+        persisting_path = f"{tmp_path}/run3.json"
+        persisting = _run_stateful(
+            requests_mock,
+            persisting_path,
+            _first_workbook_pages_fail_and_second_is_gone(),
+        )
+        assert _soft_deleted(persisting_path) == []
+        report = _sigma_report(persisting)
+        assert report.child_listing_failures_kept == 1
+        assert report.stale_removal_kept_entities == len(_WORKBOOK_DESCENDANTS)
+
+
+@pytest.mark.integration
+def test_a_failed_element_listing_keeps_only_that_pages_charts(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    with patch(
+        "datahub.ingestion.source.state_provider."
+        "datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+
+        _run_stateful(requests_mock, f"{tmp_path}/run1.json", {})
+        failing = _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run2.json",
+            {
+                f"{_API}/workbooks/{_WORKBOOK_ID}/pages/DFSieiAcgo/elements": {
+                    "method": "GET",
+                    "status_code": 500,
+                    "json": {},
+                }
+            },
+        )
+
+    assert _soft_deleted(f"{tmp_path}/run2.json") == []
+    report = _sigma_report(failing)
+    assert report.child_listing_failures_kept == 1
+    assert report.stale_removal_kept_entities == 1
+
+
+def _patch_checkpoint_graph(mock_datahub_graph: Any) -> Any:
+    patcher = patch(
+        "datahub.ingestion.source.state_provider."
+        "datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    )
+    mock_checkpoint = patcher.start()
+    mock_checkpoint.return_value = mock_datahub_graph
+    return patcher
+
+
+def _committed_checkpoints(mock_datahub_graph: Any) -> Dict[str, Any]:
+    """The checkpoints the mock graph holds, by entity URN; see state_helpers."""
+    return mock_datahub_graph.emit_mcp.__func__.__self__.mcps_emitted
+
+
+def _info_contexts(pipeline: Pipeline) -> List[str]:
+    return [
+        str(entry.context)
+        for entry in _sigma_report(pipeline).infos
+        if entry.title == "Sigma child entity listing failed"
+    ]
+
+
+_PAGE_2_ELEMENTS_FAIL = {
+    f"{_API}/workbooks/{_WORKBOOK_ID}/pages/DFSieiAcgo/elements": {
+        "method": "GET",
+        "status_code": 500,
+        "json": {},
+    }
+}
+
+
+@pytest.mark.integration
+def test_a_record_from_another_run_than_the_stale_state_keeps_nothing(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    """A Sigma record that was not saved with the last stale-removal state (for
+    example one over max_checkpoint_state_size) may miss entities, so it is
+    not used, and the report says that rather than "first run"."""
+    patcher = _patch_checkpoint_graph(mock_datahub_graph)
+    try:
+        _run_stateful(requests_mock, f"{tmp_path}/run1.json", {}, run_id="run-1")
+        checkpoints = _committed_checkpoints(mock_datahub_graph)
+        (record_urn,) = [urn for urn in checkpoints if "sigma_child_listings" in urn]
+        run_1_record = checkpoints[record_urn]
+        _run_stateful(requests_mock, f"{tmp_path}/run2.json", {}, run_id="run-2")
+        # As if run 2 had not saved its record: the stale state is run 2's.
+        checkpoints[record_urn] = run_1_record
+        failing = _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run3.json",
+            _PAGE_2_ELEMENTS_FAIL,
+            run_id="run-3",
+        )
+    finally:
+        patcher.stop()
+
+    assert _soft_deleted(f"{tmp_path}/run3.json") == ["urn:li:chart:(sigma,tQJu5N1l81)"]
+    report = _sigma_report(failing)
+    assert report.child_listing_failures_kept == 0
+    assert report.child_listing_failures_not_kept == 1
+    (context,) = _info_contexts(failing)
+    assert "from run run-1" in context and "run-2" in context
+
+
+@pytest.mark.integration
+def test_an_oversized_record_is_reported(tmp_path, requests_mock, mock_datahub_graph):
+    patcher = _patch_checkpoint_graph(mock_datahub_graph)
+    try:
+        pipeline = _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run1.json",
+            {},
+            stateful={"max_checkpoint_state_size": 64},
+            # The framework's own error log for the unsaved checkpoints passes
+            # an extra argument, which pytest's log capture raises on.
+            raise_from_status=False,
+        )
+    finally:
+        patcher.stop()
+
+    assert [
+        entry.title
+        for entry in _sigma_report(pipeline).warnings
+        if entry.title == "Sigma child listing checkpoint too large"
+    ] == ["Sigma child listing checkpoint too large"]
+
+
+@pytest.mark.integration
+def test_a_failed_data_model_element_listing_keeps_its_elements(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    failing_elements = get_mock_data_model_api()
+    failing_elements[
+        f"{_API}/dataModels/147a4d09-a686-4eea-b183-9b82aa0f7beb/elements"
+    ] = {
+        "method": "GET",
+        "status_code": 500,
+        "json": {},
+    }
+    patcher = _patch_checkpoint_graph(mock_datahub_graph)
+    try:
+        _run_stateful(requests_mock, f"{tmp_path}/run1.json", get_mock_data_model_api())
+        failing = _run_stateful(
+            requests_mock, f"{tmp_path}/run2.json", failing_elements
+        )
+    finally:
+        patcher.stop()
+
+    assert _soft_deleted(f"{tmp_path}/run2.json") == []
+    report = _sigma_report(failing)
+    assert report.child_listing_failures_kept == 1
+    assert report.stale_removal_kept_entities > 0
+
+
+@pytest.mark.integration
+def test_a_parent_with_nothing_beneath_it_keeps_nothing(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    failing = _two_workbooks_overrides()
+    failing[f"{_API}/workbooks/{_OTHER_WORKBOOK_ID}/pages"] = {
+        "method": "GET",
+        "status_code": 500,
+        "json": {},
+    }
+    patcher = _patch_checkpoint_graph(mock_datahub_graph)
+    try:
+        _run_stateful(
+            requests_mock, f"{tmp_path}/run1.json", _two_workbooks_overrides()
+        )
+        pipeline = _run_stateful(requests_mock, f"{tmp_path}/run2.json", failing)
+    finally:
+        patcher.stop()
+
+    report = _sigma_report(pipeline)
+    assert report.child_listing_failures_kept == 0
+    assert report.child_listing_failures_not_kept == 1
+    assert report.stale_removal_kept_scopes == []
+
+
+@pytest.mark.integration
+def test_the_age_limit_restarts_once_a_parent_lists_again(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    patcher = _patch_checkpoint_graph(mock_datahub_graph)
+    try:
+        for run, overrides in enumerate(
+            [{}, _PAGE_2_ELEMENTS_FAIL, {}, _PAGE_2_ELEMENTS_FAIL], start=1
+        ):
+            last = _run_stateful(
+                requests_mock,
+                f"{tmp_path}/run{run}.json",
+                overrides,
+                max_failed_child_listing_runs_kept=1,
+            )
+    finally:
+        patcher.stop()
+
+    assert _soft_deleted(f"{tmp_path}/run4.json") == []
+    assert _sigma_report(last).child_listing_failures_kept == 1
+
+
+@pytest.mark.integration
+def test_a_nested_failure_does_not_stretch_the_age_limit(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    """Run 2 keeps a workbook's pages for its one allowed run. In run 3 the
+    pages list again but one page's elements fail: that page's chart was
+    already kept for one run, so it is not kept again."""
+    patcher = _patch_checkpoint_graph(mock_datahub_graph)
+    try:
+        _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run1.json",
+            _two_workbooks_overrides(),
+            max_failed_child_listing_runs_kept=1,
+        )
+        _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run2.json",
+            _first_workbook_pages_fail_and_second_is_gone(),
+            max_failed_child_listing_runs_kept=1,
+        )
+        nested = _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run3.json",
+            _PAGE_2_ELEMENTS_FAIL,
+            max_failed_child_listing_runs_kept=1,
+        )
+    finally:
+        patcher.stop()
+
+    assert _soft_deleted(f"{tmp_path}/run3.json") == ["urn:li:chart:(sigma,tQJu5N1l81)"]
+    assert _sigma_report(nested).child_listing_failures_not_kept == 1
+
+
+@pytest.mark.integration
+def test_a_failed_page_listing_is_kept_only_for_a_few_runs(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    with patch(
+        "datahub.ingestion.source.state_provider."
+        "datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+
+        _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run1.json",
+            _two_workbooks_overrides(),
+            max_failed_child_listing_runs_kept=1,
+        )
+        _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run2.json",
+            _first_workbook_pages_fail_and_second_is_gone(),
+            max_failed_child_listing_runs_kept=1,
+        )
+        expired_path = f"{tmp_path}/run3.json"
+        expired = _run_stateful(
+            requests_mock,
+            expired_path,
+            _first_workbook_pages_fail_and_second_is_gone(),
+            max_failed_child_listing_runs_kept=1,
+        )
+
+    assert _soft_deleted(expired_path) == sorted(_WORKBOOK_DESCENDANTS)
+    report = _sigma_report(expired)
+    assert report.child_listing_failures_kept == 0
+    assert report.child_listing_failures_not_kept == 1
+
+
+@pytest.mark.integration
+def test_a_failed_page_listing_without_a_record_says_nothing_was_kept(
+    tmp_path, requests_mock, mock_datahub_graph
+):
+    """The first run with this connector version has no record to keep from."""
+    with patch(
+        "datahub.ingestion.source.state_provider."
+        "datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        pipeline = _run_stateful(
+            requests_mock,
+            f"{tmp_path}/run1.json",
+            _first_workbook_pages_fail_and_second_is_gone(),
+        )
+
+    report = _sigma_report(pipeline)
+    assert report.child_listing_failures_kept == 0
+    assert report.child_listing_failures_not_kept == 1
+    assert report.stale_removal_kept_entities == 0
+
+
 @pytest.mark.integration
 def test_sigma_run_fails_when_a_run_wide_listing_dies(tmp_path, requests_mock):
     """The causal chain this PR exists for, end to end through Pipeline.
