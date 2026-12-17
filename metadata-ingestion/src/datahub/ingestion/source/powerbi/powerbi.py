@@ -16,6 +16,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Literal,
     Mapping,
     Optional,
     Set,
@@ -160,6 +161,14 @@ from datahub.utilities.urns.urn_iter import lowercase_dataset_urn
 
 # Logger instance
 logger = logging.getLogger(__name__)
+
+# Most filters serialized into the `filters` custom property of a report or page.
+MAX_FILTERS_IN_PROPERTY = 50
+FILTER_PROPERTY_KEYS = (
+    Constant.FILTERS,
+    Constant.FILTER_COUNT,
+    Constant.FILTERS_TRUNCATED,
+)
 
 
 def _truncate(value: Optional[str]) -> Optional[str]:
@@ -2385,6 +2394,25 @@ class Mapper:
         # Return set of work_unit
         return deduplicate_list(work_units, lambda wu: wu.id)
 
+    def _filter_properties(
+        self, filters: List[powerbi_data_classes.ReportFilter]
+    ) -> Dict[str, str]:
+        """Report or page filters as `filters` (a JSON list) and `filterCount`
+        custom properties; empty when the report declares none. The list is
+        capped so a filter-heavy report cannot bloat the aspect; `filterCount`
+        still reports the full number."""
+        if not filters:
+            return {}
+        kept = filters[:MAX_FILTERS_IN_PROPERTY]
+        properties = {
+            Constant.FILTERS: json.dumps([f.to_dict() for f in kept]),
+            Constant.FILTER_COUNT: str(len(filters)),
+        }
+        if len(kept) < len(filters):
+            properties[Constant.FILTERS_TRUNCATED] = "true"
+            self.__reporter.report_filters_truncated += len(filters) - len(kept)
+        return properties
+
     def _page_input_fields_mcp(
         self,
         page: powerbi_data_classes.Page,
@@ -2484,6 +2512,7 @@ class Mapper:
                 custom_properties[Constant.VISUAL_COUNT] = str(page.visual_count)
             if page.visual_types:
                 custom_properties[Constant.VISUAL_TYPES] = ", ".join(page.visual_types)
+            custom_properties.update(self._filter_properties(page.filters))
 
             # Create chartInfo mcp
             # Set chartUrl only if tile is created from Report
@@ -2594,6 +2623,7 @@ class Mapper:
             lastModified=ChangeAuditStamps(),
             dashboardUrl=report.webUrl,
             datasetEdges=dataset_edges,
+            customProperties=self._filter_properties(report.filters),
         )
 
         info_mcp = MetadataChangeProposalWrapper(
@@ -3163,11 +3193,22 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             clear_dataset_edges = not self.mapper.should_emit_report_dataset_edges(
                 report
             )
+            # With extract_report_filters off the patch leaves the filter
+            # keys alone, so a recipe without the flag emits what it did
+            # before. With it on, a patch replaces them only when this run
+            # read all of the report's filters: a refused, failed, skipped or
+            # partial read keeps what is stored. A full upsert always writes
+            # what this run has.
+            report_filter_keys: Optional[Literal["replace", "keep"]] = None
+            if self.source_config.extract_report_filters:
+                report_filter_keys = "replace" if report.filters_read else "keep"
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
                 wu = self._get_dashboard_patch_work_unit(
-                    work_unit, clear_dataset_edges=clear_dataset_edges
+                    work_unit,
+                    report_filter_keys=report_filter_keys,
+                    clear_dataset_edges=clear_dataset_edges,
                 )
                 if wu is not None:
                     yield wu
@@ -3175,29 +3216,48 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         yield from self.extract_independent_datasets(workspace)
 
     def _get_dashboard_patch_work_unit(
-        self, work_unit: MetadataWorkUnit, *, clear_dataset_edges: bool = False
+        self,
+        work_unit: MetadataWorkUnit,
+        *,
+        report_filter_keys: Optional[Literal["replace", "keep"]] = None,
+        clear_dataset_edges: bool = False,
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
             work_unit.get_aspect_of_type(DashboardInfoClass)
         )
 
-        if dashboard_info_aspect and self.source_config.patch_metadata:
-            patch = dashboard_info_patch_builder(
-                work_unit.get_urn(),
-                dashboard_info_aspect,
-                work_unit.metadata.systemMetadata,
-            )
-            if clear_dataset_edges:
-                patch.set_dataset_edges([])
-            mcps = patch.build()
-            if not mcps:
-                return None
-            mcp = mcps[0]
-            return MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
-            )
-        else:
+        if not (dashboard_info_aspect and self.source_config.patch_metadata):
             return work_unit
+        if report_filter_keys == "keep" and dashboard_info_aspect.customProperties:
+            dashboard_info_aspect = DashboardInfoClass.from_obj(
+                dashboard_info_aspect.to_obj()
+            )
+            for key in FILTER_PROPERTY_KEYS:
+                dashboard_info_aspect.customProperties.pop(key, None)
+        patch = dashboard_info_patch_builder(
+            work_unit.get_urn(),
+            dashboard_info_aspect,
+            work_unit.metadata.systemMetadata,
+        )
+        if clear_dataset_edges:
+            patch.set_dataset_edges([])
+        # Only reports carry filter properties; a tile dashboard never gets
+        # them from this connector, so a value under one of those keys there
+        # is not ours to remove. The patch only adds custom properties, so
+        # filter keys this run does not emit (the report lost its filters, fell
+        # or fell under the cap) would otherwise stay from an earlier run.
+        if report_filter_keys == "replace":
+            emitted = dashboard_info_aspect.customProperties or {}
+            for key in FILTER_PROPERTY_KEYS:
+                if key not in emitted:
+                    patch.remove_custom_property(key)
+        mcps = patch.build()
+        if not mcps:
+            return None
+        mcp = mcps[0]
+        return MetadataWorkUnit(
+            id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
+        )
 
     def get_excluded_workunit_processors(self):
         # For modified_since, stale removal is handled per-workspace in get_workunits_internal()

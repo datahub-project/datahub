@@ -32,6 +32,9 @@ source:
     # (workspace_apis or enrich_from_item_definitions)
     # extract_model_relationships: true
     # extract_report_field_usage: true
+    # Report and page filters as properties; their conditions hold literal values.
+    # Requires extract_report_field_usage: true.
+    # extract_report_filters: true
     # Lineage from the rest of the DAX: calculated columns and measure-to-measure
     # references (calculated tables are always covered). workspace_apis only, and
     # requires extract_column_level_lineage: true, or the recipe is rejected.

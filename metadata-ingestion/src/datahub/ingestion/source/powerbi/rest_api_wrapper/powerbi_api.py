@@ -78,6 +78,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     is_unsupported_item_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser import (
+    REPORT_DEFINITION_PATHS,
     ParsedPage,
     parse_rdl_dataset_binding,
     parse_report_definition,
@@ -1437,7 +1438,7 @@ class PowerBiAPI:
             self.reporter.report_definitions_failed += 1
             self.reporter.warning(
                 title="Report Definition Not Parsed",
-                message="The report definition could not be parsed; the report keeps its pages but has no visual field usage.",
+                message="The report definition could not be parsed; the report keeps its pages but has no visual field usage or filters.",
                 context=context,
                 exc=e,
             )
@@ -1451,6 +1452,26 @@ class PowerBiAPI:
                 message="Some parts of the report definition were not valid JSON; the visuals they describe are missing from the page's inputFields.",
                 context=f"{context}, parts={failed_parts}",
             )
+        if parsed.failed_filters:
+            self.reporter.report_filters_failed += len(parsed.failed_filters)
+            self.reporter.warning(
+                title="Report Filter Not Parsed",
+                message="Some report or page filters in the report definition could not be read; they are missing from the `filters` properties and the page's inputFields.",
+                context=f"{context}, filters={parsed.failed_filters}",
+            )
+        # Filter fields still join inputFields without extract_report_filters;
+        # only the filters themselves, whose conditions carry literal values,
+        # are opt-in.
+        keep_filters = self.__config.extract_report_filters
+        if keep_filters:
+            report.filters = parsed.filters
+            # A report part that failed to decode, or a report-level filter
+            # that failed to parse, may have held filters this run is missing;
+            # page and visual failures cannot.
+            report.filters_read = parsed.report_filters_complete and not any(
+                part in REPORT_DEFINITION_PATHS for part in definition.failed_parts
+            )
+        self.reporter.report_filters_parsed += len(parsed.filters)
         for page in report.pages:
             parsed_page: Optional[ParsedPage] = parsed.pages.get(page.name)
             if parsed_page is None and page.displayName:
@@ -1462,10 +1483,15 @@ class PowerBiAPI:
                     page.name,
                     report.id,
                 )
+                # Report-level filters apply to every page, matched or not.
+                page.field_references = parsed.report_filter_field_refs()
                 continue
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
-            page.field_references = parsed_page.field_refs
+            if keep_filters:
+                page.filters = parsed_page.filters
+            self.reporter.report_filters_parsed += len(parsed_page.filters)
+            page.field_references = parsed.page_field_refs(parsed_page)
 
     def _fabric_artifacts_from_items(
         self, workspace: Workspace, items: List[FabricItem]
