@@ -1,15 +1,17 @@
 import logging
-from typing import Iterator, List, Set
+from typing import Iterator, List, Optional, Set
 
 from datahub.ingestion.source.confluence.client import ConfluenceClient
 from datahub.ingestion.source.confluence.config import (
     ConfluenceSourceConfig,
 )
 from datahub.ingestion.source.confluence.constants import (
+    MOVED_PAGE_RECHECK_LIMIT,
     PAGE_PAGE_SIZE,
     SPACE_PAGE_SIZE,
 )
 from datahub.ingestion.source.confluence.models import ConfluencePage
+from datahub.ingestion.source.confluence.page_state import ConfluencePageState
 from datahub.ingestion.source.confluence.report import (
     ConfluenceSourceReport,
 )
@@ -21,9 +23,12 @@ class ConfluenceCrawler:
     """Finds the pages a run ingests: every page in the selected spaces, or the
     trees under the ``pages.allow`` seeds.
 
-    Anything that stops pages from being listed is reported as a failure, so
-    stale entity removal skips the run rather than soft-deleting pages that
-    were not read. With ``continue_on_failure`` off, the error is raised.
+    A space or subtree that cannot be listed keeps the pages the last run
+    ingested from it out of stale entity removal, and is reported as a warning.
+    Without a record of that part from the last run, or when the whole set of
+    spaces is unknown, it is a failure, so stale removal skips the run rather
+    than soft-deleting pages that were not read. With ``continue_on_failure``
+    off, the error is raised.
     """
 
     def __init__(
@@ -31,10 +36,12 @@ class ConfluenceCrawler:
         client: ConfluenceClient,
         config: ConfluenceSourceConfig,
         report: ConfluenceSourceReport,
+        page_state: Optional[ConfluencePageState] = None,
     ):
         self.client = client
         self.config = config
         self.report = report
+        self.page_state = page_state
 
     def iter_pages(self) -> Iterator[ConfluencePage]:
         """Each page once, even when it is reachable from several seeds."""
@@ -48,6 +55,7 @@ class ConfluenceCrawler:
             if page.id not in seen:
                 seen.add(page.id)
                 yield page
+        self._keep_moved_pages()
 
     def space_keys(self) -> List[str]:
         if self.config._parsed_space_allow is not None:
@@ -109,6 +117,7 @@ class ConfluenceCrawler:
                 )
                 for page in batch.pages:
                     self.report.report_page_scanned()
+                    self._record(page, space_key)
                     yield page
                 count += len(batch.pages)
                 if not batch.fetched or not batch.has_next:
@@ -122,10 +131,14 @@ class ConfluenceCrawler:
                 # space with exactly `cap` pages looks the same as a larger one.
                 # start already points past the last batch.
                 if self.client.has_more_space_pages(space_key, start):
-                    self.report.report_space_truncated(space_key, cap)
+                    self.report.report_space_truncated(
+                        space_key, cap, kept=self._keep_space(space_key)
+                    )
                     return
         except Exception as e:
-            self.report.report_space_failed(space_key, e)
+            self.report.report_space_failed(
+                space_key, e, kept=self._keep_space(space_key)
+            )
             self._raise_unless_continuing(e)
             return
         self.report.report_space_processed(space_key)
@@ -138,9 +151,19 @@ class ConfluenceCrawler:
             try:
                 seed = self.client.get_page(page_id)
             except Exception as e:
-                self.report.failure(
-                    message="Failed to fetch page", context=page_id, exc=e
-                )
+                if self._keep_subtree(page_id, include_root=True):
+                    self.report.warning(
+                        title="Failed to fetch page",
+                        message="The page and the pages under it were not "
+                        "ingested. What was ingested for them before is kept "
+                        "rather than soft-deleted.",
+                        context=page_id,
+                        exc=e,
+                    )
+                else:
+                    self.report.failure(
+                        message="Failed to fetch page", context=page_id, exc=e
+                    )
                 self._raise_unless_continuing(e)
                 continue
             if seed is None:
@@ -164,23 +187,79 @@ class ConfluenceCrawler:
                 continue
             visited.add(page.id)
             self.report.report_page_scanned()
+            self._record(page, page.space.key or "")
             yield page
             if not self.config.recursive:
                 continue
             try:
                 children = list(self.client.iter_child_pages(page.id))
             except Exception as e:
-                # The subtree under this page was not read; as a failure this
-                # also stops stale removal from soft-deleting it.
-                self.report.failure(
-                    title="Failed to list child pages",
-                    message="Pages under this page were not ingested.",
-                    context=page.id,
-                    exc=e,
-                )
+                if self._keep_subtree(page.id, include_root=False):
+                    self.report.warning(
+                        title="Failed to list child pages",
+                        message="Pages under this page were not ingested. The "
+                        "pages ingested under it before are kept rather than "
+                        "soft-deleted.",
+                        context=page.id,
+                        exc=e,
+                    )
+                else:
+                    # No record of the subtree: as a failure this stops stale
+                    # removal from soft-deleting it.
+                    self.report.failure(
+                        title="Failed to list child pages",
+                        message="Pages under this page were not ingested, so "
+                        "stale removal is skipped for this run.",
+                        context=page.id,
+                        exc=e,
+                    )
                 self._raise_unless_continuing(e)
                 continue
             stack.extend(reversed(children))
+
+    def _keep_moved_pages(self) -> None:
+        """A page that moved into a space or subtree that failed to list is
+        listed nowhere this run, and its record names the part it left. Those
+        that still exist are kept. Past the limit they are kept unchecked: a
+        missed deletion waits for a run that lists every part."""
+        if self.page_state is None:
+            return
+        candidates = self.page_state.unaccounted_pages()
+        if not candidates:
+            return
+        to_check = candidates[:MOVED_PAGE_RECHECK_LIMIT]
+        kept = candidates[MOVED_PAGE_RECHECK_LIMIT:]
+        for page_id in to_check:
+            try:
+                exists = self.client.page_exists(page_id)
+            except Exception as e:
+                logger.debug(f"Could not check whether page {page_id} exists: {e}")
+                exists = True
+            if exists:
+                kept.append(page_id)
+        self.report.moved_pages_rechecked += len(to_check)
+        self.report.moved_pages_over_limit += len(candidates) - len(to_check)
+        self.report.moved_pages_kept += len(kept)
+        self.page_state.keep_moved(kept)
+
+    def _record(self, page: ConfluencePage, space_key: str) -> None:
+        """Records the page, and the folders above it, which are emitted as
+        documents too, so a later run that cannot list this part keeps them."""
+        if self.page_state is None:
+            return
+        self.page_state.record(space_key, page.id, page.parent_id)
+        for index, ancestor in enumerate(page.ancestors):
+            if ancestor.is_folder:
+                parent = page.ancestors[index - 1].id if index > 0 else None
+                self.page_state.record(space_key, ancestor.id, parent)
+
+    def _keep_space(self, space_key: str) -> bool:
+        return self.page_state is not None and self.page_state.keep_space(space_key)
+
+    def _keep_subtree(self, page_id: str, include_root: bool) -> bool:
+        return self.page_state is not None and self.page_state.keep_subtree(
+            page_id, include_root=include_root
+        )
 
     def _raise_unless_continuing(self, e: Exception) -> None:
         if not self.config.advanced.continue_on_failure:

@@ -18,6 +18,13 @@ class ConfluenceSourceReport(StaleEntityRemovalSourceReport):
     spaces_processed: int = 0
     spaces_failed: int = 0
     failed_spaces: List[str] = field(default_factory=list)
+    # Pages the last run ingested that this run did not list, checked because
+    # part of the run failed to list and they may have moved into it.
+    moved_pages_rechecked: int = 0
+    # Of those, the ones kept because they still exist or could not be checked,
+    # plus those past the recheck limit, kept unchecked.
+    moved_pages_kept: int = 0
+    moved_pages_over_limit: int = 0
 
     # Page-level metrics
     pages_scanned: int = 0
@@ -62,12 +69,24 @@ class ConfluenceSourceReport(StaleEntityRemovalSourceReport):
         """Record successful space processing."""
         self.spaces_processed += 1
 
-    def report_space_failed(self, space_key: str, exc: BaseException) -> None:
-        """Record a space whose pages could not all be listed. This is a failure
-        so stale entity removal skips the run instead of soft-deleting the
-        pages that were not listed."""
+    def report_space_failed(
+        self, space_key: str, exc: BaseException, kept: bool = False
+    ) -> None:
+        """Record a space whose pages could not all be listed. With `kept`, the
+        pages ingested from it before are kept from stale entity removal, so it
+        is a warning. Otherwise it is a failure, so stale entity removal skips
+        the run instead of soft-deleting the pages that were not listed."""
         self.spaces_failed += 1
         self.failed_spaces.append(space_key)
+        if kept:
+            self.warning(
+                title="Failed to list pages in space",
+                message="Some pages in this space were not ingested. The pages "
+                "ingested from it before are kept rather than soft-deleted.",
+                context=space_key,
+                exc=exc,
+            )
+            return
         self.failure(
             title="Failed to list pages in space",
             message="Some pages in this space were not ingested. Stale entity "
@@ -76,12 +95,26 @@ class ConfluenceSourceReport(StaleEntityRemovalSourceReport):
             exc=exc,
         )
 
-    def report_space_truncated(self, space_key: str, max_pages: int) -> None:
+    def report_space_truncated(
+        self, space_key: str, max_pages: int, kept: bool = False
+    ) -> None:
         """Record a space cut short at max_pages_per_space. It counts as failed,
-        not processed: a failure rather than a warning, because stale removal
-        would otherwise soft-delete the pages beyond the cap."""
+        not processed. With `kept`, the space's pages from before that this run
+        did not reach are kept from stale entity removal, so it is a warning.
+        Otherwise it is a failure, because stale removal would soft-delete the
+        pages beyond the cap."""
         self.spaces_failed += 1
         self.failed_spaces.append(space_key)
+        if kept:
+            self.warning(
+                title="Space stopped at max_pages_per_space",
+                message="Pages beyond max_pages_per_space were not ingested. "
+                "The pages ingested from this space before are kept rather than "
+                "soft-deleted, so pages deleted from it are not removed either. "
+                "Raise max_pages_per_space to ingest the whole space.",
+                context=f"{space_key}: max_pages_per_space={max_pages}",
+            )
+            return
         self.failure(
             title="Space stopped at max_pages_per_space",
             message="Pages beyond max_pages_per_space were not ingested, so "

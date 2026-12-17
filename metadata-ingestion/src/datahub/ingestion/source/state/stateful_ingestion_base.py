@@ -306,6 +306,17 @@ class StateProviderWrapper:
         handler = handlers[0]
         return handler if handler.is_checkpointing_enabled() else None
 
+    def stale_removal_job_id(self) -> Optional[JobId]:
+        """The job id of the stale-removal checkpoint this run reads and writes,
+        or None when stale removal is off. For a source that keeps its own
+        checkpoint and trusts it only when it comes from the same run as the
+        stale-removal one.
+
+        Call it while the source emits work units, as `previous_stale_urns`.
+        """
+        handler = self._active_stale_removal_handler()
+        return handler.job_id if handler is not None else None
+
     def previous_stale_urns(self) -> Optional[FrozenSet[str]]:
         """The URNs in the previous run's stale-removal checkpoint: what this run
         can soft-delete.

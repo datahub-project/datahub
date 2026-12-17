@@ -202,3 +202,7 @@ EMOTICON_NAMES = {
     "heart": "\u2764\ufe0f",
     "broken-heart": "\U0001f494",
 }
+
+# Most pages fetched one by one in a run to check whether a page that was not
+# listed moved into a part that failed to list. The rest are kept unchecked.
+MOVED_PAGE_RECHECK_LIMIT = 500
