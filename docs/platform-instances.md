@@ -206,7 +206,9 @@ the producing and consuming pipelines with the same CLI version to clear it.
   until the recipes agree. A claim that has never resolved with every recipe agreeing, such as one
   a disagreeing recipe took over while another still disagrees, does not resolve: consumers build
   URNs exactly as they would without the registry and report the connection as conflicted, naming
-  the recipes and their instances. The conflict ends once the recipes agree, or once one of them
+  the recipes and their instances. The same happens when the recipes' server fingerprints show
+  two different servers behind one address, such as two AWS accounts on one Athena region
+  endpoint: no recipe wins there. The conflict ends once the recipes agree, or once one of them
   stops ingesting the server. A manual claim resolves regardless. Which recipe's instance a
   disputed claim keeps depends on which recipe claimed the server first, so give every recipe
   that ingests a server the same instance, or pin it with a manual claim.

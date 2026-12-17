@@ -448,6 +448,27 @@ def test_a_holder_moving_its_instance_keeps_a_disputed_claim_resolving() -> None
     assert is_disputed(stored) and not is_conflicted(stored)
 
 
+def test_a_different_server_behind_the_same_address_switches_the_claim_off() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
+
+    _run(graph, _claim("prod_b", ("snowflake:account:two",)), pipeline="second")
+
+    # Its fingerprint proves another server: prod_a would be wrong for its tables.
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert is_conflicted(stored)
+
+
+def test_the_same_server_under_another_instance_keeps_the_claim() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
+
+    _run(graph, _claim("prod_b", ("snowflake:account:one",)), pipeline="second")
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert is_disputed(stored) and not is_conflicted(stored)
+
+
 def test_a_claim_that_healed_is_established_against_later_newcomers() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a"), pipeline="first")

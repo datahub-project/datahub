@@ -297,9 +297,15 @@ def _with_conflict(
     pipeline_name: str,
     instance_urn: Optional[str],
     env: Optional[str],
+    fingerprints: Sequence[str] = (),
 ) -> DataPlatformConnectionInfoClass:
     """The stored claim with this pipeline listed as using another instance (or none)
-    instead of presenting the claim's. What the claim says is unchanged."""
+    instead of presenting the claim's. What the claim says is unchanged.
+
+    When this pipeline's server fingerprints share none of the claim's, the address
+    reaches a different server (one Athena region endpoint for two AWS accounts, say),
+    not the same server under another name. The claim's instance is then wrong for this
+    pipeline's tables, so it stops being established and no recipe wins."""
     conflicted = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
     conflicted.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
     conflicted.conflicts = sorted(
@@ -311,7 +317,14 @@ def _with_conflict(
         ],
         key=lambda c: c.pipeline,
     )
-    return _settle(conflicted, existing)
+    _settle(conflicted, existing)
+    if (
+        fingerprints
+        and existing.fingerprints
+        and not set(fingerprints) & set(existing.fingerprints)
+    ):
+        conflicted.established = False
+    return conflicted
 
 
 def _describe_conflict(info: DataPlatformConnectionInfoClass) -> str:
@@ -817,7 +830,11 @@ def _claim_one(
                 # resolved stays off until the recipes agree.
                 as_conflict = True
                 with_conflict = _with_conflict(
-                    existing, pipeline_name, desired.instance, claim.env
+                    existing,
+                    pipeline_name,
+                    desired.instance,
+                    claim.env,
+                    claim.fingerprints,
                 )
                 if with_conflict == existing:
                     unchanged = True
@@ -955,7 +972,9 @@ def _withdraw_instance(
         if _precedence(existing.origin) < connector:
             drop_out = pipeline_name in existing.claimedBy
             return None
-        with_conflict = _with_conflict(existing, pipeline_name, None, None)
+        with_conflict = _with_conflict(
+            existing, pipeline_name, None, None, claim.fingerprints
+        )
         return None if with_conflict == existing else with_conflict
 
     result = _write_versioned(
