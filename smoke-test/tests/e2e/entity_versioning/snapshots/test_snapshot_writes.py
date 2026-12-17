@@ -176,6 +176,11 @@ def test_prune_latest_snapshot_as_system(
 def test_restore_snapshot_by_status_delete(
     auth_session: TestSessionWrapper, two_snapshots: dict
 ) -> None:
+    """
+    Deleting a soft-deleted snapshot's status restores it, but latest stays where it
+    is: on a set with a HEAD, latest moves off a stored latest only when that latest no
+    longer exists. (A status upsert with removed=false moves it back.)
+    """
     response = sh.upsert(
         auth_session, "dataset", two_snapshots["s2"], {"status": {"removed": True}}
     )
@@ -197,14 +202,18 @@ def test_restore_snapshot_by_status_delete(
     assert deleted.status_code < 300, deleted.text
 
     @with_test_retry(max_attempts=12)
-    def _s2_latest_again() -> None:
-        assert (
-            _set_latest(auth_session, two_snapshots["versionSet"])
-            == two_snapshots["s2"]
+    def _s2_restored() -> None:
+        entity = sh.get_entity(
+            auth_session, "dataset", two_snapshots["s2"], aspects=["status"]
         )
-        assert _is_latest(auth_session, two_snapshots["s2"]) is True
+        assert not sh.aspect_value(entity, "status").get("removed")
 
-    _s2_latest_again()
+    _s2_restored()
+
+    # The pointer stays on S1, and the flags agree with it.
+    assert _set_latest(auth_session, two_snapshots["versionSet"]) == two_snapshots["s1"]
+    assert _is_latest(auth_session, two_snapshots["s1"]) is True
+    assert _is_latest(auth_session, two_snapshots["s2"]) is False
 
 
 def test_user_cannot_move_latest_to_older_snapshot(

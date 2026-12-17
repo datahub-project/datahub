@@ -24,9 +24,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import lombok.Getter;
@@ -55,14 +53,8 @@ public class VersionSetSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
-    final Map<Urn, Status> pendingStatus = new HashMap<>();
-    for (ChangeMCP item : changeMCPS) {
-      if (STATUS_ASPECT_NAME.equals(item.getAspectName()) && item.getAspect(Status.class) != null) {
-        pendingStatus.put(item.getUrn(), item.getAspect(Status.class));
-      }
-    }
     return changeMCPS.stream()
-        .flatMap(item -> updateLatest(operationContext, item, pendingStatus, retrieverContext));
+        .flatMap(item -> updateLatest(operationContext, item, retrieverContext));
   }
 
   @Override
@@ -76,7 +68,6 @@ public class VersionSetSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> updateLatest(
       OperationFingerprint operationFingerprint,
       ChangeMCP changeMCP,
-      @Nonnull Map<Urn, Status> pendingStatus,
       @Nonnull RetrieverContext retrieverContext) {
 
     if (VERSION_SET_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName())) {
@@ -171,16 +162,13 @@ public class VersionSetSideEffect extends MCPSideEffect {
       // latest only when nothing is visible, and default search must not show it. A version
       // without any flag is shown by default search but not marked latest, so anything but an
       // explicit true is promoted when visible.
-      final Status newLatestStatus;
-      if (pendingStatus.containsKey(newLatest)) {
-        newLatestStatus = pendingStatus.get(newLatest);
-      } else {
-        final Aspect storedStatus =
-            retrieverContext
-                .getAspectRetriever()
-                .getLatestAspectObject(operationFingerprint, newLatest, STATUS_ASPECT_NAME);
-        newLatestStatus = storedStatus == null ? null : new Status(storedStatus.data());
-      }
+      // Its stored status: this side effect only sees versionSet aspects (see its config), and a
+      // status written in the same batch is decided by the lifecycle side effect.
+      final Aspect storedStatus =
+          retrieverContext
+              .getAspectRetriever()
+              .getLatestAspectObject(operationFingerprint, newLatest, STATUS_ASPECT_NAME);
+      final Status newLatestStatus = storedStatus == null ? null : new Status(storedStatus.data());
       final boolean visible =
           VersioningSideEffectSupport.isVisible(
               operationFingerprint, newLatestStatus, retrieverContext);

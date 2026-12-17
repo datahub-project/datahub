@@ -49,11 +49,15 @@ import lombok.extern.slf4j.Slf4j;
  * <p>In the transaction, the batch's status writes that change a version's visibility are grouped
  * by set and each set is decided once, with the batch's statuses applied. Sets that {@link
  * VersionPropertiesSideEffect} decides for the batch (a version write in the same batch) are left
- * to it. A failed stage or member read fails the write.
+ * to it. A failed stage or member read fails the write. Only entity types that can be versioned are
+ * looked at, and stages are resolved only for entities that are versioned, so other entities' soft
+ * deletes and stage changes cost nothing beyond, for types that can be versioned, one batched
+ * versionProperties read.
  *
- * <p>After a commit that deleted a version's status (a restore), its set's pointer is repaired
- * ({@link VersioningSideEffectSupport#postCommitRepair}). After a rollback restored a version's
- * status, the version is re-sent so the rule re-decides its set.
+ * <p>After a commit that deleted a version's status (a restore), the pointer of its set is repaired
+ * ({@link VersioningSideEffectSupport#postCommitRepair}); a set with a HEAD keeps its pointer (its
+ * guard refuses the move), and a snapshot is restored with a status upsert instead. After a
+ * rollback restored a version's status, the version is re-sent so the rule re-decides its set.
  */
 @Slf4j
 @Getter
@@ -94,29 +98,23 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
     if (statusWrites.isEmpty()) {
       return Stream.empty();
     }
-    final Map<Urn, Boolean> stageCache = new HashMap<>();
-    final Map<Urn, ChangeMCP> triggers = new LinkedHashMap<>();
+    // Only a status whose soft delete or stage changed, of an entity type that can be versioned,
+    // can move a latest. Decided without I/O, so other entity types cost nothing.
+    final Map<Urn, ChangeMCP> changed = new LinkedHashMap<>();
     for (ChangeMCP item : statusWrites.values()) {
-      final Status next = item.getAspect(Status.class);
-      final Status previous = item.getPreviousAspect(Status.class);
-      if (!VersioningSideEffectSupport.visibilityFieldsChanged(previous, next)) {
-        continue;
+      if (canBeVersioned(item.getEntitySpec())
+          && VersioningSideEffectSupport.visibilityFieldsChanged(
+              item.getPreviousAspect(Status.class), item.getAspect(Status.class))) {
+        changed.put(item.getUrn(), item);
       }
-      if (VersioningSideEffectSupport.isVisible(
-              operationContext, previous, retrieverContext, stageCache)
-          == VersioningSideEffectSupport.isVisible(
-              operationContext, next, retrieverContext, stageCache)) {
-        continue;
-      }
-      triggers.put(item.getUrn(), item);
     }
-    if (triggers.isEmpty()) {
+    if (changed.isEmpty()) {
       return Stream.empty();
     }
 
     // A set that VersionPropertiesSideEffect decides for this batch is decided there, once, with
     // this batch's stage changes as candidates; deciding it here too could pick a second latest.
-    // Computed only once a status write of a versioned entity changes its stage.
+    // Computed only once a versioned entity's visibility changes.
     final boolean hasVersionWrites =
         changeMCPS.stream().anyMatch(i -> VERSION_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()));
     final Supplier<Set<Urn>> decidedByVersionProperties =
@@ -127,21 +125,34 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
                         operationContext, changeMCPS, retrieverContext))
             : Set::of;
 
+    // One batched read tells which entities are versioned; stages are resolved only for those.
     final Map<Urn, Map<String, Aspect>> storedVps =
         AspectRetriever.getLatestAspectObjectsAcrossEntityTypes(
             retrieverContext.getAspectRetriever(),
             operationContext,
-            triggers.keySet(),
+            changed.keySet(),
             Set.of(VERSION_PROPERTIES_ASPECT_NAME));
+    final Map<Urn, Boolean> stageCache = new HashMap<>();
+    final Map<Urn, ChangeMCP> triggers = new LinkedHashMap<>();
     final Map<Urn, Map<Urn, VersionProperties>> bySet = new LinkedHashMap<>();
-    for (Urn urn : triggers.keySet()) {
+    for (ChangeMCP item : changed.values()) {
+      final Urn urn = item.getUrn();
       final Aspect vp = storedVps.getOrDefault(urn, Map.of()).get(VERSION_PROPERTIES_ASPECT_NAME);
       if (vp == null) {
         continue;
       }
       final VersionProperties properties = new VersionProperties(vp.data());
-      if (!properties.hasVersionSet()
-          || decidedByVersionProperties.get().contains(properties.getVersionSet())) {
+      if (!properties.hasVersionSet()) {
+        continue;
+      }
+      if (VersioningSideEffectSupport.isVisible(
+              operationContext, item.getPreviousAspect(Status.class), retrieverContext, stageCache)
+          == VersioningSideEffectSupport.isVisible(
+              operationContext, item.getAspect(Status.class), retrieverContext, stageCache)) {
+        continue;
+      }
+      triggers.put(urn, item);
+      if (decidedByVersionProperties.get().contains(properties.getVersionSet())) {
         continue;
       }
       bySet
@@ -277,10 +288,10 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
   }
 
   /**
-   * After a commit that deleted a hidden version's status (a restore), re-decides its set's
-   * pointer. After a rollback restored a version's status, its visibility may have changed: the
-   * version's versionProperties are re-sent so the latest rule re-decides its set (sets without a
-   * HEAD only). Upserts were decided in their transaction and pay nothing here.
+   * After a commit that deleted a hidden version's status (a restore), re-decides its set's pointer
+   * (sets without a HEAD only). After a rollback restored a version's status, its visibility may
+   * have changed: the version's versionProperties are re-sent so the latest rule re-decides its set
+   * (sets without a HEAD only). Upserts were decided in their transaction and pay nothing here.
    */
   @Override
   protected Stream<MCPItem> postMCPSideEffect(
@@ -308,12 +319,15 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
           || !STATUS_ASPECT_NAME.equals(mcl.getAspectName())) {
         continue;
       }
+      final Status removed = mcl.getPreviousAspect(Status.class);
+      // A deleted status that neither soft-deleted nor staged its entity hid nothing.
+      if (removed == null
+          || (!removed.isRemoved() && !removed.hasLifecycleStage())
+          || !canBeVersioned(mcl.getEntitySpec())) {
+        continue;
+      }
       try {
-        final Status removed = mcl.getPreviousAspect(Status.class);
-        if (removed == null
-            || VersioningSideEffectSupport.isVisible(operationContext, removed, retrieverContext)) {
-          continue;
-        }
+        // Versioned first, so stages are resolved only for versioned entities.
         final Aspect vp =
             retrieverContext
                 .getAspectRetriever()
@@ -323,7 +337,8 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
           continue;
         }
         final VersionProperties properties = new VersionProperties(vp.data());
-        if (!properties.hasVersionSet()) {
+        if (!properties.hasVersionSet()
+            || VersioningSideEffectSupport.isVisible(operationContext, removed, retrieverContext)) {
           continue;
         }
         restoredBySet

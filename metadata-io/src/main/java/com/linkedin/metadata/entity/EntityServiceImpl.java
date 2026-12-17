@@ -4549,6 +4549,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     final boolean entityWideHardDelete =
         hardDelete && aspectName.equals(opContext.getKeyAspectName(entityUrn));
+    // Version sets: an entity-wide hard delete of a type that can be versioned reads the
+    // versionProperties row together with the row it deletes, in the same read, so an
+    // unversioned entity pays no extra read.
+    final boolean captureVersionProperties =
+        entityWideHardDelete
+            && deleteItem.getEntitySpec().hasAspect(VERSION_PROPERTIES_ASPECT_NAME);
     final boolean guardStructuredPropertyDelete =
         guardsStructuredPropertyDelete(
             opContext, entityUrn, aspectName, entityWideHardDelete, deletePurpose);
@@ -4605,6 +4611,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
                     // 1. Fetch the latest existing version of the aspect.
                     SystemAspect latest = null;
+                    SystemAspect versionPropertiesRow = null;
                     try {
                       final String keyCreatedOn = conditions.get(DELETE_CONDITION_KEY_CREATED_ON);
                       if (conditions.containsKey(DELETE_CONDITION_MAX_VERSION)
@@ -4618,10 +4625,14 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                         if (keyCreatedOn != null) {
                           lockedAspectNames.add(keyAspectName);
                         }
+                        if (captureVersionProperties) {
+                          lockedAspectNames.add(VERSION_PROPERTIES_ASPECT_NAME);
+                        }
                         final Map<String, SystemAspect> locked =
                             aspectDao
                                 .getLatestAspectsLocked(opContext, Map.of(urn, lockedAspectNames))
                                 .getOrDefault(urn, Map.of());
+                        versionPropertiesRow = locked.get(VERSION_PROPERTIES_ASPECT_NAME);
                         // 1.0 A different key row: the entity was deleted, or recreated, since.
                         if (keyCreatedOn != null
                             && (locked.get(keyAspectName) == null
@@ -4630,6 +4641,16 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           return TransactionResult.rollback();
                         }
                         latest = locked.get(aspectName);
+                      } else if (captureVersionProperties) {
+                        final Map<String, SystemAspect> rows =
+                            aspectDao
+                                .getLatestAspects(
+                                    opContext,
+                                    Map.of(urn, Set.of(aspectName, VERSION_PROPERTIES_ASPECT_NAME)),
+                                    false)
+                                .getOrDefault(urn, Map.of());
+                        latest = rows.get(aspectName);
+                        versionPropertiesRow = rows.get(VERSION_PROPERTIES_ASPECT_NAME);
                       } else {
                         latest = aspectDao.getLatestAspect(opContext, urn, aspectName, false);
                       }
@@ -4844,18 +4865,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                   urn);
                             }
                           }
-                          if (deleteItem
-                              .getEntitySpec()
-                              .hasAspect(VERSION_PROPERTIES_ASPECT_NAME)) {
-                            final SystemAspect versionPropertiesAspect =
-                                aspectDao.getLatestAspect(
-                                    opContext, urn, VERSION_PROPERTIES_ASPECT_NAME, false);
-                            if (versionPropertiesAspect != null) {
-                              versionPropertiesBeforeHardDelete.properties =
-                                  versionPropertiesAspect.getRecordTemplate();
-                              versionPropertiesBeforeHardDelete.metadata =
-                                  versionPropertiesAspect.getSystemMetadata();
-                            }
+                          // Read in step 1 with the key row; the write gate holds the entity.
+                          if (versionPropertiesRow != null) {
+                            versionPropertiesBeforeHardDelete.properties =
+                                versionPropertiesRow.getRecordTemplate();
+                            versionPropertiesBeforeHardDelete.metadata =
+                                versionPropertiesRow.getSystemMetadata();
                           }
                           if (ceiling == null) {
                             additionalRowsDeleted = aspectDao.deleteUrn(opContext, txContext, urn);

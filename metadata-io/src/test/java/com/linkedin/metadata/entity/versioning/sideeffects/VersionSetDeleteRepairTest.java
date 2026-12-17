@@ -301,7 +301,9 @@ public class VersionSetDeleteRepairTest {
   }
 
   @Test
-  public void testHeadSet_statusDeletedOnSnapshot_repromotes() {
+  public void testHeadSet_statusDeletedOnSnapshot_keepsPointer() {
+    // The guard on HEAD sets refuses moving latest off a stored latest that still exists, so a
+    // restore by deleting a snapshot's status proposes nothing; restore it with a status upsert.
     final VersionSetFixture fixture =
         orders(S1).stored(S2, snapshotVp("2", "C", false)).stored(S1, snapshotVp("1", "B", true));
 
@@ -311,8 +313,7 @@ public class VersionSetDeleteRepairTest {
                 VersionSetFixture.deleteLog(
                     S2, STATUS_ASPECT_NAME, removed(), VersionSetFixture.markedFor(S2))));
 
-    final MCPItem write = onlySetWrite(results, ORDERS);
-    assertEquals(write.getAspect(VersionSetProperties.class).getLatest(), S2);
-    assertTrue(write.getHeader(HTTP_HEADER_IF_VERSION_MATCH).isPresent());
+    assertTrue(results.isEmpty(), VersionSetFixture.describe(results));
+    assertEquals(fixture.scrolls(), 0);
   }
 }
