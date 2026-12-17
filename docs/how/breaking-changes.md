@@ -39,7 +39,7 @@ or record it in access logs. Links in the old form still work.
 
 **Before:** these entities used the default entity privileges, so **View Entity Page** or **Edit Entity** was enough.
 
-**Now:** `dataHubConnection` needs **Manage Connections** to create, read, update or delete, matching the GraphQL connection APIs. `dataHubRetention` and `dataHubUpgrade` need **Manage System Operations**. Existence checks are unchanged. GMS and system-update run as the system actor and are not affected. The default Admin role has **Manage System Operations** but not **Manage Connections**, which the GraphQL connection APIs already required.
+**Now:** `dataHubConnection` needs **Manage Connections** to create, read, update or delete, matching the GraphQL connection APIs. `dataHubRetention` and `dataHubUpgrade` need **Manage System Operations**. Existence checks are unchanged. GMS and system-update run as the system actor and are not affected. The default Admin role has **Manage System Operations** but not **Manage Connections**, which the GraphQL connection APIs already required. Once a connection exists, a Rest.li `searchAcrossEntities` call that names no entity types needs **Manage Connections** too, because it checks read access on every entity type with documents, as it already does for secrets.
 
 **Action:** grant **Manage Connections** to any principal, Admins included, that reads or writes connections through the entity APIs, and **Manage System Operations** to any non-admin principal that manages retention or upgrade entities through them.
 
