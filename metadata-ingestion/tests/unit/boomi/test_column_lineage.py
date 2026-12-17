@@ -293,17 +293,13 @@ def test_column_lineage_disabled() -> None:
             ],
             {},
         ),
-        # A field that is not in the select list is not guessed.
+        # Boomi binds fields to outputs in order, so a select list of another
+        # length leaves every field's column unknown.
         (
             "SELECT id, descr FROM rnc_database",
             {},
-            [
-                _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
-                _edge(
-                    [(RNA_TABLE, "descr")], (MY_TABLE, "rna_db_label"), "StringConcat"
-                ),
-            ],
-            {"not_in_select": 1},
+            [],
+            {"field_count_mismatch": 3},
         ),
         (
             "SELECT d.id, d.descr, a.display_name FROM rnc_database d "
@@ -341,7 +337,9 @@ def test_skipped_field_is_counted_once_across_connector_pairs() -> None:
     )
     components = _components(
         **{
-            RNA_PROFILE: {RNA_SQL: "SELECT id, descr FROM rnc_database"},
+            RNA_PROFILE: {
+                RNA_SQL: "SELECT id, descr, 'n/a' AS display_name FROM rnc_database"
+            },
             RNA_PROCESS: {
                 "</shapes>": f"{second_write}</shapes>",
                 'toShape="shape4" x="707.0" y="56.0"/>': (
@@ -359,7 +357,7 @@ def test_skipped_field_is_counted_once_across_connector_pairs() -> None:
         _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
         _edge([(RNA_TABLE, "descr")], (MY_TABLE, "rna_db_label"), "StringConcat"),
     ]
-    assert dict(report.column_lineage_fields_skipped) == {"not_in_select": 1}
+    assert dict(report.column_lineage_fields_skipped) == {"no_source_column": 1}
 
 
 def test_map_after_http_read_has_no_matching_read() -> None:
@@ -477,16 +475,15 @@ def test_insert_select_column_lineage(
         assert SOURCE in lineage.input_datasets
 
 
-def test_insert_select_columns_take_precedence_over_map_edges() -> None:
-    # rna_db_id comes from staging_orders in the SQL. The statement's only
-    # parameter fills rna_db_label and takes the profile's first field, so the
-    # map's edge into that field lands on rna_db_label.
+def test_insert_select_mixes_sql_columns_and_parameters() -> None:
+    # source_id comes from staging_orders in the SQL; the three parameters
+    # take the profile's fields in order.
     components = _components(
         **{
             MY_TABLE_PROFILE: {
                 "INSERT INTO my_table (rna_db_id, rna_db_label, loaded_at) VALUES (?, ?, ?)": (
-                    "INSERT INTO my_table (rna_db_id, rna_db_label) "
-                    "SELECT id, ? FROM staging_orders"
+                    "INSERT INTO my_table (rna_db_id, rna_db_label, loaded_at, source_id) "
+                    "SELECT ?, ?, ?, id FROM staging_orders"
                 ),
                 'statementType="dynamicinsert"': 'statementType="standardinsert"',
             }
@@ -496,11 +493,16 @@ def test_insert_select_columns_take_precedence_over_map_edges() -> None:
     lineage, report = _resolve(RNA_PROCESS, components)
 
     assert lineage.column_lineage == [
-        _edge([(SOURCE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
-        _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_label"), "IDENTITY"),
+        _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
+        _edge(
+            [(RNA_TABLE, "descr"), (RNA_TABLE, "display_name")],
+            (MY_TABLE, "rna_db_label"),
+            "StringConcat",
+        ),
+        _edge([(SOURCE, "id")], (MY_TABLE, "source_id"), "IDENTITY"),
     ]
-    # rna_db_label, the profile's second field, has no parameter left to fill.
-    assert report.column_lineage_fields_skipped["not_in_insert_columns"] == 1
+    # The SQL's own lineage for the parameter columns has no source table.
+    assert dict(report.column_lineage_fields_skipped) == {"no_source_column": 3}
 
 
 @pytest.mark.parametrize(
@@ -531,7 +533,7 @@ def test_map_edges_skipped_when_write_sql_columns_are_unknown(sql: str) -> None:
     assert not [
         edge for edge in lineage.column_lineage if RNA_TABLE in str(edge.upstreams)
     ]
-    assert report.column_lineage_fields_skipped["not_in_insert_columns"] >= 1
+    assert report.column_lineage_fields_skipped["field_count_mismatch"] >= 1
 
 
 def test_update_reading_a_subquery_keeps_map_edges() -> None:
@@ -761,7 +763,7 @@ def test_db_v2_write_query_maps_fields_through_insert_columns() -> None:
     # columns in another order swaps them.
     components = _db_v2_send_components(
         MY_TABLE_PROFILE,
-        "INSERT INTO my_table (rna_db_label, rna_db_id) VALUES (?, ?)",
+        "INSERT INTO my_table (rna_db_label, rna_db_id, loaded_at) VALUES (?, ?, ?)",
     )
 
     lineage, report = _resolve(RNA_PROCESS, components)
@@ -815,7 +817,7 @@ SNOWFLAKE_MY_TABLE = (
         pytest.param("", id="object_type_id"),
         pytest.param(
             '<field id="sqlStatement" type="string" value="INSERT INTO my_table '
-            '(rna_db_id, rna_db_label) VALUES (?, ?)"/>',
+            '(rna_db_id, rna_db_label, loaded_at) VALUES (?, ?, ?)"/>',
             id="sql_field",
         ),
     ],
