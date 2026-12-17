@@ -254,6 +254,8 @@ For a path spec with a `{table}` placeholder and `sample_files` on (the default)
 
 Datasets in a skipped folder were not seen in this run. They are kept so that stale-metadata removal does not soft-delete them. They are removed only after a later run lists that folder and no longer finds them. Stale-metadata removal only runs with `stateful_ingestion.remove_stale_metadata` enabled.
 
+When the listing that fails expands a wildcard inside a folder name, the folder kept is the one being listed, not the folders that match the name. For `data/sales_*/{table}/`, a failure keeps everything under `data/`, and at the container root it keeps the whole container for that run.
+
 Folder containers are named by a hash of their path, so a skipped one cannot be told apart from the rest. In a run with any skipped listing, no stale container is soft-deleted, even under folders that were read. They are cleaned up by the next run without a skipped listing.
 
 A path spec without a `{table}` placeholder, or with `sample_files: false`, lists the container in one pass, so any listing error ends the run. A missing container is reported as the failure above instead.

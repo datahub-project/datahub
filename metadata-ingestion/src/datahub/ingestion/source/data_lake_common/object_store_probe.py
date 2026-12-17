@@ -32,6 +32,10 @@ from datahub.ingestion.source.aws.s3_boto_utils import (
     list_folders_path,
     list_objects_recursive_path,
 )
+from datahub.ingestion.source.aws.s3_listing import (
+    S3FolderLister,
+    simple_listing_roots,
+)
 from datahub.ingestion.source.aws.s3_util import get_bucket_name
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
@@ -40,7 +44,6 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.data_lake_common.path_listing import (
     listing_prefix,
     resolve_templated_folders,
-    simple_listing_roots,
     table_marker_prefix,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
@@ -280,8 +283,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
 
         def skip(dirname: str, exc: Exception) -> None:
             # Ingestion skips a folder whose listing fails and resolves its
-            # siblings, so the probe records it and walks on too. A credential or
-            # configuration error still raises, stopping the walk.
+            # siblings, so the probe records it and walks on too.
             # Through _storage_errors, so a subclass's handling (the GCS token
             # refresh) applies inside the walk too.
             with self._storage_errors(
@@ -291,6 +293,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             ):
                 raise exc
 
+        # A credential or configuration error is not a listing error, so it never
+        # reaches `skip`: it is raised here and stops the walk, as in ingestion.
         try:
             with self._storage_errors(
                 f"resolving the wildcards in {self._display(prefix)}",
@@ -298,7 +302,10 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 missing_bucket_skips=True,
             ):
                 for resolved in resolve_templated_folders(
-                    prefix, self._aws_config, on_listing=charge, on_listing_error=skip
+                    prefix,
+                    S3FolderLister(self._aws_config),
+                    on_listing=charge,
+                    on_listing_error=skip,
                 ):
                     if listed_after:
                         charge(resolved)

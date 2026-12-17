@@ -14,8 +14,9 @@ from moto import mock_aws
 
 from datahub.ingestion.agent.error_policy import foreign_label
 from datahub.ingestion.agent.verdicts import ProbeConnectionError
+from datahub.ingestion.source.aws import s3_listing
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
-from datahub.ingestion.source.data_lake_common import object_store_probe, path_listing
+from datahub.ingestion.source.data_lake_common import object_store_probe
 from datahub.ingestion.source.data_lake_common.object_store_probe import (
     S3CompatibleMetadataProbe,
 )
@@ -261,14 +262,14 @@ def test_a_denied_single_table_prefix_is_the_whole_answer(bucket: None) -> None:
 
 def _deny_listing_under(prefix: str) -> Any:
     """Deny resolve_templated_folders' listings of `prefix`, pass the rest."""
-    real = path_listing.list_folders_path
+    real = s3_listing.list_folders_path
 
     def listing(uri: str, *args: Any, **kwargs: Any) -> Any:
         if uri.startswith(prefix):
             raise client_error("AccessDenied", 403)
         return real(uri, *args, **kwargs)
 
-    return mock.patch.object(path_listing, "list_folders_path", side_effect=listing)
+    return mock.patch.object(s3_listing, "list_folders_path", side_effect=listing)
 
 
 @pytest.mark.parametrize(

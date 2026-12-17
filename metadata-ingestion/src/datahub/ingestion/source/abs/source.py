@@ -36,9 +36,9 @@ from datahub.ingestion.source.abs.config import DataLakeSourceConfig, PathSpec
 from datahub.ingestion.source.abs.models import ListedFile
 from datahub.ingestion.source.abs.report import DataLakeSourceReport
 from datahub.ingestion.source.azure.abs_folder_utils import (
+    ABSFolderLister,
     get_abs_properties,
     get_abs_tags,
-    list_folders,
 )
 from datahub.ingestion.source.azure.abs_utils import (
     get_container_name,
@@ -54,6 +54,9 @@ from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
     add_partition_columns_to_schema,
     report_skipped_listing,
+)
+from datahub.ingestion.source.data_lake_common.path_listing import (
+    resolve_templated_folders,
 )
 from datahub.ingestion.source.data_lake_common.zip_utils import (
     ZipEntry,
@@ -477,25 +480,14 @@ class ABSSource(StatefulIngestionSourceBase):
     def resolve_templated_folders(
         self, container_name: str, prefix: str
     ) -> Iterable[str]:
-        folder_split: List[str] = prefix.split("*", 1)
-        # If the len of split is 1 it means we don't have * in the prefix
-        if len(folder_split) == 1:
-            yield prefix
-            return
+        return resolve_templated_folders(
+            prefix,
+            self._folder_lister(container_name),
+            on_listing_error=self._report_listing_error,
+        )
 
-        try:
-            folders = list(
-                list_folders(
-                    container_name, folder_split[0], self.source_config.azure_config
-                )
-            )
-        except AzureError as e:
-            self._report_listing_error(folder_split[0], e)
-            return
-        for folder in folders:
-            yield from self.resolve_templated_folders(
-                container_name, f"{folder}{folder_split[1]}"
-            )
+    def _folder_lister(self, container_name: str) -> ABSFolderLister:
+        return ABSFolderLister(container_name, self.source_config.azure_config)
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         """Emit folder Containers for a folders-only path spec, to the depth defined by
@@ -522,11 +514,7 @@ class ABSSource(StatefulIngestionSourceBase):
         path_spec: PathSpec,
         protocol: str,
     ) -> str:
-        iterator = list_folders(
-            container_name=container_name,
-            prefix=folder,
-            azure_config=self.source_config.azure_config,
-        )
+        iterator = self._folder_lister(container_name).list_folders(folder, "")
         iterator = peekable(iterator)
         if iterator:
             sorted_dirs = sorted(
@@ -647,7 +635,7 @@ class ABSSource(StatefulIngestionSourceBase):
     ) -> Iterable[TableData]:
         try:
             table_folders = list(
-                list_folders(container_name, folder, self.source_config.azure_config)
+                self._folder_lister(container_name).list_folders(folder, "")
             )
         except AzureError as e:
             self._report_listing_error(folder, e)
@@ -688,7 +676,7 @@ class ABSSource(StatefulIngestionSourceBase):
             self._merge_table(tables, table_data)
         return list(tables.values())
 
-    def _report_listing_error(self, prefix: str, e: AzureError) -> None:
+    def _report_listing_error(self, prefix: str, e: Exception) -> None:
         if not is_skippable_azure_listing_error(e):
             raise e
         self.report.paths_skipped_on_listing_error += 1
