@@ -1061,9 +1061,10 @@ class PowerBiDashboardSourceConfig(
         "tables their fields read as inputs, instead of every table of the model "
         "(a model excluded by `filter_dataset_endorsements` gives its charts no "
         "table inputs). A table counts as read when a field reference names it, "
-        "even if that field is missing from the fetched schema; a page or tile "
-        "whose references match no table keeps the whole emitted model, and a "
-        "visual in that state has no table inputs. "
+        "even if that field is missing from the fetched schema; a page whose "
+        "references match no table (or a tile pinned from a report where any "
+        "page falls back) keeps the whole emitted model, and a visual in that "
+        "state has no table inputs. "
         "Adds one Fabric getDefinition call per report. "
         "Requires `extract_reports`, `extract_dataset_schema` and either "
         "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",

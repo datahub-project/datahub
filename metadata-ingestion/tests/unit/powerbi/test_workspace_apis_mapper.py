@@ -2622,8 +2622,9 @@ def test_filtered_out_model_leaves_page_tile_and_visual_without_inputs() -> None
     bar = _aspects_of(chart_mcps, BAR_URN)
     assert page["ChartInfoClass"].inputs == []
     assert bar["ChartInfoClass"].inputs == []
-    # No field edges into the model's schema fields either.
-    assert "InputFieldsClass" not in page
+    # No field edges into the model's schema fields either, and an empty
+    # InputFields clears those an earlier run wrote while the model was emitted.
+    assert page["InputFieldsClass"].fields == []
     assert bar["InputFieldsClass"].fields == []
     tiles = _tile_chart_infos(
         mapper, [_tile("t1", report.dataset, report, "From report")]

@@ -1328,6 +1328,7 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
         # report.json may hold report-level filters every page reads.
         pytest.param(None, "no_report_json", False, id="report_json_missing"),
         pytest.param(None, "visual_filter", False, id="visual_filter_unparseable"),
+        pytest.param(None, "no_page_json", False, id="page_json_missing"),
     ],
 )
 def test_page_field_usage_is_complete_only_when_its_definition_parsed(
@@ -1365,6 +1366,9 @@ def test_page_field_usage_is_complete_only_when_its_definition_parsed(
     ]
     if broken == "no_report_json":
         parts = parts[1:]
+    elif broken == "no_page_json":
+        # The page is known only from its visual's folder.
+        parts = [parts[0], parts[2]]
     definition = ItemDefinition(format="PBIR", parts=parts)
     api = _api(
         definitions={"r1": definition},
@@ -1571,11 +1575,15 @@ def test_visual_filter_failures_groups_unnamed_and_duplicates_are_reported() -> 
         ],
     )
 
-    api, _ = _fill_visuals(definition, extract_report_visuals=False)
-    # Visual-filter failures stay silent while visual charts are off.
-    assert api.reporter.warnings == []
+    api, off_page = _fill_visuals(definition, extract_report_visuals=False)
+    # With visual charts off the failure still costs the page its narrowed
+    # inputs, so it is still warned on.
+    assert [w.title for w in api.reporter.warnings] == [
+        "Report Visual Filter Not Parsed"
+    ]
     assert api.reporter.report_filters_failed == 0
-    assert api.reporter.report_visual_filters_failed == 0
+    assert api.reporter.report_visual_filters_failed == 1
+    assert not off_page.field_usage_complete
 
     api, page = _fill_visuals(definition, extract_report_visuals=True)
     assert [v.name for v in page.visuals] == ["v1"]

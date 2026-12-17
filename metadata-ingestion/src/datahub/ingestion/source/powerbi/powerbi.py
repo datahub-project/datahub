@@ -2208,6 +2208,14 @@ class Mapper:
 
         return schema_metadata
 
+    def _excluded_by_endorsement(
+        self, dataset: powerbi_data_classes.PowerBIDataset
+    ) -> bool:
+        return not any(
+            self.__config.filter_dataset_endorsements.allowed(tag)
+            for tag in (dataset.tags or [""])
+        )
+
     def to_datahub_dataset(
         self,
         dataset: Optional[powerbi_data_classes.PowerBIDataset],
@@ -2225,12 +2233,7 @@ class Mapper:
 
         logger.debug(f"Processing dataset {dataset.name}")
 
-        if not any(
-            [
-                self.__config.filter_dataset_endorsements.allowed(tag)
-                for tag in (dataset.tags or [""])
-            ]
-        ):
+        if self._excluded_by_endorsement(dataset):
             logger.debug(
                 "Returning empty dataset_mcps as no dataset tag matched with filter_dataset_endorsements"
             )
@@ -3476,6 +3479,17 @@ class Mapper:
             # No field edges into a model that was not emitted: they would
             # disagree with the page's (empty) table inputs.
             input_fields_mcp = resolved.mcp if ds_input else None
+            if (
+                not ds_input
+                and self.__config.extract_report_field_usage
+                and report.dataset is not None
+                and self._excluded_by_endorsement(report.dataset)
+            ):
+                # The model is filtered out, not unresolved: clear field edges
+                # an earlier run wrote while the model was still emitted.
+                input_fields_mcp = MetadataChangeProposalWrapper(
+                    entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
+                )
             if input_fields_mcp is None and ds_input and page.field_usage_complete:
                 # The page's field usage was fully read and nothing resolved
                 # (or it reads no field any more): write an empty InputFields

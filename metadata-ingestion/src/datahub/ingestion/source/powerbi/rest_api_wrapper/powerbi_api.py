@@ -1573,19 +1573,16 @@ class PowerBiAPI:
         # only the filters themselves, whose conditions carry literal values,
         # are opt-in.
         keep_filters = self.__config.extract_report_filters
-        # Visual-level filters only surface on visual charts, so their
-        # failures are only worth a warning when those filters are emitted.
-        if (
-            parsed.failed_visual_filters
-            and keep_filters
-            and self.__config.extract_report_visuals
-        ):
+        # An unread visual filter also leaves the report's field usage
+        # incomplete (below), so its page and tile charts keep the whole model;
+        # that fallback is warned on whichever outputs are enabled.
+        if parsed.failed_visual_filters:
             self.reporter.report_visual_filters_failed += len(
                 parsed.failed_visual_filters
             )
             self.reporter.warning(
                 title="Report Visual Filter Not Parsed",
-                message="Some visual-level filters in the report definition could not be read; they are missing from the visual chart's `filters` property.",
+                message="Some visual-level filters in the report definition could not be read; the report's page and tile charts keep the whole semantic model as inputs, and visual charts miss those filters from their `filters` property.",
                 context=f"{context}, filters={parsed.failed_visual_filters}",
             )
         if keep_filters:
@@ -1628,8 +1625,11 @@ class PowerBiAPI:
                 page.filters = parsed_page.filters
             self.reporter.report_filters_parsed += len(parsed_page.filters)
             page.field_references = parsed.page_field_refs(parsed_page)
-            page.field_usage_complete = definition_complete and not any(
-                visual.definition_failed for visual in parsed_page.visuals
+            # A PBIR page whose page.json was missing has unread page filters.
+            page.field_usage_complete = (
+                definition_complete
+                and parsed_page.definition_present
+                and not any(visual.definition_failed for visual in parsed_page.visuals)
             )
             if self.__config.extract_report_visuals:
                 page.visuals = self._visuals_of(page, parsed_page, context)

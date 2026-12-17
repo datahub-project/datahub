@@ -58,6 +58,9 @@ KEY_SOURCE = "Source"
 KEY_COLUMN = "Column"
 KEY_MEASURE = "Measure"
 KEY_PROPERTY_VARIATION_SOURCE = "PropertyVariationSource"
+KEY_HIERARCHY = "Hierarchy"
+KEY_HIERARCHY_LEVEL = "HierarchyLevel"
+KEY_LEVEL = "Level"
 KEY_EXPRESSION = "Expression"
 KEY_SOURCE_REF = "SourceRef"
 KEY_PROPERTY = "Property"
@@ -163,6 +166,9 @@ class ParsedPage:
     display_name: Optional[str]
     visuals: List[ParsedVisual] = field(default_factory=list)
     filters: List[ReportFilter] = field(default_factory=list)
+    # False for a PBIR page known only from its visuals' folder, whose
+    # page.json (and so its page-level filters) was never read.
+    definition_present: bool = True
 
     @property
     def field_refs(self) -> List[PageFieldReference]:
@@ -251,6 +257,11 @@ def _entity_of(
     return aliases.get(alias) if alias else None
 
 
+def _append_ref(out: List[PageFieldReference], ref: PageFieldReference) -> None:
+    if ref not in out:
+        out.append(ref)
+
+
 def _collect_field_refs(
     node: JsonNode,
     out: List[PageFieldReference],
@@ -270,10 +281,41 @@ def _collect_field_refs(
                 entity = _entity_of(holder, aliases)
                 prop = holder.get(KEY_PROPERTY)
                 if entity and prop:
-                    ref = PageFieldReference(table=entity, field=prop, kind=kind)
-                    if ref not in out:
-                        out.append(ref)
-        for value in node.values():
+                    _append_ref(
+                        out, PageFieldReference(table=entity, field=prop, kind=kind)
+                    )
+        level_holder = node.get(KEY_HIERARCHY_LEVEL)
+        skip_level = False
+        if isinstance(level_holder, dict):
+            # A level of a model hierarchy reads the column behind that level;
+            # an auto date hierarchy's level wraps a PropertyVariationSource
+            # instead, which the recursion below picks up.
+            hierarchy = _dict_at(level_holder, KEY_EXPRESSION, KEY_HIERARCHY)
+            entity = _entity_of(hierarchy, aliases)
+            level = level_holder.get(KEY_LEVEL)
+            if entity and isinstance(level, str) and level:
+                _append_ref(
+                    out,
+                    PageFieldReference(
+                        table=entity, field=level, kind=FIELD_KIND_COLUMN
+                    ),
+                )
+                skip_level = True
+        hierarchy_holder = node.get(KEY_HIERARCHY)
+        if isinstance(hierarchy_holder, dict):
+            # A whole model hierarchy, with no level named, still reads its table.
+            entity = _entity_of(hierarchy_holder, aliases)
+            name = hierarchy_holder.get(KEY_HIERARCHY)
+            if entity and isinstance(name, str) and name:
+                _append_ref(
+                    out,
+                    PageFieldReference(
+                        table=entity, field=name, kind=FIELD_KIND_COLUMN
+                    ),
+                )
+        for key, value in node.items():
+            if skip_level and key == KEY_HIERARCHY_LEVEL:
+                continue
             _collect_field_refs(value, out, aliases)
     elif isinstance(node, list):
         for value in node:
@@ -681,7 +723,9 @@ def _parse_pbir(parts: List[DefinitionPart]) -> ParsedReportDefinition:
         page_folder = match.group(1)
         page = parsed.pages.get(page_folder)
         if page is None:
-            page = ParsedPage(name=page_folder, display_name=None)
+            page = ParsedPage(
+                name=page_folder, display_name=None, definition_present=False
+            )
             parsed.pages[page_folder] = page
         failed_before = len(parsed.failed_parts)
         visual_json = _loads_json(part.text, {}, part.path, parsed.failed_parts)

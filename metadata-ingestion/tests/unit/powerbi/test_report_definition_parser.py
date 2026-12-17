@@ -258,6 +258,56 @@ def test_pbir_visuals_group_fields_by_page() -> None:
     assert parsed.page_by_display_name("Loss Overview") is page
 
 
+def test_model_hierarchies_read_their_table() -> None:
+    level = {
+        "HierarchyLevel": {
+            "Expression": {
+                "Hierarchy": {
+                    "Expression": {"SourceRef": {"Entity": "Calendar"}},
+                    "Hierarchy": "Fiscal",
+                }
+            },
+            "Level": "Fiscal Year",
+        }
+    }
+    whole = {
+        "Hierarchy": {
+            "Expression": {"SourceRef": {"Entity": "Region"}},
+            "Hierarchy": "Geography",
+        }
+    }
+    visual = json.dumps(
+        {
+            "name": "v1",
+            "visual": {
+                "visualType": "lineChart",
+                "query": {
+                    "queryState": {
+                        "Category": {
+                            "projections": [{"field": level}, {"field": whole}]
+                        },
+                        "Y": {"projections": [{"field": _column("Sales", "Revenue")}]},
+                    }
+                },
+            },
+        }
+    )
+
+    parsed = parse_report_definition(
+        [
+            DefinitionPart("definition/report.json", "{}"),
+            DefinitionPart("definition/pages/p1/page.json", '{"name": "p1"}'),
+            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual),
+        ]
+    )
+
+    assert parsed.pages["p1"].field_refs == [
+        PageFieldReference("Calendar", "Fiscal Year", "column"),
+        PageFieldReference("Region", "Geography", "column"),
+        PageFieldReference("Sales", "Revenue", "column"),
+    ]
+
+
 def test_legacy_report_resolves_from_aliases_and_date_hierarchies() -> None:
     config = json.dumps(
         {
