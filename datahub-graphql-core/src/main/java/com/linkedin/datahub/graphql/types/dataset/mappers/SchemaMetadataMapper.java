@@ -4,6 +4,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.schema.SchemaMetadata;
+import java.util.List;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -44,12 +45,24 @@ public class SchemaMetadataMapper {
     result.setCluster(input.getCluster());
     result.setHash(input.getHash());
     result.setPrimaryKeys(input.getPrimaryKeys());
-    result.setFields(
+    // do not map the field if the field.getFieldPath() is null or empty
+    final List<com.linkedin.schema.SchemaField> fields =
         input.getFields().stream()
-            // do not map the field if the field.getFieldPath() is null or empty
             .filter(field -> field.getFieldPath() != null && !field.getFieldPath().isEmpty())
-            .map(field -> SchemaFieldMapper.map(context, field, entityUrn))
+            .collect(Collectors.toList());
+    final SchemaFieldHierarchy.Result hierarchy =
+        SchemaFieldHierarchy.compute(
+            fields.stream()
+                .map(com.linkedin.schema.SchemaField::getFieldPath)
+                .collect(Collectors.toList()));
+    result.setFields(
+        fields.stream()
+            .map(
+                field ->
+                    SchemaFieldMapper.INSTANCE.apply(
+                        context, field, entityUrn, hierarchy.entries().get(field.getFieldPath())))
             .collect(Collectors.toList()));
+    result.setTopLevelFieldCount(hierarchy.topLevelFieldCount());
     result.setPlatformSchema(PlatformSchemaMapper.map(context, input.getPlatformSchema()));
     result.setAspectVersion(version);
     if (input.hasForeignKeys()) {

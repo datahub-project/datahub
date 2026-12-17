@@ -27,7 +27,24 @@ public class SchemaFieldMapper {
       @Nullable final QueryContext context,
       @Nonnull final com.linkedin.schema.SchemaField input,
       @Nonnull Urn entityUrn) {
+    return apply(context, input, entityUrn, null);
+  }
+
+  /**
+   * @param hierarchy the field's place in its schema, from {@link SchemaFieldHierarchy}; null when
+   *     the field is mapped without the rest of its schema
+   */
+  public SchemaField apply(
+      @Nullable final QueryContext context,
+      @Nonnull final com.linkedin.schema.SchemaField input,
+      @Nonnull Urn entityUrn,
+      @Nullable final SchemaFieldHierarchy.Entry hierarchy) {
     final SchemaField result = new SchemaField();
+    if (hierarchy != null) {
+      result.setParentFieldPath(hierarchy.parentFieldPath());
+      result.setDepth(hierarchy.depth());
+      result.setName(hierarchy.name());
+    }
     result.setDescription(input.getDescription());
     result.setFieldPath(input.getFieldPath());
     result.setJsonPath(input.getJsonPath());
