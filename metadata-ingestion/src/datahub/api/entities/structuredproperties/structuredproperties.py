@@ -8,7 +8,7 @@ import yaml
 from pydantic import Field, StrictStr, field_validator, model_validator
 from ruamel.yaml import YAML
 
-from datahub.configuration.common import ConfigModel
+from datahub.configuration.common import ConfigModel, OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
@@ -85,8 +85,8 @@ class StructuredPropertySettings(ConfigModel):
     hide_in_asset_summary_when_empty: bool = False
     show_in_columns_table: bool = False
     show_in_search_filters: bool = False
-    # Relationship settings. Left unset, an upsert keeps the property's current values:
-    # the server doesn't allow them to change once the property has settings.
+    # Relationship settings. The server doesn't allow them to change once the property
+    # has settings, so every upsert of a relationship property's settings must repeat them.
     is_relationship: Optional[bool] = None
     relationship_type: Optional[str] = Field(
         None,
@@ -118,6 +118,27 @@ class StructuredPropertySettings(ConfigModel):
                 "relationship_type can only be set together with is_relationship: true"
             )
         return self
+
+
+# The server's RelationshipSettingsValidator rejects changes to these fields once a
+# property has settings. Its message suggests creating a new property; from YAML the
+# usual cause is a file that leaves the fields out, so point at that instead.
+_IMMUTABLE_RELATIONSHIP_ERRORS = (
+    "structuredPropertySettings.isRelationship cannot be changed",
+    "structuredPropertySettings.relationshipType cannot be changed",
+)
+
+
+def _raise_with_relationship_hint(error: OperationalError, urn: Optional[str]) -> None:
+    detail = f"{error.message} {error.info.get('message', '')}"
+    if any(marker in detail for marker in _IMMUTABLE_RELATIONSHIP_ERRORS):
+        raise OperationalError(
+            f"{error.message}\n{urn} is a relationship property, and its relationship "
+            "settings can't change. Set structured_property_settings.is_relationship and "
+            "relationship_type in the YAML to the property's current values (see "
+            f"`datahub properties get --urn {urn}`), or create a new property.",
+            error.info,
+        ) from error
 
 
 class StructuredProperties(ConfigModel):
@@ -208,24 +229,7 @@ class StructuredProperties(ConfigModel):
             result.append(StructuredProperties.model_validate(structuredproperty_raw))
         return result
 
-    def needs_existing_settings(self) -> bool:
-        """Whether generate_mcps needs the property's current settings to avoid
-        overwriting its relationship fields, which this YAML leaves unset."""
-        return (
-            self.structured_property_settings is not None
-            and self.structured_property_settings.is_relationship is None
-        )
-
-    def generate_mcps(
-        self,
-        existing_settings: Optional[StructuredPropertySettingsClass] = None,
-    ) -> List[MetadataChangeProposalWrapper]:
-        """
-        Args:
-            existing_settings: the property's current settings aspect, if any. When the
-                YAML leaves the relationship fields unset, their current values are kept,
-                since the server rejects any change to them once the property has settings.
-        """
+    def generate_mcps(self) -> List[MetadataChangeProposalWrapper]:
         mcps = []
         mcp = MetadataChangeProposalWrapper(
             entityUrn=self.urn,
@@ -259,15 +263,6 @@ class StructuredProperties(ConfigModel):
         mcps.append(mcp)
         if self.structured_property_settings:
             settings = self.structured_property_settings
-            is_relationship = settings.is_relationship
-            relationship_type = settings.relationship_type
-            if is_relationship is None:
-                is_relationship = bool(
-                    existing_settings and existing_settings.isRelationship
-                )
-                relationship_type = (
-                    existing_settings.relationshipType if existing_settings else None
-                )
             mcp_settings = MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
                 aspect=StructuredPropertySettingsClass(
@@ -277,8 +272,8 @@ class StructuredProperties(ConfigModel):
                     hideInAssetSummaryWhenEmpty=settings.hide_in_asset_summary_when_empty,
                     showInColumnsTable=settings.show_in_columns_table,
                     showInSearchFilters=settings.show_in_search_filters,
-                    isRelationship=is_relationship,
-                    relationshipType=relationship_type,
+                    isRelationship=bool(settings.is_relationship),
+                    relationshipType=settings.relationship_type,
                     lastModified=AuditStampClass(
                         time=int(time.time() * 1000.0), actor="urn:li:corpuser:datahub"
                     ),
@@ -292,14 +287,12 @@ class StructuredProperties(ConfigModel):
         # TODO: Deprecate this method.
         structuredproperties = StructuredProperties.from_yaml(file)
         for structuredproperty in structuredproperties:
-            existing_settings = None
-            if structuredproperty.needs_existing_settings():
-                assert structuredproperty.urn is not None
-                existing_settings = graph.get_aspect(
-                    structuredproperty.urn, StructuredPropertySettingsClass
-                )
-            for mcp in structuredproperty.generate_mcps(existing_settings):
-                graph.emit_mcp(mcp)
+            for mcp in structuredproperty.generate_mcps():
+                try:
+                    graph.emit_mcp(mcp)
+                except OperationalError as e:
+                    _raise_with_relationship_hint(e, structuredproperty.urn)
+                    raise
 
             logger.info(f"Created structured property {structuredproperty.urn}")
 
@@ -315,15 +308,16 @@ class StructuredProperties(ConfigModel):
         settings: Optional[StructuredPropertySettingsClass] = graph.get_aspect(
             urn, StructuredPropertySettingsClass
         )
-        # Relationship fields are left unset for other properties; an upsert of the
-        # resulting YAML then keeps whatever the server has.
+        # Relationship fields are left unset for other properties, keeping their YAML free
+        # of them.
         export_relationship = bool(
             settings and settings.isRelationship and settings.relationshipType
         )
         if settings and settings.isRelationship and not settings.relationshipType:
             logger.warning(
                 f"{urn} is a relationship property without a relationshipType; "
-                "leaving its relationship settings out of the YAML."
+                "leaving its relationship settings out of the YAML. Add them before "
+                "upserting its settings, or the server rejects the change."
             )
         return StructuredProperties(
             urn=urn,

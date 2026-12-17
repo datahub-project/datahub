@@ -11,6 +11,7 @@ from datahub.api.entities.structuredproperties.structuredproperties import (
     StructuredPropertySettings,
     TypeQualifierAllowedTypes,
 )
+from datahub.configuration.common import OperationalError
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     GenericAspectClass,
@@ -573,37 +574,75 @@ def test_relationship_settings_validation(settings):
         StructuredPropertySettings.model_validate(settings)
 
 
-def test_upsert_keeps_existing_relationship_settings(tmp_path, mock_graph):
-    """A YAML that omits the relationship fields must not flip a relationship property
-    to isRelationship=false: the server rejects that change."""
+def test_upsert_without_relationship_fields_sends_not_a_relationship(
+    tmp_path, mock_graph
+):
+    """upsert sends exactly what the YAML says: without relationship fields the
+    settings say isRelationship=false, and nothing is read from the server."""
     yaml_file = tmp_path / "properties.yaml"
     yaml_file.write_text(
         """
 - id: manager
   type: urn
-  description: Updated description
   entity_types:
     - corpuser
   structured_property_settings:
     show_in_asset_summary: true
 """
     )
-    mock_graph.get_aspect.side_effect = _aspects_by_class(
-        StructuredPropertySettingsClass(
-            isRelationship=True,
-            relationshipType="urn:li:relationshipType:reportsTo",
-            isHidden=True,
-        )
-    )
 
     StructuredProperties.create(str(yaml_file), mock_graph)
 
+    mock_graph.get_aspect.assert_not_called()
     emitted = _emitted_settings(mock_graph)
-    assert emitted.isRelationship is True
-    assert emitted.relationshipType == "urn:li:relationshipType:reportsTo"
-    # Display settings still come from the YAML alone.
+    assert emitted.isRelationship is False
+    assert emitted.relationshipType is None
     assert emitted.showInAssetSummary is True
-    assert emitted.isHidden is False
+
+
+def test_upsert_immutable_relationship_error_gets_yaml_hint(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: manager
+  type: urn
+  structured_property_settings:
+    is_hidden: true
+"""
+    )
+    server_message = (
+        "structuredPropertySettings.isRelationship cannot be changed once set. "
+        "Create a new structured property instead."
+    )
+
+    def emit(mcp):
+        if isinstance(mcp.aspect, StructuredPropertySettingsClass):
+            raise OperationalError(
+                f"Unable to emit metadata to DataHub GMS: {server_message}",
+                {"message": server_message},
+            )
+
+    mock_graph.emit_mcp.side_effect = emit
+
+    with pytest.raises(OperationalError) as excinfo:
+        StructuredProperties.create(str(yaml_file), mock_graph)
+
+    assert server_message in excinfo.value.message
+    assert "is_relationship" in excinfo.value.message
+    assert "relationship_type" in excinfo.value.message
+    assert excinfo.value.info == {"message": server_message}
+
+
+def test_upsert_other_errors_are_unchanged(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text("- id: plain\n  type: string\n")
+    error = OperationalError("Unable to emit metadata to DataHub GMS", {})
+    mock_graph.emit_mcp.side_effect = error
+
+    with pytest.raises(OperationalError) as excinfo:
+        StructuredProperties.create(str(yaml_file), mock_graph)
+
+    assert excinfo.value is error
 
 
 def test_upsert_relationship_settings_from_yaml(tmp_path, mock_graph):
@@ -622,31 +661,10 @@ def test_upsert_relationship_settings_from_yaml(tmp_path, mock_graph):
 
     StructuredProperties.create(str(yaml_file), mock_graph)
 
-    # The YAML sets the relationship fields, so nothing needs to be read back.
     mock_graph.get_aspect.assert_not_called()
     emitted = _emitted_settings(mock_graph)
     assert emitted.isRelationship is True
     assert emitted.relationshipType == "urn:li:relationshipType:reportsTo"
-
-
-def test_upsert_new_property_without_relationship_fields(tmp_path, mock_graph):
-    yaml_file = tmp_path / "properties.yaml"
-    yaml_file.write_text(
-        """
-- id: plain
-  type: string
-  structured_property_settings:
-    is_hidden: true
-"""
-    )
-    mock_graph.get_aspect.return_value = None
-
-    StructuredProperties.create(str(yaml_file), mock_graph)
-
-    emitted = _emitted_settings(mock_graph)
-    assert emitted.isRelationship is False
-    assert emitted.relationshipType is None
-    assert emitted.isHidden is True
 
 
 def test_relationship_settings_round_trip_through_datahub(tmp_path, mock_graph):
@@ -684,8 +702,8 @@ def test_relationship_settings_round_trip_through_datahub(tmp_path, mock_graph):
 
 
 def test_from_datahub_relationship_without_type(mock_graph):
-    """Settings stored without a relationshipType still export; the relationship
-    fields are left out, so a re-upsert keeps what the server has."""
+    """Settings stored without a relationshipType still export, without the
+    relationship fields, instead of failing get/list."""
     mock_graph.get_aspect.side_effect = _aspects_by_class(
         StructuredPropertyDefinitionClass(
             qualifiedName="legacy",
@@ -702,7 +720,6 @@ def test_from_datahub_relationship_without_type(mock_graph):
     assert props.structured_property_settings is not None
     assert props.structured_property_settings.is_hidden is True
     assert props.structured_property_settings.is_relationship is None
-    assert props.needs_existing_settings()
 
 
 def test_from_datahub_without_settings(mock_graph):

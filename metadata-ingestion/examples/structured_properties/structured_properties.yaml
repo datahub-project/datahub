@@ -81,7 +81,7 @@
     show_in_asset_summary: true
     # A relationship property: its values are materialized as graph edges of this relationship type.
     # The relationshipType entity (urn:li:relationshipType:reportsTo) must exist before you upsert this.
-    # Neither field can change once the property has settings: later upserts must repeat the same values or leave both out,
-    # which keeps the current ones.
+    # Neither field can change once the property has settings: every later upsert of this property's
+    # settings must repeat the same values, or the server rejects it.
     is_relationship: true
     relationship_type: reportsTo # or urn:li:relationshipType:reportsTo
