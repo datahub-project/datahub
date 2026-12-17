@@ -12,6 +12,7 @@ class DataLakeSourceReport(StaleEntityRemovalSourceReport):
     files_scanned = 0
     filtered: LossyList[str] = dataclass_field(default_factory=LossyList)
     folders_scanned: int = 0
+    paths_skipped_on_listing_error: int = 0
 
     def report_file_scanned(self) -> None:
         self.files_scanned += 1

@@ -249,6 +249,15 @@ Pattern datasets an earlier run created are then soft-deleted only with stateful
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
 
+### Azure Blob Storage: a missing container fails the run ([#22229](https://github.com/datahub-project/datahub/pull/22229))
+
+When the container a recipe names does not exist in the storage account, the run now
+fails with `Missing container`, and nothing is soft-deleted. Before, the run stopped with
+an unhandled `ResourceNotFoundError`.
+
+**Action:** If you deleted the container on purpose, remove the recipe or point it at
+another container; until then every run fails.
+
 ### S3 and GCS: a missing bucket's datasets are soft-deleted, and a recipe that can read none of its buckets fails ([#22228](https://github.com/datahub-project/datahub/pull/22228))
 
 A bucket that a path spec names but that no longer exists is now skipped with the
