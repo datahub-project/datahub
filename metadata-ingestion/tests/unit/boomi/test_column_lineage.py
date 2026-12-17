@@ -20,6 +20,7 @@ from datahub.ingestion.source.boomi.lineage import (
     MapFieldEdge,
     insert_columns,
     map_field_edges,
+    parameter_columns,
 )
 from datahub.ingestion.source.boomi.models import (
     ColumnLineageEdge,
@@ -477,8 +478,9 @@ def test_insert_select_column_lineage(
 
 
 def test_insert_select_columns_take_precedence_over_map_edges() -> None:
-    # rna_db_id comes from staging_orders in the SQL, so the map's edge into it
-    # is dropped. rna_db_label is a parameter, so the map's edge is kept.
+    # rna_db_id comes from staging_orders in the SQL. The statement's only
+    # parameter fills rna_db_label and takes the profile's first field, so the
+    # map's edge into that field lands on rna_db_label.
     components = _components(
         **{
             MY_TABLE_PROFILE: {
@@ -495,13 +497,10 @@ def test_insert_select_columns_take_precedence_over_map_edges() -> None:
 
     assert lineage.column_lineage == [
         _edge([(SOURCE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
-        _edge(
-            [(RNA_TABLE, "descr"), (RNA_TABLE, "display_name")],
-            (MY_TABLE, "rna_db_label"),
-            "StringConcat",
-        ),
+        _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_label"), "IDENTITY"),
     ]
-    assert report.column_lineage_fields_skipped["written_by_sql"] == 1
+    # rna_db_label, the profile's second field, has no parameter left to fill.
+    assert report.column_lineage_fields_skipped["not_in_insert_columns"] == 1
 
 
 @pytest.mark.parametrize(
@@ -515,8 +514,8 @@ def test_insert_select_columns_take_precedence_over_map_edges() -> None:
     ],
 )
 def test_map_edges_skipped_when_write_sql_columns_are_unknown(sql: str) -> None:
-    # The SQL reads staging_orders but its filled columns cannot be matched
-    # to the INSERT list, so any map edge into the write could be wrong.
+    # The SQL reads staging_orders and has no parameters, so no document
+    # field reaches the table and no map edge into the write is kept.
     components = _components(
         **{
             MY_TABLE_PROFILE: {
@@ -532,7 +531,7 @@ def test_map_edges_skipped_when_write_sql_columns_are_unknown(sql: str) -> None:
     assert not [
         edge for edge in lineage.column_lineage if RNA_TABLE in str(edge.upstreams)
     ]
-    assert report.column_lineage_fields_skipped["unmapped_sql_write"] >= 1
+    assert report.column_lineage_fields_skipped["not_in_insert_columns"] >= 1
 
 
 def test_update_reading_a_subquery_keeps_map_edges() -> None:
@@ -702,7 +701,9 @@ def test_gui_process_with_only_a_start_shape() -> None:
     assert not report.failures and not report.warnings
 
 
-def test_write_sql_fields_must_be_in_insert_column_list() -> None:
+def test_write_sql_fields_bind_to_parameters_by_position() -> None:
+    # Boomi binds the profile's fields to the `?` parameters in order, so the
+    # second field fills `label` whatever the field is called.
     components = _components(
         **{
             MY_TABLE_PROFILE: {
@@ -715,9 +716,14 @@ def test_write_sql_fields_must_be_in_insert_column_list() -> None:
     lineage, report = _resolve(RNA_PROCESS, components)
 
     assert lineage.column_lineage == [
+        _edge(
+            [(RNA_TABLE, "descr"), (RNA_TABLE, "display_name")],
+            (MY_TABLE, "label"),
+            "StringConcat",
+        ),
         _edge([(RNA_TABLE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
     ]
-    assert dict(report.column_lineage_fields_skipped) == {"not_in_insert_columns": 1}
+    assert dict(report.column_lineage_fields_skipped) == {}
 
 
 def _db_v2_send_components(
@@ -750,8 +756,9 @@ def _db_v2_send_components(
 
 
 def test_db_v2_write_query_maps_fields_through_insert_columns() -> None:
-    # A Database V2 write with a query names its columns in the INSERT, as a
-    # legacy profile's SQL does.
+    # A Database V2 write with a query binds its fields to the INSERT's
+    # parameters in order, as a legacy profile's SQL does, so listing the
+    # columns in another order swaps them.
     components = _db_v2_send_components(
         MY_TABLE_PROFILE,
         "INSERT INTO my_table (rna_db_label, rna_db_id) VALUES (?, ?)",
@@ -761,12 +768,12 @@ def test_db_v2_write_query_maps_fields_through_insert_columns() -> None:
 
     assert lineage.output_datasets == [V2_MY_TABLE]
     assert lineage.column_lineage == [
-        _edge([(RNA_TABLE, "id")], (V2_MY_TABLE, "rna_db_id"), "IDENTITY"),
         _edge(
             [(RNA_TABLE, "descr"), (RNA_TABLE, "display_name")],
-            (V2_MY_TABLE, "rna_db_label"),
+            (V2_MY_TABLE, "rna_db_id"),
             "StringConcat",
         ),
+        _edge([(RNA_TABLE, "id")], (V2_MY_TABLE, "rna_db_label"), "IDENTITY"),
     ]
     assert dict(report.column_lineage_maps_skipped) == {}
     assert dict(report.column_lineage_fields_skipped) == {}
@@ -808,7 +815,7 @@ SNOWFLAKE_MY_TABLE = (
         pytest.param("", id="object_type_id"),
         pytest.param(
             '<field id="sqlStatement" type="string" value="INSERT INTO my_table '
-            '(rna_db_label, rna_db_id) VALUES (?, ?)"/>',
+            '(rna_db_id, rna_db_label) VALUES (?, ?)"/>',
             id="sql_field",
         ),
     ],
@@ -1009,3 +1016,84 @@ def test_db_v2_read_query_maps_select_outputs() -> None:
             "StringConcat",
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        pytest.param(
+            "INSERT INTO t (a, b, c) VALUES (?, ?, ?)", ["a", "b", "c"], id="insert"
+        ),
+        pytest.param(
+            "INSERT INTO t (a, b) VALUES (?, NOW())", ["a"], id="insert_literal"
+        ),
+        pytest.param(
+            "UPDATE t SET b = ?, a = ? WHERE id = ?", ["b", "a", None], id="update"
+        ),
+        pytest.param(
+            "INSERT INTO t (a, b) SELECT x, ? FROM s", ["b"], id="insert_select"
+        ),
+        pytest.param("INSERT INTO t VALUES (?, ?)", [None, None], id="no_columns"),
+        pytest.param("DELETE FROM t WHERE id = ?", [], id="not_a_write"),
+    ],
+)
+def test_parameter_columns_follow_statement_order(
+    sql: str, expected: List[Optional[str]]
+) -> None:
+    assert parameter_columns(sql, "postgres") == expected
+
+
+def test_select_fields_bind_to_outputs_by_position() -> None:
+    # The first output fills the profile's first field (id), whatever the
+    # output is called.
+    components = _components(
+        **{RNA_PROFILE: {RNA_SQL: "SELECT descr, id, display_name FROM rnc_database"}}
+    )
+
+    lineage, _ = _resolve(RNA_PROCESS, components)
+
+    assert lineage.column_lineage == [
+        _edge([(RNA_TABLE, "descr")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
+        _edge(
+            [(RNA_TABLE, "display_name"), (RNA_TABLE, "id")],
+            (MY_TABLE, "rna_db_label"),
+            "StringConcat",
+        ),
+    ]
+
+
+def test_statement_parameters_are_not_result_fields() -> None:
+    parameters = (
+        '<DBParameters isNode="true" key="4" name="Parameters">'
+        '<DatabaseElement isMappable="true" isNode="true" key="40" name="min_id"/>'
+        "</DBParameters>"
+    )
+    xml = _xml(RNA_PROFILE).replace(
+        '<DBParameters isNode="true" key="4" name="Parameters"/>', parameters
+    )
+
+    fields = parse_profile_component(xml).fields
+
+    assert fields["40"].is_parameter
+    assert not any(field.is_parameter for key, field in fields.items() if key != "40")
+
+
+def test_json_array_items_are_not_a_nesting_level() -> None:
+    # A response that is an array of records keeps each record's fields at
+    # depth 1, as a single record's are.
+    data_elements = (
+        "<DataElements>"
+        '<JSONRootValue isMappable="true" isNode="true" key="1" name="Root">'
+        '<JSONArray isMappable="false" isNode="true" key="2" name="Array">'
+        '<JSONArrayElement isMappable="false" isNode="true" key="3" name="ArrayElement1">'
+        '<JSONObject isMappable="false" isNode="true" key="4" name="Object">'
+        '<JSONObjectEntry isMappable="true" isNode="true" key="5" name="id"/>'
+        "</JSONObject></JSONArrayElement></JSONArray></JSONRootValue>"
+        "</DataElements>"
+    )
+    original = _xml(JSON_PROFILE)
+    start = original.index("<DataElements>")
+    end = original.index("</DataElements>") + len("</DataElements>")
+    xml = original[:start] + data_elements + original[end:]
+
+    assert parse_profile_component(xml).fields["5"].depth == 1

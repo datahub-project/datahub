@@ -209,6 +209,9 @@ GENERIC_OPERATION_PROFILE_ATTRIBUTES: Tuple[str, ...] = (
 )
 
 XML_ELEMENT_DB_STATEMENT = "DBStatement"
+XML_ELEMENT_DB_PARAMETERS = "DBParameters"
+# An array item wraps one record; it is not a level of nesting itself.
+XML_ELEMENT_JSON_ARRAY_ELEMENT = "JSONArrayElement"
 XML_ATTR_TABLE_NAME = "tableName"
 XML_ATTR_STATEMENT_TYPE = "statementType"
 XML_ELEMENT_SQL = "sql"
