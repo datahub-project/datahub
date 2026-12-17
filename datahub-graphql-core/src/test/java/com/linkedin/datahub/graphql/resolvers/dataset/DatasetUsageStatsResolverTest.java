@@ -30,12 +30,16 @@ import com.linkedin.usage.UsageAggregationMetrics;
 import com.linkedin.usage.UsageClient;
 import com.linkedin.usage.UsageQueryResultAggregations;
 import com.linkedin.usage.UsageTimeRange;
+import graphql.execution.MergedField;
+import graphql.language.Field;
+import graphql.language.SelectionSet;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.DataFetchingFieldSelectionSet;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
@@ -92,10 +96,35 @@ public class DatasetUsageStatsResolverTest {
 
     UsageQueryResult result = resolver.get(mockEnv).get();
 
+    // getSelectionSet() normalizes the whole operation; on the entity-page query that costs several
+    // times more than the rest of the request, so it must not run when the document has no
+    // topSqlQueries at all.
+    Mockito.verify(mockEnv, Mockito.never()).getSelectionSet();
     assertEquals((int) result.getBuckets().get(0).getMetrics().getTotalSqlQueries(), 5);
     assertNull(
         result.getBuckets().get(0).getMetrics().getTopSqlQueries(),
         "safety net: SQL must never be present in a restricted result");
+  }
+
+  /**
+   * topSqlQueries is in the document but excluded at runtime (e.g. {@code @include(if: false)}).
+   * The field is not resolved, so an actor without the privilege must get the usage statistics
+   * rather than an authorization error.
+   */
+  @Test
+  public void testSkippedTopSqlQueriesDoesNotDenyUsage() throws Exception {
+    DatasetUsageStatsResolver resolver = new DatasetUsageStatsResolver(mockUsageClient());
+    DataFetchingEnvironment mockEnv =
+        mockEnvironment(
+            usageStatsAuthorizer(false),
+            null,
+            /* documentHasTopSqlQueries= */ true,
+            /* resolvesTopSqlQueries= */ false);
+
+    UsageQueryResult result = resolver.get(mockEnv).get();
+
+    assertEquals((int) result.getBuckets().get(0).getMetrics().getTotalSqlQueries(), 5);
+    assertNull(result.getBuckets().get(0).getMetrics().getTopSqlQueries());
   }
 
   /**
@@ -248,6 +277,20 @@ public class DatasetUsageStatsResolverTest {
       Authorizer authorizer,
       @javax.annotation.Nullable ViewAuthorizationConfiguration viewAuthorizationConfiguration,
       boolean selectsTopSqlQueries) {
+    return mockEnvironment(
+        authorizer, viewAuthorizationConfiguration, selectsTopSqlQueries, selectsTopSqlQueries);
+  }
+
+  /**
+   * @param documentHasTopSqlQueries whether topSqlQueries appears in the query document (AST)
+   * @param resolvesTopSqlQueries whether the normalized selection set contains it, i.e. after
+   *     {@code @skip}/{@code @include} have been applied
+   */
+  private DataFetchingEnvironment mockEnvironment(
+      Authorizer authorizer,
+      @javax.annotation.Nullable ViewAuthorizationConfiguration viewAuthorizationConfiguration,
+      boolean documentHasTopSqlQueries,
+      boolean resolvesTopSqlQueries) {
     Authentication userAuth = new Authentication(new Actor(ActorType.USER, "test"), "");
     final OperationContext opContext;
     if (viewAuthorizationConfiguration == null) {
@@ -276,12 +319,37 @@ public class DatasetUsageStatsResolverTest {
     Dataset source = new Dataset();
     source.setUrn(TEST_DATASET_URN.toString());
 
-    DataFetchingFieldSelectionSet selectionSet = Mockito.mock(DataFetchingFieldSelectionSet.class);
-    Mockito.when(selectionSet.contains(Mockito.anyString())).thenReturn(selectsTopSqlQueries);
+    // usageStats { buckets { metrics { totalSqlQueries [topSqlQueries] } } }
+    SelectionSet.Builder metricsSelection =
+        SelectionSet.newSelectionSet().selection(Field.newField("totalSqlQueries").build());
+    if (documentHasTopSqlQueries) {
+      metricsSelection.selection(Field.newField("topSqlQueries").build());
+    }
+    Field usageStatsField =
+        Field.newField("usageStats")
+            .selectionSet(
+                SelectionSet.newSelectionSet()
+                    .selection(
+                        Field.newField("buckets")
+                            .selectionSet(
+                                SelectionSet.newSelectionSet()
+                                    .selection(
+                                        Field.newField("metrics")
+                                            .selectionSet(metricsSelection.build())
+                                            .build())
+                                    .build())
+                            .build())
+                    .build())
+            .build();
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
     Mockito.when(mockEnv.getSource()).thenReturn(source);
+    Mockito.when(mockEnv.getMergedField())
+        .thenReturn(MergedField.newMergedField(usageStatsField).build());
+    Mockito.when(mockEnv.getFragmentsByName()).thenReturn(Collections.emptyMap());
+    DataFetchingFieldSelectionSet selectionSet = Mockito.mock(DataFetchingFieldSelectionSet.class);
+    Mockito.when(selectionSet.contains(Mockito.anyString())).thenReturn(resolvesTopSqlQueries);
     Mockito.when(mockEnv.getSelectionSet()).thenReturn(selectionSet);
     Mockito.when(
             mockEnv.getArgument(
