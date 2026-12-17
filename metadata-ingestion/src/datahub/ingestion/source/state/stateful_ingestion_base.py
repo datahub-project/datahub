@@ -12,6 +12,7 @@ from typing import (
     Optional,
     Type,
     TypeVar,
+    overload,
 )
 
 import pydantic
@@ -347,6 +348,14 @@ class StateProviderWrapper:
         for urn in urns:
             handler.add_entity_to_state("", urn)
 
+    @overload
+    def keep_from_stale_removal(
+        self, scope: str, matches: Callable[[str], bool]
+    ) -> None: ...
+
+    @overload
+    def keep_from_stale_removal(self, scope: str, *, urns: Iterable[str]) -> None: ...
+
     def keep_from_stale_removal(
         self,
         scope: str,
@@ -368,8 +377,8 @@ class StateProviderWrapper:
         the part of the source that was read still trips it.
 
         Register a keep before the source's work units run out: stale removal reads
-        the keeps once the stream ends, so a keep added later, such as in `close()`,
-        is ignored.
+        the keeps once the stream ends. A keep added after stale removal ran for the
+        current job id, such as in `close()`, reports a failure.
 
         Pass `urns` instead of `matches` when the kept URNs are known, such as
         ones taken from `previous_stale_urns()`: they are looked up, not matched.
@@ -390,6 +399,8 @@ class StateProviderWrapper:
         else:
             assert matches is not None
             self.stale_removal_keeps.add(scope, matches)
+        for handler in self._stale_removal_handlers:
+            handler.report_keep_after_removal(scope)
 
     #
     # Checkpointing specific support.

@@ -339,6 +339,21 @@ def test_skipped_paths_keep_only_containers_that_hold_a_kept_dataset() -> None:
     assert skipped("urn:li:container:0123456789abcdef")
 
 
+def test_skipped_paths_keep_the_bucket_above_a_skipped_folder_without_datasets() -> (
+    None
+):
+    # A folders-only path spec emits containers but no datasets, so nothing kept
+    # under the skipped folder names the bucket. A dataset that is gone does, and
+    # must not get the bucket removed above the folders kept under it.
+    previous = frozenset({_s3_dataset("bkt/tables/t1")})
+    skipped = SkippedPaths("s3", None, "PROD", lambda: previous)
+    skipped.add("bkt/media")
+
+    assert skipped(_container("bkt"))
+    assert skipped(_container("bkt/media"))
+    assert not skipped(_container("bkt/tables"))
+
+
 def test_skipped_paths_place_containers_under_a_platform_instance() -> None:
     previous = frozenset(
         {_s3_dataset("inst.bkt/skipped/t1"), _s3_dataset("inst.bkt/gone/t2")}

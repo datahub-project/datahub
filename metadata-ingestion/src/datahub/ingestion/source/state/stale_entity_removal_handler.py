@@ -150,6 +150,7 @@ class StaleEntityRemovalHandler(
         )
         self._job_id = self._init_job_id()
         self._urns_to_skip: Set[str] = set()
+        self._removal_ran_for: Set[JobId] = set()
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
         self.state_provider.register_stale_removal_handler(self)
 
@@ -207,6 +208,19 @@ class StaleEntityRemovalHandler(
 
     def set_job_id(self, unique_id):
         self._job_id = self._init_job_id(unique_id)
+
+    def report_keep_after_removal(self, scope: str) -> None:
+        """Fails the run when a keep arrives after stale removal already ran for
+        the current job id: the entities it meant to keep may be soft-deleted."""
+        if self.job_id not in self._removal_ran_for:
+            return
+        self.report.failure(
+            title="Kept from stale entity removal after it ran",
+            message="The source registered a keep after stale entity removal had "
+            "already run, so the entities it meant to keep may have been "
+            "soft-deleted. Register keeps while the source emits work units.",
+            context=f"scope={scope} job_id={self.job_id}",
+        )
 
     def is_checkpointing_enabled(self) -> bool:
         return self.checkpointing_enabled
@@ -277,6 +291,7 @@ class StaleEntityRemovalHandler(
     def gen_removed_entity_workunits(self) -> Iterable[MetadataWorkUnit]:
         if not self.is_checkpointing_enabled() or self._ignore_old_state():
             return
+        self._removal_ran_for.add(self.job_id)
         logger.debug("Checking for stale entity removal.")
         last_checkpoint = self.state_provider.get_last_checkpoint(
             self.job_id, self.state_type_class

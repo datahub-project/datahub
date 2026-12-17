@@ -1011,20 +1011,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _keep_previous_metrics(self, project_id: str) -> None:
+        previous = self.state_provider.previous_stale_urns()
+        if not previous:
+            return
         project = normalize_object_id(project_id)
-
-        def matches(urn: str) -> bool:
-            if guess_entity_type(urn) != MetricUrn.ENTITY_TYPE:
-                return False
-            if normalize_object_id(MetricUrn.from_string(urn).path) != project:
-                return False
-            # Stale removal asks only about last-run URNs this run did not emit,
-            # so each match is a metric kept.
-            self.report.report_metrics_kept_for_unknown_references(1)
-            return True
-
+        metrics = [
+            urn
+            for urn in previous
+            if guess_entity_type(urn) == MetricUrn.ENTITY_TYPE
+            and normalize_object_id(MetricUrn.from_string(urn).path) == project
+        ]
+        if not metrics:
+            return
+        self.report.report_metrics_kept_for_unknown_references(len(metrics))
         self.state_provider.keep_from_stale_removal(
-            f"metrics of project {project_id}", matches
+            f"metrics of project {project_id}", urns=metrics
         )
 
     def _note_dataset_references(

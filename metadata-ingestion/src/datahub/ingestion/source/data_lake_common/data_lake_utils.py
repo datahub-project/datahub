@@ -364,6 +364,8 @@ class SkippedPaths:
         self.previous_urns = previous_urns
         self._whole_instance = False
         self._prefixes: Set[str] = set()
+        # The skipped prefixes as listed, which container keys are built from.
+        self._listed_prefixes: Set[str] = set()
         # Every folder above a skipped prefix.
         self._above_prefixes: Set[str] = set()
         # Built on the first container asked about; a new prefix rebuilds them.
@@ -377,6 +379,7 @@ class SkippedPaths:
             return
         name_prefix = self._instance_prefix + _comparable_name(dataset_name_prefix)
         self._prefixes.add(name_prefix)
+        self._listed_prefixes.add(dataset_name_prefix.strip("/"))
         self._above_prefixes.update(_folders_above(name_prefix))
 
     def __call__(self, urn: str) -> bool:
@@ -416,6 +419,17 @@ class SkippedPaths:
         previous = self.previous_urns()
         self._known_containers, self._needed_containers = known, needed
         container_urns: Dict[str, str] = {}
+        # The skipped folder and everything above it stay even when no kept
+        # dataset sits in them, as under a folders-only path spec: a bucket named
+        # only by a gone dataset must not be removed above the folders kept here.
+        for prefix in self._listed_prefixes:
+            parts = prefix.split("/")
+            for end in range(1, len(parts) + 1):
+                path = "/".join(parts[:end])
+                needed.add(
+                    container_urns.get(path)
+                    or self._container_urn(container_urns, path)
+                )
         for urn in previous or ():
             if guess_entity_type(urn) != "dataset":
                 continue

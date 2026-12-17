@@ -4547,9 +4547,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not previous:
             return
         # Anything the previous run wrote may come from what couldn't be read.
-        self.state_provider.keep_from_stale_removal(
-            "ODCS inputs that couldn't be read", urns=previous
-        )
+        # Recorded, not kept: what stale removal still deletes is then only
+        # `removed`, contracts this run retired on purpose. Left out of
+        # `fail_safe_threshold`, the kept ones would leave only those retirements
+        # to measure, and with little read the run would fail instead of
+        # retiring them.
+        self.state_provider.record_as_emitted(previous)
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"

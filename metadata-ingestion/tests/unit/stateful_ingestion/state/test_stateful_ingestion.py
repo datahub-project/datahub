@@ -1,3 +1,4 @@
+import pathlib
 import time
 from dataclasses import dataclass, field as dataclass_field
 from typing import Any, Callable, Dict, Iterable, List, Optional, cast
@@ -8,6 +9,7 @@ import pytest
 import time_machine
 from pydantic import Field
 
+import datahub.ingestion.source
 from datahub.api.entities.dataprocess.dataprocess_instance import DataProcessInstance
 from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.source_common import DatasetSourceConfigMixin
@@ -853,6 +855,43 @@ def test_previous_stale_urns_reads_the_handlers_current_job() -> None:
     assert state_provider.previous_stale_urns() == {_dataset_urn("a")}
     # Each checkpoint is read once.
     assert state_provider.get_last_checkpoint.call_count == 2
+
+
+def test_a_keep_registered_after_stale_removal_ran_fails_the_run() -> None:
+    state_provider = _state_provider_with_stale_removal()
+    [handler] = state_provider._stale_removal_handlers
+    state_provider.get_last_checkpoint = mock.Mock(  # type: ignore[method-assign]
+        return_value=mock.Mock(state=GenericCheckpointState(urns=[_dataset_urn("a")]))
+    )
+    state_provider.get_current_checkpoint = mock.Mock(  # type: ignore[method-assign]
+        return_value=mock.Mock(state=GenericCheckpointState())
+    )
+    handler.report.events_produced = 1
+
+    state_provider.keep_from_stale_removal("before", urns=[_dataset_urn("a")])
+    list(handler.gen_removed_entity_workunits())
+    assert not handler.report.failures
+
+    state_provider.keep_from_stale_removal("too late", urns=[_dataset_urn("a")])
+    assert len(handler.report.failures) == 1
+
+    # The next checkpoint's stale removal has not run yet, so its keeps are on time.
+    handler.set_job_id("ws_b")
+    state_provider.keep_from_stale_removal("next job", urns=[_dataset_urn("a")])
+    assert len(handler.report.failures) == 1
+
+
+def test_sources_never_write_to_the_stale_removal_handler() -> None:
+    # Sources record entities through `state_provider.record_as_emitted` or keep
+    # them through `keep_from_stale_removal`, so every write goes through one place.
+    source_dir = pathlib.Path(datahub.ingestion.source.__file__).parent
+    offenders = [
+        str(path.relative_to(source_dir))
+        for path in source_dir.rglob("*.py")
+        if path.parent.name != "state"
+        and ".add_entity_to_state(" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []
 
 
 def test_previous_stale_urns_is_none_when_stale_removal_is_off() -> None:
