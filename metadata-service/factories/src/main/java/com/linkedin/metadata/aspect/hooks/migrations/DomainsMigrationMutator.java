@@ -15,9 +15,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
- * v1 → v2 migration: backfills {@code domainAssociations} from the {@code domains} array when the
- * field is absent. Always returns a copy for v1 aspects so the schema version gets bumped to v2,
- * even if associations are already present (e.g. set by a new-path client writing to a v1 entity).
+ * v1 → v2 migration: on reads, backfills {@code domainAssociations} from the {@code domains} array
+ * when the field is absent. Always returns a copy for v1 aspects so the schema version gets bumped
+ * to v2, even if associations are already present. Writes only get the version bump.
  */
 @Slf4j
 @Component
@@ -37,6 +37,15 @@ public class DomainsMigrationMutator extends AspectMigrationMutator {
   @Override
   public long getTargetVersion() {
     return 2L;
+  }
+
+  /**
+   * A write that sends only {@code domains} relies on {@code DomainsSyncMutationHook} to keep the
+   * stored associations (and their attribution); backfilling here would make it overwrite them.
+   */
+  @Override
+  protected boolean transformsWrites() {
+    return false;
   }
 
   @Nullable
