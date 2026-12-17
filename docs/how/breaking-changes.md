@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
+
+**Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance
+is set, a default browse path built from the running source's platform, even when that source only
+referenced an entity another source owns. That path could replace the owning source's path.
+
+**Now:** a source that sends an entity only as a reference (`is_primary_source=False`) no longer
+gives it this default path. The SQS and SNS sources now write the path for the Lambda, EventBridge
+and EventBridge Pipes region containers they share, under each container's own platform instance.
+
+**Action:** nothing for built-in sources. A custom source that marks entities it owns as
+`is_primary_source=False` must write their `browsePathsV2` itself, or they move to the "Default"
+folder. The ingestion report counts these entities in `num_fallback_skipped_non_primary`.
+
 ### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
 
 **Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
