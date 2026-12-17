@@ -9,6 +9,7 @@ from datahub.configuration.source_common import (
     PlatformDetail,
     PlatformInstanceConfigMixin,
 )
+from datahub.configuration.validate_field_removal import pydantic_removed_field
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.azure_analysis_services import constants
 from datahub.ingestion.source.azure_analysis_services.endpoint import (
@@ -96,7 +97,9 @@ class EmitSemanticModelConfig(ConfigModel):
             "Also emit a semantic model for the catalog: tables become semantic "
             "model datasets, visible columns are annotated as dimensions, and "
             "measures are emitted as metrics. The cube dataset and its direct "
-            "upstream lineage are always emitted."
+            "upstream lineage are always emitted. Ignored, with a warning, when "
+            "``platform`` is ``powerbi``: the Power BI connector's "
+            "``emit_semantic_model_entities`` owns Power BI semantic models."
         ),
     )
     ingest_hidden_metrics: IngestHiddenMetricsConfig = Field(
@@ -140,16 +143,9 @@ class AzureAnalysisServicesConfig(
             "``convert_lineage_urns_to_lowercase`` says."
         ),
     )
-    include_workspace_name_in_dataset_urn: bool = Field(
-        default=False,
-        description=(
-            "Requires ``platform`` aligned to ``powerbi`` (a Power BI Premium XMLA "
-            "endpoint); rejected otherwise. Prefixes table dataset URNs with the workspace "
-            "name so they stitch to a Power BI ingestion that also sets "
-            "``include_workspace_name_in_dataset_urn``. The workspace GUID variant "
-            "(Power BI's ``workspace_id_as_urn_part``) is not derivable from the XMLA "
-            "endpoint, so only the workspace name is used."
-        ),
+    # Only table URNs used it, and platform=powerbi no longer emits tables.
+    _include_workspace_name_in_dataset_urn_removed = pydantic_removed_field(
+        "include_workspace_name_in_dataset_urn", month="December", year=2026
     )
 
     credential: Optional[AzureCredentialConfig] = Field(
@@ -387,15 +383,6 @@ class AzureAnalysisServicesConfig(
                 "platform='powerbi' requires a Power BI Premium XMLA endpoint "
                 "('powerbi://api.powerbi.com/v1.0/myorg/<workspace>'); "
                 f"got server: {self.server}"
-            )
-        if (
-            self.include_workspace_name_in_dataset_urn
-            and self.platform != constants.PLATFORM_POWERBI
-        ):
-            # Silently ignoring it would leave URNs that never stitch to the
-            # Power BI connector the recipe author expected to match.
-            raise ValueError(
-                "include_workspace_name_in_dataset_urn requires platform='powerbi'"
             )
         return self
 

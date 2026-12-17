@@ -291,6 +291,18 @@ def test_hidden_measures_reach_cube_only_when_semantic_model_and_ingest_enabled(
     )
     assert cube_field_paths(semantic_off) == ["FactTable.Amount"]
 
+    # emit_semantic_model is ignored with platform=powerbi, its hidden-measure
+    # options included.
+    powerbi_mode = _mapper(
+        platform="powerbi",
+        server=_POWERBI_SERVER,
+        emit_semantic_model={
+            "enabled": True,
+            "ingest_hidden_metrics": {"enabled": True},
+        },
+    )
+    assert cube_field_paths(powerbi_mode) == ["FactTable.Amount"]
+
 
 def test_visible_columns_are_dimensions_and_measures_are_metrics() -> None:
     mapper = _mapper(
@@ -614,35 +626,6 @@ def test_map_model_skips_case_duplicate_and_filtered_tables() -> None:
     assert list(mapper.report.filtered_tables) == ["Ignored"]
 
 
-def test_powerbi_urn_alignment() -> None:
-    aas_mapper = _mapper()
-    assert (
-        aas_mapper._table_dataset_name("Sales Model", "My Table")
-        == "Sales Model.My Table"
-    )
-
-    pbi_mapper = _mapper(platform="powerbi", server=_POWERBI_SERVER)
-    # Power BI's form_full_table_name replaces spaces with underscores.
-    assert (
-        pbi_mapper._table_dataset_name("Sales Model", "My Table")
-        == "Sales_Model.My_Table"
-    )
-
-
-def test_powerbi_workspace_prefix_alignment() -> None:
-    prefixed = _mapper(
-        platform="powerbi",
-        server=_POWERBI_SERVER,
-        include_workspace_name_in_dataset_urn=True,
-    )
-    # server_name="myserver" stands in for the workspace segment; Power BI
-    # lowercases it and swaps spaces, matching workspace-prefixed Power BI URNs.
-    assert (
-        prefixed._table_dataset_name("Sales Model", "My Table")
-        == "myserver.Sales_Model.My_Table"
-    )
-
-
 def test_foreign_keys() -> None:
     mapper = _mapper()
     model = AasTabularModel(
@@ -832,13 +815,8 @@ def _aspects(mapper: AasMapper, model: AasTabularModel) -> List[MetadataWorkUnit
     return list(mapper.map_model(model))
 
 
-def test_powerbi_mode_writes_only_aspects_powerbi_never_emits() -> None:
-    mapper = _mapper(
-        platform="powerbi",
-        server=_POWERBI_SERVER,
-        emit_semantic_model={"enabled": True},
-    )
-    model = AasTabularModel(
+def _powerbi_mode_model() -> AasTabularModel:
+    return AasTabularModel(
         catalog="SalesModel",
         name="Model",
         tables=[
@@ -846,6 +824,7 @@ def test_powerbi_mode_writes_only_aspects_powerbi_never_emits() -> None:
                 name="Sales",
                 description="d",
                 columns=[AasColumn(name="Amount", datahub_data_type=NullTypeClass())],
+                measures=[AasMeasure(name="Total", expression="SUM(Sales[Amount])")],
                 partitions=[
                     AasPartition(
                         name="p",
@@ -856,21 +835,73 @@ def test_powerbi_mode_writes_only_aspects_powerbi_never_emits() -> None:
             )
         ],
     )
-    table_urn = mapper._table_dataset_urn("SalesModel", "Sales")
-    table_wus = [wu for wu in _aspects(mapper, model) if wu.get_urn() == table_urn]
-    assert table_wus
-    # Power BI rewrites its own aspects whole on every run, so neither an
-    # upsert nor a patch of them would survive; only aspects Power BI never
-    # emits are written, and nothing is patched.
-    upserts = [
-        wu.metadata
-        for wu in table_wus
-        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+
+
+def test_powerbi_mode_leaves_semantic_model_to_powerbi_connector() -> None:
+    mapper = _mapper(
+        platform="powerbi",
+        server=_POWERBI_SERVER,
+        emit_semantic_model={"enabled": True},
+    )
+    wus = _aspects(mapper, _powerbi_mode_model())
+    urns = {wu.get_urn() for wu in wus}
+
+    # The Power BI connector owns the model, its metrics and the tables'
+    # semantic aspects; a second model here would split each dataset in two.
+    assert not [
+        u for u in urns if u.startswith(("urn:li:semanticModel:", "urn:li:metric:"))
     ]
-    assert len(upserts) == len(table_wus)
-    assert {mcp.aspectName for mcp in upserts} == {"semanticModelProperties"}
-    # Not primary: stale removal here never deletes a Power BI dataset.
-    assert all(wu.is_primary_source is False for wu in table_wus)
+    assert (
+        "urn:li:dataset:(urn:li:dataPlatform:powerbi,SalesModel.Sales,PROD)" not in urns
+    )
+    assert not [u for u in urns if u.startswith("urn:li:schemaField:")]
+    assert not [
+        wu
+        for wu in wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(
+            wu.metadata.aspect,
+            (SemanticModelPropertiesClass, SemanticFieldAnnotationClass),
+        )
+    ]
+
+    # Everything else this connector owns is still emitted.
+    cube_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,SalesModel,PROD)"
+    assert cube_urn in urns
+    [cube_lineage] = [
+        wu.metadata.aspect
+        for wu in wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.get_urn() == cube_urn
+        and isinstance(wu.metadata.aspect, UpstreamLineageClass)
+    ]
+    assert [u.dataset for u in cube_lineage.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,prod.sales.sales,PROD)"
+    ]
+
+    assert [w.title for w in mapper.report.warnings] == [
+        constants.TITLE_SEMANTIC_MODEL_OWNED_BY_POWERBI
+    ]
+
+
+def test_powerbi_mode_without_semantic_model_does_not_warn() -> None:
+    mapper = _mapper(platform="powerbi", server=_POWERBI_SERVER)
+    _aspects(mapper, _powerbi_mode_model())
+    assert not list(mapper.report.warnings)
+
+
+def test_semantic_model_still_emitted_outside_powerbi_mode() -> None:
+    mapper = _mapper(emit_semantic_model={"enabled": True})
+    urns = {wu.get_urn() for wu in _aspects(mapper, _powerbi_mode_model())}
+    assert (
+        "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,myserver,SalesModel)"
+        in urns
+    )
+    assert (
+        "urn:li:metric:(urn:li:dataPlatform:azure-analysis-services,myserver.SalesModel,Total)"
+        in urns
+    )
+    assert not list(mapper.report.warnings)
 
 
 def test_dimension_expression_quotes_table_names() -> None:

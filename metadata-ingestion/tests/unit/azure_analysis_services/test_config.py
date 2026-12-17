@@ -362,21 +362,16 @@ def test_external_query_mapping_requires_lineage_flags():
         )
 
 
-def test_workspace_prefix_requires_powerbi_platform():
-    with pytest.raises(ValidationError, match="include_workspace_name_in_dataset_urn"):
-        AzureAnalysisServicesConfig.model_validate(
+def test_removed_workspace_prefix_option_still_parses():
+    for platform in (constants.PLATFORM_AAS, constants.PLATFORM_POWERBI):
+        config = AzureAnalysisServicesConfig.model_validate(
             _service_principal(
-                server=_POWERBI, include_workspace_name_in_dataset_urn=True
+                server=_POWERBI,
+                platform=platform,
+                include_workspace_name_in_dataset_urn=True,
             )
         )
-    config = AzureAnalysisServicesConfig.model_validate(
-        _service_principal(
-            server=_POWERBI,
-            platform=constants.PLATFORM_POWERBI,
-            include_workspace_name_in_dataset_urn=True,
-        )
-    )
-    assert config.include_workspace_name_in_dataset_urn is True
+        assert "include_workspace_name_in_dataset_urn" not in config.model_dump()
 
 
 def test_shared_credential_needs_no_connector_auth_fields():
