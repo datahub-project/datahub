@@ -96,6 +96,9 @@ interface Props {
     nestedOptions?: FilterOptionType[];
     addPadding?: boolean;
     includeCount?: boolean;
+    /** For a nested option: its parent and the parent's nested options (this one included). */
+    parentOption?: FilterOptionType;
+    siblingOptions?: FilterOptionType[];
 }
 
 export default function FilterOption({
@@ -105,6 +108,8 @@ export default function FilterOption({
     nestedOptions,
     addPadding,
     includeCount = true,
+    parentOption,
+    siblingOptions,
 }: Props) {
     const [areChildrenVisible, setAreChildrenVisible] = useState(true);
     const { field, value, count, entity } = filterOption;
@@ -113,7 +118,10 @@ export default function FilterOption({
     const showParentEntityPath = field === DOMAINS_FILTER_NAME && entity?.type === EntityType.Domain;
     const isSubTypeFilter = field === TYPE_NAMES_FILTER_NAME;
     const parentEntities: Entity[] = getParentEntities(entity as Entity) || [];
-    const isSelected = isFilterOptionSelected(selectedFilterOptions, value);
+    // A nested option is covered when its parent is selected: it shows checked, and unchecking it
+    // swaps the parent for its other nested options. Checking the last missing one collapses back to the parent.
+    const isParentSelected = !!parentOption && isFilterOptionSelected(selectedFilterOptions, parentOption.value);
+    const isSelected = isParentSelected || isFilterOptionSelected(selectedFilterOptions, value);
     const isIndeterminate = isAnyOptionSelected(
         selectedFilterOptions,
         nestedOptions?.map((o) => o.value),
@@ -123,7 +131,30 @@ export default function FilterOption({
         return count === MAX_COUNT_VAL && field === ENTITY_SUB_TYPE_FILTER_NAME ? '10k+' : formatNumber(count);
     };
 
+    function updateNestedFilterValues(parent: FilterOptionType, siblings: FilterOptionType[]) {
+        const siblingValues = new Set(siblings.map((o) => o.value));
+        const others = selectedFilterOptions.filter((o) => o.value !== parent.value && !siblingValues.has(o.value));
+        if (isParentSelected) {
+            setSelectedFilterOptions([...others, ...siblings.filter((o) => o.value !== value)]);
+            return;
+        }
+        const selectedSiblings = siblings.filter(
+            (o) => o.value !== value && isFilterOptionSelected(selectedFilterOptions, o.value),
+        );
+        if (isSelected) {
+            setSelectedFilterOptions([...others, ...selectedSiblings]);
+        } else if (selectedSiblings.length + 1 === siblings.length) {
+            setSelectedFilterOptions([...others, parent]);
+        } else {
+            setSelectedFilterOptions([...others, ...selectedSiblings, filterOption]);
+        }
+    }
+
     function updateFilterValues() {
+        if (parentOption && siblingOptions) {
+            updateNestedFilterValues(parentOption, siblingOptions);
+            return;
+        }
         if (isFilterOptionSelected(selectedFilterOptions, value)) {
             setSelectedFilterOptions(selectedFilterOptions.filter((option) => option.value !== value));
         } else {
@@ -185,6 +216,8 @@ export default function FilterOption({
                             selectedFilterOptions={selectedFilterOptions}
                             setSelectedFilterOptions={setSelectedFilterOptions}
                             addPadding
+                            parentOption={filterOption}
+                            siblingOptions={nestedOptions}
                         />
                     ))}
                 </>
