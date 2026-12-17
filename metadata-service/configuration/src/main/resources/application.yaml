@@ -88,6 +88,15 @@ authentication:
   # The max duration of a password reset token in milliseconds. Defaults to 1 day.
   passwordResetTokenExpirationMs: ${PASSWORD_RESET_TOKEN_EXPIRATION_MS:86400000}
 
+  # Invite links (/signup#invite_token=...). Fetching the shared link after it expires creates a new one.
+  inviteTokens:
+    # How long a new invite token can be redeemed, in milliseconds. Defaults to 7 days.
+    ttlMs: ${INVITE_TOKEN_TTL_MS:604800000}
+    # Invite tokens created before expiry was introduced have no expiry of their own. They can be
+    # redeemed until this long after they were created (the aspect's creation time), in
+    # milliseconds, and are expired after that. Defaults to 7 days. 0 expires them all at once.
+    legacyGracePeriodMs: ${INVITE_TOKEN_LEGACY_GRACE_PERIOD_MS:604800000}
+
   # Personal / service-account access token duration policy (create-time only).
   accessTokens:
     # When false, NO_EXPIRY tokens cannot be created. Existing tokens keep working.

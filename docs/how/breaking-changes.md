@@ -15,6 +15,24 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Invite links now expire ([#PR_NUMBER](https://github.com/datahub-project/datahub/pull/PR_NUMBER))
+
+**Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
+
+Invite links used to work until an admin generated a new one. They now expire 7 days after
+they are created. Opening the Invite Users dialog after a link has expired shows a new link.
+
+Links created before this release have no expiry of their own. They keep working for 7 days
+after they were created, so a link older than that stops working when you upgrade. Share a
+new link from the Invite Users dialog.
+
+Both periods can be changed on `datahub-gms`, in milliseconds: `INVITE_TOKEN_TTL_MS` for new
+links and `INVITE_TOKEN_LEGACY_GRACE_PERIOD_MS` for links created before this release.
+
+Invite and password-reset links now carry the token after `#` instead of `?`
+(`/signup#invite_token=…`, `/reset#reset_token=…`), so browsers do not send it to the server
+or record it in access logs. Links in the old form still work.
+
 ### Power BI: M-Query lineage modules moved to a shared package ([#18610](https://github.com/datahub-project/datahub/pull/18610))
 
 **Affected:** only custom Python code that imports DataHub's M-Query parsing modules

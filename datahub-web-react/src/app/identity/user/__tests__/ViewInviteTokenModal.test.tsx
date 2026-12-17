@@ -34,7 +34,7 @@ vi.mock('@app/identity/user/SimpleSelectRole', () => ({
 vi.mock('@graphql/role.generated', () => ({
     useGetInviteTokenQuery: (options: { variables?: { input?: { roleUrn?: string } } }) => {
         getInviteToken(options);
-        return { data: { getInviteToken: { inviteToken: 'invite-token' } } };
+        return { data: { getInviteToken: { inviteToken: 'invite-token', expiresAt: 1_700_000_000_000 } } };
     },
 }));
 
@@ -80,5 +80,13 @@ describe('ViewInviteTokenModal', () => {
         expect(getInviteToken).toHaveBeenLastCalledWith(
             expect.objectContaining({ variables: { input: { roleUrn: SELECTED_ROLE_URN } } }),
         );
+    });
+
+    it('shows a link with the token in the fragment and when it expires', () => {
+        render(<ViewInviteTokenModal open onClose={() => undefined} />);
+
+        expect(screen.getByText(/\/signup#invite_token=invite-token$/)).toBeInTheDocument();
+        expect(screen.queryByText(/invite_token=.*\?|\?invite_token=/)).not.toBeInTheDocument();
+        expect(screen.getByText(/This link expires on/)).toBeInTheDocument();
     });
 });

@@ -4,9 +4,12 @@ import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.entity.AspectUtils.*;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
+import com.datahub.authentication.InviteTokenConfiguration;
 import com.datahub.authorization.AuthUtil;
+import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.authorization.PoliciesConfig;
@@ -26,20 +29,55 @@ import io.datahubproject.metadata.services.SecretService;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Clock;
 import java.util.Collections;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-@RequiredArgsConstructor
 public class InviteTokenService {
   private static final String ROLE_FIELD_NAME = "role";
   private static final String HAS_ROLE_FIELD_NAME = "hasRole";
   private final EntityClient _entityClient;
   private final SecretService _secretService;
   private final OperationContext _systemOperationContext;
+  private final long _ttlMs;
+  private final long _legacyGracePeriodMs;
+  private final Clock _clock;
+
+  /** An invite token and the time it stops being redeemable, in epoch milliseconds. */
+  public record IssuedInviteToken(@Nonnull String token, long expiresAt) {}
+
+  public InviteTokenService(
+      @Nonnull final EntityClient entityClient,
+      @Nonnull final SecretService secretService,
+      @Nonnull final OperationContext systemOperationContext,
+      @Nonnull final InviteTokenConfiguration config) {
+    this(entityClient, secretService, systemOperationContext, config, Clock.systemUTC());
+  }
+
+  @VisibleForTesting
+  InviteTokenService(
+      @Nonnull final EntityClient entityClient,
+      @Nonnull final SecretService secretService,
+      @Nonnull final OperationContext systemOperationContext,
+      @Nonnull final InviteTokenConfiguration config,
+      @Nonnull final Clock clock) {
+    if (config.getTtlMs() <= 0) {
+      throw new IllegalArgumentException("authentication.inviteTokens.ttlMs must be positive");
+    }
+    if (config.getLegacyGracePeriodMs() < 0) {
+      throw new IllegalArgumentException(
+          "authentication.inviteTokens.legacyGracePeriodMs must not be negative");
+    }
+    _entityClient = entityClient;
+    _secretService = secretService;
+    _systemOperationContext = systemOperationContext;
+    _ttlMs = config.getTtlMs();
+    _legacyGracePeriodMs = config.getLegacyGracePeriodMs();
+    _clock = clock;
+  }
 
   public Urn getInviteTokenUrn(@Nonnull final String inviteTokenStr) throws URISyntaxException {
     String hashedInviteTokenStr = _secretService.hashString(inviteTokenStr);
@@ -48,8 +86,8 @@ public class InviteTokenService {
   }
 
   /**
-   * Returns the stored invite token for {@code inviteTokenStr} if one exists and its stored value
-   * matches {@code inviteTokenStr}, otherwise null.
+   * Returns the stored invite token for {@code inviteTokenStr} if one exists, its stored value
+   * matches {@code inviteTokenStr}, and it has not expired; otherwise null.
    */
   @Nullable
   public com.linkedin.identity.InviteToken getVerifiedInviteToken(
@@ -66,9 +104,10 @@ public class InviteTokenService {
         || !inviteTokenEntity.getAspects().containsKey(INVITE_TOKEN_ASPECT_NAME)) {
       return null;
     }
+    final EnvelopedAspect envelopedAspect =
+        inviteTokenEntity.getAspects().get(INVITE_TOKEN_ASPECT_NAME);
     final com.linkedin.identity.InviteToken inviteToken =
-        new com.linkedin.identity.InviteToken(
-            inviteTokenEntity.getAspects().get(INVITE_TOKEN_ASPECT_NAME).getValue().data());
+        new com.linkedin.identity.InviteToken(envelopedAspect.getValue().data());
 
     final String storedInviteTokenStr;
     try {
@@ -78,15 +117,61 @@ public class InviteTokenService {
       log.warn("Failed to decrypt invite token {}", inviteTokenUrn);
       return null;
     }
-    return MessageDigest.isEqual(
-            storedInviteTokenStr.getBytes(StandardCharsets.UTF_8),
-            inviteTokenStr.getBytes(StandardCharsets.UTF_8))
-        ? inviteToken
-        : null;
+    if (!MessageDigest.isEqual(
+        storedInviteTokenStr.getBytes(StandardCharsets.UTF_8),
+        inviteTokenStr.getBytes(StandardCharsets.UTF_8))) {
+      return null;
+    }
+    if (isExpired(envelopedAspect)) {
+      log.info("Rejecting expired invite token {}", inviteTokenUrn);
+      return null;
+    }
+    return inviteToken;
+  }
+
+  /**
+   * When {@code envelopedAspect}'s invite token stops being redeemable, in epoch milliseconds.
+   *
+   * <p>Tokens written before invite tokens carried {@code expiresAt} get {@code
+   * legacyGracePeriodMs} from when the aspect was created. That time comes from the aspect's
+   * created audit stamp, then its system metadata; a token with neither is treated as expired.
+   */
+  @VisibleForTesting
+  long getExpiresAt(@Nonnull final EnvelopedAspect envelopedAspect) {
+    final com.linkedin.identity.InviteToken inviteToken =
+        new com.linkedin.identity.InviteToken(envelopedAspect.getValue().data());
+    if (inviteToken.hasExpiresAt()) {
+      return inviteToken.getExpiresAt();
+    }
+    long createdAt = 0L;
+    if (envelopedAspect.hasCreated() && envelopedAspect.getCreated().getTime() > 0) {
+      createdAt = envelopedAspect.getCreated().getTime();
+    } else if (envelopedAspect.hasSystemMetadata()
+        && envelopedAspect.getSystemMetadata().hasLastObserved()
+        && envelopedAspect.getSystemMetadata().getLastObserved() > 0) {
+      createdAt = envelopedAspect.getSystemMetadata().getLastObserved();
+    }
+    return createdAt == 0L ? 0L : createdAt + _legacyGracePeriodMs;
+  }
+
+  private boolean isExpired(@Nonnull final EnvelopedAspect envelopedAspect) {
+    return _clock.millis() >= getExpiresAt(envelopedAspect);
   }
 
   @Nonnull
   public String getInviteToken(
+      @Nonnull OperationContext opContext, @Nullable final String roleUrnStr, boolean regenerate)
+      throws Exception {
+    return issueInviteToken(opContext, roleUrnStr, regenerate).token();
+  }
+
+  /**
+   * Returns the invite token for {@code roleUrnStr} with its expiry. A new token replaces the
+   * current one when {@code regenerate} is set or the current one has expired, so the link an admin
+   * is shown can always be redeemed.
+   */
+  @Nonnull
+  public IssuedInviteToken issueInviteToken(
       @Nonnull OperationContext opContext, @Nullable final String roleUrnStr, boolean regenerate)
       throws Exception {
     // A blank role is an invite with no role. A non-blank role is a role grant: reading, creating,
@@ -106,25 +191,33 @@ public class InviteTokenService {
         _entityClient.filter(opContext, INVITE_TOKEN_ENTITY_NAME, inviteTokenFilter, null, 0, 10);
 
     final int numEntities = searchResult.getEntities().size();
-    // If there is more than one invite token, wipe all of them and generate a fresh one
-    if (numEntities > 1) {
+    // Regenerating revokes the current link. More than one token is not expected: wipe them all.
+    if (regenerate || numEntities > 1) {
       deleteExistingInviteTokens(opContext, searchResult);
       return createInviteToken(opContext, roleUrn);
     }
 
-    // If we want to regenerate, or there are no entities in the result, create a new invite token.
-    if (regenerate || numEntities == 0) {
+    if (numEntities == 0) {
       return createInviteToken(opContext, roleUrn);
     }
 
     final SearchEntity searchEntity = searchResult.getEntities().get(0);
     final Urn inviteTokenUrn = searchEntity.getEntity();
 
-    com.linkedin.identity.InviteToken inviteToken = getInviteTokenEntity(opContext, inviteTokenUrn);
-    return _secretService.decrypt(_systemOperationContext, inviteToken.getToken());
+    final EnvelopedAspect envelopedAspect = getInviteTokenAspect(opContext, inviteTokenUrn);
+    if (isExpired(envelopedAspect)) {
+      log.info("Replacing expired invite token {}", inviteTokenUrn);
+      deleteExistingInviteTokens(opContext, searchResult);
+      return createInviteToken(opContext, roleUrn);
+    }
+    final com.linkedin.identity.InviteToken inviteToken =
+        new com.linkedin.identity.InviteToken(envelopedAspect.getValue().data());
+    return new IssuedInviteToken(
+        _secretService.decrypt(_systemOperationContext, inviteToken.getToken()),
+        getExpiresAt(envelopedAspect));
   }
 
-  private com.linkedin.identity.InviteToken getInviteTokenEntity(
+  private EnvelopedAspect getInviteTokenAspect(
       @Nonnull OperationContext opContext, @Nonnull final Urn inviteTokenUrn)
       throws RemoteInvocationException, URISyntaxException {
     final EntityResponse inviteTokenEntity =
@@ -146,8 +239,7 @@ public class InviteTokenService {
               "Invite token %s does not contain aspect %s",
               inviteTokenUrn, INVITE_TOKEN_ASPECT_NAME));
     }
-    return new com.linkedin.identity.InviteToken(
-        aspectMap.get(INVITE_TOKEN_ASPECT_NAME).getValue().data());
+    return aspectMap.get(INVITE_TOKEN_ASPECT_NAME);
   }
 
   private Filter createInviteTokenFilter() {
@@ -183,15 +275,17 @@ public class InviteTokenService {
   }
 
   @Nonnull
-  private String createInviteToken(
+  private IssuedInviteToken createInviteToken(
       @Nonnull OperationContext opContext, @Nullable final String roleUrnStr) throws Exception {
     String inviteTokenStr = _secretService.generateUrlSafeToken(INVITE_TOKEN_LENGTH);
     String hashedInviteTokenStr = _secretService.hashString(inviteTokenStr);
     InviteTokenKey inviteTokenKey = new InviteTokenKey();
     inviteTokenKey.setId(hashedInviteTokenStr);
+    final long expiresAt = _clock.millis() + _ttlMs;
     com.linkedin.identity.InviteToken inviteTokenAspect =
         new com.linkedin.identity.InviteToken()
-            .setToken(_secretService.encrypt(opContext, inviteTokenStr));
+            .setToken(_secretService.encrypt(opContext, inviteTokenStr))
+            .setExpiresAt(expiresAt);
     if (roleUrnStr != null) {
       Urn roleUrn = Urn.createFromString(roleUrnStr);
       inviteTokenAspect.setRole(roleUrn);
@@ -203,7 +297,7 @@ public class InviteTokenService {
             INVITE_TOKEN_ENTITY_NAME, inviteTokenKey, INVITE_TOKEN_ASPECT_NAME, inviteTokenAspect);
     _entityClient.ingestProposal(opContext, proposal);
 
-    return inviteTokenStr;
+    return new IssuedInviteToken(inviteTokenStr, expiresAt);
   }
 
   private void deleteExistingInviteTokens(
