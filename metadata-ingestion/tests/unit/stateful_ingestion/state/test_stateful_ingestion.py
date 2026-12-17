@@ -1,3 +1,4 @@
+import pathlib
 import time
 from dataclasses import dataclass, field as dataclass_field
 from typing import Any, Callable, Dict, Iterable, List, Optional, cast
@@ -8,6 +9,7 @@ import pytest
 import time_machine
 from pydantic import Field
 
+import datahub.ingestion.source
 from datahub.api.entities.dataprocess.dataprocess_instance import DataProcessInstance
 from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.source_common import DatasetSourceConfigMixin
@@ -30,6 +32,7 @@ from datahub.ingestion.source.state.stale_removal_keeps import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
     StatefulIngestionSourceBase,
+    StateProviderWrapper,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.dataprocess import (
     DataProcessInstanceProperties,
@@ -778,6 +781,137 @@ def test_kept_warning_says_how_many_scopes_were_not_listed() -> None:
     [warning] = [w for w in report.warnings if w.title == _KEPT_WARNING]
     [context] = warning.context
     assert context.endswith("and 2 more")
+
+
+def test_exact_urn_keeps_keep_only_listed_urns_from_the_last_run() -> None:
+    report = _report_with_events()
+    keeps = StaleRemovalKeeps()
+    kept, never_ingested = _dataset_urn("kept"), _dataset_urn("never_ingested")
+    keeps.add_urns("one table", [kept, never_ingested])
+
+    current = _stale_removal_run(report, keeps, [kept])
+
+    # A listed URN the last run never had is not tracked: soft-deleting it later
+    # would create an empty entity.
+    assert current.urns == [kept]
+    assert report.stale_removal_kept_entities == 1
+    assert list(report.stale_removal_kept_scopes) == ["one table"]
+
+
+def test_a_matcher_passed_for_many_scopes_is_asked_once_per_urn() -> None:
+    keeps = StaleRemovalKeeps()
+    matcher = mock.Mock(return_value=False)
+    for scope in ["folder_a", "folder_b", "folder_c"]:
+        keeps.add(scope, matcher)
+
+    keeps.select([_dataset_urn("t1"), _dataset_urn("t2")])
+
+    assert matcher.call_count == 2
+    assert keeps.scopes == ["folder_a", "folder_b", "folder_c"]
+
+
+def _state_provider_with_stale_removal(
+    remove_stale_metadata: bool = True,
+) -> StateProviderWrapper:
+    state_provider = StateProviderWrapper(None, PipelineContext(run_id="run"))
+    # Configured as stateful without a real checkpoint store.
+    state_provider.is_stateful_ingestion_configured = mock.Mock(  # type: ignore[method-assign]
+        return_value=True
+    )
+    StaleEntityRemovalHandler(
+        state_provider=state_provider,
+        report=StaleEntityRemovalSourceReport(),
+        config=mock.Mock(
+            stateful_ingestion=StatefulStaleMetadataRemovalConfig(
+                enabled=True, remove_stale_metadata=remove_stale_metadata
+            )
+        ),
+        state_type_class=GenericCheckpointState,
+        pipeline_name="pipeline",
+        run_id="run",
+        platform="dummy",
+    )
+    return state_provider
+
+
+def test_previous_stale_urns_reads_the_handlers_current_job() -> None:
+    state_provider = _state_provider_with_stale_removal()
+    [handler] = state_provider._stale_removal_handlers
+    urns_by_job = {
+        "dummy_stale_entity_removal_ws_a": [_dataset_urn("a")],
+        "dummy_stale_entity_removal_ws_b": [_dataset_urn("b")],
+    }
+    state_provider.get_last_checkpoint = mock.Mock(  # type: ignore[method-assign]
+        side_effect=lambda job_id, _: mock.Mock(
+            state=GenericCheckpointState(urns=urns_by_job[job_id])
+        )
+    )
+
+    handler.set_job_id("ws_a")
+    assert state_provider.previous_stale_urns() == {_dataset_urn("a")}
+    handler.set_job_id("ws_b")
+    assert state_provider.previous_stale_urns() == {_dataset_urn("b")}
+    handler.set_job_id("ws_a")
+    assert state_provider.previous_stale_urns() == {_dataset_urn("a")}
+    # Each checkpoint is read once.
+    assert state_provider.get_last_checkpoint.call_count == 2
+
+
+def test_a_keep_registered_after_stale_removal_ran_fails_the_run() -> None:
+    state_provider = _state_provider_with_stale_removal()
+    [handler] = state_provider._stale_removal_handlers
+    state_provider.get_last_checkpoint = mock.Mock(  # type: ignore[method-assign]
+        return_value=mock.Mock(state=GenericCheckpointState(urns=[_dataset_urn("a")]))
+    )
+    state_provider.get_current_checkpoint = mock.Mock(  # type: ignore[method-assign]
+        return_value=mock.Mock(state=GenericCheckpointState())
+    )
+    handler.report.events_produced = 1
+
+    state_provider.keep_from_stale_removal("before", urns=[_dataset_urn("a")])
+    list(handler.gen_removed_entity_workunits())
+    assert not handler.report.failures
+
+    state_provider.keep_from_stale_removal("too late", urns=[_dataset_urn("a")])
+    assert len(handler.report.failures) == 1
+
+    # The next checkpoint's stale removal has not run yet, so its keeps are on time.
+    handler.set_job_id("ws_b")
+    state_provider.keep_from_stale_removal("next job", urns=[_dataset_urn("a")])
+    assert len(handler.report.failures) == 1
+
+
+def test_sources_never_write_to_the_stale_removal_handler() -> None:
+    # Sources record entities through `state_provider.mark_present` or keep
+    # them through `keep_from_stale_removal`, so every write goes through one place.
+    source_dir = pathlib.Path(datahub.ingestion.source.__file__).parent
+    offenders = [
+        str(path.relative_to(source_dir))
+        for path in source_dir.rglob("*.py")
+        if path.parent.name != "state"
+        and ".add_entity_to_state(" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == []
+
+
+def test_previous_stale_urns_is_none_when_stale_removal_is_off() -> None:
+    state_provider = _state_provider_with_stale_removal(remove_stale_metadata=False)
+    state_provider.get_last_checkpoint = mock.Mock()  # type: ignore[method-assign]
+
+    assert state_provider.previous_stale_urns() is None
+    state_provider.get_last_checkpoint.assert_not_called()
+
+
+def test_previous_stale_urns_before_the_handler_exists_raises() -> None:
+    # Answering "nothing" here would let a source read an empty previous run
+    # and treat every entity as new.
+    state_provider = StateProviderWrapper(None, PipelineContext(run_id="run"))
+    state_provider.is_stateful_ingestion_configured = mock.Mock(  # type: ignore[method-assign]
+        return_value=True
+    )
+
+    with pytest.raises(ValueError):
+        state_provider.previous_stale_urns()
 
 
 def test_build_checkpoint_comparison() -> None:

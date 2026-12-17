@@ -879,6 +879,8 @@ def test_partly_read_app_is_kept_for_a_limited_number_of_runs(
     datahub = _DataHub(mock_datahub_graph)
     container: Optional[str] = None
 
+    kept_entities: List[int] = []
+
     def run(run_id: str, engine_fails: bool) -> Tuple[str, List[MetadataWorkUnit]]:
         nonlocal container
         qlik.engine_fails = engine_fails
@@ -901,6 +903,7 @@ def test_partly_read_app_is_kept_for_a_limited_number_of_runs(
             if "Unable to fully read Qlik app" in titles
             else "complete"
         )
+        kept_entities.append(source.reporter.stale_removal_kept_entities)
         return outcome, workunits
 
     outcomes = [
@@ -925,6 +928,11 @@ def test_partly_read_app_is_kept_for_a_limited_number_of_runs(
     assert not [wu for wu in outcomes[1][1] if wu.get_urn() == container]
     assert [wu for wu in outcomes[3][1] if wu.get_urn() == container]
     assert not _soft_deleted_urns(outcomes[3][1])
+    # A partly read app was not read, so its entities are kept, not counted as
+    # present: they stay out of fail_safe_threshold and show in the warning.
+    kept_runs = [i for i, (outcome, _) in enumerate(outcomes) if outcome == "kept"]
+    assert all(kept_entities[i] > 0 for i in kept_runs)
+    assert kept_entities[0] == kept_entities[4] == 0
 
 
 QVD_FOLDER: Dict[str, object] = {

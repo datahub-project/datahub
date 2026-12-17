@@ -1,6 +1,15 @@
 import contextlib
 import json
-from typing import ContextManager, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import (
+    ContextManager,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
 from unittest.mock import Mock, patch
 
 import pytest
@@ -12,7 +21,6 @@ from datahub.emitter.mce_builder import (
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.genie import GenieSpaceExtractor
 from datahub.ingestion.source.unity.genie_client import GenieSpace, GenieSpaceClient
@@ -1213,15 +1221,15 @@ def test_failed_view_is_skipped_and_carried_forward(
         _physical("c.s.revenue_old.source"),
         "urn:li:metric:(urn:li:dataPlatform:databricks,c.s.revenue_old,revenue)",
     ]
-    current = Mock(state=GenericCheckpointState())
-    last = Mock(state=GenericCheckpointState(urns=failing_urns + unrelated_urns))
+    previous = failing_urns + unrelated_urns
 
     with (
         _failing(kind, failing),
         patch.object(
-            source.state_provider, "get_current_checkpoint", return_value=current
+            source.state_provider,
+            "previous_stale_urns",
+            return_value=frozenset(previous),
         ),
-        patch.object(source.state_provider, "get_last_checkpoint", return_value=last),
     ):
         workunits = list(source.process_tables(schema))
 
@@ -1247,7 +1255,8 @@ def test_failed_view_is_skipped_and_carried_forward(
         # The parse warning already says the view was skipped.
         assert not failures
         assert source.report.num_metric_views_yaml_parse_failures == 1
-    assert sorted(current.state.urns) == failing_urns
+    kept = source.state_provider.stale_removal_keeps.select(previous)
+    assert sorted(kept) == sorted(failing_urns)
 
 
 @pytest.mark.parametrize("kind", FAILURE_KINDS)
@@ -1285,14 +1294,11 @@ def _notebook_upstreams(
             notebook.id: NotebookReference(id=notebook.id, last_updated=None)
         }
         instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
-        current = Mock(state=GenericCheckpointState()) if first_stateful_run else None
+        previous: Optional[FrozenSet[str]] = frozenset() if first_stateful_run else None
         with (
             _failing(failure, table) if failure else contextlib.nullcontext(),
             patch.object(
-                instance.state_provider, "get_current_checkpoint", return_value=current
-            ),
-            patch.object(
-                instance.state_provider, "get_last_checkpoint", return_value=None
+                instance.state_provider, "previous_stale_urns", return_value=previous
             ),
         ):
             list(instance.process_tables(schema))
@@ -1349,15 +1355,12 @@ def test_failed_view_keeps_notebook_lineage_from_table_lineage(kind: str) -> Non
         instance.unity_catalog_api_proxy = Mock(
             tables=Mock(return_value=[table]), table_lineage=table_lineage
         )
-        current = Mock(state=GenericCheckpointState())
-        last = Mock(state=GenericCheckpointState(urns=kept))
         with (
             _failing(kind, table),
             patch.object(
-                instance.state_provider, "get_current_checkpoint", return_value=current
-            ),
-            patch.object(
-                instance.state_provider, "get_last_checkpoint", return_value=last
+                instance.state_provider,
+                "previous_stale_urns",
+                return_value=frozenset(kept),
             ),
         ):
             list(instance.process_tables(schema))
@@ -1403,7 +1406,7 @@ def test_unreadable_yaml_is_skipped_not_emitted_as_a_dataset(
 
 
 @pytest.mark.parametrize("kind", FAILURE_KINDS)
-def test_failed_view_without_stale_removal_does_not_read_checkpoints(
+def test_failed_view_without_stale_removal_keeps_nothing(
     source: UnityCatalogSource, kind: str
 ) -> None:
     table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
@@ -1411,14 +1414,11 @@ def test_failed_view_without_stale_removal_does_not_read_checkpoints(
 
     with (
         _failing(kind, table),
-        patch.object(
-            source.state_provider, "get_current_checkpoint", return_value=None
-        ),
-        patch.object(source.state_provider, "get_last_checkpoint") as last,
+        patch.object(source.state_provider, "previous_stale_urns", return_value=None),
     ):
         assert not list(source.process_tables(schema))
 
-    last.assert_not_called()
+    assert not source.state_provider.stale_removal_keeps
     assert source.report.num_metric_views_semantic_model_failed == 1
 
 
@@ -1428,18 +1428,16 @@ def test_failed_view_on_a_first_run_carries_nothing_forward(
 ) -> None:
     table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
     source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
-    current = Mock(state=GenericCheckpointState())
 
     with (
         _failing(kind, table),
         patch.object(
-            source.state_provider, "get_current_checkpoint", return_value=current
+            source.state_provider, "previous_stale_urns", return_value=frozenset()
         ),
-        patch.object(source.state_provider, "get_last_checkpoint", return_value=None),
     ):
         assert not list(source.process_tables(schema))
 
-    assert current.state.urns == []
+    assert not source.state_provider.stale_removal_keeps
     assert source.report.num_metric_views_semantic_model_failed == 1
 
 

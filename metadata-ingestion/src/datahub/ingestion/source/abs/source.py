@@ -52,6 +52,7 @@ from datahub.ingestion.source.azure.azure_common import (
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
+    SkippedPaths,
     add_partition_columns_to_schema,
     report_skipped_listing,
 )
@@ -168,6 +169,12 @@ class ABSSource(StatefulIngestionSourceBase):
         self.profiling_times_taken = []
         # A missing container is left out: it is its own failure.
         self._listing_errors = 0
+        self._skipped_paths = SkippedPaths(
+            self.source_config.platform,
+            self.source_config.platform_instance,
+            self.source_config.env,
+            self.state_provider.previous_stale_urns,
+        )
         config_report = {
             config_option: config.model_dump().get(config_option)
             for config_option in config_options_to_report
@@ -699,12 +706,11 @@ class ABSSource(StatefulIngestionSourceBase):
         report_skipped_listing(
             self.report,
             self.state_provider,
+            self._skipped_paths,
             title="Failed to list Azure Blob Storage folder",
             message="Listing this folder failed, so it was skipped and its datasets "
             "from the previous run were kept from stale-metadata removal.",
             scope=self.create_abs_path(prefix) or prefix,
-            platform=self.source_config.platform,
-            platform_instance=self.source_config.platform_instance,
             dataset_name_prefix=dataset_name_prefix.strip("/"),
             exc=e,
         )

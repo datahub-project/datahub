@@ -3135,6 +3135,9 @@ def _run_off_project(
             config=BigQueryV2Config.model_validate(config),
             ctx=PipelineContext(run_id="test", pipeline_name="test-pipeline"),
         )
+        # get_workunits() makes the stale-removal handler before it streams;
+        # these tests call into the source directly.
+        source.get_workunit_processors()
         urns = list(last_state_urns or [])
         if ingested_before:
             urns.append(
@@ -3321,6 +3324,9 @@ def _run_whole_source(
             config=BigQueryV2Config.model_validate(config),
             ctx=PipelineContext(run_id="test", pipeline_name="test-pipeline"),
         )
+        # get_workunits() makes the stale-removal handler before it streams;
+        # these tests call into the source directly.
+        source.get_workunit_processors()
         urns = (
             [source.bq_schema_extractor.gen_project_id_key("off-proj").as_urn()]
             if ingested_before

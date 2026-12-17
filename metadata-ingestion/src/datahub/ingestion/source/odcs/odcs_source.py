@@ -3987,7 +3987,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if archive:
                 # Tracked while its file says retired, so stale removal
                 # soft-deletes it, like the rest of the file, once the file goes.
-                self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self.state_provider.mark_present([urn])
                 if (
                     not removed
                     and stored[urn].lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
@@ -4073,8 +4073,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 # run tracked: a shared contract may be hand-written.
                 previous = self._previous_run_contract_urns()
                 kept = [urn for urn in batch if urn in previous]
-                for urn in kept:
-                    self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self.state_provider.keep_from_stale_removal(
+                    f"data contracts of retired ODCS contracts from {batch[0]}",
+                    urns=kept,
+                )
                 self.report.warning(
                     title="Could not read the data contracts of retired ODCS contracts",
                     message="None of these was archived or soft-deleted; a later "
@@ -4427,8 +4429,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._keep_contract(urn)
 
     def _keep_contract(self, urn: str) -> None:
+        # Marked present, not kept: a contract linked in DataHub may be missing from the
+        # last checkpoint, and a keep only covers what the last run had.
         self._kept_contract_urns.add(urn)
-        self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self.state_provider.mark_present([urn])
 
     def _finish_held_contracts(self) -> Iterable[MetadataWorkUnit]:
         """Writes the held contracts whose tables this run freed, soft-deleting
@@ -4543,8 +4547,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not previous:
             return
         # Anything the previous run wrote may come from what couldn't be read.
-        for urn in previous:
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        # Marked present, not kept: what stale removal still deletes is then only
+        # `removed`, contracts this run retired on purpose. Left out of
+        # `fail_safe_threshold`, the kept ones would leave only those retirements
+        # to measure, and with little read the run would fail instead of
+        # retiring them.
+        self.state_provider.mark_present(previous)
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"
@@ -4856,15 +4864,11 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     def _previous_run_contract_urns(self) -> Set[str]:
         """Urns the previous run wrote, when stale removal is on; else none."""
-        stateful = self.config.stateful_ingestion
-        if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
-            return set()
         if self._previous_run_urns is None:
             try:
-                last = self.state_provider.get_last_checkpoint(
-                    self.stale_entity_removal_handler.job_id, GenericCheckpointState
+                self._previous_run_urns = set(
+                    self.state_provider.previous_stale_urns() or ()
                 )
-                self._previous_run_urns = set(last.state.urns) if last else set()
             except Exception as e:
                 # A failure, so stale removal removes nothing; with no previous
                 # urns, no contract is held, replaced or soft-deleted either.

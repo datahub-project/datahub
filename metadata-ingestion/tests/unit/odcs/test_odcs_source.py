@@ -813,6 +813,31 @@ def test_retired_contract_is_not_deleted_when_the_lookup_fails(
     )
 
 
+def test_retired_contracts_the_lookup_missed_are_kept_from_stale_removal(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    asked: List[str] = []
+
+    def fail(entity_type: str, urns: List[str], aspects: List[str]) -> None:
+        asked.extend(urns)
+        raise RuntimeError("gms hiccup")
+
+    graph = _graph_with_contracts(removed=False)
+    graph.get_entities.side_effect = fail
+    src = _make_source(
+        tmp_path, graph=graph, path=str(contract_file), data_contract_urn="id"
+    )
+    with patch.object(
+        src, "_previous_run_contract_urns", side_effect=lambda: set(asked)
+    ):
+        list(src.get_workunits_internal())
+
+    assert asked
+    assert all(src.state_provider.stale_removal_keeps.covers(urn) for urn in asked)
+
+
 def test_deprecated_column_does_not_stop_clearing_the_dataset_deprecation(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -1081,16 +1106,14 @@ def test_retired_contract_is_kept_when_lifecycle_stages_are_unreadable(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    with patch.object(
-        src.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
+    with patch.object(src.state_provider, "mark_present") as recorded:
         workunits = list(src.get_workunits_internal())
 
     urn = "urn:li:dataContract:test-contract-1/t"
     assert not _soft_deleted_urns(workunits)
     assert _contract_stages(workunits) == []
     assert src.report.data_contracts_archived == 0
-    assert urn in [c.args[1] for c in add_to_state.call_args_list]
+    assert urn in [urn for c in recorded.call_args_list for urn in c.args[0]]
     assert any(i.title == _STAGES_LEFT for i in src.report.infos)
 
 
@@ -1155,9 +1178,7 @@ def test_retired_contract_is_archived_where_the_server_accepts_it(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    with patch.object(
-        src.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
+    with patch.object(src.state_provider, "mark_present") as recorded:
         workunits = list(src.get_workunits_internal())
 
     urn = "urn:li:dataContract:test-contract-1/t"
@@ -1165,7 +1186,7 @@ def test_retired_contract_is_archived_where_the_server_accepts_it(
     assert _contract_stages(workunits) == ([_ARCHIVED] if archived else [])
     assert src.report.data_contracts_archived == (1 if archived else 0)
     # Tracked while retired, so it goes with its file.
-    kept = [c.args[1] for c in add_to_state.call_args_list]
+    kept = [urn for c in recorded.call_args_list for urn in c.args[0]]
     assert (urn in kept) is (removed is not None)
     infos = [
         i
@@ -2030,14 +2051,12 @@ def test_skipped_contract_from_an_earlier_run_is_not_stale_removed(
     tmp_path: pathlib.Path, contracts: Dict[str, Dict[str, Any]], kept: bool
 ) -> None:
     src = _bound_with_graph(tmp_path, _graph_with_table_contracts(contracts))
-    with patch.object(
-        src.stale_entity_removal_handler, "add_entity_to_state"
-    ) as add_to_state:
+    with patch.object(src.state_provider, "mark_present") as recorded:
         workunits = list(src.get_workunits_internal())
 
     assert not _aspects_of(workunits, DataContractPropertiesClass)
     assert src.report.data_contracts_skipped_existing_contract == 1
-    kept_urns = [c.args[1] for c in add_to_state.call_args_list]
+    kept_urns = [urn for c in recorded.call_args_list for urn in c.args[0]]
     assert (_OWN_CONTRACT_URN in kept_urns) is kept
 
 

@@ -72,6 +72,7 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     ContainerWUCreator,
+    SkippedPaths,
     add_partition_columns_to_schema,
     report_skipped_listing,
 )
@@ -300,6 +301,12 @@ class S3Source(StatefulIngestionSourceBase):
         # shows the endpoint is right: a bucket can be in all three.
         self._missing_buckets: Set[str] = set()
         self._unread_buckets: Set[str] = set()
+        self.skipped_paths = SkippedPaths(
+            self.source_config.platform,
+            self.source_config.platform_instance,
+            self.source_config.env,
+            self.state_provider.previous_stale_urns,
+        )
         self._read_buckets: Set[str] = set()
 
         self.tag_read_state = S3TagReadState()
@@ -883,12 +890,11 @@ class S3Source(StatefulIngestionSourceBase):
         report_skipped_listing(
             self.report,
             self.state_provider,
+            self.skipped_paths,
             title="Failed to list S3 path",
             message="Listing this path failed, so it was skipped and its datasets from "
             "the previous run were kept from stale-metadata removal.",
             scope=context,
-            platform=self.source_config.platform,
-            platform_instance=self.source_config.platform_instance,
             dataset_name_prefix=re.sub(URI_SCHEME_REGEX, "", uri).strip("/"),
             exc=e,
         )

@@ -178,7 +178,8 @@ def test_failed_file_fetch_keeps_previous_import_and_warns() -> None:
     )
     handler = source.stale_entity_removal_handler
     handler.checkpointing_enabled = True
-    handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
     source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(state=MagicMock(urns=[previous_urn]))
     )
@@ -193,7 +194,7 @@ def test_failed_file_fetch_keeps_previous_import_and_warns() -> None:
             list(source.get_workunits_internal())
 
     # Registered as seen, so stale removal does not delete the earlier import.
-    handler.add_entity_to_state.assert_called_once_with("document", previous_urn)
+    recorded.assert_called_once_with([previous_urn])
     assert source.report.files_skipped == 1
     assert "Repository file not read" in {w.title for w in source.report.warnings}
 

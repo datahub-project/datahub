@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Vertex AI: `urns_carried_forward` removed from the ingestion report ([#22319](https://github.com/datahub-project/datahub/pull/22319))
+
+**Affected:** only tooling that reads the Vertex AI ingestion report and uses the
+`urns_carried_forward` field. Recipes and ingested metadata do not change.
+
+Entities that a run could not read and keeps from stale entity removal are now counted the
+same way for every stateful source.
+
+**Action:** read `stale_removal_kept_entities` from the same report instead.
+
 ### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
 
 **Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).

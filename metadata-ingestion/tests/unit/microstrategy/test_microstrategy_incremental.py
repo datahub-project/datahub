@@ -2530,7 +2530,12 @@ def test_unknown_references_keep_the_projects_metrics_from_the_last_run(
     dataset = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,x.y,PROD)"
     kept_before = source.report.metrics_kept_for_unknown_references
 
-    source._keep_previous_metrics(PROJECT_ID)
+    with patch.object(
+        source.state_provider,
+        "previous_stale_urns",
+        return_value=frozenset({this_project, other_project, dataset}),
+    ):
+        source._keep_previous_metrics(PROJECT_ID)
     keeps = source.state_provider.stale_removal_keeps
 
     assert keeps.select([this_project, other_project, dataset]) == [this_project]

@@ -313,9 +313,13 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             tree = self.client.walk(roots)
             # An unparseable Doc may still exist in DataHub; keep it rather than
             # letting stale removal soft-delete it.
-            for file_id in tree.unparseable_document_ids:
-                self.stale_entity_removal_handler.add_entity_to_state(
-                    DOCUMENT_ENTITY_TYPE, make_document_urn(file_id)
+            if tree.unparseable_document_ids:
+                self.state_provider.keep_from_stale_removal(
+                    "Google Docs that could not be parsed",
+                    urns=[
+                        make_document_urn(file_id)
+                        for file_id in tree.unparseable_document_ids
+                    ],
                 )
             logger.info(
                 "Discovered %d folders and %d Google Docs under %d root(s)",
@@ -379,7 +383,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             ).as_workunit()
 
     def _record_unchanged(self, urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state(DOCUMENT_ENTITY_TYPE, urn)
+        self.state_provider.mark_present([urn])
         if self._unchanged_urn is None:
             self._unchanged_urn = urn
 
@@ -390,9 +394,9 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             yield from self._emit_folder(folder, tree, stored)
         except Exception as e:
             self.report.folders_failed += 1
-            # Keep the folder in state: its documents still point to it as parent.
-            self.stale_entity_removal_handler.add_entity_to_state(
-                DOCUMENT_ENTITY_TYPE, make_document_urn(folder.id)
+            # Keep the folder: its documents still point to it as parent.
+            self.state_provider.keep_from_stale_removal(
+                f"Drive folder {folder.id}", urns=[make_document_urn(folder.id)]
             )
             self.report.warning(
                 title="Failed to ingest Drive folder",
@@ -423,8 +427,8 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             self.report.failed_documents.append(f"{ref.file.id} ({ref.file.name})")
             # The failure may be transient; keep what DataHub already has rather than
             # letting stale removal soft-delete the document.
-            self.stale_entity_removal_handler.add_entity_to_state(
-                DOCUMENT_ENTITY_TYPE, make_document_urn(ref.file.id)
+            self.state_provider.keep_from_stale_removal(
+                f"Google Doc {ref.file.id}", urns=[make_document_urn(ref.file.id)]
             )
             self.report.warning(
                 title="Failed to ingest Google Doc",

@@ -978,9 +978,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.mapper.tracks_metric_consumers
             and not self.config.emit_semantic_model_entities
         )
+        self.state_provider.mark_present(previous.urns)
         for urn in previous.urns:
             entity_type = guess_entity_type(urn)
-            self.stale_entity_removal_handler.add_entity_to_state(entity_type, urn)
             if clears_links and entity_type in ("chart", "dataset"):
                 self.mapper.record_metric_consumer(urn, [])
         for target in previous.usage_targets:
@@ -1011,20 +1011,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _keep_previous_metrics(self, project_id: str) -> None:
+        previous = self.state_provider.previous_stale_urns()
+        if not previous:
+            return
         project = normalize_object_id(project_id)
-
-        def matches(urn: str) -> bool:
-            if guess_entity_type(urn) != MetricUrn.ENTITY_TYPE:
-                return False
-            if normalize_object_id(MetricUrn.from_string(urn).path) != project:
-                return False
-            # Stale removal asks only about last-run URNs this run did not emit,
-            # so each match is a metric kept.
-            self.report.report_metrics_kept_for_unknown_references(1)
-            return True
-
+        metrics = [
+            urn
+            for urn in previous
+            if guess_entity_type(urn) == MetricUrn.ENTITY_TYPE
+            and normalize_object_id(MetricUrn.from_string(urn).path) == project
+        ]
+        if not metrics:
+            return
+        self.report.report_metrics_kept_for_unknown_references(len(metrics))
         self.state_provider.keep_from_stale_removal(
-            f"metrics of project {project_id}", matches
+            f"metrics of project {project_id}", urns=metrics
         )
 
     def _note_dataset_references(
@@ -1487,19 +1488,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _last_run_recorded_metrics(self) -> bool:
         # Stale removal can only soft-delete metrics the last checkpoint holds.
-        handler = self.stale_entity_removal_handler
-        if not handler.is_checkpointing_enabled():
-            return False
         try:
-            last = handler.state_provider.get_last_checkpoint(
-                handler.job_id, GenericCheckpointState
-            )
+            previous = self.state_provider.previous_stale_urns()
         except Exception:
             # Unknown, so treated as holding metrics: the run then skips stale
             # removal rather than risk soft-deleting metrics still linked.
             return True
-        return last is not None and any(
-            guess_entity_type(urn) == MetricUrn.ENTITY_TYPE for urn in last.state.urns
+        return any(
+            guess_entity_type(urn) == MetricUrn.ENTITY_TYPE for urn in previous or ()
         )
 
     def _gen_metric_consumer_workunits(

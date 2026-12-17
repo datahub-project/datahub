@@ -50,10 +50,6 @@ from datahub.ingestion.source.common.gcp_errors import (
     error_info_service,
     is_service_disabled,
 )
-from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
-)
 from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAINameFormatter
 from datahub.ingestion.source.vertexai.vertexai_constants import (
@@ -484,15 +480,11 @@ class CarryForward:
             or self._unkept
         ):
             return
-        job_id = StaleEntityRemovalHandler.compute_job_id(self._platform)
-        # The current checkpoint is None when stale removal is off.
-        current = self._state_provider.get_current_checkpoint(job_id)
-        if current is None or not isinstance(current.state, GenericCheckpointState):
+        # None when stale removal is off, empty on a first run.
+        previous = self._state_provider.previous_stale_urns()
+        if not previous:
             return
-        last = self._state_provider.get_last_checkpoint(job_id, GenericCheckpointState)
-        if last is None:
-            return
-        last_urns = set(last.state.urns)
+        last_urns = set(previous)
         broad = self._ingested_before(self._broad, last_urns)
         unkept = self._ingested_before(self._unkept, last_urns)
         # A failed run soft-deletes nothing: stale removal copies the last state.
@@ -528,21 +520,16 @@ class CarryForward:
                 {s.project for s, t in unkept if t == _DATA_FLOW}, last_urns
             )
         prefixes = tuple(self._prefixes)
-        # The stream has ended, so what this run wrote is final: one pass decides
-        # the kept URNs, and stale removal, which applies the keep and leaves kept
-        # URNs out of its fail_safe_threshold check, only looks them up.
-        written = set(current.state.urns)
+        # One pass decides the kept URNs; stale removal only looks them up, keeps
+        # those this run did not write, and counts them in its report.
         kept: Set[str] = set()
-        for urn in last.state.urns:
-            if urn in written:
-                continue
+        for urn in last_urns:
             entity_type = guess_entity_type(urn)
             if entity_type in broad_types or self._keeps(urn, entity_type, prefixes):
                 kept.add(urn)
-        self._report.report_urns_carried_forward(len(kept))
         if kept:
             self._state_provider.keep_from_stale_removal(
-                "Vertex AI reads this run lost", kept.__contains__
+                "Vertex AI reads this run lost", urns=kept
             )
 
     def _keeps(self, urn: str, entity_type: str, prefixes: Tuple[str, ...]) -> bool:

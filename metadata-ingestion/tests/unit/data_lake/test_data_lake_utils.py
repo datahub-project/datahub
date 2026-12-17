@@ -4,8 +4,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
+    ContainerWUCreator,
+    SkippedPaths,
     add_partition_columns_to_schema,
-    skipped_path_matcher,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.metadata.schema_classes import (
@@ -284,7 +285,91 @@ class TestAddPartitionColumnsToSchema:
         ),
     ],
 )
-def test_skipped_path_matcher(
+def test_skipped_paths(
     platform_instance: Optional[str], prefix: str, urn: str, kept: bool
 ) -> None:
-    assert skipped_path_matcher("s3", platform_instance, prefix)(urn) is kept
+    skipped = SkippedPaths("s3", platform_instance, "PROD", lambda: frozenset())
+    skipped.add(prefix)
+    assert skipped(urn) is kept
+
+
+def _s3_dataset(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:s3,{name},PROD)"
+
+
+def test_skipped_paths_keep_what_any_skipped_prefix_covers() -> None:
+    skipped = SkippedPaths("s3", None, "PROD", lambda: frozenset())
+    for prefix in ["bkt/a", "bkt/b/t1/dept_x", "other"]:
+        skipped.add(prefix)
+
+    assert skipped(_s3_dataset("bkt/a/t1"))
+    assert skipped(_s3_dataset("other"))
+    # The table above a skipped `{dept}` folder.
+    assert skipped(_s3_dataset("bkt/b/t1"))
+    assert not skipped(_s3_dataset("bkt/b/t2"))
+    assert not skipped(_s3_dataset("bkt/ab/t1"))
+
+
+def _container(path: str, instance: Optional[str] = None) -> str:
+    keys = ContainerWUCreator("s3", instance, "PROD")
+    key = keys.gen_folder_key(path) if "/" in path else keys.gen_bucket_key(path)
+    return key.as_urn()
+
+
+def test_skipped_paths_keep_only_containers_that_hold_a_kept_dataset() -> None:
+    previous = frozenset(
+        {
+            _s3_dataset("bkt/skipped/sub/t1"),
+            _s3_dataset("bkt/gone/t2"),
+            _s3_dataset("bkt/sales%28eu%29/t3"),
+        }
+    )
+    skipped = SkippedPaths("s3", None, "PROD", lambda: previous)
+    skipped.add("bkt/skipped")
+    skipped.add("bkt/sales(eu)")
+
+    # The folders a kept dataset sits in, up to its bucket.
+    assert skipped(_container("bkt"))
+    assert skipped(_container("bkt/skipped"))
+    assert skipped(_container("bkt/skipped/sub"))
+    assert skipped(_container("bkt/sales(eu)"))
+    # Only datasets that are gone sat here, so stale removal may remove it.
+    assert not skipped(_container("bkt/gone"))
+    # No dataset of the last run names it, so where it sits is unknown.
+    assert skipped("urn:li:container:0123456789abcdef")
+
+
+def test_skipped_paths_keep_the_bucket_above_a_skipped_folder_without_datasets() -> (
+    None
+):
+    # A folders-only path spec emits containers but no datasets, so nothing kept
+    # under the skipped folder names the bucket. A dataset that is gone does, and
+    # must not get the bucket removed above the folders kept under it.
+    previous = frozenset({_s3_dataset("bkt/tables/t1")})
+    skipped = SkippedPaths("s3", None, "PROD", lambda: previous)
+    skipped.add("bkt/media")
+
+    assert skipped(_container("bkt"))
+    assert skipped(_container("bkt/media"))
+    assert not skipped(_container("bkt/tables"))
+
+
+def test_skipped_paths_place_containers_under_a_platform_instance() -> None:
+    previous = frozenset(
+        {_s3_dataset("inst.bkt/skipped/t1"), _s3_dataset("inst.bkt/gone/t2")}
+    )
+    skipped = SkippedPaths("s3", "inst", "PROD", lambda: previous)
+    skipped.add("bkt/skipped")
+
+    assert skipped(_container("bkt/skipped", "inst"))
+    assert not skipped(_container("bkt/gone", "inst"))
+
+
+def test_skipped_paths_rebuild_the_containers_when_a_prefix_is_added() -> None:
+    previous = frozenset({_s3_dataset("bkt/a/t1"), _s3_dataset("bkt/b/t2")})
+    skipped = SkippedPaths("s3", None, "PROD", lambda: previous)
+    skipped.add("bkt/a")
+    assert not skipped(_container("bkt/b"))
+
+    skipped.add("bkt/b")
+    assert skipped(_container("bkt/b"))

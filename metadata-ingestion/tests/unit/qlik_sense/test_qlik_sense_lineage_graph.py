@@ -4357,6 +4357,32 @@ def test_unread_graph_keeps_the_reads_of_a_left_out_dataset(
 
 
 @patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
+def test_datasets_of_an_unread_graph_are_kept_not_marked_present(
+    mock_api_cls: MagicMock,
+) -> None:
+    source = _source(mock_api_cls, DATASETS)
+    graph_named = source._gen_qlik_dataset_urn(UNLISTED_QVD)
+    unplaced = _urn("prices.qvd")
+    source.app_state = MagicMock()
+    source.app_state.previous.return_value = AppCheckpoint(
+        urns=[graph_named, _urn("graph-app.orders")]
+    )
+
+    with (
+        patch.object(source.state_provider, "keep_from_stale_removal") as keep,
+        patch.object(source.state_provider, "mark_present") as mark_present,
+    ):
+        source._keep_graph_named_urns("graph-app")
+        source._leave_out_unplaced(unplaced, "prices.qvd", all_read=False)
+
+    # Not read this run, so they stay out of fail_safe_threshold and are named
+    # in the run's warning.
+    kept = [urn for c in keep.call_args_list for urn in c.kwargs["urns"]]
+    assert kept == [graph_named, unplaced]
+    mark_present.assert_not_called()
+
+
+@patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
 def test_lib_path_spellings_follow_a_replaced_spelling(
     mock_api_cls: MagicMock,
 ) -> None:

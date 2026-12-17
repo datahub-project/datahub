@@ -1,6 +1,16 @@
 import functools
 import logging
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import (
+    AbstractSet,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+)
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict
@@ -322,47 +332,164 @@ def _comparable_dataset(urn: str) -> Optional[_ComparableDataset]:
     )
 
 
-def skipped_path_matcher(
-    platform: str, platform_instance: Optional[str], dataset_name_prefix: str
-) -> Callable[[str], bool]:
-    instance_prefix = (
-        _comparable_name(f"{platform_instance}.") if platform_instance else ""
-    )
-    name_prefix = instance_prefix + _comparable_name(dataset_name_prefix)
+class SkippedPaths:
+    """The dataset-name prefixes a run skipped, as one stale-removal matcher.
 
-    def matches(urn: str) -> bool:
+    Every skipped listing adds a prefix here instead of registering its own
+    matcher, so checking a stale URN costs one parse and a set lookup per level
+    of its path, however many listings failed.
+
+    Bucket and folder container URNs hash their path, so they cannot be read
+    back. They are rebuilt instead from the dataset names of the last run: a
+    container is kept when a kept dataset sits in it, released when only
+    datasets that are gone did, and kept when no dataset names it (such as an
+    account container, or a path lowercased in the URNs).
+    """
+
+    def __init__(
+        self,
+        platform: str,
+        platform_instance: Optional[str],
+        env: str,
+        previous_urns: Callable[[], Optional[AbstractSet[str]]],
+    ) -> None:
+        self._platform = platform
+        self._platform_instance = platform_instance
+        self._instance_prefix = (
+            _comparable_name(f"{platform_instance}.") if platform_instance else ""
+        )
+        self._container_keys = ContainerWUCreator(platform, platform_instance, env)
+        # Set by a source that reads the last run through another state provider,
+        # as GCS does for the S3 source it wraps.
+        self.previous_urns = previous_urns
+        self._whole_instance = False
+        self._prefixes: Set[str] = set()
+        # The skipped prefixes as listed, which container keys are built from.
+        self._listed_prefixes: Set[str] = set()
+        # Every folder above a skipped prefix.
+        self._above_prefixes: Set[str] = set()
+        # Built on the first container asked about; a new prefix rebuilds them.
+        self._known_containers: Optional[Set[str]] = None
+        self._needed_containers: Set[str] = set()
+
+    def add(self, dataset_name_prefix: str) -> None:
+        self._known_containers = None
+        if not dataset_name_prefix:
+            self._whole_instance = True
+            return
+        name_prefix = self._instance_prefix + _comparable_name(dataset_name_prefix)
+        self._prefixes.add(name_prefix)
+        self._listed_prefixes.add(dataset_name_prefix.strip("/"))
+        self._above_prefixes.update(_folders_above(name_prefix))
+
+    def __call__(self, urn: str) -> bool:
         entity_type = guess_entity_type(urn)
         if entity_type == "container":
-            # Container URNs hash their path, so they cannot be told apart by path;
-            # all are kept so the skipped datasets keep their browse path.
-            return True
+            return self._keeps_container(urn)
         if entity_type != "dataset":
             return False
+        return self._keeps_dataset(urn)
+
+    def _keeps_dataset(self, urn: str) -> bool:
         dataset = _comparable_dataset(urn)
-        if dataset is None or dataset.platform != platform:
+        if dataset is None or dataset.platform != self._platform:
             return False
-        if not dataset_name_prefix:
-            return dataset.name.startswith(instance_prefix)
+        name = dataset.name
+        if self._whole_instance and name.startswith(self._instance_prefix):
+            return True
         return (
-            dataset.name == name_prefix
-            or dataset.name.startswith(name_prefix + "/")
+            name in self._prefixes
+            or any(folder in self._prefixes for folder in _folders_above(name))
             # A table named above the skipped folder, as with `{table}/{dept}/` where
             # the folder skipped is a `{dept}` one, had files there that were not seen.
-            or name_prefix.startswith(dataset.name + "/")
+            or name in self._above_prefixes
         )
 
-    return matches
+    def _keeps_container(self, urn: str) -> bool:
+        if self._known_containers is None:
+            self._index_containers()
+        assert self._known_containers is not None
+        return urn not in self._known_containers or urn in self._needed_containers
+
+    def _index_containers(self) -> None:
+        known: Set[str] = set()
+        needed: Set[str] = set()
+        # Stale removal has already read this checkpoint, so this is cached. If it
+        # still raises, stale removal reports a failure and deletes nothing.
+        previous = self.previous_urns()
+        self._known_containers, self._needed_containers = known, needed
+        container_urns: Dict[str, str] = {}
+        # The skipped folder and everything above it stay even when no kept
+        # dataset sits in them, as under a folders-only path spec: a bucket named
+        # only by a gone dataset must not be removed above the folders kept here.
+        for prefix in self._listed_prefixes:
+            parts = prefix.split("/")
+            for end in range(1, len(parts) + 1):
+                path = "/".join(parts[:end])
+                needed.add(
+                    container_urns.get(path)
+                    or self._container_urn(container_urns, path)
+                )
+        for urn in previous or ():
+            if guess_entity_type(urn) != "dataset":
+                continue
+            paths = self._container_paths(urn)
+            if not paths:
+                continue
+            urns = [
+                container_urns.get(path) or self._container_urn(container_urns, path)
+                for path in paths
+            ]
+            known.update(urns)
+            if self._keeps_dataset(urn):
+                needed.update(urns)
+
+    def _container_paths(self, dataset_urn: str) -> List[str]:
+        """The bucket and the folder paths a dataset sits in, as the container keys
+        spell them: `bkt/a/b/t` gives `bkt`, `bkt/a` and `bkt/a/b`."""
+        try:
+            dataset = DatasetUrn.from_string(dataset_urn)
+        except InvalidUrnError:
+            return []
+        if dataset.get_data_platform_urn().platform_name != self._platform:
+            return []
+        name = unquote(dataset.name)
+        if self._platform_instance:
+            instance_prefix = f"{self._platform_instance}."
+            if not name.startswith(instance_prefix):
+                return []
+            name = name[len(instance_prefix) :]
+        parts = name.split("/")
+        if len(parts) < 2:
+            return []
+        return ["/".join(parts[:end]) for end in range(1, len(parts))]
+
+    def _container_urn(self, cache: Dict[str, str], path: str) -> str:
+        key = (
+            self._container_keys.gen_folder_key(path)
+            if "/" in path
+            else self._container_keys.gen_bucket_key(path)
+        )
+        cache[path] = key.as_urn()
+        return cache[path]
+
+
+def _folders_above(name: str) -> Iterator[str]:
+    """`a/b/c` gives `a` and `a/b`."""
+    position = name.find("/")
+    while position != -1:
+        yield name[:position]
+        position = name.find("/", position + 1)
 
 
 def report_skipped_listing(
     report: SourceReport,
     state_provider: StateProviderWrapper,
+    skipped_paths: SkippedPaths,
     *,
     title: str,
     message: str,
     scope: str,
-    platform: str,
-    platform_instance: Optional[str],
     dataset_name_prefix: str,
     exc: Optional[Exception] = None,
 ) -> None:
@@ -372,6 +499,7 @@ def report_skipped_listing(
         context=scope,
         exc=exc,
     )
-    state_provider.keep_from_stale_removal(
-        scope, skipped_path_matcher(platform, platform_instance, dataset_name_prefix)
-    )
+    skipped_paths.add(dataset_name_prefix)
+    # The same matcher every time: the state provider lists the scope and keeps
+    # one matcher, which now also covers this prefix.
+    state_provider.keep_from_stale_removal(scope, skipped_paths)

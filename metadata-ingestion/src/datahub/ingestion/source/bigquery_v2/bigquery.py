@@ -49,15 +49,11 @@ from datahub.ingestion.source.bigquery_v2.queries_extractor import (
 )
 from datahub.ingestion.source.bigquery_v2.usage import BigQueryUsageExtractor
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
-from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.profiling_state_handler import ProfilingHandler
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantLineageRunSkipHandler,
     RedundantQueriesRunSkipHandler,
     RedundantUsageRunSkipHandler,
-)
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
 )
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
@@ -369,14 +365,8 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _project_in_last_state(self, project_id: str) -> bool:
-        stateful = self.config.stateful_ingestion
-        if not (stateful and stateful.remove_stale_metadata):
-            return False
         try:
-            last = self.state_provider.get_last_checkpoint(
-                StaleEntityRemovalHandler.compute_job_id(self.platform),
-                GenericCheckpointState,
-            )
+            previous = self.state_provider.previous_stale_urns()
         except Exception as e:
             # Don't abort the run on a state read error; a failure blocks soft-deletes.
             logger.warning(
@@ -384,7 +374,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
                 f"treating {project_id} as previously ingested: {e}"
             )
             return True
-        if last is None:
+        if not previous:
             return False
         container_urn = self.bq_schema_extractor.gen_project_id_key(project_id).as_urn()
         dataset_prefix = (
@@ -392,7 +382,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
         )
         return any(
             urn == container_urn or urn.lower().startswith(dataset_prefix)
-            for urn in last.state.urns
+            for urn in previous
         )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:

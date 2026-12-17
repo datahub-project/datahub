@@ -306,14 +306,15 @@ def test_partial_listing_with_ignore_old_state_keeps_nothing() -> None:
     handler = source.stale_entity_removal_handler
     handler.checkpointing_enabled = True
     handler.stateful_ingestion_config = MagicMock(ignore_old_state=True)
-    handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
     source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(state=MagicMock(urns=["urn:li:document:not-listed"]))
     )
 
     list(source.get_workunits_internal())
 
-    registered = [call.args[1] for call in handler.add_entity_to_state.call_args_list]
+    registered = [urn for call in recorded.call_args_list for urn in call.args[0]]
     assert "urn:li:document:not-listed" not in registered
     source.state_provider.get_last_checkpoint.assert_not_called()
 
@@ -334,14 +335,12 @@ def test_failed_download_keeps_only_a_previous_import(
     source.ctx.graph.get_urns_by_filter.return_value = (
         [existing_urn] if previously_imported else []
     )
-    source.stale_entity_removal_handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
 
     list(source.get_workunits_internal())
 
-    registered = [
-        call.args[1]
-        for call in source.stale_entity_removal_handler.add_entity_to_state.call_args_list
-    ]
+    registered = [urn for call in recorded.call_args_list for urn in call.args[0]]
     assert registered == ([existing_urn] if previously_imported else [])
     assert "Repository file not read" in {
         entry.title for entry in source.report.warnings
@@ -365,7 +364,8 @@ def test_failed_download_without_graph_keeps_a_checkpointed_import(
     )
     handler = source.stale_entity_removal_handler
     handler.checkpointing_enabled = True
-    handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
     source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(
             state=MagicMock(urns=[canonical_urn] if in_last_checkpoint else [])
@@ -374,7 +374,7 @@ def test_failed_download_without_graph_keeps_a_checkpointed_import(
 
     list(source.get_workunits_internal())
 
-    registered = [call.args[1] for call in handler.add_entity_to_state.call_args_list]
+    registered = [urn for call in recorded.call_args_list for urn in call.args[0]]
     assert registered == ([canonical_urn] if in_last_checkpoint else [])
 
 
@@ -951,7 +951,8 @@ def test_skipping_unchanged_file_registers_entity_for_stale_removal(
     mock_info = MagicMock()
     mock_info.customProperties = {"source_content_hash": content_hash}
     source.ctx.graph.get_aspect.return_value = mock_info
-    source.stale_entity_removal_handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
 
     list(source.get_workunits_internal())
 
@@ -959,16 +960,14 @@ def test_skipping_unchanged_file_registers_entity_for_stale_removal(
         "acme/docs", "docs/readme.md", source_prefix="github"
     )
     expected_urn = f"urn:li:document:{normalize_document_id(source_id)}"
-    source.stale_entity_removal_handler.add_entity_to_state.assert_called_once_with(
-        "document",
-        expected_urn,
-    )
+    recorded.assert_called_once_with([expected_urn])
 
 
 def test_prefer_existing_document_urn_prefers_non_canonical(
     source: GitHubDocumentsSource,
 ) -> None:
-    source.stale_entity_removal_handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
     canonical = "urn:li:document:canonical"
     native = "urn:li:document:native-uuid"
     assert (
@@ -1003,7 +1002,8 @@ def test_prefer_existing_document_urn_prefers_non_canonical(
 def test_prefer_existing_document_urn_is_deterministic_and_warns(
     source: GitHubDocumentsSource,
 ) -> None:
-    source.stale_entity_removal_handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
     canonical = "urn:li:document:canonical"
     first = source._prefer_existing_document_urn(
         ["urn:li:document:z", "urn:li:document:a"],
@@ -1077,15 +1077,13 @@ def test_skip_unchanged_uses_resolved_existing_urn(
         return None
 
     source.ctx.graph.get_aspect.side_effect = get_aspect
-    source.stale_entity_removal_handler.add_entity_to_state = MagicMock()  # type: ignore[method-assign]
+    recorded = MagicMock()
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
 
     list(source.get_workunits_internal())
 
     assert source.report.files_skipped_unchanged == 1
-    source.stale_entity_removal_handler.add_entity_to_state.assert_called_once_with(
-        "document",
-        existing_urn,
-    )
+    recorded.assert_called_once_with([existing_urn])
 
 
 def _file_document_urns(workunits: list, file_path: str) -> set[str]:

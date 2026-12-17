@@ -1023,10 +1023,16 @@ class TestExternalDatasetStaleSafety:
     def test_datasets_from_earlier_state_are_exempt_from_removal(self):
         source = _make_source()
         job_urn = "urn:li:dataJob:(urn:li:dataFlow:(informatica,mt,PROD),transform)"
-        source._previous_state_urns = {self.DS_URN, job_urn}
-        with patch.object(
-            source.stale_entity_removal_handler, "add_urn_to_skip"
-        ) as add_urn_to_skip:
+        with (
+            patch.object(
+                source.state_provider,
+                "previous_stale_urns",
+                return_value=frozenset({self.DS_URN, job_urn}),
+            ),
+            patch.object(
+                source.stale_entity_removal_handler, "add_urn_to_skip"
+            ) as add_urn_to_skip,
+        ):
             source._skip_previously_tracked_datasets()
         add_urn_to_skip.assert_called_once_with(self.DS_URN)
 

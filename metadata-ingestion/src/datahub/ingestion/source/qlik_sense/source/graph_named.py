@@ -125,7 +125,10 @@ class GraphNamedMixin(FileEntitiesMixin):
         earlier run emitted are then soft-deleted, unless a reload that may give
         the path, or the graph of an app that keeps it, could not be read."""
         if not all_read:
-            self._keep_in_stale_state(urn)
+            self._keep_unread(
+                "datasets named by a lineage graph or reload that was not read",
+                [urn],
+            )
             return
         self.reporter.graph_named_datasets_without_path.append(f"{label}: {urn}")
         for urns in self._app_end_of_run_urns.values():

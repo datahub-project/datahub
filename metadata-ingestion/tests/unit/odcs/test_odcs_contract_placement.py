@@ -1224,3 +1224,93 @@ def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
         "Retired ODCS contract's data contract kept: part of the run unread"
         in outcome.infos
     )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_a_removed_contract_waits_until_the_whole_run_is_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A file this run couldn't read may still write what an earlier run did."""
+    datahub = FakeDataHub()
+    other = "urn:li:dataContract:c2/orders"
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(
+            tmp_path,
+            datahub,
+            0,
+            Run({"c.yaml": _contract(), "d.yaml": _contract("c2", ["orders@other"])}),
+        )
+        paused = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run({"c.yaml": _contract(), "bad.yaml": "key: [unclosed\n"}),
+        )
+        resumed = _run(tmp_path, datahub, 2, Run({"c.yaml": _contract()}))
+
+    assert other not in paused.soft_deleted
+    assert "Stale removal paused: part of the ODCS run couldn't be read" in (
+        paused.warnings
+    )
+    assert other in resumed.soft_deleted
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_a_paused_run_still_retires_what_it_replaced_under_the_threshold(
+    tmp_path: pathlib.Path,
+) -> None:
+    """While part of the run can't be read, the only contracts stale removal
+    deletes are the ones this run replaced, so they must not trip the threshold.
+    Measured over what was read alone, the one replaced contract is above 25%."""
+    datahub = FakeDataHub()
+    other = "urn:li:dataContract:c2/orders"
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(
+            tmp_path,
+            datahub,
+            0,
+            Run(
+                {
+                    "c.yaml": _contract(entries=["orders#a"]),
+                    "d.yaml": _contract("c2", ["orders@other"]),
+                },
+                fail_safe_threshold=25.0,
+            ),
+        )
+        paused = _run(
+            tmp_path,
+            datahub,
+            1,
+            Run(
+                {
+                    "c.yaml": _contract(entries=["orders#b"]),
+                    "bad.yaml": "key: [unclosed\n",
+                },
+                fail_safe_threshold=25.0,
+            ),
+        )
+
+    assert "Stale removal paused: part of the ODCS run couldn't be read" in (
+        paused.warnings
+    )
+    assert not paused.failed
+    assert paused.soft_deleted == ["urn:li:dataContract:c1/a"]
+    assert other not in paused.soft_deleted

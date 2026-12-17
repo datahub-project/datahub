@@ -2,7 +2,7 @@ import copy
 import hashlib
 import json
 import logging
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from datahub._version import __version__
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -17,7 +17,6 @@ from datahub.ingestion.source.qlik_sense.report_text import (
 )
 from datahub.ingestion.source.qlik_sense.source.connections import DataConnectionMixin
 from datahub.metadata.schema_classes import ContainerPropertiesClass
-from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +58,12 @@ class IncrementalMixin(DataConnectionMixin):
         ).hexdigest()
 
     def _keep_in_stale_state(self, urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state(
-            guess_entity_type(urn), urn
-        )
+        self.state_provider.mark_present([urn])
+
+    def _keep_unread(self, scope: str, urns: Iterable[str]) -> None:
+        # Not read this run, so a keep: left out of fail_safe_threshold and
+        # named in the run's warning, unlike an unchanged app's entities.
+        self.state_provider.keep_from_stale_removal(scope, urns=list(urns))
 
     def _load_checkpoint(
         self, app_id: str, failures: Optional[List[str]] = None
