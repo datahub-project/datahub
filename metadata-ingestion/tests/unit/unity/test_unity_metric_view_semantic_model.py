@@ -107,9 +107,7 @@ def _table(
     columns: Tuple[str, ...] = (),
 ) -> Tuple[Table, Schema]:
     # No metastore keeps the URNs to catalog.schema.table.
-    catalog = Catalog(
-        id="c", name="c", metastore=None, comment=None, owner=None, type=None
-    )
+    catalog = Catalog(id="c", name="c", comment=None, owner=None, type=None)
     schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
     table_id = f"c.s.{name}"
     table = Table(
@@ -174,7 +172,7 @@ def _physical(name: str) -> str:
 
 
 def _ref(name: str) -> TableReference:
-    return TableReference(metastore=None, catalog="c", schema="s", table=name)
+    return TableReference(catalog="c", schema="s", table=name)
 
 
 def _metric(name: str) -> str:
@@ -742,8 +740,6 @@ def test_genie_points_metric_views_at_logical_datasets(
             client=client,
             report=source.report,
             table_urn_builder=source.gen_dataset_urn,
-            platform_instance=None,
-            metastore=None,
             preserve_urn=lambda urn: None,
             preserve_all_urns=lambda: None,
             metric_view_urns_builder=metric_view_urns,

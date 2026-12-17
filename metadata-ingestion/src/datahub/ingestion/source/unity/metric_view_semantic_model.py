@@ -99,7 +99,7 @@ class MetricViewEntityContext:
     """Per-view metadata the source already resolves for its datasets."""
 
     schema_container_urn: str
-    # Platform instance, metastore, catalog and schema entries, in that order.
+    # Platform instance, catalog and schema entries, in that order.
     parent_browse_path: List[BrowsePathEntryClass]
     owners: Optional[List[OwnerClass]] = None
     tags: Optional[List[TagAssociationClass]] = None
@@ -205,13 +205,12 @@ class UnityMetricViewSemanticModelMapper:
         *,
         config: UnityCatalogSourceConfig,
         report: UnityCatalogReport,
-        platform_instance: Optional[str],
         dataset_urn_builder: Callable[[TableReference], str],
         resolve_source: SourceResolver,
     ) -> None:
         self.config = config
         self.report = report
-        self.platform_instance = platform_instance
+        self.platform_instance = config.platform_instance
         self._dataset_urn = dataset_urn_builder
         self._resolve_source = resolve_source
         # The metric view's own dataset URN, which this mode does not emit, ->
@@ -521,7 +520,6 @@ class UnityMetricViewSemanticModelMapper:
         # part of the path, as the Snowflake source does.
         parts = [
             self.platform_instance,
-            view_ref.metastore,
             view_ref.catalog,
             view_ref.schema,
         ]

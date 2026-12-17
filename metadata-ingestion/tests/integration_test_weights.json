@@ -5552,7 +5552,11 @@
     "duration": "0.064s"
   },
   {
-    "testId": "tests.integration.unity.test_unity_catalog_ingest::test_ingestion",
+    "testId": "tests.integration.unity.test_unity_catalog_ingest::test_ingestion[default]",
+    "duration": "0.472s"
+  },
+  {
+    "testId": "tests.integration.unity.test_unity_catalog_ingest::test_ingestion[platform_instance]",
     "duration": "0.472s"
   },
   {

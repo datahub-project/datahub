@@ -46,14 +46,9 @@ from datahub.emitter.mce_builder import (
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import (
     CatalogKey,
-    CatalogKeyWithMetastore,
-    ContainerKey,
-    MetastoreKey,
     NotebookKey,
     UnitySchemaKey,
-    UnitySchemaKeyWithMetastore,
     UnityVolumeKey,
-    UnityVolumeKeyWithMetastore,
     add_dataset_to_container,
     add_entity_to_container,
     gen_containers,
@@ -142,7 +137,6 @@ from datahub.ingestion.source.unity.proxy_types import (
     Column,
     CustomCatalogType,
     HiveTableType,
-    Metastore,
     Model,
     ModelVersion,
     Notebook,
@@ -292,7 +286,6 @@ def _parse_metric_view_source(
     raw: str,
     *,
     default_catalog: str,
-    default_metastore: Optional[str],
 ) -> Optional[TableReference]:
     # Returns None for subqueries, 1-part names, or malformed input so the caller falls back to REST lineage.
     if not raw:
@@ -324,7 +317,6 @@ def _parse_metric_view_source(
         logger.debug("metric view source rejected (empty part after split): %r", raw)
         return None
     return TableReference(
-        metastore=default_metastore,
         catalog=catalog,
         schema=schema,
         table=name,
@@ -400,8 +392,7 @@ class _ExternalSchemaKey:
 class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     """
     This plugin extracts the following metadata from Databricks Unity Catalog:
-    - metastores
-    - schemas
+    - catalogs and schemas
     - tables and column lineage
     - model and model versions
     - Genie agents (opt-in)
@@ -410,7 +401,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     config: UnityCatalogSourceConfig
     unity_catalog_api_proxy: UnityCatalogApiProxy
     platform: str = "databricks"
-    platform_instance_name: Optional[str]
     sql_parser_schema_resolver: SchemaResolver
     view_lineage_schema_resolver: Optional[SchemaResolver] = None
     platform_resource_repository: Optional[UnityCatalogPlatformResourceRepository] = (
@@ -452,15 +442,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         self.external_url_base = urljoin(self.config.workspace_url, "/explore/data")
 
-        # Determine the platform_instance_name
-        self.platform_instance_name = self.config.platform_instance
-        if self.config.include_metastore:
-            self.platform_instance_name = (
-                config.workspace_name
-                if config.workspace_name is not None
-                else config.workspace_url.split("//")[1].split(".")[0]
-            )
-
         if self.config.domain:
             self.domain_registry = DomainRegistry(
                 cached_domains=[k for k in self.config.domain], graph=self.ctx.graph
@@ -485,7 +466,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self._deferred_lineage: FileBackedDict[UpstreamLineageClass] = FileBackedDict()
         if self.ctx.graph:
             self.platform_resource_repository = UnityCatalogPlatformResourceRepository(
-                self.ctx.graph, platform_instance=self.platform_instance_name
+                self.ctx.graph, platform_instance=self.config.platform_instance
             )
         else:
             self.platform_resource_repository = None
@@ -702,7 +683,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             with self.report.new_stage("Ingest notebooks"):
                 yield from self.process_notebooks()
 
-        yield from self.process_metastores()
+        yield from self.process_catalogs()
+        yield from self.process_genie_spaces()
         yield from self._gen_deferred_lineage()
 
         yield from self.get_view_lineage()
@@ -741,16 +723,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             yield from self._gen_data_quality_workunits()
 
     def _gen_pipeline_expectation_workunits(self) -> Iterable[MetadataWorkUnit]:
-        # Dataset URNs embed the metastore id only when include_metastore is on; pass
-        # it through so expectation assertions resolve to the same dataset.
-        metastore_id: Optional[str] = None
-        if self.config.include_metastore:
-            metastore = self.unity_catalog_api_proxy.assigned_metastore()
-            if metastore is not None:
-                metastore_id = metastore.id
-
         # Restrict expectations to datasets actually ingested this run. Table
-        # ingestion (process_metastores) has already populated table_refs/view_refs by
+        # ingestion (process_catalogs) has already populated table_refs/view_refs by
         # this point, applying every filter that gates a dataset — the catalogs
         # allowlist, catalog/schema/table patterns, include_views/view_pattern, and
         # include_tables. Key the ingested refs case-insensitively (ignoring
@@ -770,11 +744,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 report=self.report,
                 proxy=self.unity_catalog_api_proxy,
                 dataset_urn_builder=self.gen_dataset_urn,
-                metastore=metastore_id,
                 resolve_ingested_ref=resolve_ingested_ref,
                 start_time=self.config.start_time,
                 end_time=self.config.end_time,
-                platform_instance=self.platform_instance_name,
+                platform_instance=self.config.platform_instance,
             )
             yield from extractor.get_workunits()
 
@@ -826,7 +799,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 proxy=self.unity_catalog_api_proxy,
                 dataset_urn_builder=self.gen_dataset_urn,
                 end_time=self.config.end_time,
-                platform_instance=self.platform_instance_name,
+                platform_instance=self.config.platform_instance,
             )
             yield from dq_extractor.get_workunits(self.dq_tables)
 
@@ -979,42 +952,26 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
         return kept
 
-    def process_metastores(self) -> Iterable[MetadataWorkUnit]:
-        metastore: Optional[Metastore] = None
-        if self.config.include_metastore:
-            metastore = self.unity_catalog_api_proxy.assigned_metastore()
-            if not metastore:
-                self.report.failure(
-                    message="Metastore not found",
-                    context="Metastore",
-                )
-                return
-            yield from self.gen_metastore_containers(metastore)
-        yield from self.process_catalogs(metastore)
-        if self.config.include_genie_spaces:
-            with self.report.new_stage("Ingest Genie agents"):
-                yield from GenieSpaceExtractor(
-                    config=self.config,
-                    client=self.unity_catalog_api_proxy.genie,
-                    report=self.report,
-                    table_urn_builder=self.gen_dataset_urn,
-                    metric_view_urns_builder=(
-                        self._metric_view_semantic_model_mapper.logical_dataset_urns
-                        if self._metric_view_semantic_model_mapper is not None
-                        else None
-                    ),
-                    platform_instance=self.platform_instance_name,
-                    metastore=metastore.id if metastore else None,
-                    preserve_urn=self._preserve_genie_agent_urn,
-                    preserve_all_urns=self._preserve_all_genie_agent_urns,
-                ).get_workunits()
-        if metastore and self.config.include_metastore:
-            self.report.metastores.processed(metastore.id)
+    def process_genie_spaces(self) -> Iterable[MetadataWorkUnit]:
+        if not self.config.include_genie_spaces:
+            return
+        with self.report.new_stage("Ingest Genie agents"):
+            yield from GenieSpaceExtractor(
+                config=self.config,
+                client=self.unity_catalog_api_proxy.genie,
+                report=self.report,
+                table_urn_builder=self.gen_dataset_urn,
+                metric_view_urns_builder=(
+                    self._metric_view_semantic_model_mapper.logical_dataset_urns
+                    if self._metric_view_semantic_model_mapper is not None
+                    else None
+                ),
+                preserve_urn=self._preserve_genie_agent_urn,
+                preserve_all_urns=self._preserve_all_genie_agent_urns,
+            ).get_workunits()
 
-    def process_catalogs(
-        self, metastore: Optional[Metastore]
-    ) -> Iterable[MetadataWorkUnit]:
-        for catalog in self._get_catalogs(metastore):
+    def process_catalogs(self) -> Iterable[MetadataWorkUnit]:
+        for catalog in self._get_catalogs():
             with self.report.new_stage(f"Ingest catalog {catalog.id}"):
                 if not self.config.catalog_pattern.allowed(catalog.id):
                     self.report.catalogs.dropped(catalog.id)
@@ -1025,17 +982,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
                 self.report.catalogs.processed(catalog.id)
 
-    def _get_catalogs(self, metastore: Optional[Metastore]) -> Iterable[Catalog]:
+    def _get_catalogs(self) -> Iterable[Catalog]:
         pinned = self.config.pinned_catalogs()
         if pinned is not None:
             for catalog_name in pinned:
-                catalog = self.unity_catalog_api_proxy.catalog(
-                    catalog_name, metastore=metastore
-                )
+                catalog = self.unity_catalog_api_proxy.catalog(catalog_name)
                 if catalog:
                     yield catalog
         else:
-            yield from self.unity_catalog_api_proxy.catalogs(metastore=metastore)
+            yield from self.unity_catalog_api_proxy.catalogs()
 
     def process_schemas(self, catalog: Catalog) -> Iterable[MetadataWorkUnit]:
         for schema in self.unity_catalog_api_proxy.schemas(catalog=catalog):
@@ -1627,18 +1582,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def gen_dataset_urn(self, table_ref: TableReference) -> str:
         return make_dataset_urn_with_platform_instance(
             platform=self.platform,
-            platform_instance=self.platform_instance_name,
+            platform_instance=self.config.platform_instance,
             name=str(table_ref),
             env=self.config.env,
         )
 
-    def gen_volume_key(self, volume: Volume) -> ContainerKey:
+    def gen_volume_key(self, volume: Volume) -> UnityVolumeKey:
         schema_key = self.gen_schema_key(volume.schema)
-        if isinstance(schema_key, UnitySchemaKeyWithMetastore):
-            return UnityVolumeKeyWithMetastore(
-                **schema_key.model_dump(), volume=volume.name
-            )
-        assert isinstance(schema_key, UnitySchemaKey)
         return UnityVolumeKey(**schema_key.model_dump(), volume=volume.name)
 
     def gen_ml_model_urn(self, name: str) -> str:
@@ -1705,22 +1655,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             tags=[tag.to_datahub_tag_urn().name for tag in schema_tags]
             if schema_tags
             else None,
-        )
-
-    def gen_metastore_containers(
-        self, metastore: Metastore
-    ) -> Iterable[MetadataWorkUnit]:
-        domain_urn = self._gen_domain_urn(metastore.name)
-
-        metastore_container_key = self.gen_metastore_key(metastore)
-        yield from gen_containers(
-            container_key=metastore_container_key,
-            name=metastore.name,
-            sub_types=[DatasetContainerSubTypes.DATABRICKS_METASTORE],
-            domain_urn=domain_urn,
-            description=metastore.comment,
-            owner_urn=self.get_owner_urn(metastore.owner),
-            external_url=self.external_url_base,
         )
 
     def _resolve_federation(
@@ -2162,11 +2096,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             name=catalog.name,
             sub_types=[DatasetContainerSubTypes.CATALOG],
             domain_urn=domain_urn,
-            parent_container_key=(
-                self.gen_metastore_key(catalog.metastore)
-                if self.config.include_metastore and catalog.metastore
-                else None
-            ),
             description=catalog.comment,
             owner_urn=self.get_owner_urn(catalog.owner),
             external_url=f"{self.external_url_base}/{catalog.name}",
@@ -2176,51 +2105,22 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             structured_properties=structured_properties,
         )
 
-    def gen_schema_key(self, schema: Schema) -> ContainerKey:
-        if self.config.include_metastore:
-            assert schema.catalog.metastore
-            return UnitySchemaKeyWithMetastore(
-                unity_schema=schema.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                catalog=schema.catalog.name,
-                metastore=schema.catalog.metastore.name,
-                env=self.config.env,
-            )
-        else:
-            return UnitySchemaKey(
-                unity_schema=schema.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                catalog=schema.catalog.name,
-                env=self.config.env,
-            )
+    def gen_schema_key(self, schema: Schema) -> UnitySchemaKey:
+        return UnitySchemaKey(
+            unity_schema=schema.name,
+            platform=self.platform,
+            instance=self.config.platform_instance,
+            catalog=schema.catalog.name,
+            env=self.config.env,
+        )
 
-    def gen_metastore_key(self, metastore: Metastore) -> MetastoreKey:
-        return MetastoreKey(
-            metastore=metastore.name,
+    def gen_catalog_key(self, catalog: Catalog) -> CatalogKey:
+        return CatalogKey(
+            catalog=catalog.name,
             platform=self.platform,
             instance=self.config.platform_instance,
             env=self.config.env,
         )
-
-    def gen_catalog_key(self, catalog: Catalog) -> ContainerKey:
-        if self.config.include_metastore:
-            assert catalog.metastore
-            return CatalogKeyWithMetastore(
-                catalog=catalog.name,
-                metastore=catalog.metastore.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                env=self.config.env,
-            )
-        else:
-            return CatalogKey(
-                catalog=catalog.name,
-                platform=self.platform,
-                instance=self.config.platform_instance,
-                env=self.config.env,
-            )
 
     def _gen_domain_urn(self, dataset_name: str) -> Optional[str]:
         domain_urn: Optional[str] = None
@@ -2380,21 +2280,17 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
         return None
 
-    def _create_data_platform_instance_aspect(
-        self,
-    ) -> Optional[DataPlatformInstanceClass]:
-        if self.config.ingest_data_platform_instance_aspect:
-            return DataPlatformInstanceClass(
-                platform=make_data_platform_urn(self.platform),
-                instance=(
-                    make_dataplatform_instance_urn(
-                        self.platform, self.platform_instance_name
-                    )
-                    if self.platform_instance_name
-                    else None
-                ),
-            )
-        return None
+    def _create_data_platform_instance_aspect(self) -> DataPlatformInstanceClass:
+        return DataPlatformInstanceClass(
+            platform=make_data_platform_urn(self.platform),
+            instance=(
+                make_dataplatform_instance_urn(
+                    self.platform, self.config.platform_instance
+                )
+                if self.config.platform_instance
+                else None
+            ),
+        )
 
     def _create_table_sub_type_aspect(self, table: Table) -> SubTypesClass:
         # Classification is always accurate regardless of include_metric_views: a
@@ -2504,12 +2400,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 UnityMetricViewSemanticModelMapper(
                     config=self.config,
                     report=self.report,
-                    platform_instance=self.platform_instance_name,
                     dataset_urn_builder=self.gen_dataset_urn,
                     resolve_source=lambda raw, table: _parse_metric_view_source(
                         raw,
                         default_catalog=table.ref.catalog,
-                        default_metastore=table.ref.metastore,
                     ),
                 )
             )
@@ -2577,18 +2471,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
         entries: List[BrowsePathEntryClass] = []
-        if self.platform_instance_name:
+        if self.config.platform_instance:
             instance_urn = make_dataplatform_instance_urn(
-                self.platform, self.platform_instance_name
+                self.platform, self.config.platform_instance
             )
             entries.append(BrowsePathEntryClass(id=instance_urn, urn=instance_urn))
-        container_urns: List[str] = []
-        if self.config.include_metastore and schema.catalog.metastore:
-            container_urns.append(
-                self.gen_metastore_key(schema.catalog.metastore).as_urn()
-            )
-        container_urns.append(self.gen_catalog_key(schema.catalog).as_urn())
-        container_urns.append(self.gen_schema_key(schema).as_urn())
+        container_urns = [
+            self.gen_catalog_key(schema.catalog).as_urn(),
+            self.gen_schema_key(schema).as_urn(),
+        ]
         entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
         return entries
 
@@ -2707,14 +2598,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         default_catalog = table.ref.catalog
-        default_metastore = table.ref.metastore
         upstreams: List[UpstreamClass] = []
         unparseable: List[str] = []
         for raw in source_names:
             ref = _parse_metric_view_source(
                 raw,
                 default_catalog=default_catalog,
-                default_metastore=default_metastore,
             )
             if ref is None:
                 unparseable.append(raw)
@@ -2765,13 +2654,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self, table: Table, spec: MetricViewSpec
     ) -> List[FineGrainedLineage]:
         default_catalog = table.ref.catalog
-        default_metastore = table.ref.metastore
         alias_map: Dict[str, TableReference] = {}
         if spec.source is not None:
             source_ref = _parse_metric_view_source(
                 spec.source,
                 default_catalog=default_catalog,
-                default_metastore=default_metastore,
             )
             if source_ref is not None:
                 alias_map[SOURCE_KEY] = source_ref
@@ -2783,7 +2670,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             ref = _parse_metric_view_source(
                 join.raw_source,
                 default_catalog=default_catalog,
-                default_metastore=default_metastore,
             )
             if ref is None:
                 joins_skipped += 1
@@ -2995,7 +2881,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     # Use optimized helper method that combines ID creation and entity retrieval
                     unity_catalog_tag = self.get_or_create_from_unity_tag(
                         tag,
-                        self.platform_instance_name,
+                        self.config.platform_instance,
                         managed_by_datahub=False,
                     )
                     logger.debug(
@@ -3077,7 +2963,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         )
                         continue
                     parent_ref = TableReference(
-                        metastore=table.ref.metastore,
                         catalog=parent_parts[0],
                         schema=parent_parts[1],
                         table=parent_parts[2],

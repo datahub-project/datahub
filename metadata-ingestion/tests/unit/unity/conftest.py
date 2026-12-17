@@ -97,7 +97,6 @@ def unity_schema(catalog_type: Optional[CustomCatalogType] = None) -> Schema:
         id="main",
         name="main",
         comment=None,
-        metastore=None,
         owner=None,
         type=catalog_type,
     )
