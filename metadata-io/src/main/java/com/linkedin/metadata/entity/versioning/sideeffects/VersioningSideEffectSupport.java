@@ -639,29 +639,6 @@ public final class VersioningSideEffectSupport {
     return Optional.of(new LatestDecision(current, winner, target));
   }
 
-  /** The latest the rule computes for a stored set from storage alone; the pointer if none. */
-  @Nullable
-  public static Urn ruleLatest(
-      @Nonnull OperationFingerprint operationFingerprint,
-      @Nonnull Urn set,
-      @Nonnull VersionSetProperties stored,
-      @Nonnull String entityType,
-      @Nonnull RetrieverContext retrieverContext) {
-    return decideLatest(
-            operationFingerprint,
-            set,
-            stored,
-            entityType,
-            Map.of(),
-            Set.of(),
-            false,
-            Map.of(),
-            retrieverContext,
-            new HashMap<>())
-        .map(LatestDecision::target)
-        .orElse(stored.hasLatest() ? stored.getLatest() : null);
-  }
-
   /**
    * A versionSetProperties upsert of {@code updated} (a {@link #copyOf} of the stored properties,
    * so HEAD, urnKeyField, lastServerLabel and custom properties are kept).
@@ -761,12 +738,6 @@ public final class VersioningSideEffectSupport {
       if (leaving.isEmpty() && decided.isEmpty()) {
         return Optional.empty();
       }
-      if (leaving.isEmpty() && stored.hasHead()) {
-        // A restore never moves a HEAD set's latest: its guard accepts a move only off a stored
-        // latest that no longer exists. A snapshot restored by a status upsert is decided in that
-        // write's transaction instead.
-        return Optional.empty();
-      }
       final Urn pointer = stored.hasLatest() ? stored.getLatest() : null;
       final Optional<LatestDecision> decision =
           decideLatest(
@@ -781,6 +752,13 @@ public final class VersioningSideEffectSupport {
               retrieverContext,
               new HashMap<>());
       if (decision.isEmpty() || decision.get().target().equals(pointer)) {
+        return Optional.empty();
+      }
+      final Member current = decision.get().current();
+      if (stored.hasHead() && current != null && current.visible()) {
+        // A HEAD set's guard accepts a move only off a stored latest that is gone or hidden. A
+        // snapshot restored above a visible latest moves it with a status upsert, decided in that
+        // write's transaction.
         return Optional.empty();
       }
       final AuditStamp auditStamp =

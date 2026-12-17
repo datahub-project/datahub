@@ -11,14 +11,17 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
+import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
@@ -300,10 +303,19 @@ public class VersionSetDeleteRepairTest {
             .isEmpty());
   }
 
+  /** Whether the HEAD-set guard refuses {@code write}, as the consumer would validate it. */
+  private static boolean guardRefuses(VersionSetFixture fixture, MCPItem write) {
+    return VersionSetPropertiesValidator.validateLatestProposals(
+            OperationFingerprint.EMPTY, List.of(write), fixture.context())
+        .findAny()
+        .isPresent();
+  }
+
   @Test
-  public void testHeadSet_statusDeletedOnSnapshot_keepsPointer() {
-    // The guard on HEAD sets refuses moving latest off a stored latest that still exists, so a
-    // restore by deleting a snapshot's status proposes nothing; restore it with a status upsert.
+  public void testHeadSet_statusDeletedOnSnapshot_visibleLatestKeepsPointer() {
+    // S1 is latest and visible: restoring the newer S2 by deleting its status proposes nothing,
+    // since the guard refuses moving latest off a visible stored latest. A status upsert
+    // (removed=false) moves it in its own transaction.
     final VersionSetFixture fixture =
         orders(S1).stored(S2, snapshotVp("2", "C", false)).stored(S1, snapshotVp("1", "B", true));
 
@@ -314,6 +326,75 @@ public class VersionSetDeleteRepairTest {
                     S2, STATUS_ASPECT_NAME, removed(), VersionSetFixture.markedFor(S2))));
 
     assertTrue(results.isEmpty(), VersionSetFixture.describe(results));
-    assertEquals(fixture.scrolls(), 0);
+  }
+
+  @Test
+  public void testHeadSet_statusDeletedOnSnapshot_movesOffHiddenLatest() {
+    // S1 and S2 were soft-deleted; the pointer stayed on S1 (nothing visible). Restoring S2 by
+    // deleting its status moves latest to S2, and the guard accepts the write.
+    final VersionSetFixture fixture =
+        orders(S1)
+            .stored(S2, snapshotVp("2", "C", false))
+            .stored(S1, snapshotVp("1", "B", true), removed());
+
+    final List<MCPItem> results =
+        fixture.postCommit(
+            List.of(
+                VersionSetFixture.deleteLog(
+                    S2, STATUS_ASPECT_NAME, removed(), VersionSetFixture.markedFor(S2))));
+
+    final MCPItem write = onlySetWrite(results, ORDERS);
+    assertEquals(write.getAspect(VersionSetProperties.class).getLatest(), S2);
+    assertTrue(write.getHeader(HTTP_HEADER_IF_VERSION_MATCH).isPresent());
+    assertFalse(guardRefuses(fixture, write));
+  }
+
+  @Test
+  public void testHeadSet_restoreThenHardDelete_repairsPassTheGuard() {
+    // S0, S1, S2 soft-deleted: the pointer stays on S2. Restore S1 by deleting its status.
+    final Urn s0 = VersionSetFixture.dataset("orders-s0");
+    final VersionSetFixture restored =
+        orders(S2)
+            .indexed(ORDERS, HEAD, S2, S1, s0)
+            .stored(S2, snapshotVp("2", "C", true), removed())
+            .stored(S1, snapshotVp("1", "B", false))
+            .stored(s0, snapshotVp("0", "A", false), removed());
+    final List<MCPItem> restore =
+        restored.postCommit(
+            List.of(
+                VersionSetFixture.deleteLog(
+                    S1, STATUS_ASPECT_NAME, removed(), VersionSetFixture.markedFor(S1))));
+    final MCPItem moved = onlySetWrite(restore, ORDERS);
+    assertEquals(moved.getAspect(VersionSetProperties.class).getLatest(), S1);
+    assertFalse(guardRefuses(restored, moved));
+
+    // The consumer applied the move. Now prune S0 with a hard delete: the pointer is visible, so
+    // the repair writes nothing.
+    final VersionSetFixture afterMove =
+        new VersionSetFixture()
+            .stored(ORDERS, VersionSetFixture.headSet(HEAD, S1))
+            .stored(HEAD, VersionSetFixture.head(ORDERS))
+            .indexed(ORDERS, HEAD, S2, S1, s0)
+            .stored(S2, snapshotVp("2", "C", false), removed())
+            .stored(S1, snapshotVp("1", "B", true));
+    assertTrue(
+        afterMove
+            .postCommit(List.of(snapshotVersionPropertiesDeleted(s0, snapshotVp("0", "A", false))))
+            .isEmpty());
+
+    // Had the restore's move not landed (pointer still on hidden S2), the prune's repair moves
+    // latest to S1 and the guard accepts it, so nothing is thrown after the delete commits.
+    final VersionSetFixture moveMissed =
+        orders(S2)
+            .indexed(ORDERS, HEAD, S2, S1, s0)
+            .stored(S2, snapshotVp("2", "C", true), removed())
+            .stored(S1, snapshotVp("1", "B", false));
+    final MCPItem repair =
+        onlySetWrite(
+            moveMissed.postCommit(
+                List.of(snapshotVersionPropertiesDeleted(s0, snapshotVp("0", "A", false)))),
+            ORDERS);
+    assertEquals(repair.getAspect(VersionSetProperties.class).getLatest(), S1);
+    assertFalse(guardRefuses(moveMissed, repair));
   }
 }
