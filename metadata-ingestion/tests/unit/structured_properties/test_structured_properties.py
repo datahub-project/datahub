@@ -660,6 +660,8 @@ def test_relationship_settings_round_trip_through_datahub(tmp_path, mock_graph):
             isRelationship=True,
             relationshipType="urn:li:relationshipType:reportsTo",
             showInAssetSummary=True,
+            hideInAssetSummaryWhenEmpty=True,
+            showInSearchFilters=True,
         ),
     )
 
@@ -676,6 +678,31 @@ def test_relationship_settings_round_trip_through_datahub(tmp_path, mock_graph):
     assert settings_aspect.isRelationship is True
     assert settings_aspect.relationshipType == "urn:li:relationshipType:reportsTo"
     assert settings_aspect.showInAssetSummary is True
+    assert settings_aspect.hideInAssetSummaryWhenEmpty is True
+    assert settings_aspect.showInSearchFilters is True
+    assert settings_aspect.isHidden is False
+
+
+def test_from_datahub_relationship_without_type(mock_graph):
+    """Settings stored without a relationshipType still export; the relationship
+    fields are left out, so a re-upsert keeps what the server has."""
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertyDefinitionClass(
+            qualifiedName="legacy",
+            valueType="urn:li:dataType:datahub.urn",
+            entityTypes=["urn:li:entityType:datahub.corpuser"],
+        ),
+        StructuredPropertySettingsClass(isRelationship=True, isHidden=True),
+    )
+
+    props = StructuredProperties.from_datahub(
+        mock_graph, "urn:li:structuredProperty:legacy"
+    )
+
+    assert props.structured_property_settings is not None
+    assert props.structured_property_settings.is_hidden is True
+    assert props.structured_property_settings.is_relationship is None
+    assert props.needs_existing_settings()
 
 
 def test_from_datahub_without_settings(mock_graph):

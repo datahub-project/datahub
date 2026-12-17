@@ -82,6 +82,7 @@ class StructuredPropertySettings(ConfigModel):
     is_hidden: bool = False
     show_as_asset_badge: bool = False
     show_in_asset_summary: bool = False
+    hide_in_asset_summary_when_empty: bool = False
     show_in_columns_table: bool = False
     show_in_search_filters: bool = False
     # Relationship settings. Left unset, an upsert keeps the property's current values:
@@ -273,6 +274,7 @@ class StructuredProperties(ConfigModel):
                     isHidden=settings.is_hidden,
                     showAsAssetBadge=settings.show_as_asset_badge,
                     showInAssetSummary=settings.show_in_asset_summary,
+                    hideInAssetSummaryWhenEmpty=settings.hide_in_asset_summary_when_empty,
                     showInColumnsTable=settings.show_in_columns_table,
                     showInSearchFilters=settings.show_in_search_filters,
                     isRelationship=is_relationship,
@@ -313,6 +315,16 @@ class StructuredProperties(ConfigModel):
         settings: Optional[StructuredPropertySettingsClass] = graph.get_aspect(
             urn, StructuredPropertySettingsClass
         )
+        # Relationship fields are left unset for other properties; an upsert of the
+        # resulting YAML then keeps whatever the server has.
+        export_relationship = bool(
+            settings and settings.isRelationship and settings.relationshipType
+        )
+        if settings and settings.isRelationship and not settings.relationshipType:
+            logger.warning(
+                f"{urn} is a relationship property without a relationshipType; "
+                "leaving its relationship settings out of the YAML."
+            )
         return StructuredProperties(
             urn=urn,
             qualified_name=structured_property.qualifiedName,
@@ -343,13 +355,12 @@ class StructuredProperties(ConfigModel):
                     is_hidden=settings.isHidden,
                     show_as_asset_badge=settings.showAsAssetBadge,
                     show_in_asset_summary=settings.showInAssetSummary,
+                    hide_in_asset_summary_when_empty=settings.hideInAssetSummaryWhenEmpty,
                     show_in_columns_table=settings.showInColumnsTable,
                     show_in_search_filters=settings.showInSearchFilters,
-                    # Left unset for other properties, which keeps their YAML free of
-                    # relationship fields.
-                    is_relationship=True if settings.isRelationship else None,
+                    is_relationship=True if export_relationship else None,
                     relationship_type=(
-                        settings.relationshipType if settings.isRelationship else None
+                        settings.relationshipType if export_relationship else None
                     ),
                 )
                 if settings is not None
