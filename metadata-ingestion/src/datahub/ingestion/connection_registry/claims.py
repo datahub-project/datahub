@@ -605,7 +605,8 @@ def _claim_and_report(
             "instance counts as one). A server should have one platform instance: give "
             "every recipe that ingests it the same one, or pin it with a manual claim. "
             "Until then the claim keeps the instance consumers already resolve it to, "
-            "so the other recipe's tables are not matched; a claim that never resolved "
+            "so the other recipe's tables are not matched. If the recipe that claimed "
+            "first is the wrong one, fix or remove it; a claim that never resolved "
             "stays off and consumers build URNs as they would without the registry. See "
             "https://docs.datahub.com/docs/platform-instances/",
             context=str(list(claims_report.claims_conflicted)),

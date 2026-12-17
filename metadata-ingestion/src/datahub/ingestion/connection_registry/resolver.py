@@ -24,6 +24,7 @@ if TYPE_CHECKING:
         DataHubGraph,
         PlatformInstanceSnapshot,
         PlatformInstanceSnapshotConflicted,
+        PlatformInstanceSnapshotEntry,
     )
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 class RegistryEntry:
     instance: Optional[str]
     env: Optional[str]
+    # Set when recipes disagree on this claim's instance but it still resolves: who
+    # uses which instance, for the consumer's run report.
+    disputed: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,9 @@ class Resolution:
     instance: Optional[str] = None
     env: Optional[str] = None
     from_registry: bool = False
+    # Set when the claim resolved although recipes disagree on its instance: the
+    # tables of the disagreeing recipes may resolve to this instance by mistake.
+    disputed: Optional[str] = None
 
     def env_or(self, env: Optional[str], env_is_default: bool) -> Optional[str]:
         """The claim's env replaces the consumer's only when the consumer's env came
@@ -73,6 +80,20 @@ def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
     )
 
 
+def _describe_disputed(raw: "PlatformInstanceSnapshotEntry") -> str:
+    """Why a claim recipes disagree on still resolves, and what that costs."""
+    instance = raw.get("instance") or "no instance"
+    uses = "; ".join(
+        f"{c.get('pipeline')} uses {c.get('instance') or 'no instance'}"
+        for c in raw.get("conflicts") or []
+    )
+    return (
+        f"resolved to {instance}, which it resolved to before other recipes "
+        f"disagreed ({uses}); tables those recipes ingest may resolve to {instance} "
+        "by mistake. See https://docs.datahub.com/docs/platform-instances/"
+    )
+
+
 @dataclass
 class PlatformInstanceRegistryReport(Report):
     snapshot_loaded: bool = False
@@ -99,6 +120,11 @@ class PlatformInstanceRegistryReport(Report):
     # and the platform instances guide says how to fix it.
     conflicted: int = 0
     conflicted_connections: LossySet[str] = field(default_factory=LossySet)
+    # Connections that resolved through a claim recipes disagree on. It keeps the
+    # instance it resolved to before they disagreed, so working lineage stays; the
+    # other recipes' tables may resolve to it by mistake.
+    resolved_disputed: int = 0
+    disputed_connections: LossySet[str] = field(default_factory=LossySet)
     drift: LossyList[str] = field(default_factory=LossyList)
 
 
@@ -185,7 +211,9 @@ class PlatformInstanceResolver:
                 continue
             if platform and key:
                 entries[(platform, key)] = RegistryEntry(
-                    instance=raw.get("instance"), env=raw.get("env")
+                    instance=raw.get("instance"),
+                    env=raw.get("env"),
+                    disputed=_describe_disputed(raw) if raw.get("conflicts") else None,
                 )
                 claim_version = raw.get("normalizerVersion")
                 if claim_version is not None and claim_version != NORMALIZER_VERSION:
@@ -223,6 +251,7 @@ class PlatformInstanceResolver:
             instance=entry.instance,
             env=entry.env,
             from_registry=True,
+            disputed=entry.disputed,
         )
 
     def resolve(
@@ -258,6 +287,9 @@ class PlatformInstanceResolver:
 
         if found.resolved:
             self.report.resolved_from_registry += 1
+            if found.disputed is not None:
+                self.report.resolved_disputed += 1
+                self.report.disputed_connections.add(f"{label}: {found.disputed}")
             return found
         reason = self._conflicted.get((key.platform, key.id)) if key else None
         if reason is not None:

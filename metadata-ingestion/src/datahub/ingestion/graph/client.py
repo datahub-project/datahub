@@ -268,6 +268,12 @@ class ClaimedConnectionUrns:
     complete: bool
 
 
+class PlatformInstanceSnapshotConflict(TypedDict, total=False):
+    pipeline: str
+    # The instance this pipeline uses; None for no instance.
+    instance: Optional[str]
+
+
 class PlatformInstanceSnapshotEntry(TypedDict, total=False):
     """One claim in the platform instance registry snapshot."""
 
@@ -279,12 +285,9 @@ class PlatformInstanceSnapshotEntry(TypedDict, total=False):
     # ACTIVE or RETIRED.
     state: str
     normalizerVersion: Optional[int]
-
-
-class PlatformInstanceSnapshotConflict(TypedDict, total=False):
-    pipeline: str
-    # The instance this pipeline uses; None for no instance.
-    instance: Optional[str]
+    # Present only when recipes disagree on this claim's instance and it still
+    # resolves, because it resolved before they disagreed.
+    conflicts: List[PlatformInstanceSnapshotConflict]
 
 
 class PlatformInstanceSnapshotConflicted(TypedDict, total=False):

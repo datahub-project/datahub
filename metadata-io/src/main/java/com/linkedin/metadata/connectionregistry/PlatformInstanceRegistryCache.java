@@ -263,6 +263,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
                             c.getPipeline(),
                             c.hasInstance() ? c.getInstance().getEntityKey().get(1) : null))
                 .toList())
+        .disputed(isDisputed(info, conflicts))
         .conflicted(isConflicted(info, conflicts))
         .normalizerVersion(info.getNormalizerVersion())
         .build();
@@ -275,14 +276,26 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
    * resolved stays off until the recipes agree. A manual claim resolves regardless, as it is how an
    * operator pins such a server. Mirrored by is_conflicted in the Python claims module.
    */
-  private static boolean isConflicted(
+  @VisibleForTesting
+  static boolean isConflicted(
+      @Nonnull DataPlatformConnectionInfo info,
+      @Nonnull List<DataPlatformConnectionConflict> conflicts) {
+    return isDisputed(info, conflicts)
+        && !(Boolean.TRUE.equals(info.isEstablished())
+            && info.getState() == DataPlatformConnectionClaimState.ACTIVE);
+  }
+
+  /**
+   * Whether pipelines reach this connector claim's connection with another platform instance (no
+   * instance counts as one). A disputed claim that is not conflicted still resolves; consumers say
+   * so, because the disagreeing recipe's tables then resolve to this claim's instance. A manual
+   * claim is never disputed. Mirrored by is_disputed in the Python claims module.
+   */
+  @VisibleForTesting
+  static boolean isDisputed(
       @Nonnull DataPlatformConnectionInfo info,
       @Nonnull List<DataPlatformConnectionConflict> conflicts) {
     if (info.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL) {
-      return false;
-    }
-    if (Boolean.TRUE.equals(info.isEstablished())
-        && info.getState() == DataPlatformConnectionClaimState.ACTIVE) {
       return false;
     }
     Urn instance = info.hasInstance() ? info.getInstance() : null;
@@ -329,6 +342,12 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
      * without one, and listed as conflicted so they can say why.
      */
     boolean conflicted;
+
+    /**
+     * True while pipelines disagree on the instance of a connector claim, whether or not it still
+     * resolves. A disputed claim that resolves carries its conflicts in the snapshot entry.
+     */
+    boolean disputed;
 
     /** The key rules version the claim was built with, or null when it was written by hand. */
     @Nullable Integer normalizerVersion;

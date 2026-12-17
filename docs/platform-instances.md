@@ -203,7 +203,8 @@ the producing and consuming pipelines with the same CLI version to clear it.
   `Platform instance differs between recipes`. Ingestion is not affected. A claim that has already
   resolved keeps its instance: consumers already use it, and a new recipe, a test source or a
   one-off run must not turn their lineage into ghosts. The other recipe's tables are not matched
-  until the recipes agree. A claim that has never resolved with every recipe agreeing, such as one
+  until the recipes agree, and consumers that resolve through the claim list the connection under
+  `disputed_connections` in their run report, so whoever owns that lineage can see why. A claim that has never resolved with every recipe agreeing, such as one
   a disagreeing recipe took over while another still disagrees, does not resolve: consumers build
   URNs exactly as they would without the registry and report the connection as conflicted, naming
   the recipes and their instances. The same happens when the recipes' server fingerprints show
@@ -212,6 +213,11 @@ the producing and consuming pipelines with the same CLI version to clear it.
   stops ingesting the server. A manual claim resolves regardless. Which recipe's instance a
   disputed claim keeps depends on which recipe claimed the server first, so give every recipe
   that ingests a server the same instance, or pin it with a manual claim.
+- **The recipe that claimed first has the wrong instance**, for example a test source, or a recipe
+  that a new one with the right instance was meant to replace. Its claim keeps resolving, so the
+  other recipe's tables resolve to the wrong instance. Fix the instance in the recipe that claimed
+  first, or remove it: once it stops ingesting the server, the recipe with the right instance takes
+  the claim over on its next run. Deleting a recipe without a last run leaves it on the claim.
 - **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
   claim, the claim follows it on its next run, and keeps resolving even if another recipe
   disagrees with it. When other recipes share the claim, it is listed as
