@@ -98,7 +98,10 @@ public class PlatformInstanceRegistryController {
     Snapshot snapshot =
         visible.complete() && visible.claims() == candidates
             ? snapshotFor(claims, platformFilter)
-            : buildSnapshot(toEntries(visible.claims(), null), visible.complete());
+            : buildSnapshot(
+                toEntries(visible.claims(), null),
+                toConflicted(visible.claims(), null),
+                visible.complete());
     String etag = "\"" + snapshot.getVersion() + "\"";
     if (etag.equals(ifNoneMatch)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
@@ -153,7 +156,7 @@ public class PlatformInstanceRegistryController {
     Optional<Set<String>> filter = Optional.ofNullable(platforms);
     Snapshot snapshot = memo.byFilter().get(filter);
     if (snapshot == null) {
-      snapshot = buildSnapshot(toEntries(claims, platforms), true);
+      snapshot = buildSnapshot(toEntries(claims, platforms), toConflicted(claims, platforms), true);
       // Filters come from the request, so the memo is bounded.
       if (memo.byFilter().size() < MAX_MEMOIZED_FILTERS) {
         memo.byFilter().put(filter, snapshot);
@@ -301,6 +304,28 @@ public class PlatformInstanceRegistryController {
         .toList();
   }
 
+  /**
+   * Claims left out of the entries because recipes disagree on their instance, with who uses what,
+   * so a consumer can report why a connection did not resolve instead of only that it did not.
+   */
+  @VisibleForTesting
+  static List<ConflictedEntry> toConflicted(
+      @Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
+    return claims.stream()
+        .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
+        .filter(Claim::isConflicted)
+        .map(
+            c ->
+                ConflictedEntry.builder()
+                    .platform(c.getPlatform())
+                    .key(c.getKey())
+                    .instance(c.getInstance())
+                    .claimedBy(c.getClaimedBy())
+                    .conflicts(c.getConflicts())
+                    .build())
+        .toList();
+  }
+
   @VisibleForTesting
   static ClaimedConnections claimedBy(
       @Nonnull List<Claim> claims,
@@ -319,6 +344,20 @@ public class PlatformInstanceRegistryController {
 
   @VisibleForTesting
   static Snapshot buildSnapshot(@Nonnull List<Entry> unsorted, boolean complete) {
+    return buildSnapshot(unsorted, List.of(), complete);
+  }
+
+  @VisibleForTesting
+  static Snapshot buildSnapshot(
+      @Nonnull List<Entry> unsorted,
+      @Nonnull List<ConflictedEntry> unsortedConflicted,
+      boolean complete) {
+    List<ConflictedEntry> conflicted =
+        unsortedConflicted.stream()
+            .sorted(
+                Comparator.comparing(ConflictedEntry::getPlatform)
+                    .thenComparing(ConflictedEntry::getKey))
+            .toList();
     List<Entry> entries =
         unsorted.stream()
             .sorted(Comparator.comparing(Entry::getPlatform).thenComparing(Entry::getKey))
@@ -341,10 +380,29 @@ public class PlatformInstanceRegistryController {
           .append('|')
           .append(e.getNormalizerVersion() == null ? "" : e.getNormalizerVersion());
     }
+    for (ConflictedEntry c : conflicted) {
+      canonical
+          .append("\n!")
+          .append(c.getPlatform())
+          .append('|')
+          .append(c.getKey())
+          .append('|')
+          .append(c.getInstance() == null ? "" : c.getInstance())
+          .append('|')
+          .append(String.join(",", c.getClaimedBy()));
+      for (PlatformInstanceRegistryCache.Conflict other : c.getConflicts()) {
+        canonical
+            .append('|')
+            .append(other.getPipeline())
+            .append('=')
+            .append(other.getInstance() == null ? "" : other.getInstance());
+      }
+    }
     return Snapshot.builder()
         .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
         .normalizerVersion(NORMALIZER_VERSION)
         .entries(entries)
+        .conflicted(conflicted)
         .complete(complete)
         .build();
   }
@@ -357,6 +415,12 @@ public class PlatformInstanceRegistryController {
 
     int normalizerVersion;
     List<Entry> entries;
+
+    /**
+     * Claims that do not resolve because recipes disagree on their instance. Consumers report these
+     * by name instead of as plain misses.
+     */
+    @Builder.Default List<ConflictedEntry> conflicted = List.of();
 
     /** False unless the caller may read every claim, so claims may be missing. */
     boolean complete;
@@ -375,6 +439,24 @@ public class PlatformInstanceRegistryController {
     String urn;
     String platform;
     String state;
+  }
+
+  @Value
+  @Builder
+  public static class ConflictedEntry {
+    String platform;
+
+    /** The connection entity id: sha256 of platform | namespace. */
+    String key;
+
+    /** The claim's instance id, or null when it says no instance. */
+    @Nullable String instance;
+
+    /** Pipelines that use the claim's instance. */
+    List<String> claimedBy;
+
+    /** Pipelines that use another instance, or none. */
+    List<PlatformInstanceRegistryCache.Conflict> conflicts;
   }
 
   @Value

@@ -174,6 +174,36 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
+  public void testEstablishedClaimKeepsResolvingWhileActive() {
+    Urn prodA =
+        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
+    DataPlatformConnectionConflictArray adhoc =
+        new DataPlatformConnectionConflictArray(
+            new DataPlatformConnectionConflict().setPipeline("adhoc"));
+    DataPlatformConnectionInfo established =
+        info()
+            .setInstance(prodA)
+            .setClaimedBy(new StringArray(List.of("sf-prod")))
+            .setConflicts(adhoc)
+            .setEstablished(true);
+
+    Claim claim = PlatformInstanceRegistryCache.toClaim(LIVE, established);
+
+    // A newcomer that disagrees does not take away the instance consumers use.
+    assertFalse(claim.isConflicted());
+    assertEquals(
+        claim.getConflicts(), List.of(new PlatformInstanceRegistryCache.Conflict("adhoc", null)));
+    // Once no pipeline holds it, the recipe still using no instance wins.
+    DataPlatformConnectionInfo retired =
+        info()
+            .setInstance(prodA)
+            .setConflicts(adhoc)
+            .setEstablished(true)
+            .setState(DataPlatformConnectionClaimState.RETIRED);
+    assertTrue(PlatformInstanceRegistryCache.toClaim(LIVE, retired).isConflicted());
+  }
+
+  @Test
   public void testCustomEnvKeepsItsName() {
     DataPlatformConnectionInfo info = info();
     FabricTypeNames.set(info, "env", "QA_EU");

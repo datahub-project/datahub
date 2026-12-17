@@ -281,6 +281,22 @@ class PlatformInstanceSnapshotEntry(TypedDict, total=False):
     normalizerVersion: Optional[int]
 
 
+class PlatformInstanceSnapshotConflict(TypedDict, total=False):
+    pipeline: str
+    # The instance this pipeline uses; None for no instance.
+    instance: Optional[str]
+
+
+class PlatformInstanceSnapshotConflicted(TypedDict, total=False):
+    """A claim that does not resolve because recipes disagree on its instance."""
+
+    platform: str
+    key: str
+    instance: Optional[str]
+    claimedBy: List[str]
+    conflicts: List[PlatformInstanceSnapshotConflict]
+
+
 class PlatformInstanceSnapshot(TypedDict, total=False):
     """The body of GET /openapi/v3/platform-instances/snapshot."""
 
@@ -288,6 +304,8 @@ class PlatformInstanceSnapshot(TypedDict, total=False):
     # False when this token may not read every claim, so claims can be missing.
     complete: bool
     entries: List[PlatformInstanceSnapshotEntry]
+    # Claims left out of entries because recipes disagree on their instance.
+    conflicted: List[PlatformInstanceSnapshotConflicted]
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):

@@ -116,7 +116,8 @@ class ConnectionClaimReport(Report):
     # Claims a manual (higher-precedence) claim for another instance kept from changing.
     claims_rejected: LossyList[str] = field(default_factory=LossyList)
     # Connections that recipes reach with different platform instances (no instance
-    # counts as one). Such a connection does not resolve until the recipes agree.
+    # counts as one). Each entry says whether the claim still resolves: an established
+    # claim keeps its instance, one that never resolved stays off until they agree.
     claims_conflicted: LossyList[str] = field(default_factory=LossyList)
     # Claims for the right instance whose recipes disagree on env. The claim's env is
     # cleared, so consumers keep their own env instead of whichever recipe ran first.
@@ -244,14 +245,45 @@ def _may_replace(
     )
 
 
-def is_conflicted(info: DataPlatformConnectionInfoClass) -> bool:
-    """Whether recipes reach this connection with different platform instances, so it
-    does not resolve. Mirrors PlatformInstanceRegistryCache on the server, which leaves
-    such a claim out of the snapshot. A manual claim always resolves: it is how an
-    operator pins a server the recipes disagree on."""
+def is_disputed(info: DataPlatformConnectionInfoClass) -> bool:
+    """Whether recipes reach this connector claim's connection with a different
+    platform instance (no instance counts as one). Every run of those recipes warns;
+    whether the claim still resolves is ``is_conflicted``. A manual claim is never
+    disputed: it is how an operator pins a server the recipes disagree on."""
     return info.origin != DataPlatformConnectionClaimOriginClass.MANUAL and any(
         conflict.instance != info.instance for conflict in info.conflicts
     )
+
+
+def is_conflicted(info: DataPlatformConnectionInfoClass) -> bool:
+    """Whether this claim does not resolve because recipes disagree on its instance.
+    An established active claim keeps resolving when a newcomer disagrees: consumers
+    already use its instance, and taking it away would turn working lineage into
+    ghosts. Mirrors PlatformInstanceRegistryCache on the server, which leaves such a
+    claim out of the snapshot and lists it as conflicted instead."""
+    return is_disputed(info) and not (
+        info.established and info.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    )
+
+
+def _settle(
+    info: DataPlatformConnectionInfoClass,
+    previous: Optional[DataPlatformConnectionInfoClass],
+) -> DataPlatformConnectionInfoClass:
+    """Sets ``established`` on a claim about to be written. A claim no recipe disagrees
+    with is established. One that was established stays so while a pipeline that held
+    it still does, which lets a holder move its own instance without a newcomer's
+    disagreement switching the server off. A recipe that disagreed and takes the claim
+    over while another still disagrees starts unestablished: its instance never
+    resolved."""
+    continuing = previous is not None and (
+        previous.instance == info.instance
+        or bool(set(previous.claimedBy) & set(info.claimedBy))
+    )
+    info.established = not any(c.instance != info.instance for c in info.conflicts) or (
+        continuing and previous is not None and previous.established
+    )
+    return info
 
 
 def _is_listed(info: DataPlatformConnectionInfoClass, pipeline_name: str) -> bool:
@@ -279,7 +311,7 @@ def _with_conflict(
         ],
         key=lambda c: c.pipeline,
     )
-    return conflicted
+    return _settle(conflicted, existing)
 
 
 def _describe_conflict(info: DataPlatformConnectionInfoClass) -> str:
@@ -287,9 +319,14 @@ def _describe_conflict(info: DataPlatformConnectionInfoClass) -> str:
     others = "; ".join(
         f"{c.pipeline} uses {c.instance or 'no instance'}" for c in info.conflicts
     )
+    outcome = (
+        "not resolved"
+        if is_conflicted(info)
+        else f"still resolves to {info.instance or 'no instance'}"
+    )
     return (
         f"{info.connectionNamespace}: {claimants} uses "
-        f"{info.instance or 'no instance'}; {others}"
+        f"{info.instance or 'no instance'}; {others} ({outcome})"
     )
 
 
@@ -308,7 +345,7 @@ def _noting_conflicts(build: _Build, conflicted: List[str]) -> _Build:
     ) -> Optional[DataPlatformConnectionInfoClass]:
         stored = build(existing)
         kept = stored if stored is not None else existing
-        if kept is not None and is_conflicted(kept):
+        if kept is not None and is_disputed(kept):
             conflicted.append(_describe_conflict(kept))
         return stored
 
@@ -365,17 +402,20 @@ def _desired_claim(
         # connector agrees with stays a manual claim.
         if _precedence(existing.origin) > _precedence(origin):
             origin = existing.origin
-    return DataPlatformConnectionInfoClass(
-        platform=claim.key.platform_urn,
-        connectionNamespace=claim.key.namespace,
-        instance=instance_urn,
-        env=env,
-        claimedBy=sorted(claimed_by),
-        conflicts=conflicts,
-        origin=origin,
-        state=DataPlatformConnectionClaimStateClass.ACTIVE,
-        fingerprints=sorted(fingerprints),
-        normalizerVersion=NORMALIZER_VERSION,
+    return _settle(
+        DataPlatformConnectionInfoClass(
+            platform=claim.key.platform_urn,
+            connectionNamespace=claim.key.namespace,
+            instance=instance_urn,
+            env=env,
+            claimedBy=sorted(claimed_by),
+            conflicts=conflicts,
+            origin=origin,
+            state=DataPlatformConnectionClaimStateClass.ACTIVE,
+            fingerprints=sorted(fingerprints),
+            normalizerVersion=NORMALIZER_VERSION,
+        ),
+        existing,
     )
 
 
@@ -535,8 +575,8 @@ def _claim_and_report(
             title="Platform instance not claimed without an instance",
             message="This recipe sets no platform_instance, so its connections were "
             "not claimed: consumers keep building URNs without one. Where another "
-            "recipe claims the same server with an instance, that claim stops "
-            "resolving.",
+            "recipe claims the same server with an instance, this recipe is listed as "
+            "disagreeing with that claim.",
             context=str(list(claims_report.addresses_without_instance)),
         )
     if claims_report.claims_skipped:
@@ -549,10 +589,11 @@ def _claim_and_report(
         report.warning(
             title="Platform instance differs between recipes",
             message="Recipes ingest this server with different platform instances (no "
-            "instance counts as one), so consumers do not resolve its instance "
-            "automatically and build URNs as they would without the registry. A server "
-            "should have one platform instance: give every recipe that ingests it the "
-            "same one, or pin it with a manual claim. See "
+            "instance counts as one). A server should have one platform instance: give "
+            "every recipe that ingests it the same one, or pin it with a manual claim. "
+            "Until then the claim keeps the instance consumers already resolve it to, "
+            "so the other recipe's tables are not matched; a claim that never resolved "
+            "stays off and consumers build URNs as they would without the registry. See "
             "https://docs.datahub.com/docs/platform-instances/",
             context=str(list(claims_report.claims_conflicted)),
         )
@@ -770,9 +811,10 @@ def _claim_one(
             and not _may_replace(existing, pipeline_name, origin)
         ):
             if pipeline_name and _precedence(existing.origin) == _precedence(origin):
-                # Another recipe claims this server for another instance. Neither wins:
-                # this pipeline is listed as a conflict and the server stops resolving
-                # until the recipes agree, so no recipe's tables get the other's instance.
+                # Another recipe claims this server for another instance. This pipeline
+                # is listed as a conflict and warned. An established claim keeps
+                # resolving, since consumers already use its instance; one that never
+                # resolved stays off until the recipes agree.
                 as_conflict = True
                 with_conflict = _with_conflict(
                     existing, pipeline_name, desired.instance, claim.env
@@ -864,7 +906,7 @@ def _withdraw_instance(
     pipeline alone presents is retired with no instance: consumers stop resolving the
     old instance, and any recipe may claim the address. On a connector claim other
     recipes make, the pipeline is listed as a conflict, since no instance is a choice
-    too: resolving the claim would give this recipe's tables the other's instance.
+    too; the claim keeps resolving only if it is established.
     From a manual claim the pipeline only drops out. Nothing is created."""
     drop_out = False
     withdrew = False
@@ -888,6 +930,7 @@ def _withdraw_instance(
                 c for c in existing.conflicts if c.pipeline != pipeline_name
             ]
             agreed.claimedBy = sorted({*existing.claimedBy, pipeline_name})
+            _settle(agreed, existing)
             return None if agreed == existing else agreed
         connector = _precedence(DataPlatformConnectionClaimOriginClass.CONNECTOR)
         if _precedence(existing.origin) > connector:
@@ -908,7 +951,7 @@ def _withdraw_instance(
                 | {c.pipeline for c in existing.conflicts if c.instance is None}
             )
             withdrew = True
-            return withdrawn
+            return _settle(withdrawn, existing)
         if _precedence(existing.origin) < connector:
             drop_out = pipeline_name in existing.claimedBy
             return None
@@ -1005,7 +1048,7 @@ def _release_one(
             and existing.origin != DataPlatformConnectionClaimOriginClass.MANUAL
         ):
             released.state = DataPlatformConnectionClaimStateClass.RETIRED
-        return released
+        return _settle(released, existing)
 
     result = _write_versioned(graph, urn, build)
     released = result.written
