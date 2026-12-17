@@ -221,8 +221,7 @@ def _resource_link_target(table: Mapping[str, Any]) -> Optional[Dict]:
     A missing, null or empty TargetTable is not a link (as with TargetDatabase): there is no shared
     table to name, link to or draw lineage to.
     """
-    target = table.get("TargetTable")
-    return target if target else None
+    return table.get("TargetTable") or None
 
 
 def _is_resource_link(table: Mapping[str, Any]) -> bool:
@@ -2395,7 +2394,7 @@ class GlueSource(StatefulIngestionSourceBase):
             # Database-level filtering in get_all_databases() does not catch these,
             # since they live inside non-resource-link databases.
             if not table_link_verdict(
-                self.source_config, is_resource_link="TargetTable" in table
+                self.source_config, is_resource_link=_is_resource_link(table)
             ).included:
                 logger.debug(
                     f"Skipping resource link table {database_name}.{table.get('Name')} "
@@ -2413,7 +2412,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 owner_database_name = target_database.get("DatabaseName") or table.get(
                     "DatabaseName"
                 )
-                if "TargetTable" not in table:
+                if not _is_resource_link(table):
                     table["TargetTable"] = {
                         "CatalogId": owner_catalog_id,
                         "DatabaseName": owner_database_name,

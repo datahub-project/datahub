@@ -1697,6 +1697,30 @@ def test_ignore_resource_links_filters_table_level_links(
     assert tables == expected_tables
 
 
+def test_ignore_resource_links_keeps_table_with_empty_target() -> None:
+    # An empty TargetTable names no shared table, so it is not a link: ignore_resource_links must
+    # not drop it, matching how it gets no Shared Copy subtype.
+    empty_target_table = {**normal_table_in_mixed_database, "TargetTable": {}}
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(aws_region="eu-west-1", ignore_resource_links=True),
+    )
+
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response(
+            "get_databases", get_databases_response_with_mixed_database, {}
+        )
+        glue_stubber.add_response(
+            "get_tables",
+            {"TableList": [empty_target_table, resource_link_table_in_mixed_database]},
+            {"DatabaseName": "mixed-database"},
+        )
+
+        _, tables = source.get_all_databases_and_tables()
+
+    assert tables == [empty_target_table]
+
+
 def _ingest_database_resource_link(
     catalog_to_platform_instance: Dict[str, Dict[str, str]],
     tables_response: Optional[Dict[str, Any]] = None,
@@ -1831,6 +1855,32 @@ def test_database_resource_link_emits_owner_lineage_with_catalog_mapping() -> No
     ]
     assert source.report.num_resource_link_self_referential == 0
     assert source.report.num_resource_link_origin_unlinked == 0
+
+
+def test_database_resource_link_fills_in_an_empty_target_table() -> None:
+    # A table under a database-level link with an empty TargetTable still belongs to the shared
+    # database, so it gets the synthesized TargetTable, owner lineage and Shared Copy subtype.
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["TargetTable"] = {}
+
+    _, tables, wus = _ingest_database_resource_link(
+        OWNER_CATALOG_MAPPING, tables_response
+    )
+
+    assert tables[0]["TargetTable"] == {
+        "CatalogId": "432143214321",
+        "DatabaseName": "test-database",
+        "Name": "transactions",
+    }
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.resource-link-test-database.transactions,PROD)"
+    )
+    assert _upstream_urns(wus, link_urn) == [OWNER_TABLE_URN]
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
 
 
 def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None:
