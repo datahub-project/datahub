@@ -8,6 +8,7 @@ from typing import (
     Iterator,
     List,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -233,16 +234,16 @@ class ContainerWUCreator:
         """Emit a Container per name in ``folder_names``, chained under ``parent_key``.
         Returns the emitted workunits and the leaf folder's key."""
         wus: List[MetadataWorkUnit] = []
-        for folder in folder_names:
-            abs_path = folder
-            if parent_key:
-                prefix: str = ""
-                if isinstance(parent_key, BucketKey):
-                    prefix = parent_key.bucket_name
-                elif isinstance(parent_key, FolderKey):
-                    prefix = parent_key.folder_abs_path
-                abs_path = prefix + "/" + folder
-            folder_key = self.gen_folder_key(abs_path)
+        parent_path: Optional[str] = None
+        if isinstance(parent_key, BucketKey):
+            parent_path = parent_key.bucket_name
+        elif isinstance(parent_key, FolderKey):
+            parent_path = parent_key.folder_abs_path
+        elif parent_key is not None:
+            parent_path = ""
+        for folder, folder_key in zip(
+            folder_names, self._folder_keys(parent_path, folder_names), strict=True
+        ):
             wus.extend(
                 self.create_emit_containers(
                     container_key=folder_key,
@@ -253,6 +254,32 @@ class ContainerWUCreator:
             )
             parent_key = folder_key
         return wus, parent_key
+
+    def _folder_keys(
+        self, parent_path: Optional[str], folder_names: Sequence[str]
+    ) -> List[FolderKey]:
+        """Keys of a chain of folders under `parent_path` (a bucket name or a
+        folder's path), each folder's path joined onto its parent's."""
+        keys: List[FolderKey] = []
+        for folder in folder_names:
+            parent_path = folder if parent_path is None else f"{parent_path}/{folder}"
+            keys.append(self.gen_folder_key(parent_path))
+        return keys
+
+    def container_keys(self, folder_path: str) -> List[ContainerKey]:
+        """Keys of the containers emitted for `folder_path`, outermost first.
+
+        `folder_path` is spelled as a dataset name is, without the scheme or
+        account (`bkt/a/b`): on an object store it gives the bucket `bkt`, then
+        the folders `bkt/a` and `bkt/a/b`. The containers a dataset sits in are
+        those of the folder holding it. Stale removal rebuilds container URNs with
+        this, so they match what `create_container_hierarchy` emitted.
+        """
+        parts = folder_path.split("/")
+        if self.platform not in (PLATFORM_S3, PLATFORM_GCS, PLATFORM_ABS):
+            return list(self._folder_keys(None, parts))
+        bucket, folders = parts[0], parts[1:]
+        return [self.gen_bucket_key(bucket), *self._folder_keys(bucket, folders)]
 
     def create_container_hierarchy(
         self, path: str, dataset_urn: str
@@ -359,9 +386,7 @@ class SkippedPaths:
             _comparable_name(f"{platform_instance}.") if platform_instance else ""
         )
         self._container_keys = ContainerWUCreator(platform, platform_instance, env)
-        # Set by a source that reads the last run through another state provider,
-        # as GCS does for the S3 source it wraps.
-        self.previous_urns = previous_urns
+        self._previous_urns = previous_urns
         self._whole_instance = False
         self._prefixes: Set[str] = set()
         # The skipped prefixes as listed, which container keys are built from.
@@ -416,62 +441,51 @@ class SkippedPaths:
         needed: Set[str] = set()
         # Stale removal has already read this checkpoint, so this is cached. If it
         # still raises, stale removal reports a failure and deletes nothing.
-        previous = self.previous_urns()
+        previous = self._previous_urns()
         self._known_containers, self._needed_containers = known, needed
-        container_urns: Dict[str, str] = {}
+        # Datasets in one folder share its containers.
+        by_folder: Dict[str, List[str]] = {}
         # The skipped folder and everything above it stay even when no kept
         # dataset sits in them, as under a folders-only path spec: a bucket named
         # only by a gone dataset must not be removed above the folders kept here.
         for prefix in self._listed_prefixes:
-            parts = prefix.split("/")
-            for end in range(1, len(parts) + 1):
-                path = "/".join(parts[:end])
-                needed.add(
-                    container_urns.get(path)
-                    or self._container_urn(container_urns, path)
-                )
+            needed.update(self._container_urns(by_folder, prefix))
         for urn in previous or ():
             if guess_entity_type(urn) != "dataset":
                 continue
-            paths = self._container_paths(urn)
-            if not paths:
+            folder = self._dataset_folder(urn)
+            if folder is None:
                 continue
-            urns = [
-                container_urns.get(path) or self._container_urn(container_urns, path)
-                for path in paths
-            ]
+            urns = self._container_urns(by_folder, folder)
             known.update(urns)
             if self._keeps_dataset(urn):
                 needed.update(urns)
 
-    def _container_paths(self, dataset_urn: str) -> List[str]:
-        """The bucket and the folder paths a dataset sits in, as the container keys
-        spell them: `bkt/a/b/t` gives `bkt`, `bkt/a` and `bkt/a/b`."""
+    def _dataset_folder(self, dataset_urn: str) -> Optional[str]:
+        """The folder a dataset of this platform sits in, as `ContainerWUCreator`
+        spells it: `bkt/a/b/t` gives `bkt/a/b`. None at the root."""
         try:
             dataset = DatasetUrn.from_string(dataset_urn)
         except InvalidUrnError:
-            return []
+            return None
         if dataset.get_data_platform_urn().platform_name != self._platform:
-            return []
+            return None
         name = unquote(dataset.name)
         if self._platform_instance:
             instance_prefix = f"{self._platform_instance}."
             if not name.startswith(instance_prefix):
-                return []
+                return None
             name = name[len(instance_prefix) :]
-        parts = name.split("/")
-        if len(parts) < 2:
-            return []
-        return ["/".join(parts[:end]) for end in range(1, len(parts))]
+        if "/" not in name:
+            return None
+        return name.rsplit("/", 1)[0]
 
-    def _container_urn(self, cache: Dict[str, str], path: str) -> str:
-        key = (
-            self._container_keys.gen_folder_key(path)
-            if "/" in path
-            else self._container_keys.gen_bucket_key(path)
-        )
-        cache[path] = key.as_urn()
-        return cache[path]
+    def _container_urns(self, cache: Dict[str, List[str]], folder: str) -> List[str]:
+        if folder not in cache:
+            cache[folder] = [
+                key.as_urn() for key in self._container_keys.container_keys(folder)
+            ]
+        return cache[folder]
 
 
 def _folders_above(name: str) -> Iterator[str]:

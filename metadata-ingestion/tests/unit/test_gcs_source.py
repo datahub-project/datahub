@@ -13,7 +13,10 @@ from pydantic import ValidationError
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
-from datahub.ingestion.source.data_lake_common.data_lake_utils import PLATFORM_GCS
+from datahub.ingestion.source.data_lake_common.data_lake_utils import (
+    PLATFORM_GCS,
+    ContainerWUCreator,
+)
 from datahub.ingestion.source.gcs.gcs_source import (
     _GCS_OAUTH_S3_OPERATIONS,
     GCSOAuthAwsConnectionConfig,
@@ -880,6 +883,38 @@ def test_gcs_reports_what_its_s3_source_skipped():
     assert not gcs.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-b/data/t1,PROD)"
     )
+
+
+def test_gcs_places_the_containers_of_skipped_folders_from_its_own_checkpoint():
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://bucket-a/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+    previous = frozenset(
+        {
+            "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)",
+            "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-b/gone/t2,PROD)",
+        }
+    )
+    keys = ContainerWUCreator("gcs", None, "PROD")
+
+    with mock.patch.object(
+        gcs.state_provider, "previous_stale_urns", return_value=previous
+    ):
+        gcs.s3_source._report_listing_error(
+            "s3://bucket-a/data/",
+            ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"),
+        )
+        keeps = gcs.state_provider.stale_removal_keeps
+        [bucket_a, data] = keys.container_keys("bucket-a/data")
+        [_, gone] = keys.container_keys("bucket-b/gone")
+
+        assert keeps.covers(bucket_a.as_urn())
+        assert keeps.covers(data.as_urn())
+        assert not keeps.covers(gone.as_urn())
 
 
 def test_gcs_reports_what_its_s3_source_skipped_before_it_raised():
