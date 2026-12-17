@@ -302,8 +302,8 @@ def test_model_hierarchies_read_their_table() -> None:
     )
 
     assert parsed.pages["p1"].field_refs == [
-        PageFieldReference("Calendar", "Fiscal Year", "column"),
-        PageFieldReference("Region", "Geography", "column"),
+        PageFieldReference("Calendar", "Fiscal Year", "hierarchy"),
+        PageFieldReference("Region", "Geography", "hierarchy"),
         PageFieldReference("Sales", "Revenue", "column"),
     ]
 

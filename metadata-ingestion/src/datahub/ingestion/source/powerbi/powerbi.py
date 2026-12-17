@@ -3216,6 +3216,10 @@ class Mapper:
             table_urn = self.make_dataset_urn_for_table(table)
             if table_urn not in result.dataset_urns:
                 result.dataset_urns.append(table_urn)
+            if reference.kind == "hierarchy":
+                # A hierarchy or level name is not a schema field name, so
+                # matching it could pick an unrelated column or measure.
+                continue
             model_fields: List[
                 Union[powerbi_data_classes.Column, powerbi_data_classes.Measure]
             ] = [*(table.columns or []), *(table.measures or [])]

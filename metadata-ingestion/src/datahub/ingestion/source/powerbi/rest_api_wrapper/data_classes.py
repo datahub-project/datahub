@@ -527,7 +527,10 @@ class PowerBIDataset:
         return hash(self.__members())
 
 
-FieldReferenceKind = Literal["column", "measure"]
+# A "hierarchy" reference names a model hierarchy or one of its levels, which
+# need not share a name with the column behind it, so it proves only that its
+# table is read.
+FieldReferenceKind = Literal["column", "measure", "hierarchy"]
 
 
 @dataclass

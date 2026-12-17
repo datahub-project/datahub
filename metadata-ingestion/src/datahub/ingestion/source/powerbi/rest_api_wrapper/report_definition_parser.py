@@ -93,6 +93,7 @@ KEY_TIME_UNIT = "TimeUnit"
 
 FIELD_KIND_COLUMN: FieldReferenceKind = "column"
 FIELD_KIND_MEASURE: FieldReferenceKind = "measure"
+FIELD_KIND_HIERARCHY: FieldReferenceKind = "hierarchy"
 
 FILTER_SCOPE_REPORT: FilterScope = "report"
 FILTER_SCOPE_PAGE: FilterScope = "page"
@@ -287,9 +288,9 @@ def _collect_field_refs(
         level_holder = node.get(KEY_HIERARCHY_LEVEL)
         skip_level = False
         if isinstance(level_holder, dict):
-            # A level of a model hierarchy reads the column behind that level;
-            # an auto date hierarchy's level wraps a PropertyVariationSource
-            # instead, which the recursion below picks up.
+            # A level of a model hierarchy reads its table; an auto date
+            # hierarchy's level wraps a PropertyVariationSource instead, which
+            # the recursion below picks up.
             hierarchy = _dict_at(level_holder, KEY_EXPRESSION, KEY_HIERARCHY)
             entity = _entity_of(hierarchy, aliases)
             level = level_holder.get(KEY_LEVEL)
@@ -297,7 +298,7 @@ def _collect_field_refs(
                 _append_ref(
                     out,
                     PageFieldReference(
-                        table=entity, field=level, kind=FIELD_KIND_COLUMN
+                        table=entity, field=level, kind=FIELD_KIND_HIERARCHY
                     ),
                 )
                 skip_level = True
@@ -310,7 +311,7 @@ def _collect_field_refs(
                 _append_ref(
                     out,
                     PageFieldReference(
-                        table=entity, field=name, kind=FIELD_KIND_COLUMN
+                        table=entity, field=name, kind=FIELD_KIND_HIERARCHY
                     ),
                 )
         for key, value in node.items():

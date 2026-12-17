@@ -2341,6 +2341,23 @@ def test_page_inputs_keep_a_table_whose_field_is_missing_from_the_schema() -> No
     assert reporter.report_pages_inputs_fallback == 0
 
 
+def test_page_hierarchy_reference_reads_its_table_but_no_field() -> None:
+    """A hierarchy or level name is not a column name: even one that equals a
+    column of its table gives the table edge and no inputField."""
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    report.pages[0].field_references = [
+        PageFieldReference("Policies", "State", "column"),
+        PageFieldReference("Claims", "Status", "hierarchy"),
+    ]
+    info, reporter = _page_chart_info(mapper, report)
+    assert report.dataset is not None
+    policies, claims, _ = report.dataset.tables
+    assert info.inputs == [_urn(mapper, policies), _urn(mapper, claims)]
+    assert reporter.report_field_references_resolved == 1
+    assert reporter.report_field_references_field_unresolved == 0
+
+
 def test_page_with_unmatched_fields_writes_empty_input_fields() -> None:
     """A page whose references name a table but no schema field narrows
     its inputs to that table and writes an empty InputFields, so columns
