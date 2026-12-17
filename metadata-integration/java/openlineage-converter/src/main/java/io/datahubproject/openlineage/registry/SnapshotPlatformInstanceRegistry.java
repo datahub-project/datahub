@@ -55,7 +55,10 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
           && !isWithdrawn(nullableString(entry, "state"), nullableString(entry, "instance"))) {
         claims.put(
             index(platform, key),
-            new Claim(nullableString(entry, "instance"), nullableString(entry, "env")));
+            new Claim(
+                nullableString(entry, "instance"),
+                nullableString(entry, "env"),
+                entry.optJSONArray("conflicts") == null ? null : describeDisputed(entry)));
         // A claim keyed by other rules may be under another key for the same server.
         if (entry.has("normalizerVersion")
             && !entry.isNull("normalizerVersion")
@@ -103,6 +106,32 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
               + (otherInstance == null ? "no instance" : otherInstance));
     }
     return "recipes disagree on its platform instance (" + String.join("; ", uses) + ")";
+  }
+
+  /**
+   * Who disagrees with a claim that still resolves because it resolved before they did. The
+   * disagreeing recipes' tables may resolve to this claim's instance by mistake.
+   */
+  private static String describeDisputed(JSONObject entry) {
+    String instance = nullableString(entry, "instance");
+    String target = instance == null ? "no instance" : instance;
+    List<String> uses = new ArrayList<>();
+    JSONArray others = entry.getJSONArray("conflicts");
+    for (int i = 0; i < others.length(); i++) {
+      JSONObject other = others.getJSONObject(i);
+      String otherInstance = nullableString(other, "instance");
+      uses.add(
+          other.optString("pipeline", "?")
+              + " uses "
+              + (otherInstance == null ? "no instance" : otherInstance));
+    }
+    return "resolved to "
+        + target
+        + ", which it resolved to before other recipes disagreed ("
+        + String.join("; ", uses)
+        + "); tables those recipes ingest may resolve to "
+        + target
+        + " by mistake";
   }
 
   /**

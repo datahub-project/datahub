@@ -14,7 +14,11 @@ import javax.annotation.Nullable;
 public interface PlatformInstanceRegistry {
 
   /** A claim. A null instance is still a hit: the connection has no platform instance. */
-  record Claim(@Nullable String instance, @Nullable String env) {}
+  record Claim(@Nullable String instance, @Nullable String env, @Nullable String disputed) {
+    public Claim(@Nullable String instance, @Nullable String env) {
+      this(instance, env, null);
+    }
+  }
 
   /** The claim for one connection entity id, or null. */
   @Nullable

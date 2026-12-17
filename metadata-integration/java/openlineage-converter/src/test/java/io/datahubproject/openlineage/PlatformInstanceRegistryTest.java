@@ -250,4 +250,20 @@ public class PlatformInstanceRegistryTest {
     assertTrue(reason.contains("analytics uses pg_c"), reason);
     assertTrue(reason.contains("reporting uses no instance"), reason);
   }
+
+  @Test
+  public void testSnapshotJsonKeepsADisputedClaimResolvingAndSaysWhoDisagrees() {
+    String key = ConnectionKeys.connectionKey(PG, null).id();
+    SnapshotPlatformInstanceRegistry parsed =
+        SnapshotPlatformInstanceRegistry.fromJson(
+            "{\"normalizerVersion\":1,\"entries\":[{\"platform\":\"postgres\",\"key\":\""
+                + key
+                + "\",\"instance\":\"pg_core\",\"state\":\"ACTIVE\","
+                + "\"conflicts\":[{\"pipeline\":\"finance\",\"instance\":\"pg_fin\"}]}]}");
+
+    // Still a hit: working lineage keeps its instance. The claim carries who disagrees.
+    Claim claim = parsed.lookup(PG, null).orElseThrow();
+    assertEquals(claim.instance(), "pg_core");
+    assertTrue(claim.disputed().contains("finance uses pg_fin"), claim.disputed());
+  }
 }
