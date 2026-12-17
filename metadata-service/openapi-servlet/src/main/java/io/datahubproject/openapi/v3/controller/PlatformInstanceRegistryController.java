@@ -8,6 +8,7 @@ import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntityFieldType;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.authorization.ApiGroup;
@@ -300,6 +301,7 @@ public class PlatformInstanceRegistryController {
                     .env(c.getEnv())
                     .state(c.getState())
                     .normalizerVersion(c.getNormalizerVersion())
+                    .conflicts(c.isDisputed() ? c.getConflicts() : null)
                     .build())
         .toList();
   }
@@ -379,6 +381,15 @@ public class PlatformInstanceRegistryController {
           .append(e.getState())
           .append('|')
           .append(e.getNormalizerVersion() == null ? "" : e.getNormalizerVersion());
+      if (e.getConflicts() != null) {
+        for (PlatformInstanceRegistryCache.Conflict other : e.getConflicts()) {
+          canonical
+              .append("|~")
+              .append(other.getPipeline())
+              .append('=')
+              .append(other.getInstance() == null ? "" : other.getInstance());
+        }
+      }
     }
     for (ConflictedEntry c : conflicted) {
       canonical
@@ -480,5 +491,14 @@ public class PlatformInstanceRegistryController {
      * on other rules reports these claims: it may build another key for their servers.
      */
     @Nullable Integer normalizerVersion;
+
+    /**
+     * Set only when recipes disagree on this claim's instance and it still resolves, because it
+     * resolved before they disagreed: who uses what, so a consumer can say its lineage for this
+     * connection follows the first recipe. Absent otherwise.
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Nullable
+    List<PlatformInstanceRegistryCache.Conflict> conflicts;
   }
 }

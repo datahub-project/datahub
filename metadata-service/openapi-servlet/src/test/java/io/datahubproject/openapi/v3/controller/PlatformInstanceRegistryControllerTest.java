@@ -472,6 +472,36 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testDisputedClaimThatResolvesCarriesWhoDisagrees() {
+    List<PlatformInstanceRegistryCache.Conflict> others =
+        List.of(new PlatformInstanceRegistryCache.Conflict("pg-adhoc", "adhoc"));
+    Claim disputed =
+        claim("postgres", 'd', List.of("pg-core")).toBuilder()
+            .conflictingPipelines(List.of("pg-adhoc"))
+            .conflicts(others)
+            .disputed(true)
+            .build();
+    List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), disputed);
+
+    List<Entry> entries = PlatformInstanceRegistryController.toEntries(claims, null);
+
+    // Still served, so working lineage keeps resolving; only the disputed one says why.
+    assertEquals(entries.size(), 2);
+    assertEquals(entries.get(0).getConflicts(), null);
+    assertEquals(entries.get(1).getConflicts(), others);
+    assertNotEquals(
+        PlatformInstanceRegistryController.buildSnapshot(entries, true).getVersion(),
+        PlatformInstanceRegistryController.buildSnapshot(
+                PlatformInstanceRegistryController.toEntries(
+                    List.of(
+                        claim("postgres", 'b', List.of("pg-core")),
+                        claim("postgres", 'd', List.of("pg-core"))),
+                    null),
+                true)
+            .getVersion());
+  }
+
+  @Test
   public void testClaimedByListsOnlyThatPipelinesConnections() {
     List<Claim> claims =
         List.of(

@@ -132,6 +132,35 @@ def test_a_conflicted_claim_is_reported_with_who_uses_which_instance() -> None:
     )
 
 
+def test_a_disputed_claim_that_still_resolves_says_so() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                }
+            ],
+        }
+    )
+
+    res = resolver.resolve("postgres", "pg.internal:5432", label="orders view")
+
+    assert res.resolved and res.instance == "billing_prod"
+    assert res.disputed is not None
+    # Lineage keeps resolving, but its owner can see the other recipe's tables may not.
+    assert resolver.report.resolved_disputed == 1
+    (reported,) = list(resolver.report.disputed_connections)
+    assert reported.startswith("orders view: ")
+    assert "finance uses finance_prod" in reported
+
+
 def test_a_withdrawn_claim_resolves_like_no_claim() -> None:
     # The recipe that claimed it dropped its platform_instance: the claim is retired
     # with no instance, and must not drift against or replace a consumer's instance.
