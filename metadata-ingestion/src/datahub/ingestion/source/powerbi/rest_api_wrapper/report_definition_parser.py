@@ -46,6 +46,7 @@ KEY_VISUAL = "visual"
 KEY_QUERY = "query"
 KEY_FILTER_CONFIG = "filterConfig"
 KEY_VISUAL_CONTAINER_OBJECTS = "visualContainerObjects"
+KEY_OBJECTS = "objects"
 KEY_LEGACY_VC_OBJECTS = "vcObjects"
 KEY_TITLE = "title"
 KEY_PROPERTIES = "properties"
@@ -58,6 +59,9 @@ KEY_SOURCE = "Source"
 KEY_COLUMN = "Column"
 KEY_MEASURE = "Measure"
 KEY_PROPERTY_VARIATION_SOURCE = "PropertyVariationSource"
+KEY_HIERARCHY = "Hierarchy"
+KEY_HIERARCHY_LEVEL = "HierarchyLevel"
+KEY_LEVEL = "Level"
 KEY_EXPRESSION = "Expression"
 KEY_SOURCE_REF = "SourceRef"
 KEY_PROPERTY = "Property"
@@ -90,6 +94,7 @@ KEY_TIME_UNIT = "TimeUnit"
 
 FIELD_KIND_COLUMN: FieldReferenceKind = "column"
 FIELD_KIND_MEASURE: FieldReferenceKind = "measure"
+FIELD_KIND_HIERARCHY: FieldReferenceKind = "hierarchy"
 
 FILTER_SCOPE_REPORT: FilterScope = "report"
 FILTER_SCOPE_PAGE: FilterScope = "page"
@@ -163,6 +168,9 @@ class ParsedPage:
     display_name: Optional[str]
     visuals: List[ParsedVisual] = field(default_factory=list)
     filters: List[ReportFilter] = field(default_factory=list)
+    # False for a PBIR page known only from its visuals' folder, whose
+    # page.json (and so its page-level filters) was never read.
+    definition_present: bool = True
 
     @property
     def field_refs(self) -> List[PageFieldReference]:
@@ -251,6 +259,11 @@ def _entity_of(
     return aliases.get(alias) if alias else None
 
 
+def _append_ref(out: List[PageFieldReference], ref: PageFieldReference) -> None:
+    if ref not in out:
+        out.append(ref)
+
+
 def _collect_field_refs(
     node: JsonNode,
     out: List[PageFieldReference],
@@ -270,10 +283,41 @@ def _collect_field_refs(
                 entity = _entity_of(holder, aliases)
                 prop = holder.get(KEY_PROPERTY)
                 if entity and prop:
-                    ref = PageFieldReference(table=entity, field=prop, kind=kind)
-                    if ref not in out:
-                        out.append(ref)
-        for value in node.values():
+                    _append_ref(
+                        out, PageFieldReference(table=entity, field=prop, kind=kind)
+                    )
+        level_holder = node.get(KEY_HIERARCHY_LEVEL)
+        skip_level = False
+        if isinstance(level_holder, dict):
+            # A level of a model hierarchy reads its table; an auto date
+            # hierarchy's level wraps a PropertyVariationSource instead, which
+            # the recursion below picks up.
+            hierarchy = _dict_at(level_holder, KEY_EXPRESSION, KEY_HIERARCHY)
+            entity = _entity_of(hierarchy, aliases)
+            level = level_holder.get(KEY_LEVEL)
+            if entity and isinstance(level, str) and level:
+                _append_ref(
+                    out,
+                    PageFieldReference(
+                        table=entity, field=level, kind=FIELD_KIND_HIERARCHY
+                    ),
+                )
+                skip_level = True
+        hierarchy_holder = node.get(KEY_HIERARCHY)
+        if isinstance(hierarchy_holder, dict):
+            # A whole model hierarchy, with no level named, still reads its table.
+            entity = _entity_of(hierarchy_holder, aliases)
+            name = hierarchy_holder.get(KEY_HIERARCHY)
+            if entity and isinstance(name, str) and name:
+                _append_ref(
+                    out,
+                    PageFieldReference(
+                        table=entity, field=name, kind=FIELD_KIND_HIERARCHY
+                    ),
+                )
+        for key, value in node.items():
+            if skip_level and key == KEY_HIERARCHY_LEVEL:
+                continue
             _collect_field_refs(value, out, aliases)
     elif isinstance(node, list):
         for value in node:
@@ -589,6 +633,16 @@ def _pbir_filters(
     return parse_filters(filter_config.get(KEY_FILTERS), scope, label, failed)
 
 
+def _add_filter_fields(
+    fields: List[PageFieldReference], filters: List[ReportFilter]
+) -> None:
+    """A filter's target may name its table by an alias declared in the
+    filter's own ``From``, which the raw walk of the filter block cannot see;
+    the parsed filter resolved it."""
+    for ref in filter_fields(filters):
+        _append_ref(fields, ref)
+
+
 def _parse_legacy(report_json: str) -> ParsedReportDefinition:
     parsed = ParsedReportDefinition()
     report = _loads_json(report_json, {}, LEGACY_REPORT_PATH, parsed.failed_parts)
@@ -608,15 +662,26 @@ def _parse_legacy(report_json: str) -> ParsedReportDefinition:
         for index, container in enumerate(section.get(KEY_VISUAL_CONTAINERS) or []):
             label = f"{LEGACY_REPORT_PATH}#{page_name}/{index}"
             failed_before = len(parsed.failed_parts)
-            config = _loads_json(
-                container.get(KEY_CONFIG), {}, label, parsed.failed_parts
-            )
+            raw_config = container.get(KEY_CONFIG)
+            if raw_config is None:
+                # A container without its config is a visual whose fields
+                # are unknown, unlike an absent (optional) filters string.
+                parsed.failed_parts.append(label)
+            config = _loads_json(raw_config, {}, label, parsed.failed_parts)
             # Only the config decides whether the visual is known; a broken
             # filters string loses just those filters.
             definition_failed = len(parsed.failed_parts) > failed_before
             single_visual = config.get(KEY_SINGLE_VISUAL) or {}
+            prototype_query = single_visual.get(KEY_PROTOTYPE_QUERY)
             fields: List[PageFieldReference] = []
-            _collect_field_refs(single_visual.get(KEY_PROTOTYPE_QUERY), fields)
+            _collect_field_refs(prototype_query, fields)
+            # Dynamic titles and conditional formatting bind fields in the
+            # formatting objects, resolved against the query's aliases.
+            query_aliases = _from_aliases(_dict_at(prototype_query).get(KEY_FROM), {})
+            for objects_key in (KEY_LEGACY_VC_OBJECTS, KEY_OBJECTS):
+                _collect_field_refs(
+                    single_visual.get(objects_key), fields, query_aliases
+                )
             failed_filter_json = len(parsed.failed_parts)
             visual_filters = _loads_json(
                 container.get(KEY_FILTERS), [], label, parsed.failed_parts
@@ -627,18 +692,20 @@ def _parse_legacy(report_json: str) -> ParsedReportDefinition:
             if len(parsed.failed_parts) > failed_filter_json:
                 parsed.failed_visual_filters.append(label)
             _collect_field_refs(visual_filters, fields)
+            legacy_visual_filters = parse_filters(
+                visual_filters,
+                FILTER_SCOPE_VISUAL,
+                label,
+                parsed.failed_visual_filters,
+            )
+            _add_filter_fields(fields, legacy_visual_filters)
             page.visuals.append(
                 ParsedVisual(
                     name=config.get(KEY_NAME) or "",
                     visual_type=single_visual.get(KEY_VISUAL_TYPE),
                     fields=fields,
                     title=_visual_title(single_visual.get(KEY_LEGACY_VC_OBJECTS)),
-                    filters=parse_filters(
-                        visual_filters,
-                        FILTER_SCOPE_VISUAL,
-                        label,
-                        parsed.failed_visual_filters,
-                    ),
+                    filters=legacy_visual_filters,
                     definition_failed=definition_failed,
                     is_group=not definition_failed
                     and not single_visual
@@ -681,7 +748,9 @@ def _parse_pbir(parts: List[DefinitionPart]) -> ParsedReportDefinition:
         page_folder = match.group(1)
         page = parsed.pages.get(page_folder)
         if page is None:
-            page = ParsedPage(name=page_folder, display_name=None)
+            page = ParsedPage(
+                name=page_folder, display_name=None, definition_present=False
+            )
             parsed.pages[page_folder] = page
         failed_before = len(parsed.failed_parts)
         visual_json = _loads_json(part.text, {}, part.path, parsed.failed_parts)
@@ -690,18 +759,23 @@ def _parse_pbir(parts: List[DefinitionPart]) -> ParsedReportDefinition:
         fields: List[PageFieldReference] = []
         _collect_field_refs(visual.get(KEY_QUERY), fields)
         _collect_field_refs(visual_json.get(KEY_FILTER_CONFIG), fields)
+        # Dynamic titles and conditional formatting bind fields here.
+        for objects_key in (KEY_VISUAL_CONTAINER_OBJECTS, KEY_OBJECTS):
+            _collect_field_refs(visual.get(objects_key), fields)
+        pbir_visual_filters = _pbir_filters(
+            visual_json,
+            FILTER_SCOPE_VISUAL,
+            part.path,
+            parsed.failed_visual_filters,
+        )
+        _add_filter_fields(fields, pbir_visual_filters)
         page.visuals.append(
             ParsedVisual(
                 name=visual_json.get(KEY_NAME) or match.group(2),
                 visual_type=visual.get(KEY_VISUAL_TYPE),
                 fields=fields,
                 title=_visual_title(visual.get(KEY_VISUAL_CONTAINER_OBJECTS)),
-                filters=_pbir_filters(
-                    visual_json,
-                    FILTER_SCOPE_VISUAL,
-                    part.path,
-                    parsed.failed_visual_filters,
-                ),
+                filters=pbir_visual_filters,
                 definition_failed=definition_failed,
                 is_group=not definition_failed
                 and not visual

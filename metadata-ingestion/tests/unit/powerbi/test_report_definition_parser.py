@@ -258,6 +258,56 @@ def test_pbir_visuals_group_fields_by_page() -> None:
     assert parsed.page_by_display_name("Loss Overview") is page
 
 
+def test_model_hierarchies_read_their_table() -> None:
+    level = {
+        "HierarchyLevel": {
+            "Expression": {
+                "Hierarchy": {
+                    "Expression": {"SourceRef": {"Entity": "Calendar"}},
+                    "Hierarchy": "Fiscal",
+                }
+            },
+            "Level": "Fiscal Year",
+        }
+    }
+    whole = {
+        "Hierarchy": {
+            "Expression": {"SourceRef": {"Entity": "Region"}},
+            "Hierarchy": "Geography",
+        }
+    }
+    visual = json.dumps(
+        {
+            "name": "v1",
+            "visual": {
+                "visualType": "lineChart",
+                "query": {
+                    "queryState": {
+                        "Category": {
+                            "projections": [{"field": level}, {"field": whole}]
+                        },
+                        "Y": {"projections": [{"field": _column("Sales", "Revenue")}]},
+                    }
+                },
+            },
+        }
+    )
+
+    parsed = parse_report_definition(
+        [
+            DefinitionPart("definition/report.json", "{}"),
+            DefinitionPart("definition/pages/p1/page.json", '{"name": "p1"}'),
+            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual),
+        ]
+    )
+
+    assert parsed.pages["p1"].field_refs == [
+        PageFieldReference("Calendar", "Fiscal Year", "hierarchy"),
+        PageFieldReference("Region", "Geography", "hierarchy"),
+        PageFieldReference("Sales", "Revenue", "column"),
+    ]
+
+
 def test_legacy_report_resolves_from_aliases_and_date_hierarchies() -> None:
     config = json.dumps(
         {
@@ -354,6 +404,151 @@ def test_legacy_visual_with_unparseable_config_is_skipped_safely() -> None:
     assert parsed.failed_parts == ["report.json#s/0"]
 
 
+def _measure_expr(source_ref: Dict[str, Any], prop: str) -> Dict[str, Any]:
+    return {
+        "expr": {"Measure": {"Expression": {"SourceRef": source_ref}, "Property": prop}}
+    }
+
+
+def test_formatting_object_fields_are_read() -> None:
+    """Dynamic titles and conditional formatting bind fields outside the
+    query, in PBIR and PBIR-Legacy alike."""
+    title = [{"properties": {"text": _measure_expr({"Entity": "KPIs"}, "Title")}}]
+    color = [
+        {
+            "properties": {
+                "fill": {"solid": {"color": _measure_expr({"Entity": "KPIs"}, "Color")}}
+            }
+        }
+    ]
+    pbir_visual = json.dumps(
+        {
+            "name": "v1",
+            "visual": {
+                "visualType": "card",
+                "query": {
+                    "queryState": {
+                        "Values": {
+                            "projections": [{"field": _column("Sales", "Revenue")}]
+                        }
+                    }
+                },
+                "visualContainerObjects": {"title": title},
+                "objects": {"dataPoint": color},
+            },
+        }
+    )
+    parsed = parse_report_definition(
+        [
+            DefinitionPart("definition/report.json", "{}"),
+            DefinitionPart("definition/pages/p1/page.json", '{"name": "p1"}'),
+            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", pbir_visual),
+        ]
+    )
+    expected = [
+        PageFieldReference("Sales", "Revenue", "column"),
+        PageFieldReference("KPIs", "Title", "measure"),
+        PageFieldReference("KPIs", "Color", "measure"),
+    ]
+    assert parsed.pages["p1"].field_refs == expected
+
+    # Legacy objects may name a table by the prototype query's alias.
+    legacy_title = [{"properties": {"text": _measure_expr({"Source": "k"}, "Title")}}]
+    config = json.dumps(
+        {
+            "name": "v1",
+            "singleVisual": {
+                "visualType": "card",
+                "prototypeQuery": {
+                    "From": [
+                        {"Name": "s", "Entity": "Sales", "Type": 0},
+                        {"Name": "k", "Entity": "KPIs", "Type": 0},
+                    ],
+                    "Select": [_aliased_column("s", "Revenue")],
+                },
+                "vcObjects": {"title": legacy_title},
+                "objects": {"dataPoint": color},
+            },
+        }
+    )
+    report_json = json.dumps(
+        {"sections": [{"name": "s1", "visualContainers": [{"config": config}]}]}
+    )
+    parsed = parse_report_definition([DefinitionPart("report.json", report_json)])
+    assert parsed.pages["s1"].field_refs == expected
+
+
+def test_visual_filter_target_by_alias_joins_the_visual_fields() -> None:
+    """A visual filter may name its target's table by an alias from the
+    filter's own From; the raw walk cannot resolve it, the parsed filter can."""
+    aliased_filter = {
+        "name": "f_region",
+        "field": _aliased_column("r", "Region"),
+        "type": "Categorical",
+        "filter": {
+            "Version": 2,
+            "From": [{"Name": "r", "Entity": "Regions", "Type": 0}],
+            "Where": [],
+        },
+    }
+    visual = json.dumps(
+        {
+            "name": "v1",
+            "visual": {
+                "visualType": "card",
+                "query": {
+                    "queryState": {
+                        "Values": {"projections": [{"field": _column("Sales", "Rev")}]}
+                    }
+                },
+            },
+            "filterConfig": {"filters": [aliased_filter]},
+        }
+    )
+    parsed = parse_report_definition(
+        [
+            DefinitionPart("definition/report.json", "{}"),
+            DefinitionPart("definition/pages/p1/page.json", '{"name": "p1"}'),
+            DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual),
+        ]
+    )
+    assert parsed.pages["p1"].visuals[0].fields == [
+        PageFieldReference("Sales", "Rev", "column"),
+        PageFieldReference("Regions", "Region", "column"),
+    ]
+
+    # The same filter on a PBIR-Legacy visual container.
+    config = json.dumps(
+        {
+            "name": "v1",
+            "singleVisual": {
+                "visualType": "card",
+                "prototypeQuery": {
+                    "From": [{"Name": "s", "Entity": "Sales", "Type": 0}],
+                    "Select": [_aliased_column("s", "Rev")],
+                },
+            },
+        }
+    )
+    report_json = json.dumps(
+        {
+            "sections": [
+                {
+                    "name": "s1",
+                    "visualContainers": [
+                        {"config": config, "filters": json.dumps([aliased_filter])}
+                    ],
+                }
+            ]
+        }
+    )
+    parsed = parse_report_definition([DefinitionPart("report.json", report_json)])
+    assert parsed.pages["s1"].visuals[0].fields == [
+        PageFieldReference("Sales", "Rev", "column"),
+        PageFieldReference("Regions", "Region", "column"),
+    ]
+
+
 def test_json_of_the_wrong_shape_is_a_failed_part_not_a_crash() -> None:
     # Valid JSON that is not an object (a legacy config of "null", a PBIR
     # visual part holding a list) must be reported, not raise AttributeError
@@ -363,6 +558,15 @@ def test_json_of_the_wrong_shape_is_a_failed_part_not_a_crash() -> None:
     )
     parsed = parse_report_definition([DefinitionPart("report.json", report_json)])
     assert parsed.failed_parts == ["report.json#s/0"]
+
+    # A container with no config at all is as unknown as one with a bad config.
+    for container in ({}, {"config": None}):
+        report_json = json.dumps(
+            {"sections": [{"name": "s", "visualContainers": [container]}]}
+        )
+        parsed = parse_report_definition([DefinitionPart("report.json", report_json)])
+        assert parsed.failed_parts == ["report.json#s/0"]
+        assert parsed.pages["s"].visuals[0].definition_failed
 
     parsed = parse_report_definition(
         [DefinitionPart("definition/pages/p1/visuals/v1/visual.json", "[1, 2]")]

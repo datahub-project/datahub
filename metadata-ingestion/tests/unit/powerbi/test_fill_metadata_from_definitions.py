@@ -1310,10 +1310,88 @@ def test_report_and_page_filters_are_applied_and_bad_filters_only_warn(
     assert api.reporter.report_pages_unmatched == 1
     assert api.reporter.report_filters_parsed == 2
     assert api.reporter.report_filters_failed == int(bad_filter is not None)
+    # A failed filter leaves the matched page's field usage incomplete, and p2
+    # is not in the definition at all: neither narrows its chart inputs then.
+    assert page.field_usage_complete is (bad_filter is None)
+    assert not unmatched.field_usage_complete
     assert [w.title for w in api.reporter.warnings] == (
         ["Report Filter Not Parsed"] if bad_filter else []
     )
     assert not api.reporter.failures
+
+
+@pytest.mark.parametrize(
+    "visual_text, broken, complete",
+    [
+        pytest.param(None, None, True, id="complete"),
+        pytest.param("{", None, False, id="visual_part_unparseable"),
+        # report.json may hold report-level filters every page reads.
+        pytest.param(None, "no_report_json", False, id="report_json_missing"),
+        pytest.param(None, "visual_filter", False, id="visual_filter_unparseable"),
+        pytest.param(None, "no_page_json", False, id="page_json_missing"),
+    ],
+)
+def test_page_field_usage_is_complete_only_when_its_definition_parsed(
+    visual_text: Optional[str], broken: Optional[str], complete: bool
+) -> None:
+    visual_part = visual_text or json.dumps(
+        {
+            "name": "v1",
+            **(
+                {"filterConfig": "not a filter block"}
+                if broken == "visual_filter"
+                else {}
+            ),
+            "visual": {
+                "visualType": "card",
+                "query": {
+                    "queryState": {
+                        "Values": {
+                            "projections": [
+                                {"field": _column_ref("Policies", "WrittenPremium")}
+                            ]
+                        }
+                    }
+                },
+            },
+        }
+    )
+    parts = [
+        DefinitionPart("definition/report.json", json.dumps({})),
+        DefinitionPart(
+            "definition/pages/p1/page.json",
+            json.dumps({"name": "p1", "displayName": "Overview"}),
+        ),
+        DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual_part),
+    ]
+    if broken == "no_report_json":
+        parts = parts[1:]
+    elif broken == "no_page_json":
+        # The page is known only from its visual's folder.
+        parts = [parts[0], parts[2]]
+    definition = ItemDefinition(format="PBIR", parts=parts)
+    api = _api(
+        definitions={"r1": definition},
+        config=_config(extract_report_field_usage=True),
+    )
+    page = Page(id="r1.p1", displayName="Overview", name="p1", order=0)
+    report = Report(
+        id="r1",
+        name="Loss Report",
+        type=ReportType.PowerBIReport,
+        webUrl=None,
+        embedUrl=None,
+        description="",
+        dataset_id=MODEL_A,
+        dataset=None,
+        pages=[page],
+        users=[],
+        tags=[],
+    )
+
+    api._fill_report_field_usage(_workspace(), report)
+
+    assert page.field_usage_complete is complete
 
 
 def test_report_definition_parser_crash_is_a_warning_for_that_report_only() -> None:
@@ -1497,11 +1575,15 @@ def test_visual_filter_failures_groups_unnamed_and_duplicates_are_reported() -> 
         ],
     )
 
-    api, _ = _fill_visuals(definition, extract_report_visuals=False)
-    # Visual-filter failures stay silent while visual charts are off.
-    assert api.reporter.warnings == []
+    api, off_page = _fill_visuals(definition, extract_report_visuals=False)
+    # With visual charts off the failure still costs the page its narrowed
+    # inputs, so it is still warned on.
+    assert [w.title for w in api.reporter.warnings] == [
+        "Report Visual Filter Not Parsed"
+    ]
     assert api.reporter.report_filters_failed == 0
-    assert api.reporter.report_visual_filters_failed == 0
+    assert api.reporter.report_visual_filters_failed == 1
+    assert not off_page.field_usage_complete
 
     api, page = _fill_visuals(definition, extract_report_visuals=True)
     assert [v.name for v in page.visuals] == ["v1"]

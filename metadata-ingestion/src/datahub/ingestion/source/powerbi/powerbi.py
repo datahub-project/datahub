@@ -477,9 +477,14 @@ class ResolvedInputFields:
 
     mcp: Optional[MetadataChangeProposalWrapper] = None
     resolved: int = 0
+    # References naming a table the model does not have.
     unresolved: int = 0
-    # Datasets the resolved fields belong to, in first-seen order; a visual's
-    # table-level inputs are exactly these, never the whole model.
+    # References naming a known table whose field is missing from its schema.
+    field_unresolved: int = 0
+    # Tables a reference named and that exist in the model, first-seen order.
+    # A table counts even when its field was not found, so this can be
+    # non-empty while `mcp` is None. Visuals use it as-is; pages and tiles
+    # fall back to the whole model when it is empty.
     dataset_urns: List[str] = field(default_factory=list)
 
 
@@ -556,6 +561,9 @@ class Mapper:
         # Refresh Operations are decided once per dataset and emitted on each
         # of its tables, so counters and warnings fire per dataset.
         self.__refresh_plans: Dict[str, List[_RefreshOperationPlan]] = {}
+        # Tables a report's pages read (from their resolved field references),
+        # by report id: every tile built from the report asks for them.
+        self.__report_used_dataset_urns: Dict[str, List[str]] = {}
         self._workspaces: Mapping[str, powerbi_data_classes.Workspace] = {}
         self._emitted_workspace_urns: Set[str] = set()
         self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
@@ -2200,6 +2208,14 @@ class Mapper:
 
         return schema_metadata
 
+    def _excluded_by_endorsement(
+        self, dataset: powerbi_data_classes.PowerBIDataset
+    ) -> bool:
+        return not any(
+            self.__config.filter_dataset_endorsements.allowed(tag)
+            for tag in (dataset.tags or [""])
+        )
+
     def to_datahub_dataset(
         self,
         dataset: Optional[powerbi_data_classes.PowerBIDataset],
@@ -2217,12 +2233,7 @@ class Mapper:
 
         logger.debug(f"Processing dataset {dataset.name}")
 
-        if not any(
-            [
-                self.__config.filter_dataset_endorsements.allowed(tag)
-                for tag in (dataset.tags or [""])
-            ]
-        ):
+        if self._excluded_by_endorsement(dataset):
             logger.debug(
                 "Returning empty dataset_mcps as no dataset tag matched with filter_dataset_endorsements"
             )
@@ -2473,15 +2484,44 @@ class Mapper:
             ]
         )
 
+    def _tile_inputs(
+        self, tile: powerbi_data_classes.Tile, ds_input: List[str]
+    ) -> List[str]:
+        """The tile's table inputs: a tile pinned from a report shows one of
+        its visuals, so when the report's pages name the tables they read,
+        those narrow `ds_input` (the emitted model). An empty `ds_input` means
+        the model was not emitted (filtered out), so nothing is narrowed.
+        `ds_input` comes from the tile's dataset and the report tables from
+        the report's, so only tables present in both are kept: narrowing must
+        never add an edge to a table this run did not emit."""
+        if tile.report is not None and ds_input:
+            emitted = set(ds_input)
+            narrowed = [
+                urn
+                for urn in self._report_used_dataset_urns(tile.report)
+                if urn in emitted
+            ]
+            return narrowed or ds_input
+        return ds_input
+
+    def _tile_title(self, tile: powerbi_data_classes.Tile, position: int) -> str:
+        if tile.title or not self.__config.name_untitled_tiles:
+            return tile.title or ""
+        return Constant.TILE_TITLE_FALLBACK.format(position=position)
+
     def to_datahub_chart_mcp(
         self,
         tile: powerbi_data_classes.Tile,
         ds_mcps: List[MetadataChangeProposalWrapper],
         workspace: powerbi_data_classes.Workspace,
         dashboard: powerbi_data_classes.Dashboard,
+        *,
+        position: int,
     ) -> List[MetadataChangeProposalWrapper]:
         """
-        Map PowerBi tile to datahub chart
+        Map PowerBi tile to datahub chart. `position` is the tile's 1-based
+        order in the dashboard's tile list, which names a tile that has no
+        title.
         """
         logger.info(
             f"Converting tile {tile.title or '(untitled)'}(id={tile.id}) to chart"
@@ -2495,9 +2535,11 @@ class Mapper:
 
         logger.info(f"{Constant.CHART_URN}={chart_urn}")
 
-        ds_input: List[str] = self.to_urn_set(
-            [x for x in ds_mcps if x.entityType == Constant.DATASET]
+        ds_input = self._tile_inputs(
+            tile,
+            self.to_urn_set([x for x in ds_mcps if x.entityType == Constant.DATASET]),
         )
+        title = self._tile_title(tile, position)
 
         def tile_custom_properties(tile: powerbi_data_classes.Tile) -> dict:
             custom_properties: dict = {
@@ -2521,8 +2563,8 @@ class Mapper:
         # Create chartInfo mcp
         # Set chartUrl only if tile is created from Report
         chart_info_instance = ChartInfoClass(
-            title=tile.title or "",
-            description=tile.title or "",
+            title=title,
+            description=title,
             lastModified=ChangeAuditStamps(),
             inputs=ds_input,
             externalUrl=tile.report.webUrl if tile.report else None,
@@ -2965,14 +3007,14 @@ class Mapper:
 
         logger.info(f"Converting tiles(count={len(tiles)}) to charts")
 
-        for tile in tiles:
+        for position, tile in enumerate(tiles, start=1):
             if tile is None:
                 continue
             # First convert the dataset to MCP, because dataset mcp is used in input attribute of chart mcp
             dataset_mcps = self.to_datahub_dataset(tile.dataset, workspace)
             # Now convert tile to chart MCP
             chart_mcp = self.to_datahub_chart_mcp(
-                tile, dataset_mcps, workspace, dashboard
+                tile, dataset_mcps, workspace, dashboard, position=position
             )
 
             ds_mcps.extend(dataset_mcps)
@@ -3065,20 +3107,78 @@ class Mapper:
             self.__reporter.report_filters_truncated += len(filters) - len(kept)
         return properties
 
-    def _page_input_fields_mcp(
+    def _resolve_page_fields(
+        self, page: powerbi_data_classes.Page, report: powerbi_data_classes.Report
+    ) -> ResolvedInputFields:
+        """The page's field references matched against the report's model,
+        counter-free; the inputFields MCP targets the page chart."""
+        return self._resolve_input_fields(
+            page.field_references,
+            report,
+            self.make_chart_urn_for_page(page),
+            Constant.PAGE_CONTEXT.format(page=page.name),
+        )
+
+    def _page_input_fields(
         self,
         page: powerbi_data_classes.Page,
         report: powerbi_data_classes.Report,
-        chart_urn: str,
-    ) -> Optional[MetadataChangeProposalWrapper]:
+        model_emitted: bool,
+    ) -> ResolvedInputFields:
         """Model columns and measures the page's visuals read, as inputFields
-        pointing at the semantic-model tables' schema fields."""
-        resolved = self._resolve_input_fields(
-            page.field_references, report, chart_urn, f"page {page.name}"
-        )
-        self.__reporter.report_field_references_resolved += resolved.resolved
-        self.__reporter.report_field_references_unresolved += resolved.unresolved
-        return resolved.mcp
+        pointing at the semantic-model tables' schema fields, plus the tables
+        they belong to. This page pass is the only place feeding the page
+        counters. The whole-model fallback is only counted when the model was
+        emitted (`model_emitted`); otherwise the page has no table inputs to
+        fall back to."""
+        resolved = self._resolve_page_fields(page, report)
+        reporter = self.__reporter
+        reporter.report_field_references_resolved += resolved.resolved
+        reporter.report_field_references_unresolved += resolved.unresolved
+        reporter.report_field_references_field_unresolved += resolved.field_unresolved
+        if (
+            model_emitted
+            and page.field_usage_complete
+            and page.field_references
+            and not resolved.dataset_urns
+        ):
+            reporter.report_pages_inputs_fallback += 1
+            reporter.warning(
+                title=Constant.PAGE_INPUTS_FELL_BACK,
+                message="None of the page's field references names a table of the fetched model (every referenced table is missing from the model), so the page keeps every table of the model as its inputs.",
+                context=f"report={report.name}, page={page.name}",
+            )
+        return resolved
+
+    def _report_used_dataset_urns(
+        self, report: powerbi_data_classes.Report
+    ) -> List[str]:
+        """Tables the report's pages read, from their resolved field references,
+        in first-seen order; empty when no definition was fetched, nothing
+        resolved, or a page has references that name no table of the model
+        (that page keeps the whole model, so a tile that may show one of its
+        visuals must too). Memoised per report id and counter-free: the page
+        pass already counts these references, and every tile of the report
+        asks."""
+        cached = self.__report_used_dataset_urns.get(report.id)
+        if cached is not None:
+            return list(cached)
+        dataset_urns: List[str] = []
+        if not all(page.field_usage_complete for page in report.pages):
+            # A tile may show a visual from any page, so one page with partial
+            # field usage leaves the report's tables unknown.
+            self.__report_used_dataset_urns[report.id] = dataset_urns
+            return []
+        for page in report.pages:
+            page_urns = self._resolve_page_fields(page, report).dataset_urns
+            if page.field_references and not page_urns:
+                dataset_urns = []
+                break
+            for dataset_urn in page_urns:
+                if dataset_urn not in dataset_urns:
+                    dataset_urns.append(dataset_urn)
+        self.__report_used_dataset_urns[report.id] = dataset_urns
+        return list(dataset_urns)
 
     def _resolve_input_fields(
         self,
@@ -3110,6 +3210,16 @@ class Mapper:
                     report.dataset.id,
                 )
                 continue
+            # The table-level edge is justified by the table match alone: a
+            # reference whose field is missing from the schema (renamed
+            # column, hierarchy level) still proves the chart reads the table.
+            table_urn = self.make_dataset_urn_for_table(table)
+            if table_urn not in result.dataset_urns:
+                result.dataset_urns.append(table_urn)
+            if reference.kind == "hierarchy":
+                # A hierarchy or level name is not a schema field name, so
+                # matching it could pick an unrelated column or measure.
+                continue
             model_fields: List[
                 Union[powerbi_data_classes.Column, powerbi_data_classes.Measure]
             ] = [*(table.columns or []), *(table.measures or [])]
@@ -3122,7 +3232,7 @@ class Mapper:
                 None,
             )
             if schema_field is None:
-                result.unresolved += 1
+                result.field_unresolved += 1
                 logger.debug(
                     "Visual field %s[%s] on %s not found in table schema",
                     reference.table,
@@ -3130,9 +3240,6 @@ class Mapper:
                     context,
                 )
                 continue
-            table_urn = self.make_dataset_urn_for_table(table)
-            if table_urn not in result.dataset_urns:
-                result.dataset_urns.append(table_urn)
             field_urn = builder.make_schema_field_urn(table_urn, schema_field.name)
             fields.append(
                 InputFieldClass(
@@ -3239,12 +3346,16 @@ class Mapper:
         page: powerbi_data_classes.Page,
         report: powerbi_data_classes.Report,
         workspace: powerbi_data_classes.Workspace,
+        ds_input: List[str],
     ) -> List[MetadataChangeProposalWrapper]:
         """One visual of a report page as a Chart entity carrying exactly the
         fields that visual reads and its visual-level filters. Its table-level
-        inputs are the tables those fields belong to; a visual that reads no
-        resolvable field gets no table inputs rather than the page's whole
-        model, so a text box never claims lineage from every table."""
+        inputs are the tables its references name (a table counts even when
+        the field is missing from the schema); a visual whose references
+        match no table gets no table inputs rather than the page's whole
+        model, so a text box never claims lineage from every table. An empty
+        `ds_input` means the page's model was not emitted, and then the
+        visual gets no inputs either."""
         chart_urn = builder.make_chart_urn(
             platform=self.__config.platform_name,
             platform_instance=self.__config.platform_instance,
@@ -3268,22 +3379,29 @@ class Mapper:
                 lastModified=ChangeAuditStamps(),
                 chartUrl=self._page_url(report, page),
                 type=VISUAL_TYPE_TO_CHART_TYPE.get(visual.visual_type or ""),
-                inputs=resolved.dataset_urns,
+                inputs=list(resolved.dataset_urns) if ds_input else [],
                 customProperties=self._visual_properties(visual, page),
             ),
         )
         reporter = self.__reporter
         reporter.report_visual_field_references_resolved += resolved.resolved
         reporter.report_visual_field_references_unresolved += resolved.unresolved
+        reporter.report_visual_field_references_field_unresolved += (
+            resolved.field_unresolved
+        )
         reporter.report_visuals_emitted += 1
         if not visual.field_references:
             reporter.report_visuals_without_fields += 1
         elif resolved.mcp is None:
             reporter.report_visuals_fields_unresolved += 1
-        # Always written, empty when nothing resolved: InputFields is upserted
-        # whole, so an absent aspect would leave fields from an earlier run that
-        # disagree with the now-empty ChartInfo.inputs.
-        input_fields_mcp = resolved.mcp or MetadataChangeProposalWrapper(
+        # Always written, empty when nothing resolved or the model was not
+        # emitted: InputFields is upserted whole, so an absent aspect would
+        # leave fields from an earlier run that disagree with the now-empty
+        # ChartInfo.inputs, and field edges into a model that was not emitted
+        # (filter_dataset_endorsements) would disagree with its table inputs.
+        input_fields_mcp = (
+            resolved.mcp if ds_input else None
+        ) or MetadataChangeProposalWrapper(
             entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
         )
         return [
@@ -3333,12 +3451,26 @@ class Mapper:
                 custom_properties[Constant.VISUAL_TYPES] = ", ".join(page.visual_types)
             custom_properties.update(self._filter_properties(page.filters))
 
-            # Create chartInfo mcp
-            # Set chartUrl only if tile is created from Report
+            resolved = self._page_input_fields(
+                page, report, model_emitted=bool(ds_input)
+            )
+            # When the report definition told us which tables the page's
+            # visuals read, those narrow the emitted model; when nothing
+            # resolved the whole model stays, and an empty `ds_input` means
+            # the model was not emitted at all, so there is nothing to narrow.
+            # Only a page whose field usage is complete narrows: a page missing
+            # from the definition, or one with unparsed parts, lists a subset
+            # of what it reads, and narrowing would drop real edges.
+            if ds_input and page.field_usage_complete and resolved.dataset_urns:
+                ds_input = list(resolved.dataset_urns)
+
             chart_info_instance = ChartInfoClass(
                 title=page.displayName or "",
                 description=page.displayName or "",
                 lastModified=ChangeAuditStamps(),
+                chartUrl=self._page_url(report, page)
+                if self.__config.extract_report_page_urls
+                else None,
                 inputs=ds_input,
                 customProperties=custom_properties,
             )
@@ -3348,7 +3480,29 @@ class Mapper:
                 aspect=chart_info_instance,
             )
 
-            input_fields_mcp = self._page_input_fields_mcp(page, report, chart_urn)
+            # No field edges into a model that was not emitted: they would
+            # disagree with the page's (empty) table inputs.
+            input_fields_mcp = resolved.mcp if ds_input else None
+            if (
+                not ds_input
+                and self.__config.extract_report_field_usage
+                and report.dataset is not None
+                and self._excluded_by_endorsement(report.dataset)
+            ):
+                # The model is filtered out, not unresolved: clear field edges
+                # an earlier run wrote while the model was still emitted.
+                input_fields_mcp = MetadataChangeProposalWrapper(
+                    entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
+                )
+            if input_fields_mcp is None and ds_input and page.field_usage_complete:
+                # The page's field usage was fully read and nothing resolved
+                # (or it reads no field any more): write an empty InputFields
+                # (upserted whole) so fields from an earlier run do not outlive
+                # the page's current inputs. An unresolved model or a partial
+                # read keeps what an earlier run stored.
+                input_fields_mcp = MetadataChangeProposalWrapper(
+                    entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
+                )
 
             list_of_mcps = [
                 info_mcp,
@@ -3364,7 +3518,9 @@ class Mapper:
             if self.__config.extract_report_visuals:
                 for visual in page.visuals:
                     list_of_mcps.extend(
-                        self.visual_to_chart_mcps(visual, page, report, workspace)
+                        self.visual_to_chart_mcps(
+                            visual, page, report, workspace, ds_input
+                        )
                     )
 
             return list_of_mcps
