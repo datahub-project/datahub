@@ -1487,7 +1487,8 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
 
 
 @pytest.mark.parametrize(
-    "target_table, expected_upstream, expected_missing, expected_self_referential",
+    "target_table, expected_upstream, expected_missing, expected_self_referential, "
+    "expected_origin_urn",
     [
         pytest.param(
             {
@@ -1501,6 +1502,7 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
             ),
             0,
             0,
+            "urn:li:dataset:(urn:li:dataPlatform:glue,owner_inst.owner_db.events_v,PROD)",
             id="owner_resolved_copy_edge_only",
         ),
         pytest.param(
@@ -1511,6 +1513,7 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
             ),
             1,
             0,
+            None,
             id="owner_unresolved_keeps_parsed_lineage",
         ),
         pytest.param(
@@ -1525,6 +1528,8 @@ _LINK_VIEW_SAME_INSTANCE_ACCOUNT = "333333333333"
             ),
             0,
             1,
+            # Mapped, so resolvable, but it names the link itself: never a self-link.
+            None,
             id="owner_is_link_keeps_parsed_lineage",
         ),
     ],
@@ -1535,6 +1540,7 @@ def test_resource_link_to_view_lineage(
     expected_upstream: Tuple[str, str],
     expected_missing: int,
     expected_self_referential: int,
+    expected_origin_urn: Optional[str],
 ) -> None:
     # A link to a view carries the owner's SQL. With a COPY edge to the owner, parsing it
     # would overwrite that edge; without one, the parsed lineage is all the link has.
@@ -1598,6 +1604,68 @@ def test_resource_link_to_view_lineage(
         "View",
         "Shared Copy",
     ]
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert custom_properties.get("shared_copy_origin_urn") == expected_origin_urn
+
+
+@mock_aws
+def test_same_account_resource_link_links_origin_without_mapping() -> None:
+    # A link to a table in its own catalog needs no catalog_to_platform_instance entry: the owner
+    # is ingested by this same source under this same instance, so the origin URN is real.
+    region = "us-east-1"
+    glue = boto3.client("glue", region_name=region)
+    account = boto3.client("sts", region_name=region).get_caller_identity()["Account"]
+    for database in ("owner_db", "link_db"):
+        glue.create_database(DatabaseInput={"Name": database})
+    glue.create_table(
+        DatabaseName="owner_db",
+        TableInput={
+            "Name": "events",
+            "StorageDescriptor": {"Columns": [{"Name": "event_id", "Type": "bigint"}]},
+        },
+    )
+    glue.create_table(
+        DatabaseName="link_db",
+        TableInput={
+            "Name": "events_link",
+            "TargetTable": {
+                "CatalogId": account,
+                "DatabaseName": "owner_db",
+                "Name": "events",
+            },
+        },
+    )
+
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-moto-same-account-link-test"),
+        config=GlueSourceConfig(
+            aws_access_key_id="test",
+            aws_secret_access_key="test",
+            aws_region=region,
+            platform_instance="consumer_inst",
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+        ),
+    )
+
+    wus = list(source.get_workunits())
+
+    origin_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,consumer_inst.owner_db.events,PROD)"
+    )
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.link_db.events_link,PROD)"
+    )
+    assert origin_urn in {wu.get_urn() for wu in wus}
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert custom_properties["shared_copy_origin_urn"] == origin_urn
+    assert source.report.num_resource_link_origin_unlinked == 0
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:

@@ -26,7 +26,7 @@ function renderBadge(customProperties: CustomPropertiesEntry[]) {
 
 describe('SharedFromBadge', () => {
     it('shows the origin, linked, and its account on hover', async () => {
-        const { getByTestId, findByTestId, queryByRole } = renderBadge(
+        const { getByTestId, findByTestId, getAllByRole } = renderBadge(
             properties({
                 shared_copy_origin_urn: ORIGIN_URN,
                 shared_copy_origin_account: '111122223333',
@@ -37,7 +37,6 @@ describe('SharedFromBadge', () => {
 
         // The pill itself stays short: no account ID, and the link lives in the popover.
         expect(getByTestId('shared-from-badge')).not.toHaveTextContent('111122223333');
-        expect(queryByRole('link')).toBeNull();
 
         fireEvent.mouseEnter(getByTestId('shared-from-badge'));
         const details = await findByTestId('shared-copy-origin');
@@ -47,6 +46,9 @@ describe('SharedFromBadge', () => {
         await waitFor(() =>
             expect(decodeURIComponent(details.querySelector('a')?.getAttribute('href') || '')).toContain(ORIGIN_URN),
         );
+        const links = getAllByRole('link');
+        expect(links).toHaveLength(1);
+        expect(details).toContainElement(links[0]);
     });
 
     it('names the origin without a link when its URN is unresolved', async () => {
