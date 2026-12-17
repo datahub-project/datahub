@@ -332,8 +332,8 @@ class StateProviderWrapper:
             )
         return self._previous_stale_urns[job_id]
 
-    def record_as_emitted(self, urns: Iterable[str]) -> None:
-        """Track `urns` in this run's stale-removal checkpoint as if the run had
+    def mark_present(self, urns: Iterable[str]) -> None:
+        """Mark `urns` present in this run's stale-removal checkpoint, as if the run had
         emitted them.
 
         For entities the source confirmed exist without emitting them, such as
@@ -383,6 +383,9 @@ class StateProviderWrapper:
         Pass `urns` instead of `matches` when the kept URNs are known, such as
         ones taken from `previous_stale_urns()`: they are looked up, not matched.
         Only URNs in the previous run's checkpoint are kept either way.
+
+        The same matcher passed for several scopes, as `SkippedPaths` is for each
+        skipped listing, is asked once per URN; every scope is still reported.
 
         The matcher sees only the URN string, because that is all a checkpoint
         stores. URNs that hash their key, such as containers, cannot be read back;

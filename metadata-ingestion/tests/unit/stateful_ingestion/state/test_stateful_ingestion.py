@@ -882,7 +882,7 @@ def test_a_keep_registered_after_stale_removal_ran_fails_the_run() -> None:
 
 
 def test_sources_never_write_to_the_stale_removal_handler() -> None:
-    # Sources record entities through `state_provider.record_as_emitted` or keep
+    # Sources record entities through `state_provider.mark_present` or keep
     # them through `keep_from_stale_removal`, so every write goes through one place.
     source_dir = pathlib.Path(datahub.ingestion.source.__file__).parent
     offenders = [

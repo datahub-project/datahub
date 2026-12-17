@@ -3987,7 +3987,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if archive:
                 # Tracked while its file says retired, so stale removal
                 # soft-deletes it, like the rest of the file, once the file goes.
-                self.state_provider.record_as_emitted([urn])
+                self.state_provider.mark_present([urn])
                 if (
                     not removed
                     and stored[urn].lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
@@ -4429,10 +4429,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._keep_contract(urn)
 
     def _keep_contract(self, urn: str) -> None:
-        # Recorded, not kept: a contract linked in DataHub may be missing from the
+        # Marked present, not kept: a contract linked in DataHub may be missing from the
         # last checkpoint, and a keep only covers what the last run had.
         self._kept_contract_urns.add(urn)
-        self.state_provider.record_as_emitted([urn])
+        self.state_provider.mark_present([urn])
 
     def _finish_held_contracts(self) -> Iterable[MetadataWorkUnit]:
         """Writes the held contracts whose tables this run freed, soft-deleting
@@ -4547,12 +4547,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not previous:
             return
         # Anything the previous run wrote may come from what couldn't be read.
-        # Recorded, not kept: what stale removal still deletes is then only
+        # Marked present, not kept: what stale removal still deletes is then only
         # `removed`, contracts this run retired on purpose. Left out of
         # `fail_safe_threshold`, the kept ones would leave only those retirements
         # to measure, and with little read the run would fail instead of
         # retiring them.
-        self.state_provider.record_as_emitted(previous)
+        self.state_provider.mark_present(previous)
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"

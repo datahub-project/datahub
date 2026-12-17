@@ -282,10 +282,10 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             partial(auto_stale_entity_removal, self.stale_entity_removal_handler),
         ]
 
-    def _keep_previous_entity(self, urn: str) -> None:
+    def _keep_previous_entities(self, scope: str, urns: List[str]) -> None:
         # Only a URN from the previous run is kept: soft-deleting a never-emitted
         # URN would create an empty entity.
-        self.state_provider.keep_from_stale_removal(urn, urns=[urn])
+        self.state_provider.keep_from_stale_removal(scope, urns=urns)
 
     def _keep_previous_entities_of_type(self, entity_type: str) -> None:
         self.state_provider.keep_from_stale_removal(
@@ -690,8 +690,10 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             env=self.config.env,
             platform_instance=self.config.platform_instance,
         )
-        self._keep_previous_entity(str(flow_urn))
-        self._keep_previous_entity(str(DataJobUrn(flow_urn, ORCHESTRATE_JOB_ID)))
+        self._keep_previous_entities(
+            f"taskflow {tf.name}",
+            [str(flow_urn), str(DataJobUrn(flow_urn, ORCHESTRATE_JOB_ID))],
+        )
 
     def _make_taskflow(self, tf: IdmcObject) -> DataFlow:
         display = tf.name or tf.id
@@ -796,7 +798,10 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         ):
             # Export failed, so the steps are unknown rather than empty. With
             # no id there is no export to retry, so the job is dropped instead.
-            self._keep_previous_entity(str(DataJobUrn(flow.urn, ORCHESTRATE_JOB_ID)))
+            self._keep_previous_entities(
+                f"steps of taskflow {tf.name}",
+                [str(DataJobUrn(flow.urn, ORCHESTRATE_JOB_ID))],
+            )
             return
         if definition is None or not definition.steps:
             return

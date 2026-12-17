@@ -179,7 +179,7 @@ def test_failed_file_fetch_keeps_previous_import_and_warns() -> None:
     handler = source.stale_entity_removal_handler
     handler.checkpointing_enabled = True
     recorded = MagicMock()
-    source.state_provider.record_as_emitted = recorded  # type: ignore[method-assign]
+    source.state_provider.mark_present = recorded  # type: ignore[method-assign]
     source.state_provider.get_last_checkpoint = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(state=MagicMock(urns=[previous_urn]))
     )

@@ -913,8 +913,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _preserve_genie_agent_urn(self, urn: str) -> None:
         # A warned space is not emitted, so stale removal would soft-delete it.
         # Only a URN from the previous run is kept; a space never ingested is
-        # not tracked.
-        self.state_provider.keep_from_stale_removal(urn, urns=[urn])
+        # not tracked. Each space's own warning names it, so the kept-entities
+        # warning lists them under one scope.
+        self.state_provider.keep_from_stale_removal(
+            "Genie spaces that could not be read", urns=[urn]
+        )
 
     def _preserve_all_genie_agent_urns(self) -> None:
         # Genie is the only aiAgent producer in this source, so after a listing

@@ -383,7 +383,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             ).as_workunit()
 
     def _record_unchanged(self, urn: str) -> None:
-        self.state_provider.record_as_emitted([urn])
+        self.state_provider.mark_present([urn])
         if self._unchanged_urn is None:
             self._unchanged_urn = urn
 

@@ -1106,7 +1106,7 @@ def test_retired_contract_is_kept_when_lifecycle_stages_are_unreadable(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    with patch.object(src.state_provider, "record_as_emitted") as recorded:
+    with patch.object(src.state_provider, "mark_present") as recorded:
         workunits = list(src.get_workunits_internal())
 
     urn = "urn:li:dataContract:test-contract-1/t"
@@ -1178,7 +1178,7 @@ def test_retired_contract_is_archived_where_the_server_accepts_it(
         data_contract_urn="id",
         verify_physical_urns_exist=False,
     )
-    with patch.object(src.state_provider, "record_as_emitted") as recorded:
+    with patch.object(src.state_provider, "mark_present") as recorded:
         workunits = list(src.get_workunits_internal())
 
     urn = "urn:li:dataContract:test-contract-1/t"
@@ -2051,7 +2051,7 @@ def test_skipped_contract_from_an_earlier_run_is_not_stale_removed(
     tmp_path: pathlib.Path, contracts: Dict[str, Dict[str, Any]], kept: bool
 ) -> None:
     src = _bound_with_graph(tmp_path, _graph_with_table_contracts(contracts))
-    with patch.object(src.state_provider, "record_as_emitted") as recorded:
+    with patch.object(src.state_provider, "mark_present") as recorded:
         workunits = list(src.get_workunits_internal())
 
     assert not _aspects_of(workunits, DataContractPropertiesClass)

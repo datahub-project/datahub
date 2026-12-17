@@ -58,7 +58,7 @@ class IncrementalMixin(DataConnectionMixin):
         ).hexdigest()
 
     def _keep_in_stale_state(self, urn: str) -> None:
-        self.state_provider.record_as_emitted([urn])
+        self.state_provider.mark_present([urn])
 
     def _load_checkpoint(
         self, app_id: str, failures: Optional[List[str]] = None

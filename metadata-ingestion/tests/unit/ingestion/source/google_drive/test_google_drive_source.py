@@ -417,7 +417,7 @@ def test_unchanged_document_is_skipped_but_kept_in_state() -> None:
 
     svc = build_fixture_service()
     source = make_source(svc, graph=graph_returning(infos))
-    with mock.patch.object(source.state_provider, "record_as_emitted") as recorded:
+    with mock.patch.object(source.state_provider, "mark_present") as recorded:
         aspects = run(source)
 
     assert DOC_RUNBOOK not in exported_ids(svc)
@@ -506,7 +506,7 @@ def test_unchanged_folders_are_skipped_but_kept_in_state() -> None:
     source = make_source(
         build_fixture_service(), graph=graph_returning(stored_infos(first))
     )
-    with mock.patch.object(source.state_provider, "record_as_emitted") as recorded:
+    with mock.patch.object(source.state_provider, "mark_present") as recorded:
         aspects = run(source)
 
     for folder_id in (ROOT_A, ENG, SPECS):
@@ -757,7 +757,7 @@ def test_failed_export_stops_the_run_when_continue_on_failure_is_false() -> None
 
 def test_doc_too_large_to_export_is_skipped_even_without_continue_on_failure() -> None:
     source = make_source(build_fixture_service(), continue_on_failure=False)
-    with mock.patch.object(source.state_provider, "record_as_emitted") as recorded:
+    with mock.patch.object(source.state_provider, "mark_present") as recorded:
         aspects = run(source)
 
     # Left to stale removal: Drive will never export it.

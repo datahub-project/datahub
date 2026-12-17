@@ -1784,7 +1784,7 @@ def _keep_writer_of_unmapped_store(
     with (
         patch.object(source.app_state, "previous", return_value=previous),
         patch.object(source.app_state, "record") as record,
-        patch.object(source.state_provider, "record_as_emitted") as recorded,
+        patch.object(source.state_provider, "mark_present") as recorded,
     ):
         source._keep_unchanged_app(UnchangedApp(id="app-2", fingerprint="f"))
         # A fully read app's lineage graph reads the file.
