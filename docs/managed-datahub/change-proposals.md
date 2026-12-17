@@ -215,6 +215,16 @@ The proposal appears in the **Task Center** for users who can review it: `Manage
 
 Proposals will be visible inside your **Task Center**, which is accessible via the navigation sidebar. From the task center, you can choose to accept or deny proposals sourced for assets you are responsible for.
 
+### Requiring a Note on Review Decisions
+
+This feature is not enabled by default; contact your DataHub representative to enable it.
+
+Admins can require reviewers to explain their decision with a note. Go to **Settings > Manage > Proposals** and, for each proposal type, choose whether a note is required to **Approve**, to **Reject**, or both, then click **Save**. Types are grouped into **Asset metadata** (tags, glossary terms, description, owners, domain, structured properties, lifecycle stage, data contract), **New entities** (glossary term, term group, domain, data product), **Context** (documents, evals, observation clusters) and **Workflows** (workflow requests). Types whose feature is not enabled are not listed, and no note is required for them. A group checkbox turns the requirement on or off for the whole group. The page is shown to users with the `Manage Platform Settings` privilege. No note is required until an admin turns it on.
+
+When a note is required, reviewers must enter one before they can approve or reject, for single and bulk decisions, in the Task Center, on an asset, and on the review pages for documents, evals and observation clusters. For workflow requests, the review comment is the note.
+
+The requirement also applies to the `acceptProposals`, `rejectProposals` and `reviewActionWorkflowFormRequest` GraphQL mutations: a call without a required note fails, so automated pipelines and AI agents must pass one. The note is stored with the decision and returned by the API, so the proposer and downstream automation can read the reason.
+
 ## Change Proposal Notifications
 
 You can enable notifications in the following scenarios:
