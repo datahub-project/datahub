@@ -337,7 +337,7 @@ class RepositoryDocumentsSourceBase(
                     f"Could not import any of the {self.report.repositories_failed.total_elements} "
                     "repositories; see the 'Repository skipped' warnings."
                 )
-            self._keep_previous_documents()
+            self._keep_previous_documents("every repository")
             self.report.warning(
                 title="No repositories to import",
                 message=(
@@ -370,7 +370,7 @@ class RepositoryDocumentsSourceBase(
         # The checkpoint does not record which repository a URN came from, so
         # every previous document is kept, not just this repository's.
         self.report.repositories_failed.append(repository)
-        self._keep_previous_documents()
+        self._keep_previous_documents(f"repository {repository}")
         self.report.warning(
             title="Repository skipped",
             message=(
@@ -400,7 +400,7 @@ class RepositoryDocumentsSourceBase(
             self.report.tree_truncated = True
             # Files missing from a partial listing must not be treated as deleted
             # from the repository.
-            self._keep_previous_documents()
+            self._keep_previous_documents(f"truncated file tree of {owner_repo}")
             self.report.warning(
                 title="Repository tree truncated",
                 message=(
@@ -420,7 +420,7 @@ class RepositoryDocumentsSourceBase(
             total_matches = len(files)
             files = files[: self.config.max_files]
             self.report.files_truncated_by_limit = True
-            self._keep_previous_documents()
+            self._keep_previous_documents(f"files of {owner_repo} past max_files")
             self.report.warning(
                 title="Matching files truncated by max_files",
                 message=(
@@ -1094,14 +1094,14 @@ class RepositoryDocumentsSourceBase(
             )
         return self._last_checkpoint_urns
 
-    def _keep_previous_documents(self) -> None:
-        """Carry the last run's documents into this run's state.
+    def _keep_previous_documents(self, scope: str) -> None:
+        """Keep the last run's documents from stale removal.
 
         Used when the file listing is partial, so stale removal cannot tell a
-        deleted file from one that was not listed.
+        deleted file from one that was not listed. The checkpoint does not record
+        which repository or file a URN came from, so every document is kept.
         """
-        for urn in self._previous_document_urns():
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self.state_provider.keep_from_stale_removal(scope, lambda urn: True)
 
     def _register_hierarchy(
         self, source_id: str, title: str, parent_source_id: Optional[str]

@@ -2525,22 +2525,16 @@ def test_unknown_references_keep_the_projects_metrics_from_the_last_run(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
     source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
-    handler = source.stale_entity_removal_handler
     this_project = f"urn:li:metric:(urn:li:dataPlatform:microstrategy,{PROJECT_ID},M-1)"
     other_project = "urn:li:metric:(urn:li:dataPlatform:microstrategy,other,M-2)"
     dataset = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,x.y,PROD)"
-    last = MagicMock()
-    last.state.urns = [this_project, other_project, dataset]
+    kept_before = source.report.metrics_kept_for_unknown_references
 
-    with (
-        patch.object(handler, "is_checkpointing_enabled", return_value=True),
-        patch.object(handler.state_provider, "get_last_checkpoint", return_value=last),
-        patch.object(handler, "add_entity_to_state") as add,
-    ):
-        source._keep_previous_metrics(PROJECT_ID)
+    source._keep_previous_metrics(PROJECT_ID)
+    keeps = source.state_provider.stale_removal_keeps
 
-    add.assert_called_once_with("metric", this_project)
-    assert source.report.metrics_kept_for_unknown_references == 1
+    assert keeps.select([this_project, other_project, dataset]) == [this_project]
+    assert source.report.metrics_kept_for_unknown_references == kept_before + 1
 
 
 def test_changed_metric_reads_the_dashboards_using_it(

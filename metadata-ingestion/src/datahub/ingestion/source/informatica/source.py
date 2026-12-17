@@ -297,14 +297,17 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         return self._previous_state_urns
 
     def _keep_previous_entity(self, urn: str) -> None:
-        # Soft-deleting a never-emitted URN would create an empty entity.
-        if urn in self._get_previous_state_urns():
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        # Only a URN from the previous run is kept: soft-deleting a never-emitted
+        # URN would create an empty entity.
+        self.state_provider.keep_from_stale_removal(
+            urn, lambda previous: previous == urn
+        )
 
     def _keep_previous_entities_of_type(self, entity_type: str) -> None:
-        for urn in self._get_previous_state_urns():
-            if guess_entity_type(urn) == entity_type:
-                self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self.state_provider.keep_from_stale_removal(
+            f"every {entity_type}",
+            lambda previous: guess_entity_type(previous) == entity_type,
+        )
 
     def _skip_previously_tracked_datasets(self) -> None:
         # Datasets belong to other connectors, but older state may list them.
