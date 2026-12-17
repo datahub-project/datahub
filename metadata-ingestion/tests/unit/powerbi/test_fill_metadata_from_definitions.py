@@ -31,6 +31,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FabricItem,
     FabricLroTimeoutError,
     ItemDefinition,
+    LakehouseSqlEndpoint,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import (
     PowerBiAPI,
@@ -48,6 +49,8 @@ MODEL_A = "05169CD2-E713-41E6-9600-1D8066D95445"
 MODEL_B = "7A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
 LAKEHOUSE_ID = "3C4D5E6F-7A8B-4C9D-8E0F-1A2B3C4D5E6F"
 SQL_ENDPOINT_ID = "6F2E7D8C-9B0A-4C1D-8E2F-3A4B5C6D7E8F"
+WAREHOUSE_ID = "9A8B7C6D-5E4F-4A3B-8C2D-1E0F9A8B7C6D"
+ENDPOINT_HOST = "abc123.datawarehouse.fabric.microsoft.com"
 
 TABLE_TMDL = """table Policies
 
@@ -145,7 +148,10 @@ def _api(
 
     fabric = MagicMock()
     fabric.list_items.return_value = items if items is not None else []
-    fabric.get_lakehouse_sql_endpoint_id.return_value = SQL_ENDPOINT_ID
+    fabric.get_lakehouse_sql_endpoint.return_value = LakehouseSqlEndpoint(
+        id=SQL_ENDPOINT_ID, connection_string=ENDPOINT_HOST
+    )
+    fabric.get_warehouse_connection_string.return_value = ENDPOINT_HOST
     definitions = definitions if definitions is not None else {MODEL_A: _definition()}
 
     def get_item_definition(
@@ -160,6 +166,10 @@ def _api(
     return make_api(
         config or _config(), regular_resolver=regular, fabric_resolver=fabric
     )
+
+
+def _endpoint_api(**kwargs: Any) -> PowerBiAPI:
+    return _api(config=_config(extract_fabric_endpoint_lineage=True), **kwargs)
 
 
 def test_workspace_type_filter_excludes_workspace_without_api_calls() -> None:
@@ -537,7 +547,18 @@ def test_fabric_item_listing_failure_keeps_datasets() -> None:
     assert any(w.title == "Fabric Items Not Listed" for w in api.reporter.warnings)
 
 
-def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully() -> None:
+@pytest.mark.parametrize(
+    "endpoint_lineage,title",
+    [
+        pytest.param(True, "Fabric Endpoint Not Resolved", id="endpoint_lineage"),
+        pytest.param(
+            False, "Lakehouse SQL Endpoint Not Resolved", id="directlake_only"
+        ),
+    ],
+)
+def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully(
+    endpoint_lineage: bool, title: str
+) -> None:
     items = [
         FabricItem(LAKEHOUSE_ID, "Claims_Lakehouse", "Lakehouse", WORKSPACE_ID),
         FabricItem(SQL_ENDPOINT_ID, "Claims_Lakehouse", "SQLEndpoint", WORKSPACE_ID),
@@ -551,17 +572,176 @@ def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully() -> None
     assert endpoint.physical_item_ids == [LAKEHOUSE_ID]
     assert workspace.fabric_artifacts[LAKEHOUSE_ID].artifact_type == "Lakehouse"
 
-    api = _api(items=items)
-    api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint_id.side_effect = (  # type: ignore[attr-defined]
+    api = _api(
+        items=items,
+        config=_config(extract_fabric_endpoint_lineage=endpoint_lineage),
+    )
+    api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.side_effect = (  # type: ignore[attr-defined]
         _http_error(500)
     )
     workspace = _workspace()
     api.fill_metadata_from_definitions([workspace])
 
     assert workspace.fabric_artifacts[SQL_ENDPOINT_ID].physical_item_ids is None
-    assert any(
-        w.title == "Lakehouse SQL Endpoint Not Resolved" for w in api.reporter.warnings
+    assert api.reporter.fabric_lakehouse_endpoints_unresolved == 1
+    assert api.reporter.fabric_lakehouse_endpoints_registered == 0
+    assert title in {w.title for w in api.reporter.warnings}
+
+
+def test_lakehouse_endpoint_host_is_recorded() -> None:
+    items = [FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)]
+    api = _api(items=items)
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        pytest.param(LakehouseSqlEndpoint(id=SQL_ENDPOINT_ID), id="no_host"),
+        pytest.param(None, id="no_endpoint"),
+    ],
+)
+def test_lakehouse_only_workspace_without_host_is_warned(
+    endpoint: Optional[LakehouseSqlEndpoint],
+) -> None:
+    api = _endpoint_api(
+        items=[FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)]
     )
+    api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.return_value = endpoint  # type: ignore[attr-defined]
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == set()
+    assert "Fabric Endpoint Host Unknown" in {w.title for w in api.reporter.warnings}
+
+
+@pytest.mark.parametrize("endpoint_lineage", [True, False])
+def test_lakehouse_without_sql_endpoint_is_counted_and_warned(
+    endpoint_lineage: bool,
+) -> None:
+    items = [FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)]
+    api = _api(
+        items=items,
+        config=_config(extract_fabric_endpoint_lineage=endpoint_lineage),
+    )
+    api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.return_value = None  # type: ignore[attr-defined]
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+    assert list(workspace.fabric_artifacts) == [LAKEHOUSE_ID]
+    assert api.reporter.fabric_lakehouse_endpoints_unresolved == 1
+    # Without the flag a lakehouse without an endpoint stays silent, as it
+    # was before Sql.Database endpoint lineage.
+    assert (
+        "Fabric Endpoint Not Resolved" in {w.title for w in api.reporter.warnings}
+    ) == endpoint_lineage
+
+
+def test_warehouse_registered_as_its_own_endpoint() -> None:
+    api = _api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    # A warehouse's SQL endpoint id is the warehouse id: the DirectLake path
+    # resolves the artifact directly, no properties call is needed.
+    warehouse = workspace.fabric_artifacts[WAREHOUSE_ID]
+    assert warehouse.artifact_type == "Warehouse"
+    assert list(workspace.fabric_artifacts) == [WAREHOUSE_ID]
+    assert api.reporter.fabric_warehouse_endpoints_registered == 1
+    assert api.reporter.fabric_lakehouse_endpoints_unresolved == 0
+    api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.assert_not_called()  # type: ignore[attr-defined]
+
+
+def test_warehouse_only_workspace_records_endpoint_host() -> None:
+    api = _endpoint_api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+
+    api = _endpoint_api(
+        items=[
+            FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID),
+            FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
+        ]
+    )
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+    api._PowerBiAPI__fabric_resolver.get_warehouse_connection_string.assert_not_called()  # type: ignore[attr-defined]
+
+
+def test_endpoint_host_is_not_fetched_without_endpoint_lineage() -> None:
+    api = _api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == set()
+    assert WAREHOUSE_ID in workspace.fabric_artifacts
+    assert "Fabric Endpoint Host Unknown" not in {
+        w.title for w in api.reporter.warnings
+    }
+    api._PowerBiAPI__fabric_resolver.get_warehouse_connection_string.assert_not_called()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "lakehouse_failure",
+    [
+        pytest.param(_http_error(500), id="http_error"),
+        pytest.param(None, id="no_endpoint"),
+    ],
+)
+def test_warehouse_supplies_host_when_lakehouse_endpoint_fails(
+    lakehouse_failure: Optional[Exception],
+) -> None:
+    api = _endpoint_api(
+        items=[
+            FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID),
+            FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
+        ]
+    )
+    resolver = api._PowerBiAPI__fabric_resolver  # type: ignore[attr-defined]
+    if lakehouse_failure is None:
+        resolver.get_lakehouse_sql_endpoint.return_value = None
+    else:
+        resolver.get_lakehouse_sql_endpoint.side_effect = lakehouse_failure
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+    resolver.get_warehouse_connection_string.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(_http_error(500), id="http_error"),
+        pytest.param(None, id="no_connection_string"),
+    ],
+)
+def test_warehouse_endpoint_host_unknown_leaves_hosts_empty(
+    failure: Optional[Exception],
+) -> None:
+    api = _endpoint_api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    resolver = api._PowerBiAPI__fabric_resolver  # type: ignore[attr-defined]
+    if failure is None:
+        resolver.get_warehouse_connection_string.return_value = None
+    else:
+        resolver.get_warehouse_connection_string.side_effect = failure
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == set()
+    assert WAREHOUSE_ID in workspace.fabric_artifacts
+    assert "Fabric Endpoint Host Unknown" in {w.title for w in api.reporter.warnings}
 
 
 @pytest.mark.parametrize(

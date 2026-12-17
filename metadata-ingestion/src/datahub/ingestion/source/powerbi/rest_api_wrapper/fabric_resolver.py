@@ -10,6 +10,9 @@ import msal
 import requests
 
 from datahub.configuration.common import ConfigurationError
+from datahub.ingestion.source.common.m_query.fabric_endpoint import (
+    fabric_sql_endpoint_host,
+)
 from datahub.ingestion.source.powerbi.config import Constant
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,8 @@ KEY_PAYLOAD = "payload"
 KEY_FORMAT = "format"
 KEY_PROPERTIES = "properties"
 KEY_SQL_ENDPOINT_PROPERTIES = "sqlEndpointProperties"
+KEY_CONNECTION_STRING = "connectionString"
+KEY_CONNECTION_INFO = "connectionInfo"
 KEY_WORKSPACE_ID = "workspaceId"
 KEY_ERROR = "error"
 KEY_ERROR_CODE = "errorCode"
@@ -105,6 +110,15 @@ def is_unsupported_item_error(e: Exception) -> bool:
             and body.get(KEY_ERROR_CODE) == ERROR_OPERATION_NOT_SUPPORTED
         )
     return False
+
+
+@dataclass
+class LakehouseSqlEndpoint:
+    """A lakehouse's SQL analytics endpoint: its id and the host clients
+    connect to (shared by every endpoint of the workspace)."""
+
+    id: str
+    connection_string: Optional[str] = None
 
 
 @dataclass
@@ -273,18 +287,55 @@ class FabricDefinitionResolver:
             )
         return items
 
-    def get_lakehouse_sql_endpoint_id(
+    def get_lakehouse_sql_endpoint(
         self, workspace_id: str, lakehouse_id: str
-    ) -> Optional[str]:
-        """The SQL analytics endpoint id a DirectLake model's shared expression
-        points at (``Sql.Database(server, <endpoint id>)``)."""
+    ) -> Optional[LakehouseSqlEndpoint]:
+        """The SQL analytics endpoint a DirectLake model's shared expression
+        points at (``Sql.Database(server, <endpoint id>)``); None when the
+        lakehouse reports none yet. The host is None unless it is a Fabric
+        SQL endpoint host: it gates display-name matching, so a wrong one
+        would block every match."""
         body = self._get(
             f"{self._base_url}/workspaces/{workspace_id}/lakehouses/{lakehouse_id}"
         )
         properties = body.get(KEY_PROPERTIES) or {}
         endpoint = properties.get(KEY_SQL_ENDPOINT_PROPERTIES) or {}
         endpoint_id = endpoint.get(Constant.ID)
-        return endpoint_id if isinstance(endpoint_id, str) and endpoint_id else None
+        if not isinstance(endpoint_id, str) or not endpoint_id:
+            return None
+        return LakehouseSqlEndpoint(
+            id=endpoint_id,
+            connection_string=fabric_sql_endpoint_host(
+                endpoint.get(KEY_CONNECTION_STRING)
+            ),
+        )
+
+    def get_warehouse_connection_string(
+        self, workspace_id: str, warehouse_id: str
+    ) -> Optional[str]:
+        """The SQL endpoint host of a warehouse's workspace (every endpoint of
+        a workspace shares it); None when the properties name no Fabric SQL
+        endpoint host, since a wrong host would block every display-name
+        match."""
+        body = self._get(
+            f"{self._base_url}/workspaces/{workspace_id}/warehouses/{warehouse_id}"
+        )
+        properties = body.get(KEY_PROPERTIES) or {}
+        # The host sits in one of these depending on the warehouse's API
+        # version.
+        candidates = [properties.get(KEY_CONNECTION_STRING)]
+        for key in (KEY_SQL_ENDPOINT_PROPERTIES, KEY_CONNECTION_INFO):
+            nested = properties.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested.get(KEY_CONNECTION_STRING))
+        return next(
+            (
+                host
+                for host in map(fabric_sql_endpoint_host, candidates)
+                if host is not None
+            ),
+            None,
+        )
 
     def get_item_definition(
         self,

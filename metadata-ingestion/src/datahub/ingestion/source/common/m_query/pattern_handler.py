@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -49,10 +50,14 @@ from datahub.ingestion.source.common.m_query.data_classes import (
     DataAccessFunctionDetail,
     DataflowReference,
     DataPlatformTable,
+    FabricSqlEndpointReference,
     FunctionName,
     IdentifierAccessor,
     Lineage,
     ReferencedTable,
+)
+from datahub.ingestion.source.common.m_query.fabric_endpoint import (
+    fabric_sql_endpoint_host,
 )
 from datahub.ingestion.source.common.m_query.instance_resolver import (
     AbstractDataPlatformInstanceResolver,
@@ -66,6 +71,7 @@ from datahub.ingestion.source.common.m_query.odbc import (
     DB2_PLATFORM,
     INFORMIX_PLATFORM,
     TERADATA_PLATFORM,
+    extract_database,
     extract_dsn,
     extract_platform,
     extract_server,
@@ -89,6 +95,43 @@ logger = logging.getLogger(__name__)
 _BIGQUERY_PLATFORM_NAME = (
     SupportedDataPlatform.GOOGLE_BIGQUERY.value.datahub_data_platform_name
 )
+
+# Record keys of the ``Source{[Schema=..., Item=...]}`` navigation step.
+_ACCESSOR_KEY_SCHEMA = "Schema"
+_ACCESSOR_KEY_ITEM = "Item"
+
+
+# Segments of the mssql dataset name a native query resolves to; any platform
+# instance prefix sits before them.
+_MSSQL_QUALIFIED_NAME_PARTS = 3
+
+
+def _split_mssql_qualified_name(
+    name: str, platform_instance: Optional[str], database: Optional[str] = None
+) -> Optional[Tuple[str, str, str]]:
+    """``(database, schema, table)`` from an mssql dataset name.
+
+    The name is ``[instance.]database.schema.table`` with the parts joined by
+    unescaped dots, so the platform instance the URN was built with is
+    stripped first; the first two remaining segments are then the database
+    and schema, and the rest is the table, which keeps a bracketed table
+    name containing a dot (``[v1.data]``) whole. *database*, when the query
+    named it outside the SQL (a connection argument), is matched as a whole
+    first so a database with a dot in its name is not split. None when fewer
+    than three segments remain."""
+    if platform_instance:
+        prefix = f"{platform_instance.lower()}."
+        if name.lower().startswith(prefix):
+            name = name[len(prefix) :]
+    if database and name.lower().startswith(f"{database.lower()}."):
+        schema, sep, table = name[len(database) + 1 :].partition(".")
+        if sep and schema and table:
+            return name[: len(database)], schema, table
+    parts = name.split(".")
+    if len(parts) < _MSSQL_QUALIFIED_NAME_PARTS:
+        return None
+    return parts[0], parts[1], ".".join(parts[2:])
+
 
 # First enum entry wins when multiple PowerBI names share a DataHub platform
 # (e.g. Databricks / DatabricksMultiCloud both map to "databricks").
@@ -485,11 +528,9 @@ def apply_table_rename_columns(
                 logic=info.logic,
             )
         )
-    return Lineage(
-        upstreams=lineage.upstreams,
-        column_lineage=updated,
-        downstream_names_are_powerbi_fields=lineage.downstream_names_are_powerbi_fields,
-    )
+    # replace() keeps the reference lists (dataflow, Fabric SQL endpoint) that a
+    # field-by-field rebuild would drop, which disabled the OneLake swap.
+    return dataclasses.replace(lineage, column_lineage=updated)
 
 
 def make_urn(
@@ -594,6 +635,72 @@ class AbstractLineage(ABC):
                 data_platform_pair=platform_pair or self.get_platform_pair(),
                 data_platform_server=server,
             )
+        )
+
+    def _fabric_endpoint_host(self, server: Optional[str]) -> Optional[str]:
+        """The Fabric SQL analytics endpoint host *server* names, or None when
+        it names none or extract_fabric_endpoint_lineage is off, so every
+        endpoint-specific default and warning stays behind the flag."""
+        if not server or not self.config.extract_fabric_endpoint_lineage:
+            return None
+        return fabric_sql_endpoint_host(server)
+
+    def _add_fabric_endpoint_references_from_urns(
+        self,
+        lineage: Lineage,
+        server: str,
+        platform_pair: Optional[DataPlatformPair] = None,
+        platform_detail: Optional[PlatformDetail] = None,
+        database: Optional[str] = None,
+    ) -> None:
+        """SQL over a Fabric SQL analytics endpoint (``[Query=...]``,
+        ``Value.NativeQuery`` or ODBC): one reference per mssql table
+        resolved, read back from the URN as ``[instance.]database.schema.table``.
+        A no-op unless `server` is a Fabric endpoint host and the platform
+        is mssql. *platform_detail* is the one the URNs were built with when
+        that was not resolved from `server` (an ODBC DSN); *database* is the
+        one the connection named, kept whole when it contains a dot."""
+        pair = platform_pair or self.get_platform_pair()
+        endpoint_host = self._fabric_endpoint_host(server)
+        if endpoint_host is None or pair.datahub_data_platform_name != (
+            SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
+        ):
+            return
+        # Strip the instance the URNs were built with.
+        platform_instance = (
+            platform_detail or self._resolve_platform_detail(server, pair)
+        ).platform_instance
+        for upstream in lineage.upstreams:
+            parts = _split_mssql_qualified_name(
+                DatasetUrn.from_string(upstream.urn).name,
+                platform_instance,
+                database,
+            )
+            if parts is None:
+                self._report_fabric_endpoint_shape_unsupported(
+                    endpoint_host,
+                    f"the query table {upstream.urn} is not database-qualified",
+                )
+                continue
+            database_name, schema_name, table_name = parts
+            lineage.fabric_endpoint_references.append(
+                FabricSqlEndpointReference(
+                    server=endpoint_host,
+                    database=database_name,
+                    schema_name=schema_name,
+                    table_name=table_name,
+                    mssql_urn=upstream.urn,
+                )
+            )
+
+    def _report_fabric_endpoint_shape_unsupported(
+        self, server: str, reason: str
+    ) -> None:
+        self.reporter.report_fabric_endpoint_m_shape_unsupported(
+            table=self.table.full_name,
+            server=server,
+            reason=reason,
+            message="A query reads a Fabric SQL analytics endpoint in a shape the connector cannot map to a OneLake table; the table keeps a generic mssql upstream (or none) instead.",
         )
 
     def _oracle_sql_has_unqualified_tables(self, query: str) -> bool:
@@ -1884,7 +1991,7 @@ class MSSqlLineage(TwoStepDataAccessPattern):
         if query:
             if self.config.enable_advance_lineage_sql_construct is False:
                 # Use previous parser to generate URN to keep backward compatibility
-                return Lineage(
+                lineage = Lineage(
                     upstreams=self.create_urn_using_old_parser(
                         query=query,
                         db_name=database,
@@ -1892,17 +1999,63 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                     ),
                     column_lineage=[],
                 )
-
-            return self.parse_custom_sql(
-                query=query,
-                database=database,
-                server=server,
-                schema=MSSqlLineage.DEFAULT_SCHEMA,
+            else:
+                lineage = self.parse_custom_sql(
+                    query=query,
+                    database=database,
+                    server=server,
+                    schema=MSSqlLineage.DEFAULT_SCHEMA,
+                )
+            self._add_fabric_endpoint_references_from_urns(
+                lineage, server, database=database
             )
+            return lineage
 
         # It is a regular case of MS-SQL
         logger.debug("Handling with regular case")
-        return self.two_level_access_pattern(data_access_func_detail)
+        lineage = self.two_level_access_pattern(data_access_func_detail)
+        endpoint_host = self._fabric_endpoint_host(server)
+        if endpoint_host:
+            self._add_fabric_endpoint_reference_from_navigation(
+                lineage,
+                endpoint_host,
+                database,
+                data_access_func_detail.identifier_accessor,
+            )
+        return lineage
+
+    def _add_fabric_endpoint_reference_from_navigation(
+        self,
+        lineage: Lineage,
+        server: str,
+        database: str,
+        accessor: Optional[IdentifierAccessor],
+    ) -> None:
+        """``Source{[Schema=..., Item=...]}`` over a Fabric endpoint: the
+        endpoint is a TDS view over OneLake tables, so the mapper swaps the
+        MSSQL edge for the OneLake one once it knows the item."""
+        table_name = accessor.items.get(_ACCESSOR_KEY_ITEM) if accessor else None
+        if not table_name:
+            self._report_fabric_endpoint_shape_unsupported(
+                server, "the navigation step has no Item"
+            )
+            return
+        if not lineage.upstreams:
+            self._report_fabric_endpoint_shape_unsupported(
+                server, "the navigation step resolved no table"
+            )
+            return
+        lineage.fabric_endpoint_references.append(
+            FabricSqlEndpointReference(
+                server=server,
+                database=database,
+                schema_name=accessor.items.get(_ACCESSOR_KEY_SCHEMA)
+                if accessor
+                else None,
+                table_name=table_name,
+                mssql_urn=lineage.upstreams[0].urn,
+            )
+        )
 
 
 class MSSqlMultiDatabaseLineage(AbstractLineage):
@@ -1931,6 +2084,14 @@ class MSSqlMultiDatabaseLineage(AbstractLineage):
         if server is None:
             logger.debug("Server not found in MSSQL Sql.Databases data access function")
             return Lineage.empty()
+        if self._fabric_endpoint_host(server) is not None:
+            # Sql.Databases(host){[Name=...]} is not mapped to OneLake yet.
+            self.reporter.report_fabric_endpoint_m_shape_unsupported(
+                table=self.table.full_name,
+                server=server,
+                reason="a Sql.Databases navigation",
+                message="A Sql.Databases navigation reads a Fabric SQL analytics endpoint; only Sql.Database queries are mapped to OneLake tables, so this table keeps a generic mssql upstream.",
+            )
 
         # Second is database name
         db_name = accessor.items.get("Name")
@@ -2274,12 +2435,23 @@ class NativeQueryLineage(AbstractLineage):
         server = data_access_tokens[1]
 
         if self.config.enable_advance_lineage_sql_construct is False:
-            return self.create_urn_using_old_parser(
+            lineage = self.create_urn_using_old_parser(
                 query=sql_query,
                 server=server,
             )
+            self._add_fabric_endpoint_references_from_urns(lineage, server)
+            return lineage
 
         database_name: Optional[str] = self.get_db_name(data_access_tokens)
+        if (
+            database_name is None
+            and platform == SupportedDataPlatform.MS_SQL
+            and self._fabric_endpoint_host(server)
+            and len(data_access_tokens) > 2
+        ):
+            # Sql.Database(host, database): a Fabric endpoint's database is
+            # the item, which the OneLake swap needs on every table.
+            database_name = data_access_tokens[2]
 
         if (
             database_name is None
@@ -2301,12 +2473,24 @@ class NativeQueryLineage(AbstractLineage):
                 context=f"table-full-name={self.table.full_name}, server={server}",
             )
 
-        return self.parse_custom_sql(
+        # An unqualified table on a Fabric endpoint lives in dbo, as for
+        # Sql.Database(..., [Query=...]); the OneLake swap needs all three parts.
+        default_schema = (
+            MSSqlLineage.DEFAULT_SCHEMA
+            if platform == SupportedDataPlatform.MS_SQL
+            and self._fabric_endpoint_host(server)
+            else None
+        )
+        lineage = self.parse_custom_sql(
             query=sql_query,
             server=server,
             database=database_name,
-            schema=None,
+            schema=default_schema,
         )
+        self._add_fabric_endpoint_references_from_urns(
+            lineage, server, database=database_name
+        )
+        return lineage
 
 
 _ODBC_NAVIGATION_KINDS: FrozenSet[str] = frozenset(
@@ -2395,6 +2579,11 @@ class OdbcLineage(AbstractLineage):
         server_name = extract_server(connect_string)
 
         dsn = extract_dsn(connect_string)
+        if not dsn and data_platform:
+            # A Fabric SQL analytics endpoint is usually reached with only
+            # Driver and Server; the host stands in for the DSN that keys the
+            # dsn_* mappings.
+            dsn = self._fabric_endpoint_host(server_name)
         if not dsn:
             self.reporter.warning(
                 title="Can not determine ODBC DSN",
@@ -2436,24 +2625,57 @@ class OdbcLineage(AbstractLineage):
             server_name = "unknown"
 
         platform_detail = self._resolve_platform_detail(server_name, platform_pair)
+        # A DSN-mapped string replaced server_name with the DSN above; the
+        # endpoint host is still in its Server= part.
+        endpoint_server = extract_server(connect_string) or server_name
+        fabric_endpoint = (
+            self._fabric_endpoint_host(endpoint_server) is not None
+            and platform_pair.datahub_data_platform_name
+            == SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
+        )
+        connect_database = extract_database(connect_string) if fabric_endpoint else None
 
         # Odbc.Query always carries SQL, so it must not fall into navigation when
         # the SQL is not a bare SELECT (e.g. UNION, CALL, or unparseable SQL).
         if data_access_func_detail.data_access_function_name == (
             FunctionName.ODBC_QUERY.value
         ) or self.is_sql_query(query, platform_pair.datahub_data_platform_name):
-            return self.query_lineage(
-                query, platform_pair, server_name, dsn, platform_detail
-            )
-        else:
-            return self.expression_lineage(
-                data_access_func_detail,
-                data_platform,
+            # The OneLake swap needs database.schema.table: on an endpoint the
+            # warehouse is the connect string's Database= and an unqualified
+            # table lives in dbo, as for Sql.Database(..., [Query=...]).
+            lineage = self.query_lineage(
+                query,
                 platform_pair,
                 server_name,
                 dsn,
                 platform_detail,
+                default_database=connect_database,
+                default_schema=(
+                    MSSqlLineage.DEFAULT_SCHEMA if fabric_endpoint else None
+                ),
             )
+            self._add_fabric_endpoint_references_from_urns(
+                lineage,
+                endpoint_server,
+                platform_pair,
+                platform_detail,
+                database=connect_database
+                or self._resolve_dsn_database_schema(dsn).database,
+            )
+            return lineage
+        # Navigation knows the database it selected, which may differ from the
+        # connect string's (or be its only source), so it adds the endpoint
+        # references itself.
+        return self.expression_lineage(
+            data_access_func_detail,
+            data_platform,
+            platform_pair,
+            server_name,
+            dsn,
+            platform_detail,
+            default_database=connect_database,
+            endpoint_server=endpoint_server,
+        )
 
     def _resolve_dsn_database_schema(self, dsn: str) -> _DsnDatabaseSchema:
         """Resolve the configured database (and optional schema) for a DSN.
@@ -2480,6 +2702,8 @@ class OdbcLineage(AbstractLineage):
         server_name: str,
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
+        default_database: Optional[str] = None,
+        default_schema: Optional[str] = None,
     ) -> Lineage:
         if not query:
             # Odbc.Query always routes here, so its SQL argument is None when it
@@ -2499,8 +2723,11 @@ class OdbcLineage(AbstractLineage):
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
-        database = dsn_levels.database
-        schema = dsn_levels.schema
+        # An explicit Database= in the connect string overrides the DSN's
+        # database, as in ODBC itself and in navigation; the schema default
+        # (dbo on a Fabric endpoint) is only a fallback, so a mapped schema wins.
+        database = default_database or dsn_levels.database
+        schema = dsn_levels.schema or default_schema
         if platform_pair.datahub_data_platform_name == ORACLE_PLATFORM:
             # Same rule as navigation: Oracle URNs carry a database only when
             # default_database opts into database.schema.table, and then the
@@ -3055,7 +3282,14 @@ class OdbcLineage(AbstractLineage):
         server_name: str,
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
+        default_database: Optional[str] = None,
+        endpoint_server: Optional[str] = None,
     ) -> Lineage:
+        """*default_database* is the database the connect string opens; a
+        navigation that starts below the database level is qualified with
+        it before falling back to dsn_to_database_schema. *endpoint_server*,
+        when it is a Fabric SQL analytics endpoint, adds the OneLake
+        reference for the table, split on the database the navigation used."""
         if platform_detail is None:
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
@@ -3126,6 +3360,7 @@ class OdbcLineage(AbstractLineage):
                 break
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
+        config_database = default_database or dsn_levels.database
         # default_database opts Oracle into database.schema.table URNs (the
         # standalone connector's add_database_name_to_urn=true).
         oracle_default_database = (
@@ -3140,7 +3375,7 @@ class OdbcLineage(AbstractLineage):
             database_name=database_name,
             schema_name=schema_name,
             table_name=table_name,
-            config_database=dsn_levels.database,
+            config_database=config_database,
             config_schema=dsn_levels.schema,
             oracle_default_database=oracle_default_database,
             navigation_items=navigation_items,
@@ -3173,6 +3408,14 @@ class OdbcLineage(AbstractLineage):
             ],
             column_lineage=column_lineage,
         )
+        if endpoint_server:
+            self._add_fabric_endpoint_references_from_urns(
+                result,
+                endpoint_server,
+                platform_pair,
+                platform_detail,
+                database=database_name or config_database,
+            )
 
         if platform_pair.datahub_data_platform_name != ATHENA_PLATFORM:
             return result

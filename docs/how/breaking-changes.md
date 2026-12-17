@@ -243,6 +243,37 @@ Links are affected the same way, without attribution: `add_institutional_memory`
 
 **Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
 
+### Power BI: opt-in OneLake lineage for Fabric Lakehouse and Warehouse SQL endpoints ([#20884](https://github.com/datahub-project/datahub/pull/20884))
+
+**Before:** a semantic-model table (or Dataflow Gen2 entity) that reads a Microsoft Fabric
+Lakehouse or Warehouse through its SQL analytics endpoint (an M query calling
+`Sql.Database("<endpoint>.datawarehouse.fabric.microsoft.com", ...)`) got its upstream lineage edge
+on a generic SQL Server (`mssql`) dataset.
+
+**Now:** nothing changes by default. With the new `extract_fabric_endpoint_lineage: true`, the edge
+lands on the OneLake table (`fabric-onelake` platform, the URN the OneLake connector emits). The
+flag works in both `metadata_api_mode` settings, because the admin scan also lists the workspace's
+Lakehouses and Warehouses. When you turn it on, with the default `incremental_lineage: false`, the
+edge is rewritten in place on the next run; no entity is deleted, but the old `mssql` dataset the
+edge pointed at no longer receives lineage from Power BI. With `incremental_lineage: true`, the new
+OneLake upstream is added while the old `mssql` upstream stays, so run once with
+`incremental_lineage: false` or remove the old upstream by hand. Endpoints that cannot be matched to
+a Lakehouse or Warehouse of the same workspace keep their `mssql` edge and are reported as warnings.
+The OneLake edge is kept even if you narrowed `dataset_type_mapping` to leave out SQL Server, the
+same as DirectLake lineage, so a table that had no upstream edge under such a mapping now gets one.
+
+**Action:** none unless you turn on `extract_fabric_endpoint_lineage`. If you do, ingest the Fabric
+items with the OneLake connector so the new edge lands on an existing dataset, and map the workspace id in `server_to_platform_instance` if that source sets a platform
+instance. By default Power BI lowercases lineage URNs while the OneLake connector keeps schema,
+table and column casing, so if those names use mixed case, add the pipeline-level
+`flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` to the Power BI ingestion recipe
+(see [Lineage URN casing](../../metadata-ingestion/docs/dev_guides/lineage_urn_casing.md)). It reconciles both table and column
+references with the OneLake datasets already in DataHub. Setting `convert_urns_to_lowercase: true`
+in the OneLake ingestion recipe aligns the table-level edges, but it also lowercases that connector's
+column names (column-level edges from Power BI keep the source's column casing) and re-keys datasets
+it already ingested. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI recipe only
+covers table navigations and DirectLake, not SQL queries.
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as

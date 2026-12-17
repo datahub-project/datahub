@@ -388,6 +388,20 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
     fabric_report_definitions_denied: int = 0
     dataset_parameters_failed: int = 0
     fabric_lro_timeouts: int = 0
+    # Fabric SQL analytics endpoints registered from the item listing: a
+    # warehouse is its own endpoint, a lakehouse's comes from its properties.
+    fabric_warehouse_endpoints_registered: int = 0
+    fabric_lakehouse_endpoints_registered: int = 0
+    # Lakehouses whose properties call failed, so their endpoint is unknown;
+    # DirectLake tables over them lose only the OneLake edge.
+    fabric_lakehouse_endpoints_unresolved: int = 0
+    # Distinct (table, endpoint, schema, table name) Sql.Database references
+    # over a Fabric endpoint host, not per emission: swapped for OneLake
+    # edges, naming an endpoint that is not among the workspace's items
+    # (mssql edge kept), or naming a display name shared by several items.
+    fabric_endpoint_references_resolved: int = 0
+    fabric_endpoint_references_unresolved: int = 0
+    fabric_endpoint_references_ambiguous: int = 0
     tmdl_tables_parsed: int = 0
     tmdl_parts_failed: int = 0
     tmdl_parts_incomplete: int = 0
@@ -1142,6 +1156,17 @@ class PowerBiDashboardSourceConfig(
         "so they cannot collide with a semantic model of the same name, and "
         "deliberately unaffected by `include_workspace_name_in_dataset_urn`. Adds one "
         "Fabric getDefinition call per dataflow. Requires `metadata_api_mode: workspace_apis`.",
+    )
+    extract_fabric_endpoint_lineage: bool = pydantic.Field(
+        default=False,
+        description="Map M sources that read a Fabric SQL analytics endpoint "
+        "(`Sql.Database` over a `*.datawarehouse.fabric.microsoft.com` host, a "
+        "`Value.NativeQuery` over one, or an ODBC connection to one) to the OneLake "
+        "table of the Lakehouse or Warehouse behind it (`fabric-onelake` platform) "
+        "instead of a generic `mssql` table. Unqualified tables in such queries are "
+        "read as `dbo`, and in `workspace_apis` mode a workspace with only warehouses "
+        "costs one warehouse properties call. Works in both metadata API modes. "
+        "DirectLake lineage does not need this flag.",
     )
 
     @classmethod

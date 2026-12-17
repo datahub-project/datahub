@@ -45,6 +45,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Dashboard,
     Dataflow,
     FabricArtifact,
+    FabricWorkspaceItems,
     Measure,
     Page,
     PowerBIDataset,
@@ -85,6 +86,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FabricItem,
     FabricLroTimeoutError,
     ItemDefinition,
+    LakehouseSqlEndpoint,
     is_unsupported_item_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser import (
@@ -411,6 +413,10 @@ class PowerBiAPI:
         # definition fetch, an unparseable mashup or member. Lineage that
         # reads one keeps what an earlier run stored.
         self.dataflows_failed: Set[str] = set()
+        # Lower-cased workspace id -> its Fabric items, kept for the run so a
+        # semantic model mapped from another workspace's report or tile
+        # resolves SQL endpoint lineage against its own workspace.
+        self.fabric_workspace_items: Dict[str, FabricWorkspaceItems] = {}
 
     def _new_fabric_resolver(
         self,
@@ -1671,11 +1677,18 @@ class PowerBiAPI:
     ) -> Dict[str, FabricArtifact]:
         """Lakehouse / Warehouse items plus their SQL analytics endpoints.
 
-        A DirectLake model's shared expression names the SQL endpoint id, not
-        the lakehouse, so each endpoint is registered as a SQLAnalyticsEndpoint
+        A DirectLake model's shared expression (and a ``Sql.Database`` query
+        over the endpoint host) names the SQL endpoint id, not the lakehouse,
+        so each lakehouse endpoint is registered as a SQLAnalyticsEndpoint
         artifact whose physical_item_ids point at the lakehouse; the existing
         DirectLake lineage path then resolves it exactly as it does for scan
-        results. A warehouse's endpoint id is the warehouse id itself.
+        results. A warehouse's endpoint id is the warehouse id itself, so the
+        Warehouse artifact doubles as its endpoint, as in scan results.
+
+        Datamarts, mirrored databases and SQL databases are left out on
+        purpose: the OneLake connector does not ingest their tables, so an
+        edge to them would point at a dataset that does not exist (a datamart
+        also exposes no endpoint id to a service principal).
         """
         artifacts: Dict[str, FabricArtifact] = {}
         for item in items:
@@ -1686,10 +1699,15 @@ class PowerBiAPI:
                     artifact_type=FABRIC_ARTIFACT_LAKEHOUSE,
                     workspace_id=workspace.id,
                 )
-                endpoint_id = self._lakehouse_sql_endpoint_id(workspace, item)
-                if endpoint_id:
-                    artifacts[endpoint_id] = FabricArtifact(
-                        id=endpoint_id,
+                endpoint = self._lakehouse_sql_endpoint(workspace, item)
+                if endpoint is not None:
+                    self.reporter.fabric_lakehouse_endpoints_registered += 1
+                    if endpoint.connection_string:
+                        workspace.fabric_sql_endpoint_hosts.add(
+                            endpoint.connection_string.strip().lower()
+                        )
+                    artifacts[endpoint.id] = FabricArtifact(
+                        id=endpoint.id,
                         name=item.display_name,
                         artifact_type=FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
                         workspace_id=workspace.id,
@@ -1697,12 +1715,15 @@ class PowerBiAPI:
                         physical_item_ids=[item.id],
                     )
             elif item.type == FABRIC_ITEM_WAREHOUSE:
+                self.reporter.fabric_warehouse_endpoints_registered += 1
                 artifacts[item.id] = FabricArtifact(
                     id=item.id,
                     name=item.display_name,
                     artifact_type=FABRIC_ARTIFACT_WAREHOUSE,
                     workspace_id=workspace.id,
                 )
+        if self.__config.extract_fabric_endpoint_lineage:
+            self._record_warehouse_endpoint_host(workspace, items)
         for item in items:
             if item.type == FABRIC_ITEM_SQL_ENDPOINT and item.id not in artifacts:
                 # Endpoint whose lakehouse is not in this workspace listing (or
@@ -1715,24 +1736,86 @@ class PowerBiAPI:
                 )
         return artifacts
 
-    def _lakehouse_sql_endpoint_id(
-        self, workspace: Workspace, item: FabricItem
-    ) -> Optional[str]:
+    def _record_warehouse_endpoint_host(
+        self, workspace: Workspace, items: List[FabricItem]
+    ) -> None:
+        """Every endpoint of a workspace shares one host, so a lakehouse's
+        already recorded it; a workspace with only warehouses needs one
+        warehouse properties call. Without a host, Sql.Database queries that
+        name an item by display name match on any host, which is reported."""
+        if workspace.fabric_sql_endpoint_hosts:
+            return
+        warehouse = next((i for i in items if i.type == FABRIC_ITEM_WAREHOUSE), None)
+        if warehouse is None:
+            if any(i.type == FABRIC_ITEM_LAKEHOUSE for i in items):
+                self.reporter.warning(
+                    title="Fabric Endpoint Host Unknown",
+                    message="No lakehouse reported a SQL endpoint host, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                    context=f"workspace={workspace.name} id={workspace.id}",
+                )
+            return
         try:
-            return self._require_fabric_resolver().get_lakehouse_sql_endpoint_id(
+            host = self._require_fabric_resolver().get_warehouse_connection_string(
+                workspace_id=workspace.id, warehouse_id=warehouse.id
+            )
+        except Exception as e:
+            self.log_http_error(
+                message=f"Unable to fetch warehouse {warehouse.id} properties"
+            )
+            self.reporter.warning(
+                title="Fabric Endpoint Host Unknown",
+                message="Warehouse properties could not be fetched, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                context=f"workspace={workspace.name}, warehouse={warehouse.display_name} id={warehouse.id}",
+                exc=e,
+            )
+            return
+        if not host:
+            self.reporter.warning(
+                title="Fabric Endpoint Host Unknown",
+                message="Warehouse properties named no SQL endpoint host, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
+                context=f"workspace={workspace.name}, warehouse={warehouse.display_name} id={warehouse.id}",
+            )
+            return
+        workspace.fabric_sql_endpoint_hosts.add(host.strip().lower())
+
+    def _lakehouse_sql_endpoint(
+        self, workspace: Workspace, item: FabricItem
+    ) -> Optional[LakehouseSqlEndpoint]:
+        try:
+            endpoint = self._require_fabric_resolver().get_lakehouse_sql_endpoint(
                 workspace_id=workspace.id, lakehouse_id=item.id
             )
         except Exception as e:
             self.log_http_error(
                 message=f"Unable to fetch lakehouse {item.id} properties"
             )
-            self.reporter.warning(
-                title="Lakehouse SQL Endpoint Not Resolved",
-                message="Lakehouse properties could not be fetched; DirectLake tables over it will have no lineage.",
-                context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
-                exc=e,
-            )
+            self.reporter.fabric_lakehouse_endpoints_unresolved += 1
+            if self.__config.extract_fabric_endpoint_lineage:
+                self.reporter.warning(
+                    title="Fabric Endpoint Not Resolved",
+                    message="Lakehouse properties could not be fetched, so its SQL analytics endpoint id is unknown; DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage (queries that name the lakehouse by display name still resolve).",
+                    context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+                    exc=e,
+                )
+            else:
+                self.reporter.warning(
+                    title="Lakehouse SQL Endpoint Not Resolved",
+                    message="Lakehouse properties could not be fetched; DirectLake tables over it will have no lineage.",
+                    context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+                    exc=e,
+                )
             return None
+        if endpoint is None:
+            self.reporter.fabric_lakehouse_endpoints_unresolved += 1
+        if endpoint is None and self.__config.extract_fabric_endpoint_lineage:
+            # Without the flag this stays as silent as before Sql.Database
+            # endpoint lineage existed; the counter still records it.
+            self.reporter.warning(
+                title="Fabric Endpoint Not Resolved",
+                message="Lakehouse properties name no SQL analytics endpoint (it may still be provisioning); DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage.",
+                context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+            )
+        return endpoint
 
     @staticmethod
     def _entity_partition_source(
@@ -2465,6 +2548,16 @@ class PowerBiAPI:
             workspace_id is not None
             and workspace_id.lower() in self.dataflow_listing_failed_workspaces
         )
+
+    def register_fabric_workspace_items(self, workspace: Workspace) -> None:
+        self.fabric_workspace_items[workspace.id.lower()] = (
+            FabricWorkspaceItems.from_workspace(workspace)
+        )
+
+    def get_fabric_workspace_items(
+        self, workspace_id: str
+    ) -> Optional[FabricWorkspaceItems]:
+        return self.fabric_workspace_items.get(workspace_id.lower())
 
     def did_dataflow_fail(self, dataflow_id: str, workspace_id: Optional[str]) -> bool:
         """Whether a dataflow could not be fully read this run, or could not

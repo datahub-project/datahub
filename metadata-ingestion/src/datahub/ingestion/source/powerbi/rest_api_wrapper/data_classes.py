@@ -3,7 +3,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Union
 
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
@@ -99,6 +99,9 @@ class Workspace:
     fabric_artifacts: Dict[str, "FabricArtifact"] = field(
         default_factory=dict
     )  # key = artifact id
+    # Lowercased SQL analytics endpoint hosts of this workspace, read from
+    # lakehouse properties in workspace_apis mode; empty when unknown.
+    fabric_sql_endpoint_hosts: Set[str] = field(default_factory=set)
     # Dataflow Gen2 items; populated only with extract_dataflows in
     # workspace_apis mode.
     dataflows: Dict[str, "Dataflow"] = field(default_factory=dict)  # key = dataflow id
@@ -148,6 +151,28 @@ class FabricArtifact:
     # For SQLAnalyticsEndpoint: Lakehouse/Warehouse ids to use in lineage URNs (so they match OneLake connector).
     # None or empty for Lakehouse/Warehouse; lineage then uses id.
     physical_item_ids: Optional[List[str]] = None
+
+
+@dataclass
+class FabricWorkspaceItems:
+    """The Fabric items of one workspace that lineage over a SQL analytics
+    endpoint is resolved against. Kept for the whole run, after the
+    workspace itself may have been evicted, because a semantic model shared
+    into another workspace's reports must resolve against its own."""
+
+    id: str
+    name: str
+    fabric_artifacts: Dict[str, FabricArtifact]
+    fabric_sql_endpoint_hosts: Set[str]
+
+    @classmethod
+    def from_workspace(cls, workspace: "Workspace") -> "FabricWorkspaceItems":
+        return cls(
+            id=workspace.id,
+            name=workspace.name,
+            fabric_artifacts=workspace.fabric_artifacts,
+            fabric_sql_endpoint_hosts=workspace.fabric_sql_endpoint_hosts,
+        )
 
 
 def urn_safe_name(name: str) -> str:
