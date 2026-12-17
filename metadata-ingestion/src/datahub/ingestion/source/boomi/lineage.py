@@ -29,7 +29,10 @@ from datahub.ingestion.source.boomi.component_parser import (
     parse_operation_component,
     parse_profile_component,
 )
-from datahub.ingestion.source.boomi.config import BoomiSourceConfig
+from datahub.ingestion.source.boomi.config import (
+    BoomiOperationDataset,
+    BoomiSourceConfig,
+)
 from datahub.ingestion.source.boomi.constants import (
     ACTION_TYPE_LISTEN,
     COMPONENT_TYPE_DB_PROFILE,
@@ -381,6 +384,12 @@ class BoomiLineageResolver:
         )
 
     def _resolve_shape(self, shape: ConnectorActionShape, edges: _ProcessEdges) -> None:
+        # A mapped operation wins over everything read from its connection,
+        # including the listen and non-dataset connector skips below.
+        mapped = self.config.operation_to_dataset.get(shape.operation_id or "")
+        if mapped is not None and shape.operation_id:
+            self._resolve_mapped_operation(shape.operation_id, mapped, edges)
+            return
         # Listen shapes receive documents pushed to the runtime, so there is no
         # operation that names a dataset.
         if (shape.action_type or "").lower() == ACTION_TYPE_LISTEN:
@@ -471,6 +480,38 @@ class BoomiLineageResolver:
                 target,
                 edges,
             )
+
+    def _resolve_mapped_operation(
+        self, operation_id: str, mapped: BoomiOperationDataset, edges: _ProcessEdges
+    ) -> None:
+        direction = mapped.direction
+        if direction is None:
+            operation = self._get_operation(operation_id)
+            if operation is None:
+                self._component_unreadable(edges)
+                return
+            direction = operation.direction
+        if direction == OperationDirection.UNKNOWN:
+            self._unresolved(UnresolvedReason.UNKNOWN_DIRECTION)
+            self._warn_once(
+                f"mapped-direction:{operation_id}",
+                title="Unknown direction for a mapped Boomi operation",
+                message="The operation type does not say whether it reads or writes. Set `direction` on its operation_to_dataset entry.",
+                context=f"operationId={operation_id}",
+            )
+            return
+        urn = make_dataset_urn_with_platform_instance(
+            platform=mapped.platform,
+            name=mapped.name,
+            platform_instance=mapped.platform_instance,
+            env=mapped.env or self.config.env,
+        )
+        if direction == OperationDirection.READ:
+            edges.inputs.add(urn)
+        else:
+            edges.outputs.add(urn)
+        self.report.lineage_edges_resolved += 1
+        self.report.lineage_operations_mapped += 1
 
     def _skip_non_dataset(self, connection_id: str, sub_type: str) -> bool:
         if (

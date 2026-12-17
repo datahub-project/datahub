@@ -20,11 +20,22 @@ from datahub.ingestion.source.boomi.constants import (
     MAX_REQUESTS_PER_SECOND_LIMIT,
     SCHEME_HTTP,
     SCHEME_HTTPS,
+    OperationDirection,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulIngestionConfigBase,
     StatefulStaleMetadataRemovalConfig,
 )
+
+
+def _normalize_env(value: Optional[str]) -> Optional[str]:
+    # Same rule as EnvConfigMixin, so `dev` and the source's `DEV` give the
+    # same dataset URNs.
+    if value is None:
+        return None
+    if value.upper() not in ALL_ENV_TYPES:
+        raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {value}")
+    return value.upper()
 
 
 class BoomiConnectionMapping(ConfigModel):
@@ -64,13 +75,45 @@ class BoomiConnectionMapping(ConfigModel):
     @field_validator("env")
     @classmethod
     def _validate_env(cls, value: Optional[str]) -> Optional[str]:
-        # Same rule as EnvConfigMixin, so `dev` and the source's `DEV` give
-        # the same dataset URNs.
-        if value is None:
-            return None
-        if value.upper() not in ALL_ENV_TYPES:
-            raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {value}")
-        return value.upper()
+        return _normalize_env(value)
+
+
+class BoomiOperationDataset(ConfigModel):
+    platform: str = Field(
+        description="DataHub platform of the system the operation reads or writes, for example `hubspot`.",
+    )
+    name: str = Field(
+        description="Dataset name, used as given, for example `contacts`.",
+    )
+    platform_instance: Optional[str] = Field(
+        default=None,
+        description="Platform instance of the dataset.",
+    )
+    env: Optional[str] = Field(
+        default=None,
+        description="Environment of the dataset. Defaults to the source's `env`.",
+    )
+    direction: Optional[OperationDirection] = Field(
+        default=None,
+        description=(
+            "`read` or `write`. Defaults to the direction read from the operation; "
+            "set it when the operation type does not say."
+        ),
+    )
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, value: Optional[str]) -> Optional[str]:
+        return _normalize_env(value)
+
+    @field_validator("direction")
+    @classmethod
+    def _validate_direction(
+        cls, value: Optional[OperationDirection]
+    ) -> Optional[OperationDirection]:
+        if value == OperationDirection.UNKNOWN:
+            raise ValueError("direction must be read or write")
+        return value
 
 
 class BoomiSourceConfig(
@@ -176,6 +219,15 @@ class BoomiSourceConfig(
             "entry wins over everything the source plugin reads from the "
             "connection, and supplies the platform instance, database and "
             "schema needed for URNs to match other sources."
+        ),
+    )
+    operation_to_dataset: Dict[str, BoomiOperationDataset] = Field(
+        default_factory=dict,
+        description=(
+            "Datasets for individual operations, keyed by the operation component "
+            "ID. Use it for connectors whose operations name no table, such as "
+            "HTTP Client, REST or application connectors. An entry wins over "
+            "everything the source plugin reads from the connection and operation."
         ),
     )
     include_execution_history: bool = Field(

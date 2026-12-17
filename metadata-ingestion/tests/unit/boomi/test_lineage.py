@@ -1079,3 +1079,140 @@ def test_connection_mapping_rejects_unknown_env() -> None:
         _resolver(
             {}, connection_to_platform={"conn-1": {"platform": "mssql", "env": "nope"}}
         )
+
+
+def _http_operation(action_element: str) -> str:
+    return _component(
+        "connector-action",
+        "http",
+        f'<Operation xmlns=""><Configuration><{action_element} methodType="GET"/>'
+        "</Configuration></Operation>",
+    )
+
+
+@pytest.mark.parametrize(
+    "action_element, mapping, expected_inputs, expected_outputs",
+    [
+        pytest.param(
+            "HttpGetAction",
+            {"platform": "hubspot", "name": "Contacts"},
+            ["urn:li:dataset:(urn:li:dataPlatform:hubspot,Contacts,PROD)"],
+            [],
+            id="direction_from_operation_read",
+        ),
+        pytest.param(
+            "HttpSendAction",
+            {"platform": "salesforce", "name": "Account", "platform_instance": "crm"},
+            [],
+            ["urn:li:dataset:(urn:li:dataPlatform:salesforce,crm.Account,PROD)"],
+            id="direction_from_operation_write_with_instance",
+        ),
+        pytest.param(
+            "HttpGetAction",
+            {
+                "platform": "hubspot",
+                "name": "deals",
+                "direction": "write",
+                "env": "dev",
+            },
+            [],
+            ["urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,DEV)"],
+            id="explicit_direction_and_env_win",
+        ),
+    ],
+)
+def test_operation_to_dataset_resolves_http_operations(
+    action_element: str,
+    mapping: Dict[str, str],
+    expected_inputs: List[str],
+    expected_outputs: List[str],
+) -> None:
+    resolver, _, report = _resolver(
+        {
+            "conn-http": _component("connector-settings", "http", "<HttpSettings/>"),
+            "op-http": _http_operation(action_element),
+        },
+        operation_to_dataset={"op-http": mapping},
+    )
+
+    lineage = resolver.resolve_process(
+        _info(_shape("conn-http", "op-http", connector_type="http"))
+    )
+
+    assert lineage.input_datasets == expected_inputs
+    assert lineage.output_datasets == expected_outputs
+    assert report.lineage_edges_resolved == 1
+    assert report.lineage_operations_mapped == 1
+    assert dict(report.lineage_skipped_subtypes) == {}
+
+
+def test_operation_to_dataset_skips_connection_fetch_and_resolves_listen() -> None:
+    # The connection is never needed, so an unreadable one does not mark the
+    # process incomplete; a mapped Listen shape resolves like any other.
+    resolver, client, report = _resolver(
+        {},
+        operation_to_dataset={
+            "op-listen": {
+                "platform": "hubspot",
+                "name": "webhooks",
+                "direction": "read",
+            }
+        },
+    )
+
+    lineage = resolver.resolve_process(
+        _info(_shape("conn-missing", "op-listen", action_type="Listen"))
+    )
+
+    assert lineage.input_datasets == [
+        "urn:li:dataset:(urn:li:dataPlatform:hubspot,webhooks,PROD)"
+    ]
+    assert not lineage.incomplete
+    assert report.lineage_listen_shapes_skipped == 0
+    client.get_component_xml.assert_not_called()
+
+
+def test_operation_to_dataset_unknown_direction_is_unresolved() -> None:
+    resolver, _, report = _resolver(
+        {"op-listen": _generic_operation("http", "LISTEN")},
+        operation_to_dataset={"op-listen": {"platform": "hubspot", "name": "contacts"}},
+    )
+
+    lineage = resolver.resolve_process(_info(_shape("conn-http", "op-listen")))
+
+    assert lineage.input_datasets == [] and lineage.output_datasets == []
+    assert dict(report.lineage_edges_unresolved) == {"unknown_direction": 1}
+    assert [w.title for w in report.warnings] == [
+        "Unknown direction for a mapped Boomi operation"
+    ]
+
+
+def test_operation_to_dataset_unreadable_operation_marks_incomplete() -> None:
+    resolver, _, report = _resolver(
+        {},
+        operation_to_dataset={"op-gone": {"platform": "hubspot", "name": "contacts"}},
+    )
+
+    lineage = resolver.resolve_process(_info(_shape("conn-http", "op-gone")))
+
+    assert lineage.incomplete
+    assert dict(report.lineage_edges_unresolved) == {"component_unreadable": 1}
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        pytest.param(
+            {"platform": "hubspot", "name": "c", "direction": "unknown"},
+            id="unknown_direction",
+        ),
+        pytest.param(
+            {"platform": "hubspot", "name": "c", "direction": "sideways"},
+            id="bad_direction",
+        ),
+        pytest.param({"platform": "hubspot"}, id="missing_name"),
+    ],
+)
+def test_operation_to_dataset_rejects_invalid_entries(mapping: Dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        _resolver({}, operation_to_dataset={"op-1": mapping})
