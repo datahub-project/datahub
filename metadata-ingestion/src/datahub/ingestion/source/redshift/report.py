@@ -44,6 +44,10 @@ class RedshiftReport(
     num_lineage_processed_temp_tables = 0
     num_lineage_dropped_s3_path: int = 0
     num_alter_table_parse_errors: int = 0
+    # Queries re-run after a retryable error, and queries that still failed once
+    # every attempt was used (see query_retry.py).
+    num_query_retries: int = 0
+    num_query_retries_exhausted: int = 0
 
     lineage_start_time: Optional[datetime] = None
     lineage_end_time: Optional[datetime] = None
