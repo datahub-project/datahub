@@ -697,11 +697,11 @@ class AbstractLineage(ABC):
     def _report_fabric_endpoint_shape_unsupported(
         self, server: str, reason: str
     ) -> None:
-        self.reporter.fabric_endpoint_m_shapes_unsupported += 1
-        self.reporter.warning(
-            title="Fabric Endpoint M Shape Unsupported",
+        self.reporter.report_fabric_endpoint_m_shape_unsupported(
+            table=self.table.full_name,
+            server=server,
+            reason=reason,
             message="A query reads a Fabric SQL analytics endpoint in a shape the connector cannot map to a OneLake table; the table keeps a generic mssql upstream (or none) instead.",
-            context=f"table={self.table.full_name}, server={server}, reason={reason}",
         )
 
     def _oracle_sql_has_unqualified_tables(self, query: str) -> bool:
@@ -2106,11 +2106,11 @@ class MSSqlMultiDatabaseLineage(AbstractLineage):
             return Lineage.empty()
         if self._fabric_endpoint_host(server) is not None:
             # Sql.Databases(host){[Name=...]} is not mapped to OneLake yet.
-            self.reporter.fabric_endpoint_m_shapes_unsupported += 1
-            self.reporter.warning(
-                title="Fabric Endpoint M Shape Unsupported",
+            self.reporter.report_fabric_endpoint_m_shape_unsupported(
+                table=self.table.full_name,
+                server=server,
+                reason="a Sql.Databases navigation",
                 message="A Sql.Databases navigation reads a Fabric SQL analytics endpoint; only Sql.Database queries are mapped to OneLake tables, so this table keeps a generic mssql upstream.",
-                context=f"table={self.table.full_name}, server={server}",
             )
 
         # Second is database name
@@ -2682,6 +2682,7 @@ class OdbcLineage(AbstractLineage):
                 server_name,
                 dsn,
                 platform_detail,
+                default_database=connect_database,
             )
         self._add_fabric_endpoint_references_from_urns(
             lineage,
@@ -3343,7 +3344,11 @@ class OdbcLineage(AbstractLineage):
         server_name: str,
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
+        default_database: Optional[str] = None,
     ) -> Lineage:
+        """*default_database* is the database the connect string opens; a
+        navigation that starts below the database level is qualified with
+        it before falling back to dsn_to_database_schema."""
         if platform_detail is None:
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
@@ -3428,7 +3433,7 @@ class OdbcLineage(AbstractLineage):
             database_name=database_name,
             schema_name=schema_name,
             table_name=table_name,
-            config_database=dsn_levels.database,
+            config_database=default_database or dsn_levels.database,
             config_schema=dsn_levels.schema,
             oracle_default_database=oracle_default_database,
             navigation_items=navigation_items,

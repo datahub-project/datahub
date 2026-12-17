@@ -1801,15 +1801,26 @@ class PowerBiAPI:
                 message=f"Unable to fetch lakehouse {item.id} properties"
             )
             self.reporter.fabric_lakehouse_endpoints_unresolved += 1
-            self.reporter.warning(
-                title="Fabric Endpoint Not Resolved",
-                message="Lakehouse properties could not be fetched, so its SQL analytics endpoint id is unknown; DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage (queries that name the lakehouse by display name still resolve).",
-                context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
-                exc=e,
-            )
+            if self.__config.extract_fabric_endpoint_lineage:
+                self.reporter.warning(
+                    title="Fabric Endpoint Not Resolved",
+                    message="Lakehouse properties could not be fetched, so its SQL analytics endpoint id is unknown; DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage (queries that name the lakehouse by display name still resolve).",
+                    context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+                    exc=e,
+                )
+            else:
+                self.reporter.warning(
+                    title="Lakehouse SQL Endpoint Not Resolved",
+                    message="Lakehouse properties could not be fetched; DirectLake tables over it will have no lineage.",
+                    context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+                    exc=e,
+                )
             return None
         if endpoint is None:
             self.reporter.fabric_lakehouse_endpoints_unresolved += 1
+        if endpoint is None and self.__config.extract_fabric_endpoint_lineage:
+            # Without the flag this stays as silent as before Sql.Database
+            # endpoint lineage existed; the counter still records it.
             self.reporter.warning(
                 title="Fabric Endpoint Not Resolved",
                 message="Lakehouse properties name no SQL analytics endpoint (it may still be provisioning); DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage.",

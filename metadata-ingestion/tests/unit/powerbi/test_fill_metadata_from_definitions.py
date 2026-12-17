@@ -547,7 +547,18 @@ def test_fabric_item_listing_failure_keeps_datasets() -> None:
     assert any(w.title == "Fabric Items Not Listed" for w in api.reporter.warnings)
 
 
-def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully() -> None:
+@pytest.mark.parametrize(
+    "endpoint_lineage,title",
+    [
+        pytest.param(True, "Fabric Endpoint Not Resolved", id="endpoint_lineage"),
+        pytest.param(
+            False, "Lakehouse SQL Endpoint Not Resolved", id="directlake_only"
+        ),
+    ],
+)
+def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully(
+    endpoint_lineage: bool, title: str
+) -> None:
     items = [
         FabricItem(LAKEHOUSE_ID, "Claims_Lakehouse", "Lakehouse", WORKSPACE_ID),
         FabricItem(SQL_ENDPOINT_ID, "Claims_Lakehouse", "SQLEndpoint", WORKSPACE_ID),
@@ -561,7 +572,10 @@ def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully() -> None
     assert endpoint.physical_item_ids == [LAKEHOUSE_ID]
     assert workspace.fabric_artifacts[LAKEHOUSE_ID].artifact_type == "Lakehouse"
 
-    api = _api(items=items)
+    api = _api(
+        items=items,
+        config=_config(extract_fabric_endpoint_lineage=endpoint_lineage),
+    )
     api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.side_effect = (  # type: ignore[attr-defined]
         _http_error(500)
     )
@@ -571,7 +585,7 @@ def test_lakehouse_endpoint_registered_and_failure_degrades_gracefully() -> None
     assert workspace.fabric_artifacts[SQL_ENDPOINT_ID].physical_item_ids is None
     assert api.reporter.fabric_lakehouse_endpoints_unresolved == 1
     assert api.reporter.fabric_lakehouse_endpoints_registered == 0
-    assert any(w.title == "Fabric Endpoint Not Resolved" for w in api.reporter.warnings)
+    assert title in {w.title for w in api.reporter.warnings}
 
 
 def test_lakehouse_endpoint_host_is_recorded() -> None:
@@ -603,15 +617,25 @@ def test_lakehouse_only_workspace_without_host_is_warned(
     assert "Fabric Endpoint Host Unknown" in {w.title for w in api.reporter.warnings}
 
 
-def test_lakehouse_without_sql_endpoint_is_counted_and_warned() -> None:
+@pytest.mark.parametrize("endpoint_lineage", [True, False])
+def test_lakehouse_without_sql_endpoint_is_counted_and_warned(
+    endpoint_lineage: bool,
+) -> None:
     items = [FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID)]
-    api = _api(items=items)
+    api = _api(
+        items=items,
+        config=_config(extract_fabric_endpoint_lineage=endpoint_lineage),
+    )
     api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.return_value = None  # type: ignore[attr-defined]
     workspace = _workspace()
     api.fill_metadata_from_definitions([workspace])
     assert list(workspace.fabric_artifacts) == [LAKEHOUSE_ID]
     assert api.reporter.fabric_lakehouse_endpoints_unresolved == 1
-    assert any(w.title == "Fabric Endpoint Not Resolved" for w in api.reporter.warnings)
+    # Without the flag a lakehouse without an endpoint stays silent, as it
+    # was before Sql.Database endpoint lineage.
+    assert (
+        "Fabric Endpoint Not Resolved" in {w.title for w in api.reporter.warnings}
+    ) == endpoint_lineage
 
 
 def test_warehouse_registered_as_its_own_endpoint() -> None:
