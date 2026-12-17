@@ -374,7 +374,7 @@ Operators define **which graphs exist** (edges, `buildSource`, scope, population
 
 **REVERSE self-only expand:** a root with no descendants returns **`EmptyHit(emptySet)`** — a valid result, not a cache miss. Call sites must not treat this as a miss.
 
-**Seed coverage (all scopes):** when **any** requested seed URN is absent from the materialized snapshot, `expand()` returns **`Miss(ABSENT)`** so callers fall back to the live graph (or aspect walk). A partial HIT that expands only present seeds would under-restrict VBAC / policy ancestor expansion and hierarchy reads for newly created or re-parented roots still outside the snapshot. PARTIAL multi-root requests also fail closed earlier when any root is not cache-ready (see [PARTIAL components](#partial-components)).
+**Seed coverage (all scopes):** when **any** requested seed URN is absent from the materialized snapshot, `expand()` returns **`Miss(ABSENT)`** so callers fall back to the live graph (or aspect walk). A partial HIT that expands only present seeds would under-restrict VBAC / policy ancestor expansion and hierarchy reads for newly created or re-parented roots still outside the snapshot. PARTIAL multi-root requests also fail closed earlier when any root is not cache-ready (see [PARTIAL components](#partial-components)). Ancestor walks (for example `parentDomains`) follow the same rule on every scope: a seed missing from the loaded snapshot returns **`Miss(ABSENT)`** instead of an empty chain, and the caller reads the parent chain from aspects. The snapshot holds only entities that have edges, so a root domain with no children is never in it, and neither is an entity written after the build.
 
 **LAZY rebuild latency:** missing or stale keys rebuild on the request thread when `rebuildExecution` is `SYNC` (default). **`SCHEDULED`** rebuilds run on `entity-graph-scheduler` (bundled `domain@search` and `membership@graph`). A scheduled FULL read serves the previous snapshot after `intervalSeconds`, including before the scheduler claims `BUILDING`. **`BACKGROUND`** (LAZY + FULL only) enqueues an async rebuild and cached reads return **`Miss(STALE_BLOCKED)`** until fresh. **`STALE_WHILE_REVALIDATE`** (LAZY + PARTIAL only; bundled `container`) serves the previous component snapshot and rebuilds that same partial component in the background. It does not build a FULL graph. A missing snapshot, and a failure tombstone, still rebuild on the request thread. A `BUILDING` tombstone misses `STALE_BLOCKED`. A failed refresh does not tombstone a snapshot that is already stored: reads keep that component, and the next rebuild waits out `intervalSeconds` after a transient failure, or until invalidation after `OVER_LIMIT` / `INVALID`, including when the refresh throws a configuration exception. Turn it off by overlaying `rebuildExecution: SYNC` for `container` via `ENTITY_GRAPH_CACHE_CONFIG_JSON`. Scheduled FULL refreshes keep a stored snapshot the same way.
 
@@ -389,6 +389,8 @@ Operators define **which graphs exist** (edges, `buildSource`, scope, population
 | `entity.graph.cache.rebuild.duration`  | same `execution` tag                                                       |
 | `entity.graph.cache.rebuild.enqueued`  | `execution` `background` or `stale_while_revalidate`                       |
 | `entity.graph.cache.entries`           | `graphId` `full` or `container`; sampled on the memory-pressure interval   |
+
+`reason=ABSENT` on a read miss covers both a cold key (no snapshot loaded) and a seed missing from a loaded snapshot.
 
 ### Traversal coverage
 

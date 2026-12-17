@@ -41,6 +41,20 @@ public class PartialGraphScopeReadStrategyTest {
   private static final GraphSnapshotSource SOURCE = GraphSnapshotSource.GRAPH;
   private static final String ROOT = "urn:li:glossaryNode:root";
   private static final String CHILD = "urn:li:glossaryNode:child";
+  private static final String OTHER = "urn:li:glossaryNode:other";
+
+  private static GraphComponentContext childToRootComponent() {
+    return new GraphComponentContext(
+        new EntityGraphView(
+            List.of(
+                DirectedEdge.builder()
+                    .sourceUrn(CHILD)
+                    .destinationUrn(ROOT)
+                    .relationshipType("IsPartOf")
+                    .build())),
+        TraversalCoverage.fullComplete(),
+        "key");
+  }
 
   @Test
   public void expandCachedMissesFailClosedWhenAnyRootNotActive() {
@@ -214,6 +228,65 @@ public class PartialGraphScopeReadStrategyTest {
 
     assertTrue(result.isHit());
     assertEquals(result.ancestorsOrEmpty(), List.of(ROOT));
+  }
+
+  @Test
+  public void walkCachedMissesAbsentWhenComponentLacksSeed() {
+    PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
+    GraphReadBackend shared = mock(GraphReadBackend.class);
+    GraphComponentContext component = childToRootComponent();
+    when(partialBackend.shared()).thenReturn(shared);
+    when(shared.findCacheKeyForSeeds(DEFINITION.getGraphId(), SOURCE, Set.of(OTHER)))
+        .thenReturn(Optional.of("key"));
+    when(shared.walkMissFromFreshness(DEFINITION, "key", TraversalDirection.FORWARD))
+        .thenReturn(null);
+    when(shared.resolveComponent(DEFINITION, "key")).thenReturn(component);
+    when(shared.coverageSatisfies(DEFINITION, component.coverage(), TraversalDirection.FORWARD))
+        .thenReturn(true);
+
+    PartialGraphScopeReadStrategy strategy = new PartialGraphScopeReadStrategy(partialBackend);
+    AncestorWalkResult result = strategy.walkCached(DEFINITION, SOURCE, OTHER, 10);
+
+    assertEquals(((AncestorWalkResult.Miss) result).reason(), ReadMissReason.ABSENT);
+    verify(shared).recordCachedRead(DEFINITION, "miss", ReadMissReason.ABSENT);
+  }
+
+  @Test
+  public void walkEphemeralMissesAbsentWhenFreshComponentLacksSeed() {
+    PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
+    GraphReadBackend shared = mock(GraphReadBackend.class);
+    GraphComponentContext component = childToRootComponent();
+    when(partialBackend.shared()).thenReturn(shared);
+    when(shared.findCacheKeyForSeeds(DEFINITION.getGraphId(), SOURCE, Set.of(OTHER)))
+        .thenReturn(Optional.of("key"));
+    when(shared.isFresh(DEFINITION, "key", TraversalDirection.FORWARD)).thenReturn(true);
+    when(shared.resolveComponent(DEFINITION, "key")).thenReturn(component);
+    when(shared.coverageSatisfies(DEFINITION, component.coverage(), TraversalDirection.FORWARD))
+        .thenReturn(true);
+
+    PartialGraphScopeReadStrategy strategy = new PartialGraphScopeReadStrategy(partialBackend);
+    AncestorWalkResult result = strategy.walkEphemeral(DEFINITION, SOURCE, OTHER, 10);
+
+    assertEquals(((AncestorWalkResult.Miss) result).reason(), ReadMissReason.ABSENT);
+    verify(partialBackend, never())
+        .buildPartialComponentAndWarm(any(), any(), any(), any(TraversalDirection.class));
+  }
+
+  @Test
+  public void walkEphemeralMissesAbsentWhenBuiltComponentLacksSeed() {
+    PartialGraphReadBackend partialBackend = mock(PartialGraphReadBackend.class);
+    GraphReadBackend shared = mock(GraphReadBackend.class);
+    when(partialBackend.shared()).thenReturn(shared);
+    when(shared.findCacheKeyForSeeds(DEFINITION.getGraphId(), SOURCE, Set.of(OTHER)))
+        .thenReturn(Optional.empty());
+    when(partialBackend.buildPartialComponentAndWarm(
+            DEFINITION, SOURCE, Set.of(OTHER), TraversalDirection.FORWARD))
+        .thenReturn(childToRootComponent());
+
+    PartialGraphScopeReadStrategy strategy = new PartialGraphScopeReadStrategy(partialBackend);
+    AncestorWalkResult result = strategy.walkEphemeral(DEFINITION, SOURCE, OTHER, 10);
+
+    assertEquals(((AncestorWalkResult.Miss) result).reason(), ReadMissReason.ABSENT);
   }
 
   @Test
