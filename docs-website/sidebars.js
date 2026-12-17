@@ -1887,7 +1887,7 @@ module.exports = {
           },
           items: [
             "docs/rfcs/active/15918-cli-profile-management",
-            "docs/rfcs/active/000-semantic-model-lineage",
+            "docs/rfcs/active/22304-semantic-model-lineage",
           ],
         },
         "SECURITY",

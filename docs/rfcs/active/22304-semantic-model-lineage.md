@@ -1,5 +1,5 @@
 - Start Date: 2026-12-10
-- RFC PR: (after opening the RFC PR, update this with a link to it and update the file name)
+- RFC PR: [#22304](https://github.com/datahub-project/datahub/pull/22304)
 - Discussion Issue: (none)
 - Implementation PR(s): (leave this empty)
 
@@ -111,12 +111,12 @@ The expected outcome is model-level lineage that is first-class, works across pl
 ### Extensibility
 
 - Each edge is a standard `Edge`, so `Edge.properties` can carry a classification of the derivation (for example subset, extension or copy) without a schema change. A typed field can follow once the categories are agreed.
-- A follow-up RFC on reusing metrics and datasets across semantic models builds on this edge.
+- A related RFC, [Reusing Metrics and Datasets Across Semantic Models](https://github.com/datahub-project/datahub/pull/22305), lets a semantic model reuse metrics and datasets from other models. It is independent of this one: reuse is membership, not lineage.
 - Propagation and future work on transformation types can traverse the edge like any other lineage edge.
 
 ## Non-Requirements
 
-- Sharing or inheriting members between models. That is covered by a separate RFC on reusing metrics and datasets across semantic models.
+- Sharing members between models. That is covered by a separate RFC, [Reusing Metrics and Datasets Across Semantic Models](https://github.com/datahub-project/datahub/pull/22305).
 - Member-level lineage. It already exists (`upstreamLineage` on logical datasets, `metricUpstreams` on metrics).
 - Connectors emitting the new aspect. Each connector can add it in a follow-up.
 - Transformation types and propagation rules.
@@ -250,7 +250,7 @@ A new `SemanticModelUpstreamsAuthorizationValidator`, following `UpstreamMetrics
 
 ## Future Work
 
-- An RFC on reusing metrics and datasets across semantic models, building on this edge.
+- Member reuse across models, proposed separately in [Reusing Metrics and Datasets Across Semantic Models](https://github.com/datahub-project/datahub/pull/22305).
 - Connector support, for example BI connectors whose models are built on warehouse semantic models.
 - A typed derivation kind on the edge.
 - Propagation that follows model-to-model edges. The tag and term propagation actions in `datahub-actions` follow dataset lineage (`DownstreamOf`) and write to datasets only. They would need to follow `DerivedFrom` and write to semantic models.
