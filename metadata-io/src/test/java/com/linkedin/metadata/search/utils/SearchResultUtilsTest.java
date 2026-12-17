@@ -4,6 +4,7 @@ import static org.testng.Assert.assertEquals;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.data.template.StringMap;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,5 +70,15 @@ public class SearchResultUtilsTest {
                 "_aspects..domainProperties"));
 
     assertEquals(extra, Map.of());
+  }
+
+  @Test
+  public void nullAndBlankRequestedKeysAreSkipped() {
+    Map<String, Object> source = Map.of("urn", "urn:li:domain:child");
+
+    StringMap extra =
+        SearchResultUtils.toExtraFields(MAPPER, source, Arrays.asList(null, "", " ", "urn"));
+
+    assertEquals(extra, Map.of("urn", "\"urn:li:domain:child\""));
   }
 }

@@ -240,6 +240,24 @@ public class EntityGraphSnapshotBuilderUtilitiesTest {
   }
 
   @Test
+  public void relatedUrnsIsEmptyWithoutExtraFieldsOrAStoredFieldPath() {
+    SearchEntity noExtraFields =
+        new SearchEntity().setEntity(UrnUtils.getUrn("urn:li:domain:child"));
+    SearchEntity withAspectCopy =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:domain:child"))
+            .setExtraFields(
+                new StringMap(
+                    Map.of(
+                        "_aspects",
+                        "{\"domainProperties\":{\"parentDomain\":\"urn:li:domain:root\"}}")));
+
+    assertTrue(EntityGraphSnapshotBuilder.relatedUrns(noExtraFields, parentDomainEdge()).isEmpty());
+    assertTrue(
+        EntityGraphSnapshotBuilder.relatedUrns(withAspectCopy, parentDomainEdge("")).isEmpty());
+  }
+
+  @Test
   public void storedFieldPathNamesTheAspectCopy() {
     assertEquals(
         EntityGraphSnapshotBuilder.storedFieldPath(parentDomainEdge()),
