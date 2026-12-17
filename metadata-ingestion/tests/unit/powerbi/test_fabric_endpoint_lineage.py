@@ -325,6 +325,10 @@ def test_sql_databases_navigation_keeps_mssql_edge_and_reports_shape() -> None:
     assert report.fabric_endpoint_m_shapes_unsupported == 1
     assert "Fabric Endpoint M Shape Unsupported" in {w.title for w in report.warnings}
 
+    # The same model mapped again (from a report or a tile) is not recounted.
+    _lineage(mapper, _workspace([_warehouse()]), expression)
+    assert report.fabric_endpoint_m_shapes_unsupported == 1
+
 
 def test_endpoint_uses_server_to_platform_instance_keyed_by_workspace() -> None:
     mapper = _mapper(
@@ -769,6 +773,27 @@ def test_odbc_navigation_over_endpoint_is_swapped(connect: str) -> None:
         f'    Source = Odbc.DataSource("{connect}", [HierarchicalNavigation=true]),\n'
         '    db = Source{[Name="Claims_Warehouse",Kind="Database"]}[Data],\n'
         '    sch = db{[Name="dbo",Kind="Schema"]}[Data],\n'
+        '    tbl = sch{[Name="claims",Kind="Table"]}[Data]\n'
+        "in\n"
+        "    tbl"
+    )
+
+    lineage = _lineage(mapper, _workspace([_warehouse()]), expression)
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+def test_odbc_navigation_from_schema_takes_database_from_connect_string() -> None:
+    mapper = _mapper()
+    connect = (
+        "driver={ODBC Driver 18 for SQL Server};"
+        f"server={ENDPOINT_HOST};database=Claims_Warehouse"
+    )
+    expression = (
+        "let\n"
+        f'    Source = Odbc.DataSource("{connect}", [HierarchicalNavigation=true]),\n'
+        '    sch = Source{[Name="dbo",Kind="Schema"]}[Data],\n'
         '    tbl = sch{[Name="claims",Kind="Table"]}[Data]\n'
         "in\n"
         "    tbl"
