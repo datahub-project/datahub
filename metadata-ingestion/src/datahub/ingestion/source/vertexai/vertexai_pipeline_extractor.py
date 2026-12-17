@@ -461,7 +461,8 @@ class VertexAIPipelineExtractor:
             )
 
         billing_id = (pipeline_meta.labels or {}).get(PIPELINE_BILLING_LABEL)
-        if billing_id and run_created is not None:
+        # A run whose steps were not read cannot be a fallback producer.
+        if billing_id and run_created is not None and not lookup_lost:
             self.model_usage_tracker.record_pipeline_run(
                 PipelineRunRecord(
                     run_urn=self._pipeline_run_urn(pipeline_job.name),

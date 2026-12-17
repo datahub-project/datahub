@@ -1940,7 +1940,7 @@ def test_model_list_lasting_error_writes_held_aspects_without_model_edges(
     assert model_list_lost.report.model_refs_not_written_this_run == MODEL_REFS
 
 
-def test_task_details_lost_to_a_lasting_error_fall_back_to_pipeline_run(
+def test_task_details_lost_to_a_lasting_error_pick_no_producer(
     tmp_path: Path,
 ) -> None:
     read_detail = DetailReader.__call__
@@ -1964,13 +1964,13 @@ def test_task_details_lost_to_a_lasting_error_fall_back_to_pipeline_run(
     with patch.object(DetailReader, "__call__", lookup_not_found):
         world = _run_links_world(tmp_path, {"include_training_jobs": False})
 
+    # A run whose steps were not read is not a run this ingestion read: its
+    # labelled versions keep their stored source run.
     assert not [mcp for mcp in world.mcps if mcp["entityUrn"] == UPLOAD_RUN]
-    assert sorted(_outputs(world, PIPELINE_RUN)) == sorted(
-        [_version_urn("2"), _version_urn("3")]
-    )
-    assert world.report.model_links_producer_pipeline_run == 2
+    assert not _outputs(world, PIPELINE_RUN)
+    assert world.report.model_links_producer_pipeline_run == 0
+    assert world.report.model_producer_run_not_read == 2
     assert world.report.model_versions_without_producer == 1
-    assert world.report.model_producer_run_not_read == 0
 
 
 def test_never_started_step_gets_no_edge_and_fallback_may_apply(
