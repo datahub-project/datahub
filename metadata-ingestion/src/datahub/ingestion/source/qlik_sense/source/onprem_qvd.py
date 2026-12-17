@@ -5,6 +5,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.qlik_sense.constants import (
     CHECKPOINT_LOAD_FAILED_TITLE,
+    QVD_PATH_PATTERNS_TITLE,
 )
 from datahub.ingestion.source.qlik_sense.data_classes import (
     App,
@@ -73,6 +74,8 @@ class OnPremQvdMixin(ReloadSqlMixin):
         for path in [*parsed.unresolved_qvd_paths, *resolver.unresolved]:
             self.reporter.unresolved_qvd_paths.append(f"{app.id}: {path}")
             self._unresolved_qvd_loads += 1
+        for path in lineage.patterns:
+            self.reporter.qvd_path_patterns.append(f"{app.id}: {path}")
         for path in parsed.unlabelled_qvd_loads:
             self.reporter.unlabelled_qvd_loads.append(f"{app.id}: {path}")
             self._unlabelled_qvd_loads += 1
@@ -216,6 +219,15 @@ class OnPremQvdMixin(ReloadSqlMixin):
         return urns
 
     def _report_unresolved_qvds(self) -> None:
+        if self.reporter.qvd_path_patterns:
+            self.reporter.info(
+                title=QVD_PATH_PATTERNS_TITLE,
+                message="These QVD paths hold variables set at reload or "
+                "wildcards, so each is linked as one dataset named by the path "
+                "with a * for each such part. A STORE and a LOAD naming the same "
+                "pattern are linked through it. See qvd_path_patterns.",
+                context=bounded_list(list(self.reporter.qvd_path_patterns)),
+            )
         if not (self._unresolved_qvd_loads or self._unlabelled_qvd_loads):
             return
         self.reporter.warning(

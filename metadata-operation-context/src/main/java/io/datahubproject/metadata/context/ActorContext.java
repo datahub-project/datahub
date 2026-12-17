@@ -94,10 +94,21 @@ public class ActorContext implements ContextInterface {
   @EqualsAndHashCode.Exclude @Builder.Default
   private final Set<Urn> directRoleMembership = Collections.emptySet();
 
-  /** Memoized result of {@link #isActive}; {@code null} until computed. */
+  /**
+   * Memoized result of {@link #inactiveReason}; {@code null} until computed, empty when the actor
+   * is active.
+   */
   @EqualsAndHashCode.Exclude
   @Getter(AccessLevel.NONE)
-  private volatile Boolean isActiveCache;
+  private volatile Optional<InactiveReason> inactiveReasonCache;
+
+  /** Why an actor is not active. */
+  public enum InactiveReason {
+    /** No corp user key aspect: never provisioned, purged, or not yet visible to this read. */
+    NOT_FOUND,
+    REMOVED,
+    SUSPENDED
+  }
 
   @EqualsAndHashCode.Exclude private final boolean systemAuth;
 
@@ -137,13 +148,26 @@ public class ActorContext implements ContextInterface {
    */
   public boolean isActive(
       OperationContext context, com.linkedin.metadata.aspect.AspectRetriever aspectRetriever) {
+    return inactiveReason(context, aspectRetriever).isEmpty();
+  }
+
+  /**
+   * Why the actor is not active, or empty when it is. The result is memoized per context, so a
+   * caller that wants to re-read (for example from the primary store) needs a new context.
+   *
+   * @param aspectRetriever aspect retriever - ideally the SystemEntityClient backed one for caching
+   */
+  @Nonnull
+  public Optional<InactiveReason> inactiveReason(
+      OperationContext context, com.linkedin.metadata.aspect.AspectRetriever aspectRetriever) {
     // system cannot be disabled
     if (SYSTEM_ACTOR.equals(authentication.getActor().toUrnStr())) {
-      return true;
+      return Optional.empty();
     }
 
-    if (isActiveCache != null) {
-      return isActiveCache;
+    final Optional<InactiveReason> cached = inactiveReasonCache;
+    if (cached != null) {
+      return cached;
     }
 
     Urn selfUrn = UrnUtils.getUrn(authentication.getActor().toUrnStr());
@@ -155,23 +179,29 @@ public class ActorContext implements ContextInterface {
 
     Map<String, Aspect> aspectMap = urnAspectMap.getOrDefault(selfUrn, Map.of());
 
+    final Optional<InactiveReason> reason;
     if (enforceExistenceEnabled && !aspectMap.containsKey(CORP_USER_KEY_ASPECT_NAME)) {
       // No corp user key aspect (never provisioned, purged, or inconsistent); not inferrable.
-      isActiveCache = false;
-      return isActiveCache;
+      reason = Optional.of(InactiveReason.NOT_FOUND);
+    } else {
+      Status status =
+          Optional.ofNullable(aspectMap.get(STATUS_ASPECT_NAME))
+              .map(a -> new Status(a.data()))
+              .orElse(new Status().setRemoved(false));
+      CorpUserStatus corpUserStatus =
+          Optional.ofNullable(aspectMap.get(CORP_USER_STATUS_ASPECT_NAME))
+              .map(a -> new CorpUserStatus(a.data()))
+              .orElse(new CorpUserStatus().setStatus(""));
+      if (status.isRemoved()) {
+        reason = Optional.of(InactiveReason.REMOVED);
+      } else if (CORP_USER_STATUS_SUSPENDED.equals(corpUserStatus.getStatus())) {
+        reason = Optional.of(InactiveReason.SUSPENDED);
+      } else {
+        reason = Optional.empty();
+      }
     }
-
-    Status status =
-        Optional.ofNullable(aspectMap.get(STATUS_ASPECT_NAME))
-            .map(a -> new Status(a.data()))
-            .orElse(new Status().setRemoved(false));
-    CorpUserStatus corpUserStatus =
-        Optional.ofNullable(aspectMap.get(CORP_USER_STATUS_ASPECT_NAME))
-            .map(a -> new CorpUserStatus(a.data()))
-            .orElse(new CorpUserStatus().setStatus(""));
-    isActiveCache =
-        !status.isRemoved() && !CORP_USER_STATUS_SUSPENDED.equals(corpUserStatus.getStatus());
-    return isActiveCache;
+    inactiveReasonCache = reason;
+    return reason;
   }
 
   /**

@@ -21,7 +21,7 @@ public class SearchV3Configuration {
    * that matched-field reporting scans only for the returned page, in one extra request after
    * ranking, instead of for every hit in the window.
    */
-  private boolean deferMatchedFieldSource = true;
+  private boolean deferMatchedFieldSource;
 
   private SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
 }

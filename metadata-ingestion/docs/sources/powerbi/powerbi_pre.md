@@ -10,6 +10,10 @@ This plugin extracts the following:
 
 ### Prerequisites
 
+:::note Breaking Change
+`metastore` in a Databricks `server_to_platform_instance` entry was removed in [#22290](https://github.com/datahub-project/datahub/pull/22290). A recipe that sets it still runs, with a warning, but Databricks lineage now uses `catalog.schema.table`. Keep `platform_instance` in that entry equal to your Unity Catalog recipe's. See the [breaking-changes note](https://docs.datahub.com/docs/how/breaking-changes).
+:::
+
 In order to execute this source, you will need to have a Microsoft Entra Application service principal and grant permissions to it inside Power BI.
 
 [Power BI's APIs](https://learn.microsoft.com/en-us/rest/api/power-bi/) can be categorized into two sets of API methods, with different permission structures:

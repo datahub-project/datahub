@@ -28,69 +28,57 @@ class TestRestoreMssqlTempTablePrefix:
         return get_dialect("postgres")
 
     def test_mssql_no_flags_returns_unchanged(self):
-        """MSSQL: Table name without temp flags should be returned unchanged."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="regular_table"),
-        )
-        result = _restore_mssql_temp_table_prefix(table, self._get_mssql_dialect())
+        """MSSQL: Identifier without temp flags should be returned unchanged."""
+        identifier = sqlglot.exp.Identifier(this="regular_table")
+        result = _restore_mssql_temp_table_prefix(identifier, self._get_mssql_dialect())
         assert result == "regular_table"
 
     def test_mssql_local_temp_adds_hash_prefix(self):
         """MSSQL: Identifier with temporary=True should add # prefix."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="temptable", temporary=True),
-        )
-        result = _restore_mssql_temp_table_prefix(table, self._get_mssql_dialect())
+        identifier = sqlglot.exp.Identifier(this="temptable", temporary=True)
+        result = _restore_mssql_temp_table_prefix(identifier, self._get_mssql_dialect())
         assert result == "#temptable"
 
     def test_mssql_global_temp_adds_double_hash_prefix(self):
         """MSSQL: Identifier with global=True should add ## prefix."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="globaltemp", **{"global": True}),
-        )
-        result = _restore_mssql_temp_table_prefix(table, self._get_mssql_dialect())
+        identifier = sqlglot.exp.Identifier(this="globaltemp", **{"global": True})
+        result = _restore_mssql_temp_table_prefix(identifier, self._get_mssql_dialect())
         assert result == "##globaltemp"
 
     def test_mssql_no_double_prefix_local(self):
         """MSSQL: Should not add # if already present."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="#already_prefixed", temporary=True),
-        )
-        result = _restore_mssql_temp_table_prefix(table, self._get_mssql_dialect())
+        identifier = sqlglot.exp.Identifier(this="#already_prefixed", temporary=True)
+        result = _restore_mssql_temp_table_prefix(identifier, self._get_mssql_dialect())
         assert result == "#already_prefixed"
 
     def test_mssql_no_double_prefix_global(self):
         """MSSQL: Should not add ## if already present."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="##already_prefixed", **{"global": True}),
+        identifier = sqlglot.exp.Identifier(
+            this="##already_prefixed", **{"global": True}
         )
-        result = _restore_mssql_temp_table_prefix(table, self._get_mssql_dialect())
+        result = _restore_mssql_temp_table_prefix(identifier, self._get_mssql_dialect())
         assert result == "##already_prefixed"
 
     def test_mssql_global_takes_precedence_over_local(self):
         """MSSQL: If both global and temporary are set, global (##) takes precedence."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(
-                this="temptable", temporary=True, **{"global": True}
-            ),
+        identifier = sqlglot.exp.Identifier(
+            this="temptable", temporary=True, **{"global": True}
         )
-        result = _restore_mssql_temp_table_prefix(table, self._get_mssql_dialect())
+        result = _restore_mssql_temp_table_prefix(identifier, self._get_mssql_dialect())
         assert result == "##temptable"
 
     def test_non_mssql_dialect_returns_unchanged(self):
         """Non-MSSQL dialects should not add # prefix even with temporary flag."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="temptable", temporary=True),
+        identifier = sqlglot.exp.Identifier(this="temptable", temporary=True)
+        result = _restore_mssql_temp_table_prefix(
+            identifier, self._get_postgres_dialect()
         )
-        result = _restore_mssql_temp_table_prefix(table, self._get_postgres_dialect())
         assert result == "temptable"
 
     def test_none_dialect_returns_unchanged(self):
         """None dialect should not add # prefix."""
-        table = sqlglot.exp.Table(
-            this=sqlglot.exp.Identifier(this="temptable", temporary=True),
-        )
-        result = _restore_mssql_temp_table_prefix(table, None)
+        identifier = sqlglot.exp.Identifier(this="temptable", temporary=True)
+        result = _restore_mssql_temp_table_prefix(identifier, None)
         assert result == "temptable"
 
 
@@ -143,6 +131,67 @@ class TestTableNameFromSqlglotTable:
         )
         assert result.database == "explicit_db"
         assert result.db_schema == "explicit_schema"
+
+
+def _mark_temporary(node: sqlglot.exp.Expression) -> None:
+    for identifier in node.find_all(sqlglot.exp.Identifier):
+        identifier.set("temporary", True)
+
+
+class TestTempPrefixOnLeaf:
+    """The MSSQL temp prefix goes on the table's leaf identifier only."""
+
+    def test_prefix_only_on_rightmost_dot_identifier(self):
+        stmt = sqlglot.parse_one('SELECT * FROM "a"."b"."c"."d"."leaf"', dialect="tsql")
+        table_node = list(stmt.find_all(sqlglot.exp.Table))[0]
+        assert isinstance(table_node.this, sqlglot.exp.Dot)
+        _mark_temporary(table_node)
+
+        result = _table_name_from_sqlglot_table(table_node, get_dialect("mssql"))
+
+        assert result.table == "c.d.#leaf", result.table
+        assert "#" not in (result.database or "") + (result.db_schema or "")
+
+    def test_prefix_through_semantic_view_to_dot_leaf(self):
+        stmt = sqlglot.parse_one(
+            'SELECT * FROM SEMANTIC_VIEW("a"."b"."c"."d"."leaf")', dialect="snowflake"
+        )
+        table_node = list(stmt.find_all(sqlglot.exp.Table))[0]
+        assert isinstance(table_node.this, sqlglot.exp.SemanticView)
+        assert isinstance(table_node.this.this.this, sqlglot.exp.Dot)
+        _mark_temporary(table_node)
+
+        result = _table_name_from_sqlglot_table(table_node, get_dialect("mssql"))
+
+        assert result.table == "c.d.#leaf", result.table
+
+    def test_prefix_through_semantic_view_to_simple_identifier(self):
+        stmt = sqlglot.parse_one(
+            "SELECT * FROM SEMANTIC_VIEW(my_view)", dialect="snowflake"
+        )
+        table_node = list(stmt.find_all(sqlglot.exp.Table))[0]
+        assert isinstance(table_node.this, sqlglot.exp.SemanticView)
+        _mark_temporary(table_node)
+
+        result = _table_name_from_sqlglot_table(table_node, get_dialect("mssql"))
+
+        assert result.table == "#my_view"
+
+    def test_semantic_view_bare_identifier_fallback(self):
+        """sqlglot always wraps the reference in a Table, so this is built by hand."""
+        table_node = sqlglot.exp.Table(
+            catalog=sqlglot.exp.Identifier(this="my_db"),
+            db=sqlglot.exp.Identifier(this="my_schema"),
+            this=sqlglot.exp.SemanticView(
+                this=sqlglot.exp.Identifier(this="my_view", temporary=True),
+            ),
+        )
+
+        result = _table_name_from_sqlglot_table(table_node, get_dialect("mssql"))
+
+        assert result.table == "#my_view"
+        assert result.database == "my_db"
+        assert result.db_schema == "my_schema"
 
 
 class TestTableNameFromSqlglotTableWithDialect:

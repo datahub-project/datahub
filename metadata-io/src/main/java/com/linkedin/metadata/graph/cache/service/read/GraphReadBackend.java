@@ -389,14 +389,17 @@ public class GraphReadBackend {
 
   @Nonnull
   public Optional<String> findCacheKeyForSeeds(
-      @Nonnull String graphId, @Nonnull GraphSnapshotSource source, @Nonnull Set<String> seeds) {
+      @Nonnull String graphId,
+      @Nonnull GraphSnapshotSource source,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
     boolean ownsMemo = SEED_LOOKUP_MEMO_DEPTH.get() == 0;
     if (ownsMemo) {
       SEED_LOOKUP_MEMO.get().clear();
     }
     SEED_LOOKUP_MEMO_DEPTH.set(SEED_LOOKUP_MEMO_DEPTH.get() + 1);
     try {
-      String memoKey = seedLookupMemoKey(graphId, source, seeds);
+      String memoKey = seedLookupMemoKey(graphId, source, seeds, direction);
       Map<String, Optional<String>> memo = SEED_LOOKUP_MEMO.get();
       if (memo.containsKey(memoKey)) {
         return memo.get(memoKey);
@@ -406,6 +409,7 @@ public class GraphReadBackend {
               graphId,
               source,
               seeds,
+              direction,
               snapshot -> localViews.get(snapshot.getCacheKey(), snapshot.getGeneration()));
       memo.put(memoKey, resolved);
       return resolved;
@@ -420,10 +424,15 @@ public class GraphReadBackend {
 
   @Nonnull
   private static String seedLookupMemoKey(
-      @Nonnull String graphId, @Nonnull GraphSnapshotSource source, @Nonnull Set<String> seeds) {
+      @Nonnull String graphId,
+      @Nonnull GraphSnapshotSource source,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
     return graphId
         + '\u001f'
         + source.name()
+        + '\u001f'
+        + direction.name()
         + '\u001f'
         + String.join("\u001f", new TreeSet<>(seeds));
   }

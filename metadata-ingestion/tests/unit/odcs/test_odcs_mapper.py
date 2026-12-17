@@ -18,7 +18,10 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     _operator_and_params_from_threshold,
     build_schema_metadata,
     business_term_urn,
+    dataset_ai_context,
+    dataset_description,
     duplicate_latency_slas,
+    odcs_data_contract_id_urn,
     odcs_to_assertion_mcps,
     odcs_to_data_contract_mcps,
     odcs_to_data_product_urn,
@@ -148,7 +151,7 @@ def _route_single(
     return odcs_to_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
     )
 
 
@@ -377,6 +380,93 @@ def test_server_override_refines_env_instance_and_platform() -> None:
     assert "urn:li:dataPlatform:redshift" in urn
     assert "inst1." in urn
     assert urn.endswith(",DEV)")
+
+
+def test_server_override_for_one_contract() -> None:
+    """One server name can be DEV in one contract and PROD in another."""
+    servers = [{"server": "srv", "type": "postgres", "database": "db", "schema": "s"}]
+    schema = [{"name": "t1", "physicalName": "tbl"}]
+    config = _config(
+        server_overrides=[
+            {"server": "srv", "env": "PROD"},
+            {"server": "srv", "env": "DEV", "contract": "dev-contract"},
+        ]
+    )
+    envs = {}
+    for contract_id in ("dev-contract", "prod-contract"):
+        contract = _make_contract(
+            contract_id=contract_id, servers=servers, schema=schema
+        )
+        urn = odcs_to_physical_bindings(contract, config)[0].physical_urn
+        assert urn is not None
+        envs[contract_id] = urn.rsplit(",", 1)[1].rstrip(")")
+    assert envs == {"dev-contract": "DEV", "prod-contract": "PROD"}
+
+
+def test_server_override_for_the_contract_wins_over_one_for_the_server() -> None:
+    """A contract's catch-all is more specific than a mapping for every contract."""
+    contract = _make_contract(
+        contract_id="c1",
+        servers=[
+            {"server": "srv", "type": "postgres", "database": "db", "schema": "s"}
+        ],
+        schema=[{"name": "t1", "physicalName": "tbl"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(
+            server_overrides=[
+                {"server": "srv", "env": "PROD"},
+                {"server": "*", "match_any": True, "env": "QA", "contract": "c1"},
+                {"server": "*", "match_any": True, "env": "DEV", "contract": "c2"},
+            ]
+        ),
+    )
+    urn = bindings[0].physical_urn
+    assert urn is not None
+    assert urn.endswith(",QA)")
+
+
+def test_server_override_contract_ignores_surrounding_whitespace() -> None:
+    contract = _make_contract(
+        contract_id="c1 ",
+        servers=[
+            {"server": "srv", "type": "postgres", "database": "db", "schema": "s"}
+        ],
+        schema=[{"name": "t1", "physicalName": "tbl"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(server_overrides=[{"server": "srv", "env": "DEV", "contract": " c1"}]),
+    )
+    urn = bindings[0].physical_urn
+    assert urn is not None
+    assert urn.endswith(",DEV)")
+
+
+def test_id_keyed_contract_urn_uses_the_schema_entry_id() -> None:
+    contract = _make_contract(
+        contract_id="orders",
+        schema=[{"id": "orders_tbl", "name": "orders", "physicalName": "o"}],
+    )
+    assert (
+        odcs_data_contract_id_urn(contract, _first_schema(contract), "acme/repo")
+        == "urn:li:dataContract:acme/repo/orders/orders_tbl"
+    )
+
+
+@pytest.mark.parametrize("schema_id", [None, "", "  "])
+def test_id_keyed_contract_urn_falls_back_to_the_schema_name(
+    schema_id: Optional[str],
+) -> None:
+    entry: Dict[str, Any] = {"name": "orders", "physicalName": "o"}
+    if schema_id is not None:
+        entry["id"] = schema_id
+    contract = _make_contract(contract_id="contract-1", schema=[entry])
+    assert (
+        odcs_data_contract_id_urn(contract, _first_schema(contract), None)
+        == "urn:li:dataContract:contract-1/orders"
+    )
 
 
 def test_server_override_to_unmapped_platform_leaves_unbound_with_reason() -> None:
@@ -1178,7 +1268,7 @@ def test_assertion_urn_differs_across_contracts_with_same_rule_id() -> None:
         contract_urns, _, _ = odcs_to_assertion_mcps(
             contract=contract,
             schema_entry=_first_schema(contract),
-            logical_urn=f"urn:li:dataset:(urn:li:dataPlatform:odcs,{cid}.t,PROD)",
+            entity_urn=f"urn:li:dataset:(urn:li:dataPlatform:odcs,{cid}.t,PROD)",
         )
         urns.extend(contract_urns)
     assert len(set(urns)) == 2
@@ -1246,7 +1336,7 @@ def test_schema_assertion_pins_contract_schema_on_logical_dataset() -> None:
     urn, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     assert urn is not None
@@ -1266,7 +1356,7 @@ def test_schema_assertion_skipped_without_properties() -> None:
     urn, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.EXACT_MATCH,
     )
     assert urn is None
@@ -1506,7 +1596,7 @@ def test_schema_assertion_excludes_measures() -> None:
     _, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     sa = _single_info(mcps).schemaAssertion
@@ -1744,7 +1834,7 @@ def test_measures_stay_in_logical_schema_and_nested_ones_leave_the_assertion() -
     _, mcps = odcs_to_schema_assertion_mcps(
         contract=contract,
         schema_entry=schema_entry,
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         compatibility=SchemaAssertionCompatibility.SUPERSET,
     )
     sa = _single_info(mcps).schemaAssertion
@@ -2107,7 +2197,7 @@ def _object_rule_infos(bound_table: Optional[str]) -> List[AssertionInfoClass]:
     _, mcps, _ = odcs_to_assertion_mcps(
         contract=contract,
         schema_entry=_first_schema(contract),
-        logical_urn=LOGICAL_URN,
+        entity_urn=LOGICAL_URN,
         bound_table=bound_table,
     )
     return [m.aspect for m in mcps if isinstance(m.aspect, AssertionInfoClass)]
@@ -2314,6 +2404,39 @@ def test_override_table_name_strips_contract_server_instance() -> None:
     assert bindings[3].table_name == "db.sch.d"
 
 
+def test_override_table_name_not_guessed_for_another_contracts_instance() -> None:
+    contract = _make_contract(
+        servers=[{"server": "srv", "type": "postgres", "database": "db"}],
+        schema=[{"name": "a"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(
+            server_overrides=[
+                {"server": "srv", "contract": "other", "platform_instance": "instb"}
+            ],
+            physical_urn_overrides={
+                "c1": {
+                    "a": "urn:li:dataset:(urn:li:dataPlatform:postgres,instb.db.sch.a,PROD)"
+                }
+            },
+        ),
+    )
+    assert bindings[0].physical_urn is not None
+    assert bindings[0].table_name is None
+
+
+def test_physical_urn_overrides_prefer_the_exact_contract_id() -> None:
+    contract = _make_contract(schema=[{"name": "a"}])
+    exact = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.exact,PROD)"
+    padded = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.padded,PROD)"
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(physical_urn_overrides={" c1 ": {"a": padded}, "c1": {"a": exact}}),
+    )
+    assert bindings[0].physical_urn == exact
+
+
 def test_override_table_name_unknown_without_a_resolved_server() -> None:
     contract = _make_contract(schema=[{"name": "a"}, {"name": "b"}])
     bindings = odcs_to_physical_bindings(
@@ -2358,6 +2481,17 @@ def test_override_table_name_ignores_other_platform_and_case() -> None:
     assert bindings[1].table_name is None
 
 
+def test_override_with_custom_env_is_bound() -> None:
+    # A registered custom env is a valid dataset env, so its URN can be an override.
+    override = "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.t,MY_ENV)"
+    contract = _make_contract(schema=[{"name": "t"}])
+    (binding,) = odcs_to_physical_bindings(
+        contract, _config(physical_urn_overrides={"c1": {"t": override}})
+    )
+    assert binding.physical_urn == override
+    assert binding.refusal_kind is None
+
+
 @pytest.mark.parametrize(
     "override, kind",
     [
@@ -2366,7 +2500,7 @@ def test_override_table_name_ignores_other_platform_and_case() -> None:
             RefusalKind.UNRESOLVED_VARIABLE,
         ),
         (
-            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.t,NOTANENV)",
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,db.sch.t,NOT-AN-ENV)",
             RefusalKind.INVALID_OVERRIDE,
         ),
         (
@@ -2471,6 +2605,77 @@ def test_dataset_description_context_section() -> None:
         "**Verified Q&A:**\n"
         "- Q: How is revenue defined? A: SUM(amount) of shipped orders.\n"
         "- Q: Which orders are late?"
+    )
+
+
+def _contract_with_full_context() -> ODCSContract:
+    return ODCSContract.model_validate(
+        {
+            "id": "c1",
+            "context": {
+                "instructions": "Use for revenue analysis.",
+                "constraints": [{"constraint": "Do not join without tenant_id."}],
+                "verifiedStatements": [
+                    {
+                        "question": "How is revenue defined?",
+                        "answer": "SUM(amount) of shipped orders.",
+                    },
+                    {"question": "Which orders are late?"},
+                ],
+            },
+            "schema": [
+                {"name": "t", "description": "T.", "context": "Prefer the daily view."}
+            ],
+        }
+    )
+
+
+def test_context_as_ai_context_contract_level_first() -> None:
+    contract = _contract_with_full_context()
+    assert dataset_ai_context(contract, _first_schema(contract)) == AiContextClass(
+        instructions="Use for revenue analysis.\n\nPrefer the daily view.",
+        customInstructions="- Do not join without tenant_id.",
+        examples=[
+            "Q: How is revenue defined? A: SUM(amount) of shipped orders.",
+            "Q: Which orders are late?",
+        ],
+    )
+
+
+def test_no_context_is_no_ai_context() -> None:
+    contract = _make_contract(schema=[{"name": "t", "description": "T."}])
+    assert dataset_ai_context(contract, _first_schema(contract)) is None
+
+
+def test_constraints_alone_are_ai_context() -> None:
+    contract = ODCSContract.model_validate(
+        {
+            "id": "c1",
+            "context": {"constraints": [{"constraint": "No joins."}]},
+            "schema": [{"name": "t"}],
+        }
+    )
+    assert dataset_ai_context(contract, _first_schema(contract)) == AiContextClass(
+        customInstructions="- No joins."
+    )
+
+
+def test_description_can_leave_the_context_out() -> None:
+    contract = _contract_with_full_context()
+    schema_entry = _first_schema(contract)
+    assert dataset_description(contract, schema_entry, include_context=False) == "T."
+    mcps, _ = odcs_to_logical_dataset_mcps(
+        contract=contract,
+        schema_entry=schema_entry,
+        logical_urn=LOGICAL_URN,
+        context_in_description=False,
+    )
+    props = next(m.aspect for m in mcps if isinstance(m.aspect, DatasetPropertiesClass))
+    assert props.description == "T."
+    # The caller writes the dataset's AI context, not the mapper.
+    assert not any(
+        isinstance(m.aspect, AiContextClass) and m.entityUrn == LOGICAL_URN
+        for m in mcps
     )
 
 
@@ -2589,7 +2794,7 @@ def _freshness(contract: ODCSContract, schema_name: str = "orders") -> Any:
     return odcs_to_sla_freshness_assertion_mcps(
         contract=contract,
         schema_entry=_schema_named(contract, schema_name),
-        logical_urn=ORDERS_URN,
+        entity_urn=ORDERS_URN,
     )
 
 

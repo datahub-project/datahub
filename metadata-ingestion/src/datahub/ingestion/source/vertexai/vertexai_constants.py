@@ -1,13 +1,15 @@
 import re
-from typing import Dict, List, Literal, Set, Type
-
-from google.cloud import aiplatform
+from typing import Dict, List, Literal, Set
 
 # Platform identifier
 PLATFORM: Literal["vertexai"] = "vertexai"
 
 # Progress logging configuration
 PROGRESS_LOG_INTERVAL = 100
+
+VERTEX_CALL_TIMEOUT_SECS: float = 60.0
+# One full quota minute: Vertex AI quotas are per minute, so a shorter wait meets the same 429.
+QUOTA_RETRY_WAIT_SECS: float = 60.0
 
 # Kubeflow Pipelines timestamp suffix pattern (appended to display_name for each run)
 # Example: "my-pipeline-20241107083959" -> extract "my-pipeline"
@@ -107,6 +109,16 @@ DETAIL_SWITCHES: Dict[str, str] = {
 LINKS_LOST_ON_STOP = frozenset({DetailCalls.PIPELINE_LOOKUP})
 # Only the lost pipeline's own region is held back.
 PIPELINE_LINKS_ELSEWHERE = 'Models in other regions or projects used by these pipelines may lose their pipeline "used by" links until a run reads these pipelines again.'
+MODEL_ASPECT_READ_BATCH = 100
+STORED_MODEL_LINKS_NOT_READ_TITLE = "Stored model links not read"
+STORED_MODEL_LINKS_FILE_SINK = "This run has no DataHub connection to read from, because its sink does not write to DataHub, so the links DataHub already stores for models and model groups are not read. Loading the output of a `file` or `console` sink into DataHub later replaces the stored links of each model and model group with the links found in this run, and no lineage-only update is written for a model or model group this run did not write. To keep the stored links, ingest with a `datahub-rest` sink or set `datahub_api`."
+STORED_MODEL_LINKS_NO_CONNECTION = "The recipe has no DataHub connection the connector can read from, so the links DataHub already stores for models and model groups are not read. Each model and model group is written with only the links found in this run, which replace the stored links, and no lineage-only update is written for a model or model group this run did not write. Set `datahub_api` in the recipe, or `rest_fallback` on the `datahub-kafka` sink."
+NON_DATAHUB_SINK_TYPES = frozenset({"file", "console", "blackhole", "datahub-lite"})
+LINEAGE_ONLY_WRITE_SKIPPED_TITLE = "Model links not written"
+LINEAGE_ONLY_WRITE_SKIPPED = "This run found new links for a model, model group or training data, and no lineage-only update was written for them, because DataHub does not store the properties or training data they would be added to."
+DATAHUB_READ_ERROR_TITLE = "DataHub could not be read"
+DATAHUB_READ_ERROR = "DataHub refused the read of the links it stores for models and model groups, or has no such route at that address, and the error repeats on every run, so this region's models, model groups, deployments and evaluations are kept as they were. The token the recipe uses for DataHub (`datahub_api`, or the sink) needs read access to DataHub, and a 401 can also mean that it is missing or expired. Its server address must point at DataHub GMS, because a 404 can mean a wrong address."
+CHECKPOINT_READ_ERROR = "The state the last run saved could not be read from DataHub, so this project could not be read and its earlier entities are kept. Check that DataHub is reachable at the server address the recipe uses for it (`datahub_api`, or the sink) and that its token has read access to DataHub."
 REGION_DISCOVERY_FAILED = "Could not list regions, so only the listed regions (`regions`, else `region`) are read. Entity names do not carry their region, so every earlier entity of the project is kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project: stale-entity removal is paused for this project until discovery works again. A refusal needs aiplatform.locations.list; to skip discovery, set `discover_regions: false` and list `regions`."
 LOCATIONS_SKIPPED_TITLE = "Vertex AI locations skipped"
 LOCATIONS_SKIPPED = "These locations of the project are not read. `newer_regions` are Vertex AI regions the installed Google Cloud SDK (google-cloud-aiplatform) cannot read yet; `multi_regions` are multi-region locations and `unsupported` is the `global` location, which the connector does not read yet. Full coverage is planned for a later release."
@@ -131,8 +143,14 @@ LEGACY_RUN_EXECUTIONS = (
 UNSCOPED_KEPT_TITLE = "Pipelines and containers kept in every project"
 UNSCOPED_KEPT = "A read was lost in the project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses."
 UNSCOPED_KEPT_DISCOVERED = "A read was lost in the discovered project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses. If this repeats on every run, exclude the project with `project_id_pattern`, or restore its access."
+UNSCOPED_KEPT_DATAHUB = "DataHub could not be read in the project named in the context, so earlier pipelines, pipeline tasks or containers of every project are kept this run: their URNs do not show their project, so their stale-entity removal pauses. If this repeats on every run, check that DataHub is reachable at the server address the recipe uses for it (`datahub_api`, or the sink), that the address points at DataHub GMS, and that its token has read access to DataHub."
 UNSCOPED_REMOVED_TITLE = "Experiment folders not kept while unreadable"
 UNSCOPED_REMOVED = "A read in the discovered project named in the context was refused, or failed in a way that repeats, so its earlier experiment folders are not kept for it this run, and stale-entity removal can soft-delete them. They come back on the first run that reads them. To stop this, exclude the project with `project_id_pattern`, or restore its access."
+QUOTA_WAITS_TITLE = "Vertex AI quota waits"
+QUOTA_WAITS_RATE_LIMIT_OFF = "Some Vertex AI requests hit the quota and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, turn on `rate_limit`."
+QUOTA_WAITS_RATE_LIMIT_ON = "Some Vertex AI requests hit the quota even with `rate_limit` on, and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, lower `requests_per_min` to leave room under the quota, which other workloads in the same project and region also use."
+TEMPORARY_RETRIES_TITLE = "Vertex AI retries after temporary errors"
+TEMPORARY_RETRIES_MESSAGE = "Some Vertex AI requests met a server error, a timeout, a dropped connection or a failed token refresh and were tried again. They are counted by call kind, project and region, `temporary_error_retries` shows the largest counts, and the call kinds are in the context."
 INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"
 INCREMENTAL_LINEAGE_IGNORED = "`incremental_lineage` has no effect for Vertex AI, because pipeline task lineage is always added. You can remove it from the recipe."
 UNEXPECTED_ERROR_TITLE = "Unexpected error while reading Vertex AI"
@@ -491,25 +509,6 @@ class MLMetadataDefaults:
     METADATA_STORE_PATH_TEMPLATE = (
         "projects/{project_id}/locations/{region}/metadataStores/{metadata_store}"
     )
-
-    RETRY_INITIAL_WAIT_SECS = 10.0
-    RETRY_MAXIMUM_WAIT_SECS = 60.0
-    RETRY_MULTIPLIER = 2.0
-    RETRY_DEADLINE_SECS = 120.0
-
-
-SDK_CLASSES_TO_PATCH_FOR_RETRY: List[Type] = [
-    aiplatform.Model,
-    aiplatform.Experiment,
-    aiplatform.ExperimentRun,
-    aiplatform.PipelineJob,
-    aiplatform.Endpoint,
-    aiplatform.TabularDataset,
-    aiplatform.ImageDataset,
-    aiplatform.TextDataset,
-    aiplatform.VideoDataset,
-    aiplatform.TimeSeriesDataset,
-]
 
 
 class IngestionLimits:

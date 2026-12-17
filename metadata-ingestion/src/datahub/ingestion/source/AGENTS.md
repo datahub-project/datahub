@@ -82,6 +82,8 @@ Configs". On top of that:
   not `warning`: only `report.failures` stops `StaleEntityRemovalHandler` from soft-deleting
   everything it did not see (`source/state/stale_entity_removal_handler.py`). Example:
   `source/bigquery_v2/bigquery_schema_gen.py`.
+- The exception: a skip confined to one scope (a bucket, folder or schema) may be a `warning`
+  plus `report.keep_from_stale_removal(scope, matcher)`, whose matcher covers every URN under it.
 - Never drop data silently: every `except` on the ingestion path ends in a `report.*` call
   or a counter. No broad `except Exception: pass`.
 - Release per-run resources (connections, temp tables, warehouses) in `finally` or `close()`.
@@ -116,8 +118,9 @@ Configs". On top of that:
   as `register_sqlalchemy_uri_secrets` (`source/sql/sql_config.py`) and
   `register_artifact_url_secrets` (`source/dbt/dbt_core.py`) do, using `sqlalchemy_uri_secrets`
   (`source/sql/sqlalchemy_uri.py`) or `http_url_secrets` (`source/common/object_store_files.py`).
-  SQLAlchemy URLs register their password-bearing parts; an http(s) URL registers the whole
-  query string, because a presigned signature is a bearer credential in itself.
+  SQLAlchemy URLs register their password-bearing parts; an http(s) URL registers its userinfo
+  password, a user name of token length (`https://<token>@host/...`), and the whole query
+  string, because a presigned signature is a bearer credential in itself.
 - A `redact_*` helper at a `report.*` call site is a deterministic floor for strings we
   build and the only thing keeping the in-memory report clean. Use it in addition to
   registration, never instead of it.

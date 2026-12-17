@@ -3575,6 +3575,38 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
             opContext, DATASET_ENTITY_NAME, entityUrn, GLOBAL_TAGS_ASPECT_NAME));
   }
 
+  @Test(dataProvider = "guardedFirst")
+  public void testDataProductsRemovePatchOnMissingEntity(boolean guarded) throws Exception {
+    Urn entityUrn =
+        UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,dataProductsRemove" + guarded + ",PROD)");
+    GenericJsonPatch.PatchOp removeOp = new GenericJsonPatch.PatchOp();
+    removeOp.setOp(PatchOperationType.REMOVE.getValue());
+    removeOp.setPath("/dataProducts/urn:li:dataProduct:my_product");
+    MetadataChangeProposal proposal =
+        new MetadataChangeProposal()
+            .setEntityUrn(entityUrn)
+            .setEntityType(DATASET_ENTITY_NAME)
+            .setAspectName(DATA_PRODUCTS_ASPECT_NAME)
+            .setChangeType(ChangeType.PATCH)
+            .setAspect(
+                GenericRecordUtils.serializePatch(
+                    GenericJsonPatch.builder().patch(List.of(removeOp)).build().getJsonPatch()));
+    if (guarded) {
+      proposal.setHeaders(new StringMap(Map.of(IF_ENTITY_EXISTS_HEADER_NAME, "true")));
+    }
+
+    _entityServiceImpl.ingestProposal(
+        opContext,
+        batchOf(
+            PatchItemImpl.builder()
+                .build(proposal, TEST_AUDIT_STAMP, opContext.getEntityRegistry())),
+        false);
+
+    // Without the header the REMOVE is applied to the aspect's default and re-creates the entity.
+    assertEquals(_entityServiceImpl.exists(opContext, entityUrn, true), !guarded);
+  }
+
   @Test
   public void testIfEntityExistsDropsWriteWhenTimeseriesWriteCreatesEntity() throws Exception {
     Urn entityUrn =

@@ -937,24 +937,14 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
             .withSearchFlags(
                 flags ->
                     flags.setSearchTemplate(UrnUtils.getUrn("urn:li:searchTemplate:fulltext")));
-    ElasticSearchConfiguration windowSource =
-        config.toBuilder()
-            .search(
-                config.getSearch().toBuilder()
-                    .v3(
-                        new SearchV3Configuration()
-                            .setTemplates(config.getSearch().getV3().getTemplates())
-                            .setDeferMatchedFieldSource(false))
-                    .build())
-            .build();
-
     clearInvocations(searchClient);
     SearchResult deferred =
-        hybridSearch.search(searching, ENTITY_TYPES, "revenue", null, null, 0, 1, List.of());
+        hybridSearch(withDeferMatchedFieldSource(true))
+            .search(searching, ENTITY_TYPES, "revenue", null, null, 0, 1, List.of());
     List<Map<String, Set<String>>> late = lateFetches();
     clearInvocations(searchClient);
     SearchResult whole =
-        hybridSearch(windowSource)
+        hybridSearch(withDeferMatchedFieldSource(false))
             .search(searching, ENTITY_TYPES, "revenue", null, null, 0, 1, List.of());
 
     assertEquals(late.size(), 1, late.toString());
@@ -966,6 +956,18 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
     assertEquals(
         deferred.getEntities().get(0).getMatchedFields(),
         whole.getEntities().get(0).getMatchedFields());
+  }
+
+  private ElasticSearchConfiguration withDeferMatchedFieldSource(boolean defer) {
+    return config.toBuilder()
+        .search(
+            config.getSearch().toBuilder()
+                .v3(
+                    new SearchV3Configuration()
+                        .setTemplates(config.getSearch().getV3().getTemplates())
+                        .setDeferMatchedFieldSource(defer))
+                .build())
+        .build();
   }
 
   /** The by-ID matched-field source reads sent since the client's invocations were cleared. */

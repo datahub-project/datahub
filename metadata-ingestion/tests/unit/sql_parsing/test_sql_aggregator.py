@@ -2961,6 +2961,78 @@ _DAG_A_LABELS = {"airflow-dag": "dag_a", "airflow-task": "task_a"}
 _DAG_B_LABELS = {"airflow-dag": "dag_b", "airflow-task": "task_b"}
 
 
+@pytest.mark.parametrize(
+    "max_upstream_tables, max_fine_grained_lineages",
+    [(2, 100), (100, 3)],
+    ids=["table_trim", "fine_grained_trim"],
+)
+def test_lineage_trim_is_reported_with_original_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    max_upstream_tables: int,
+    max_fine_grained_lineages: int,
+) -> None:
+    from datahub.sql_parsing import sql_parsing_aggregator as aggregator_module
+
+    monkeypatch.setattr(
+        aggregator_module, "MAX_UPSTREAM_TABLES_COUNT", max_upstream_tables
+    )
+    monkeypatch.setattr(
+        aggregator_module, "MAX_FINEGRAINEDLINEAGE_COUNT", max_fine_grained_lineages
+    )
+
+    aggregator = SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    sources = [DatasetUrn("snowflake", f"dev.public.src_{i}").urn() for i in range(5)]
+    for i, source in enumerate(sources):
+        aggregator.add_preparsed_query(
+            PreparsedQuery(
+                query_id=None,
+                query_text=f"INSERT INTO target SELECT col_{i} FROM src_{i}",
+                upstreams=[source],
+                downstream=downstream,
+                column_lineage=[
+                    ColumnLineageInfo(
+                        downstream=DownstreamColumnRef(
+                            table=downstream, column=f"col_{i}"
+                        ),
+                        upstreams=[ColumnRef(table=source, column=f"col_{i}")],
+                    )
+                ],
+                timestamp=_ts(i),
+            )
+        )
+
+    lineage = [
+        mcp.aspect
+        for mcp in aggregator.gen_metadata()
+        if mcp.entityUrn == downstream and isinstance(mcp.aspect, UpstreamLineageClass)
+    ]
+    report = aggregator.report
+    assert len(lineage[0].upstreams) == min(5, max_upstream_tables)
+    assert len(lineage[0].fineGrainedLineages or []) == min(
+        5, max_fine_grained_lineages
+    )
+    assert report.num_table_lineage_trimmed_due_to_large_size == int(
+        max_upstream_tables < 5
+    )
+    assert report.num_column_lineage_trimmed_due_to_large_size == int(
+        max_fine_grained_lineages < 5
+    )
+    assert report.max_upstream_tables_before_trim_completed_walks == 5
+    assert report.max_fine_grained_lineages_before_trim_completed_walks == 5
+    assert report.table_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_upstream_tables < 5 else {}
+    )
+    assert report.column_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_fine_grained_lineages < 5 else {}
+    )
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.parametrize(
     "observed_labels,expected",
@@ -3151,6 +3223,12 @@ def test_lineage_walk_stops_once_output_caps_are_full(
     assert len(lineage.fineGrainedLineages) == 2
     assert aggregator.report.num_downstreams_with_lineage_walk_stopped_early == 1
     assert aggregator.report.lineage_walk_stopped_early_downstreams == {downstream: 6}
+    # The last four queries were never read, so the counts are only minimums. They
+    # stay out of the completed-walk maxima and trimmed dicts.
+    assert aggregator.report.max_upstream_tables_before_trim_completed_walks == 0
+    assert aggregator.report.max_fine_grained_lineages_before_trim_completed_walks == 0
+    assert aggregator.report.table_lineage_trimmed_downstreams == {}
+    assert aggregator.report.column_lineage_trimmed_downstreams == {}
 
 
 @pytest.mark.parametrize(
