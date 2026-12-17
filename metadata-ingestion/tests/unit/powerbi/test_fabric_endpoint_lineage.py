@@ -845,6 +845,75 @@ def test_odbc_navigation_from_schema_takes_database_from_connect_string() -> Non
     assert _report(mapper).fabric_endpoint_references_resolved == 1
 
 
+OTHER_WAREHOUSE_ID = "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+
+
+@pytest.mark.parametrize("table", ["dbo.claims", "claims"])
+def test_odbc_query_database_in_connect_string_wins_over_dsn_mapping(
+    table: str,
+) -> None:
+    """A shared DSN mapped to one warehouse, opened on another with Database=:
+    the connect string decides, as it does in ODBC."""
+    mapper = _mapper(
+        dsn_to_platform_name={"Sales": "mssql"},
+        dsn_to_database_schema={"Sales": "Other_Warehouse"},
+    )
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse(), _warehouse(OTHER_WAREHOUSE_ID, "Other_Warehouse")]),
+        _query_m(
+            f'Odbc.Query("dsn=Sales;server={ENDPOINT_HOST};database=Claims_Warehouse", '
+            f'"SELECT claim_id FROM {table}")'
+        ),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
+@pytest.mark.parametrize(
+    "connect",
+    [
+        pytest.param(
+            f"driver={{ODBC Driver 18 for SQL Server}};server={ENDPOINT_HOST}",
+            id="no_database",
+        ),
+        pytest.param(
+            f"driver={{ODBC Driver 18 for SQL Server}};server={ENDPOINT_HOST};"
+            "database=Claims",
+            id="other_database",
+        ),
+    ],
+)
+def test_odbc_navigation_to_dotted_item_name_is_not_split(connect: str) -> None:
+    """A navigated item named `Claims.Warehouse` must not split into an item
+    `Claims` with schema `Warehouse`, nor bind to an item named `Claims`."""
+    mapper = _mapper()
+    expression = (
+        "let\n"
+        f'    Source = Odbc.DataSource("{connect}", [HierarchicalNavigation=true]),\n'
+        '    db = Source{[Name="Claims.Warehouse",Kind="Database"]}[Data],\n'
+        '    sch = db{[Name="dbo",Kind="Schema"]}[Data],\n'
+        '    tbl = sch{[Name="claims",Kind="Table"]}[Data]\n'
+        "in\n"
+        "    tbl"
+    )
+
+    lineage = _lineage(
+        mapper,
+        _workspace(
+            [
+                _warehouse(name="Claims.Warehouse"),
+                _warehouse(OTHER_WAREHOUSE_ID, "Claims"),
+            ]
+        ),
+        expression,
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
+    assert _report(mapper).fabric_endpoint_references_resolved == 1
+
+
 def test_odbc_over_plain_sql_server_is_untouched() -> None:
     mapper = _mapper()
     connect = ODBC_CONNECT.format(server="tcp:sql.example.com,1433")

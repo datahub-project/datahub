@@ -2674,24 +2674,28 @@ class OdbcLineage(AbstractLineage):
                     MSSqlLineage.DEFAULT_SCHEMA if fabric_endpoint else None
                 ),
             )
-        else:
-            lineage = self.expression_lineage(
-                data_access_func_detail,
-                data_platform,
+            self._add_fabric_endpoint_references_from_urns(
+                lineage,
+                endpoint_server,
                 platform_pair,
-                server_name,
-                dsn,
                 platform_detail,
-                default_database=connect_database,
+                database=connect_database
+                or self._resolve_dsn_database_schema(dsn).database,
             )
-        self._add_fabric_endpoint_references_from_urns(
-            lineage,
-            endpoint_server,
+            return lineage
+        # Navigation knows the database it selected, which may differ from the
+        # connect string's (or be its only source), so it adds the endpoint
+        # references itself.
+        return self.expression_lineage(
+            data_access_func_detail,
+            data_platform,
             platform_pair,
+            server_name,
+            dsn,
             platform_detail,
-            database=connect_database,
+            default_database=connect_database,
+            endpoint_server=endpoint_server,
         )
-        return lineage
 
     def _resolve_dsn_database_schema(self, dsn: str) -> _DsnDatabaseSchema:
         """Resolve the configured database (and optional schema) for a DSN.
@@ -2739,7 +2743,10 @@ class OdbcLineage(AbstractLineage):
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
-        database = dsn_levels.database or default_database
+        # An explicit Database= in the connect string overrides the DSN's
+        # database, as in ODBC itself and in navigation; the schema default
+        # (dbo on a Fabric endpoint) is only a fallback, so a mapped schema wins.
+        database = default_database or dsn_levels.database
         schema = dsn_levels.schema or default_schema
         if platform_pair.datahub_data_platform_name == ORACLE_PLATFORM:
             # Same rule as navigation: Oracle URNs carry a database only when
@@ -3345,10 +3352,13 @@ class OdbcLineage(AbstractLineage):
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
         default_database: Optional[str] = None,
+        endpoint_server: Optional[str] = None,
     ) -> Lineage:
         """*default_database* is the database the connect string opens; a
         navigation that starts below the database level is qualified with
-        it before falling back to dsn_to_database_schema."""
+        it before falling back to dsn_to_database_schema. *endpoint_server*,
+        when it is a Fabric SQL analytics endpoint, adds the OneLake
+        reference for the table, split on the database the navigation used."""
         if platform_detail is None:
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
@@ -3419,6 +3429,7 @@ class OdbcLineage(AbstractLineage):
                 break
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
+        config_database = default_database or dsn_levels.database
         # default_database opts Oracle into database.schema.table URNs (the
         # standalone connector's add_database_name_to_urn=true).
         oracle_default_database = (
@@ -3433,7 +3444,7 @@ class OdbcLineage(AbstractLineage):
             database_name=database_name,
             schema_name=schema_name,
             table_name=table_name,
-            config_database=default_database or dsn_levels.database,
+            config_database=config_database,
             config_schema=dsn_levels.schema,
             oracle_default_database=oracle_default_database,
             navigation_items=navigation_items,
@@ -3473,6 +3484,14 @@ class OdbcLineage(AbstractLineage):
             ],
             column_lineage=column_lineage,
         )
+        if endpoint_server:
+            self._add_fabric_endpoint_references_from_urns(
+                result,
+                endpoint_server,
+                platform_pair,
+                platform_detail,
+                database=database_name or config_database,
+            )
 
         if platform_pair.datahub_data_platform_name != ATHENA_PLATFORM:
             return result
