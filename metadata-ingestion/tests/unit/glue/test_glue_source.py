@@ -1830,10 +1830,11 @@ def test_database_resource_link_emits_owner_lineage_with_catalog_mapping() -> No
         "arn:aws:glue:us-east-1:123412341234:table/resource-link-test-database/transactions"
     ]
     assert source.report.num_resource_link_self_referential == 0
+    assert source.report.num_resource_link_origin_unlinked == 0
 
 
 def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None:
-    _, _, wus = _ingest_database_resource_link({})
+    source, _, wus = _ingest_database_resource_link({})
 
     link_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
@@ -1854,6 +1855,13 @@ def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["shared_copy_origin_table"] == "transactions"
+    # The run report must say why the badge has no link.
+    assert source.report.num_resource_link_origin_unlinked == 1
+    assert [
+        w.title
+        for w in source.report.warnings
+        if w.title == "Resource link origin not linked"
+    ] == ["Resource link origin not linked"]
 
 
 def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
@@ -1878,6 +1886,8 @@ def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
         )
         assert _upstream_urns(wus, link_urn) == []
     assert source.report.num_resource_link_self_referential == 2
+    # Already reported as self-referential; not reported a second time as unlinked.
+    assert source.report.num_resource_link_origin_unlinked == 0
 
     unmapped = [
         w

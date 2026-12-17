@@ -818,6 +818,7 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_database_tables: int = 0
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
+    num_resource_link_origin_unlinked: int = 0
     # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
     num_storage_lineage_folded: int = 0
     num_storage_lineage_raw_location: int = 0
@@ -1286,10 +1287,29 @@ class GlueSource(StatefulIngestionSourceBase):
             )
             if target.get(field)
         }
-        if owner_urn is not None and self._owner_catalog_is_resolvable(
+        if owner_urn is None:
+            # Already reported by _resource_link_upstream_urn.
+            return props
+        if self._owner_catalog_is_resolvable(
             target.get("CatalogId"), table.get("CatalogId")
         ):
             props[SHARED_COPY_ORIGIN_URN_PROP] = owner_urn
+        else:
+            # A database-level link hits this for every table it exposes; the warning is grouped
+            # by title/message.
+            self.report.num_resource_link_origin_unlinked += 1
+            self.report.warning(
+                title="Resource link origin not linked",
+                message="A Lake Formation resource link's owning catalog is not in "
+                "catalog_to_platform_instance, so the Shared copy badge names the origin's "
+                "account and table but does not link to it. Its upstream edge still uses this "
+                "source's platform_instance/env, which usually names a dataset that is not "
+                "ingested. Map the owning account (arn:<partition>:glue:<region>:<account_id>) "
+                "in catalog_to_platform_instance to the platform_instance/env its own Glue "
+                "ingestion uses.",
+                context=f"{table.get('DatabaseName')}.{table.get('Name')} -> "
+                f"owning catalog {target.get('CatalogId')}",
+            )
         return props
 
     def _resource_link_schema(
