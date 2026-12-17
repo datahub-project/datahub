@@ -52,6 +52,30 @@ describe('ResizablePills', () => {
         });
     });
 
+    it('counts items beyond the ones given in the overflow when totalCount is larger', async () => {
+        global.ResizeObserver = vi.fn().mockImplementation((callback) => {
+            setTimeout(() => callback([{ contentRect: { width: 1000 } }]), 0);
+            return { observe: vi.fn(), disconnect: vi.fn(), unobserve: vi.fn() };
+        });
+
+        renderWithTheme(
+            <ResizablePills
+                items={mockItems}
+                totalCount={12}
+                getItemWidth={() => 50}
+                renderPill={(item) => <div data-testid={`pill-${item.id}`}>{item.name}</div>}
+                keyExtractor={(item) => item.id}
+                debounceMs={0}
+            />,
+        );
+
+        // All five given items fit, and the seven not given still show as "+7".
+        await waitFor(() => {
+            expect(screen.getByTestId('pill-5')).toBeInTheDocument();
+            expect(screen.getByText('+7')).toBeInTheDocument();
+        });
+    });
+
     it('handles empty items array', () => {
         const { container } = renderWithTheme(
             <ResizablePills items={[]} getItemWidth={() => 50} renderPill={(item) => <div>{item}</div>} />,

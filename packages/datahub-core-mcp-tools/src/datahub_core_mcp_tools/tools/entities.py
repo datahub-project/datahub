@@ -1,6 +1,7 @@
 """Entity retrieval: get_entities and list_schema_fields."""
 
 import inspect
+import json
 from dataclasses import dataclass
 from typing import (
     Annotated,
@@ -58,6 +59,22 @@ SCHEMA_FIELD_EXTRA_ATTRS_IN_LIST_SCHEMA_FIELDS = get_boolean_env_variable(
     "SCHEMA_FIELD_EXTRA_ATTRS_IN_LIST_SCHEMA_FIELDS", default=True
 )
 
+# A domain or data product is read to learn what is in it. Withheld behind a field
+# name, its member counts read as "this domain has no assets", and agents fell back to
+# guessing keyword searches, so get_entities always returns them. Counts only: the
+# members themselves are listed by search, which applies the caller's View and the
+# result policy that a member list read here would skip.
+_DOMAIN_URN_PREFIX = "urn:li:domain:"
+_DATA_PRODUCT_URN_PREFIX = "urn:li:dataProduct:"
+_MEMBERS_KEY = "entities"
+_DOMAIN_DATA_PRODUCTS_KEY = "dataProducts"
+_DOMAIN_CHILDREN_KEY = "children"
+_DOMAIN_MEMBER_FIELDS = (_MEMBERS_KEY, _DOMAIN_DATA_PRODUCTS_KEY, _DOMAIN_CHILDREN_KEY)
+_DATA_PRODUCT_MEMBER_FIELDS = (_MEMBERS_KEY,)
+_MEMBER_FIELDS = frozenset(_DOMAIN_MEMBER_FIELDS)
+_MEMBERS_HINT_KEY = "membersHint"
+_NOT_APPLICABLE_KEY = "notApplicableFields"
+
 # `fields` is a strict allowlist: naming `ownership` returns the core fields plus
 # ownership and nothing else. Measured on real payloads, schemaMetadata alone is ~40%
 # of a response, and an additive `fields` could never leave it out.
@@ -100,6 +117,7 @@ _ADVERTISED_FIELDS = (
 _ALWAYS_PRESENT_FIELDS = frozenset(
     {
         "deprecation",
+        "aiContext",
         "relatedAssets",
         "parentDocument",
         "card",
@@ -111,7 +129,11 @@ _ALWAYS_PRESENT_FIELDS = frozenset(
         PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
     }
 )
-_ACCEPTED_FIELDS = frozenset(_ADVERTISED_FIELDS) | _ALWAYS_PRESENT_FIELDS
+# A domain's or data product's members are returned unasked for those entity types
+# only, so they are accepted by name but are not in _ALWAYS_PRESENT_FIELDS.
+_ACCEPTED_FIELDS = (
+    frozenset(_ADVERTISED_FIELDS) | _ALWAYS_PRESENT_FIELDS | _MEMBER_FIELDS
+)
 
 
 def _validate_field(value: str) -> str:
@@ -149,6 +171,9 @@ _CORE_FIELDS = frozenset(
         "subjects",
         # An agent that cannot see a deprecation recommends the deprecated table.
         "deprecation",
+        # Instructions the data's owners wrote for agents; an agent that skips
+        # them answers against their stated rules.
+        "aiContext",
         "error",
         # Sibling URNs (the dbt model behind a warehouse table). Their metadata is
         # merged in, but a caller must still learn the other entity exists.
@@ -493,7 +518,11 @@ def _not_returned(
     """
     missing: List[str] = []
     for name in dict.fromkeys(f.strip() for f in fields or []):
-        if name not in _ADVERTISED_FIELDS:
+        if name not in _ADVERTISED_FIELDS and name not in _MEMBER_FIELDS:
+            continue
+        if name in _MEMBER_FIELDS:
+            # project_entity reports these: an unresolved count, or a field this read
+            # does not return for this type.
             continue
         if name == _DESCRIPTION_KEY:
             present = _find_description(entity)[0] is not None or entity.get(
@@ -528,17 +557,132 @@ def _lift_info_identity(projected: dict, entity: dict) -> bool:
     )
 
 
+def _member_fields_returned(entity: dict, include_members: bool) -> Sequence[str]:
+    """The member count fields this read returns for the entity's type."""
+    if not include_members:
+        return ()
+    urn = str(entity.get("urn", ""))
+    if urn.startswith(_DOMAIN_URN_PREFIX):
+        return _DOMAIN_MEMBER_FIELDS
+    if urn.startswith(_DATA_PRODUCT_URN_PREFIX):
+        return _DATA_PRODUCT_MEMBER_FIELDS
+    return ()
+
+
+def _not_applicable(
+    fields: Optional[Sequence[str]], returned: Sequence[str]
+) -> List[str]:
+    """Member fields named that this read does not return for this entity.
+
+    Listed apart from notReturnedFields: a dataset asked for `dataProducts` (its own
+    field is `dataProduct`) would otherwise read as belonging to no data product.
+    """
+    return [
+        name
+        for name in dict.fromkeys(f.strip() for f in fields or [])
+        if name in _MEMBER_FIELDS and name not in returned
+    ]
+
+
+def _member_total(entity: dict, key: str) -> Optional[int]:
+    """The member count GMS returned under ``key``; None when it did not resolve."""
+    block = entity.get(key)
+    total = block.get("total") if isinstance(block, dict) else None
+    # bool is an int subclass; neither it nor a negative number is a count.
+    if isinstance(total, bool) or not isinstance(total, int) or total < 0:
+        return None
+    return total
+
+
+def _may_have_members(entity: dict, key: str) -> bool:
+    # A count that failed to resolve is not a zero: the hint still says how to list.
+    total = _member_total(entity, key)
+    return total is None or total > 0
+
+
+def _search_call(filter_text: str) -> str:
+    """A search call with the filter as a JSON string, the form a tool call takes.
+
+    Shown as a string literal, the filter is read as one: escaping it this way gives
+    the filter text back however the agent reads it.
+    """
+    return f"search(filter={json.dumps(filter_text, ensure_ascii=False)})"
+
+
+def _members_hint(urn: str, entity: dict) -> Optional[str]:
+    """The search filters that list a domain's or data product's members.
+
+    The entity read returns counts only, so without this an agent stops at the count
+    or guesses a keyword search that misses members. The URN is quoted: an id may
+    hold words or characters the filter syntax would otherwise read as its own.
+    """
+    quoted = "'" + urn.replace("\\", "\\\\").replace("'", "\\'") + "'"
+    if urn.startswith(_DOMAIN_URN_PREFIX):
+        steps = []
+        has_assets = _may_have_members(entity, _MEMBERS_KEY)
+        has_children = _may_have_members(entity, _DOMAIN_CHILDREN_KEY)
+        if has_assets or has_children:
+            # A parent domain often holds no assets itself, only through its children.
+            steps.append(
+                f"its assets with {_search_call(f'domain WITHIN {quoted}')}, which "
+                "includes its child domains' assets and its data products; domain = "
+                "matches this domain only"
+            )
+        if _may_have_members(entity, _DOMAIN_DATA_PRODUCTS_KEY):
+            steps.append(
+                "its data products with "
+                + _search_call(f"entity_type = dataProduct AND domain = {quoted}")
+            )
+        if has_children:
+            steps.append(
+                "its child domains with "
+                + _search_call(f"entity_type = domain AND parent_domain = {quoted}")
+            )
+        if not steps:
+            return None
+        # The counts are GMS totals; search applies the View and skips soft-deleted
+        # and non-asset entities, so its results can differ and are the ones to trust.
+        return (
+            "List "
+            + "; ".join(steps)
+            + ". Search results, not these counts, are the members you can see: "
+            "search applies your View, so it can return fewer. If search finds "
+            "none, say search could not list them rather than that the domain is "
+            "empty."
+        )
+    if urn.startswith(_DATA_PRODUCT_URN_PREFIX):
+        if _may_have_members(entity, _MEMBERS_KEY):
+            # The dataProduct search field arrived in DataHub 1.8.0. It is a copy of
+            # membership kept on each asset, which a backfill fills in, so search can
+            # also trail the count for a while. An empty search therefore has several
+            # likely causes, and the hint names them rather than guess at one.
+            return (
+                f"List its assets with {_search_call(f'data_product = {quoted}')}, "
+                "paging with offset. Search results, not this count, are the "
+                "members you can see: search applies your View. If search finds "
+                "none, say search could not list its assets rather than that the "
+                "data product is empty: a View, if one applies, may hide them, the "
+                "search index may not have caught up, or a server before DataHub "
+                "1.8 cannot filter by data product."
+            )
+    return None
+
+
 def project_entity(
     entity: dict,
     fields: Optional[Sequence[str]],
     schema_columns: Optional[Sequence[str]] = None,
     *,
     name_structured_properties: bool = False,
+    include_members: bool = False,
 ) -> dict:
     """The core fields plus what the caller named.
 
     ``name_structured_properties`` lists omitted structured properties by name. Only
     get_entities sets it: lineage nodes would pay for names on every node.
+
+    ``include_members`` returns a domain's or data product's member counts and the
+    search that lists them. Only get_entities sets it, for the same reason.
 
     Anything withheld is listed in `omittedFields`, sized where that matters. That
     manifest is what makes a strict default safe: a caller can tell "not requested"
@@ -565,7 +709,26 @@ def project_entity(
     if urn.startswith(_DATA_CONTRACT_URN_PREFIX):
         # A contract has no content beyond its state, members and result.
         keep = keep | _DATA_CONTRACT_FIELDS
+    unresolved_counts: List[str] = []
+    member_fields = _member_fields_returned(entity, include_members)
+    # Member blocks hold a page of members not checked against the caller's View, so
+    # only a domain or data product read by get_entities returns them, as counts.
+    keep = (keep - _MEMBER_FIELDS) | frozenset(member_fields)
     projected = {k: v for k, v in entity.items() if k in keep}
+    for key in member_fields:
+        # A data product's first page of members is fetched but not returned:
+        # it has not been checked against the caller's View.
+        total = _member_total(entity, key)
+        if total is None:
+            # Response cleanup drops a null count, so a missing key is unresolved
+            # too. Reported in notReturnedFields rather than read as zero.
+            projected.pop(key, None)
+            unresolved_counts.append(key)
+        else:
+            projected[key] = {"total": total}
+    if member_fields:
+        if hint := _members_hint(urn, entity):
+            projected[_MEMBERS_HINT_KEY] = hint
 
     # Some entities carry their name only inside `properties`.
     if "name" not in projected:
@@ -587,6 +750,9 @@ def project_entity(
         _describe_omitted(k, v, name_structured_properties=name_structured_properties)
         for k, v in entity.items()
         if k not in keep
+        # Never fetchable in full: get_entities returns them as counts, other
+        # reads not at all.
+        and k not in _MEMBER_FIELDS
         and v not in (None, [], {}, "")
         and not (k == "info" and info_fully_lifted)
         # _apply_description lists it below, with its size.
@@ -610,8 +776,13 @@ def project_entity(
 
     if omitted:
         projected["omittedFields"] = omitted
-    if not_returned := _not_returned(fields, projected, entity):
+    not_returned = list(
+        dict.fromkeys(_not_returned(fields, projected, entity) + unresolved_counts)
+    )
+    if not_returned:
         projected["notReturnedFields"] = not_returned
+    if not_applicable := _not_applicable(fields, member_fields):
+        projected[_NOT_APPLICABLE_KEY] = not_applicable
     return projected
 
 
@@ -737,6 +908,7 @@ class SchemaFieldsTool:
             fields,
             schema_columns,
             name_structured_properties=True,
+            include_members=True,
         )
 
     @read_only
@@ -799,7 +971,13 @@ class SchemaFieldsTool:
         both. Each `documentation` entry carries an `origin` — `propagated` and
         `ui_authored` are copies of text a human wrote, `document_extracted` is an
         excerpt of a human-written document about this asset, `ai_generated` is model
-        output that may be wrong.
+        output that may be wrong, and `declared` was stated by the entity in its
+        `source` (for example a data contract).
+
+        A dataset's `aiContext`, always returned when set, holds guidance its owners
+        wrote for agents (instructions, constraints as `customInstructions`, worked
+        `examples`), e.g. from a data contract; `attribution.source` names who stated
+        it. Follow it when querying the dataset.
 
         A dataset's descriptions, tags and glossary terms include those of its siblings
         (e.g. the dbt model behind a warehouse table), merged as the DataHub UI shows them;
@@ -812,6 +990,13 @@ class SchemaFieldsTool:
         at data to query, name a physical table, not the model. A look-alike table with
         no `logicalParent` is not linked to the model. When there are several physical
         tables, give each one's platform and full name.
+
+        A domain returns how many assets (`entities`), data products (`dataProducts`)
+        and child domains (`children`) it holds; a data product, how many assets
+        (`entities`). When there are members, `membersHint` gives the search filter
+        that lists them: follow it to answer "what is in" one. A count that did not
+        resolve is listed in `notReturnedFields`; those names asked of any other type
+        come back in `notApplicableFields`.
 
         For an assertion, fields=["info"] returns its definition and fields=["runEvents"]
         its last 10 completed runs with observed values (actualAggValue, rowCount,

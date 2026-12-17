@@ -107,6 +107,8 @@ Consider `SALES_REPORT` PowerBI Dataset has a table `SALES_ANALYSIS` which is ba
 
 You can control table lineage ingestion using `extract_lineage` configuration parameter, by default it is set to `true`.
 
+With `emit_report_dataset_edges: false`, the next ingestion run removes all direct report-to-table edges on non-paginated reports, including edges added manually or by other sources. This option defaults to `true`. Page lineage is unchanged, and paginated reports keep their direct edges because they have no pages.
+
 PowerBI Source extracts the lineage information by parsing PowerBI M-Query expressions and from dataset data returned by the PowerBI API.
 
 The source will attempt to extract information from ODBC connection strings in M-Query expressions to determine the database type. If the database type matches a supported platform and the source is able to extract enough information to construct a valid Dataset URN, it will extract lineage for that data source.
@@ -170,7 +172,7 @@ source:
         default_database: ORCL # emits orcl.hr.employees instead of hr.employees
 ```
 
-Databricks navigation through the constant `SPARK` catalog of the Simba Spark driver treats the catalog as missing, because `spark.<schema>.<table>` never matches a Databricks catalog. Supply the real catalog with `dsn_to_database_schema`, for example `spark_dsn: hive_metastore`; without it the table is skipped with a warning. A `metastore` set for the Databricks server under `server_to_platform_instance` prefixes the catalog, for both navigation and `Odbc.Query`, as it does for `Databricks.Catalogs`.
+Databricks navigation through the constant `SPARK` catalog of the Simba Spark driver treats the catalog as missing, because `spark.<schema>.<table>` never matches a Databricks catalog. Supply the real catalog with `dsn_to_database_schema`, for example `spark_dsn: hive_metastore`; without it the table is skipped with a warning.
 
 DSN names in `dsn_to_platform_name` and `dsn_to_database_schema` are matched case-insensitively, and braces around a DSN name are ignored, so `dsn={My DSN}` matches the key `My DSN` or `{My DSN}` in every mapping. A recipe may list the same DSN under keys that differ only in case or braces, but they must map to the same target (the same platform, or the same database and schema, compared case-insensitively unless `convert_lineage_urns_to_lowercase` is off); conflicting values fail config validation.
 

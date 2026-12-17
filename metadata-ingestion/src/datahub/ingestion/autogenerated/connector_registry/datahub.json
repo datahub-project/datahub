@@ -36,6 +36,12 @@
           "description": "Enabled by default as UPDATE operations from blob timestamps",
           "subtype_modifier": null,
           "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
         }
       ],
       "classname": "datahub.ingestion.source.abs.source.ABSSource",
@@ -199,12 +205,77 @@
           "description": "Enabled by default via stateful ingestion",
           "subtype_modifier": null,
           "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Users and groups have no platform instance",
+          "subtype_modifier": null,
+          "supported": false
         }
       ],
       "classname": "datahub.ingestion.source.identity.azure_ad.AzureADSource",
       "platform_id": "azure-ad",
       "platform_name": "Azure AD",
       "support_status": "GA"
+    },
+    "azure-analysis-services": {
+      "capabilities": [
+        {
+          "capability": "CONTAINERS",
+          "description": "Enabled by default",
+          "subtype_modifier": [
+            "Analysis Services Server",
+            "Semantic Model"
+          ],
+          "supported": true
+        },
+        {
+          "capability": "LINEAGE_FINE",
+          "description": "Enabled by default, configure using `extract_column_level_lineage`",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "DESCRIPTIONS",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "DELETION_DETECTION",
+          "description": "Enabled by default via stateful ingestion",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "SCHEMA_METADATA",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "LINEAGE_COARSE",
+          "description": "Enabled by default, configure using `extract_lineage`",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "TEST_CONNECTION",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        }
+      ],
+      "classname": "datahub.ingestion.source.azure_analysis_services.source.AzureAnalysisServicesSource",
+      "platform_id": "azure-analysis-services",
+      "platform_name": "Azure Analysis Services",
+      "support_status": "ALPHA"
     },
     "azure-data-factory": {
       "capabilities": [
@@ -539,6 +610,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "PROBE",
           "description": "Check what a recipe would ingest before running it, with `datahub recipe probe`",
           "subtype_modifier": null,
@@ -588,6 +665,12 @@
         {
           "capability": "DELETION_DETECTION",
           "description": "Enabled by default via stateful ingestion",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         }
@@ -1064,6 +1147,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "LINEAGE_COARSE",
           "description": "Enabled by default",
           "subtype_modifier": null,
@@ -1092,6 +1181,12 @@
         {
           "capability": "DELETION_DETECTION",
           "description": "Enabled by default via stateful ingestion",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         },
@@ -1138,6 +1233,12 @@
         {
           "capability": "OPERATION_CAPTURE",
           "description": "Enabled by default from Delta table history",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         }
@@ -1510,6 +1611,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "SCHEMA_METADATA",
           "description": "Enabled by default",
           "subtype_modifier": null,
@@ -1739,6 +1846,12 @@
         {
           "capability": "DELETION_DETECTION",
           "description": "Enabled by default via stateful ingestion",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         },
@@ -2299,6 +2412,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "SCHEMA_METADATA",
           "description": "Enabled by default",
           "subtype_modifier": null,
@@ -2680,6 +2799,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Defaults to the AWS account id",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "SCHEMA_METADATA",
           "description": "Opt-in via `glue_schema_registry.enabled` (AWS Glue Schema Registry)",
           "subtype_modifier": null,
@@ -2712,6 +2837,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "LINEAGE_COARSE",
           "description": "Enabled by default: Generation -> Prompt version lineage via DataProcessInstanceInput",
           "subtype_modifier": null,
@@ -2730,6 +2861,12 @@
           "description": "Enabled by default via stateful ingestion",
           "subtype_modifier": null,
           "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Users and groups have no platform instance",
+          "subtype_modifier": null,
+          "supported": false
         }
       ],
       "classname": "datahub.ingestion.source.ldap.LDAPSource",
@@ -3660,6 +3797,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "PROBE",
           "description": "Check what a recipe would ingest before running it, with `datahub recipe probe`",
           "subtype_modifier": null,
@@ -4003,6 +4146,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "PROBE",
           "description": "Check what a recipe would ingest before running it, with `datahub recipe probe`",
           "subtype_modifier": null,
@@ -4075,6 +4224,12 @@
         },
         {
           "capability": "DOMAINS",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
           "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
@@ -4471,6 +4626,12 @@
         {
           "capability": "OPERATION_CAPTURE",
           "description": "Enabled by default as UPDATE operations from object timestamps",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         },
@@ -5018,6 +5179,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "LINEAGE_COARSE",
           "description": "Parsed from SQL queries",
           "subtype_modifier": null,
@@ -5073,6 +5240,12 @@
           "supported": true
         },
         {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "PROBE",
           "description": "Check what a recipe would ingest before running it, with `datahub recipe probe`",
           "subtype_modifier": null,
@@ -5115,6 +5288,12 @@
         {
           "capability": "DELETION_DETECTION",
           "description": "Enabled by default via stateful ingestion",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Supported via `sqlmesh_platform_instance` and `target_platform_instance`",
           "subtype_modifier": null,
           "supported": true
         },
@@ -5209,6 +5388,12 @@
         {
           "capability": "USAGE_STATS",
           "description": "Enabled by default to get usage stats",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         }
@@ -5792,6 +5977,12 @@
         {
           "capability": "DOMAINS",
           "description": "Supported via the `domain` config field",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
           "subtype_modifier": null,
           "supported": true
         },

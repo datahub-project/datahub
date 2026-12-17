@@ -7,6 +7,7 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.DataSchemaFactory;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
+import com.linkedin.metadata.models.PartialEntitySpec;
 import java.io.ByteArrayInputStream;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -135,6 +136,33 @@ public class PatchEntityRegistryTest {
     EntitySpec dataset = merged.getEntitySpec("dataset");
     assertEquals(dataset.getSearchGroup(), "primary");
     assertFalse(dataset.isViewUnrestricted());
+  }
+
+  /**
+   * GraphQL exposes an entity type generically only while its merged spec is partial, so the merge
+   * must keep a type the plugin adds partial and must not make a stock type it extends partial.
+   */
+  @Test
+  public void testOnlyTypesAPluginAddsStayPartialAfterMerge()
+      throws Exception, EntityRegistryException {
+    String baseYaml =
+        """
+        id: base-registry
+        entities:
+          - name: dataset
+            keyAspect: datasetKey
+            aspects:
+              - status
+        """;
+    MergedEntityRegistry merged =
+        new MergedEntityRegistry(
+            new ConfigEntityRegistry(new ByteArrayInputStream(baseYaml.getBytes())));
+
+    merged.apply(loadFromCoreClasspath(ENTITY_FIELDS_REGISTRY));
+
+    // dashboard is new in the plugin; dataset is a base type the plugin extends.
+    assertTrue(merged.getEntitySpec("dashboard") instanceof PartialEntitySpec);
+    assertFalse(merged.getEntitySpec("dataset") instanceof PartialEntitySpec);
   }
 
   @Test
