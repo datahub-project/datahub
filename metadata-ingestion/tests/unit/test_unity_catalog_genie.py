@@ -629,3 +629,33 @@ def test_preserving_agents_skips_checkpoint_read_when_stale_removal_is_off(
             source._preserve_genie_agent_urn(AGENT_URN)
     last.assert_not_called()
     source.close()
+
+
+@pytest.mark.parametrize("preserve_all", [False, True])
+def test_preserving_agents_keeps_only_agents_from_stale_removal(
+    preserve_all: bool,
+) -> None:
+    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+        source = UnityCatalogSource(
+            ctx=PipelineContext(run_id="test-run", pipeline_name="test-pipeline"),
+            config=UnityCatalogSourceConfig.model_validate(
+                {
+                    "workspace_url": "https://workspace.example.com",
+                    "token": "test-token",
+                    "include_genie_spaces": True,
+                }
+            ),
+        )
+    if preserve_all:
+        source._preserve_all_genie_agent_urns()
+    else:
+        source._preserve_genie_agent_urn(AGENT_URN)
+
+    keeps = source.state_provider.stale_removal_keeps
+    assert keeps.covers(AGENT_URN)
+    assert not keeps.covers(
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,main.sales.orders,PROD)"
+    )
+    other_agent = AGENT_URN.replace("c46c678e", "00000000")
+    assert keeps.covers(other_agent) is preserve_all
+    source.close()

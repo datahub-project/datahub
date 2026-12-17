@@ -35,7 +35,7 @@ full registration chain, then:
 ## Stale-entity removal
 
 If a stateful source hits a listing cap, permission error, timeout or partial
-read, warns or logs without calling `report.keep_from_stale_removal`, then:
+read, warns or logs without `state_provider.keep_from_stale_removal`, then:
 
 - High data loss. Only `report.failures` or a keep suppresses soft-deletion.
 

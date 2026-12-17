@@ -1,9 +1,9 @@
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Type, cast
+from typing import Dict, Iterable, List, Optional, Set, Type, cast
 
-from pydantic import Field
+import pydantic
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import entity_supports_aspect
@@ -29,17 +29,26 @@ from datahub.utilities.urns.urn import guess_entity_type
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+_MAX_SCOPES_IN_WARNING = 10
+
+
+def _summarize(scopes: List[str]) -> str:
+    summary = ", ".join(scopes[:_MAX_SCOPES_IN_WARNING])
+    if len(scopes) > _MAX_SCOPES_IN_WARNING:
+        summary += f" and {len(scopes) - _MAX_SCOPES_IN_WARNING} more"
+    return summary
+
 
 class StatefulStaleMetadataRemovalConfig(StatefulIngestionConfig):
     """
     Base specialized config for Stateful Ingestion with stale metadata removal capability.
     """
 
-    remove_stale_metadata: bool = Field(
+    remove_stale_metadata: bool = pydantic.Field(
         default=True,
         description="Soft-deletes the entities present in the last successful run but missing in the current run with stateful_ingestion enabled.",
     )
-    fail_safe_threshold: float = Field(
+    fail_safe_threshold: float = pydantic.Field(
         default=75.0,
         description="Prevents large amount of soft deletes & the state from committing from accidental changes to the source configuration if the relative change percent in entities compared to the previous state is above the 'fail_safe_threshold'.",
         le=100.0,
@@ -54,12 +63,6 @@ class EntityTypeDeletionSummary:
     soft_deleted_count: int = 0
 
 
-@dataclass(frozen=True)
-class KeptFromStaleRemoval:
-    scope: str
-    matches: Callable[[str], bool]
-
-
 # TODO: Move StaleEntityRemovalSourceReport fields (soft_deleted_stale_entities,
 # last_state_non_deletable_entities, entity_type_deletion_summary) into a
 # WorkunitProcessorReport subclass on StaleEntityRemovalProcessor and register
@@ -72,69 +75,10 @@ class StaleEntityRemovalSourceReport(StatefulIngestionReport):
     entity_type_deletion_summary: Dict[str, EntityTypeDeletionSummary] = field(
         default_factory=dict
     )
-    # A part of the source a run skipped (e.g. a folder whose listing failed) keeps
-    # its entities from the previous run, so stale removal can still run for the
-    # rest instead of being turned off by a failure.
+    # Metrics only: what the source keeps is registered with
+    # StateProviderWrapper.keep_from_stale_removal, and the handler fills these in.
     stale_removal_kept_scopes: LossyList[str] = field(default_factory=LossyList)
     stale_removal_kept_entities: int = 0
-    # Underscored so the report summary leaves the matchers out.
-    _stale_removal_keeps: List[KeptFromStaleRemoval] = field(
-        default_factory=list, init=False, repr=False, compare=False
-    )
-    _broken_keeps: Set[int] = field(
-        default_factory=set, init=False, repr=False, compare=False
-    )
-
-    def keep_from_stale_removal(
-        self, scope: str, matches: Callable[[str], bool]
-    ) -> None:
-        """Keep a scope this run skipped from stale entity removal.
-
-        Call it when the source skipped part of what it reads (for example a folder whose
-        listing failed) and reported that with a warning rather than a failure. The rest of
-        the run still gets stale removal.
-
-        `matches` is called only for URNs that were in the previous run's checkpoint and
-        that this run did not emit; a match keeps the URN in the new checkpoint. If
-        `matches` raises, every URN not yet checked is kept for this run, with one warning.
-
-        The matcher sees only the URN string, because that is all a checkpoint stores.
-        URNs that hash their key, such as containers, cannot be placed in a scope, so a
-        matcher has to keep all of them or none.
-
-        Keeps live on the report, the one object a source shares with the stale-removal
-        processor it does not hold. They therefore apply to every stale-removal run that
-        uses this report, such as each per-workspace checkpoint of one source.
-        """
-        self.stale_removal_kept_scopes.append(scope)
-        self._stale_removal_keeps.append(
-            KeptFromStaleRemoval(scope=scope, matches=matches)
-        )
-
-    @property
-    def stale_removal_keeps(self) -> Sequence[KeptFromStaleRemoval]:
-        return tuple(self._stale_removal_keeps)
-
-    def is_kept_from_stale_removal(self, urn: str) -> bool:
-        for index, keep in enumerate(self._stale_removal_keeps):
-            if index in self._broken_keeps:
-                return True
-            try:
-                if keep.matches(urn):
-                    return True
-            except Exception as e:
-                # A broken matcher must not fail stale removal for the whole source,
-                # so from here on it keeps everything, which is the safe side.
-                self._broken_keeps.add(index)
-                self.warning(
-                    title="Could not check entities against a skipped scope",
-                    message="Entities from the previous run not yet checked were kept "
-                    "from stale entity removal for this run.",
-                    context=keep.scope,
-                    exc=e,
-                )
-                return True
-        return False
 
     def report_stale_entity_soft_deleted(self, urn: str) -> None:
         self.soft_deleted_stale_entities.append(urn)
@@ -345,14 +289,15 @@ class StaleEntityRemovalHandler(
 
         assert self.stateful_ingestion_config
 
-        # On a failure the whole previous state is copied forward below, which
-        # already covers every kept scope.
-        if self.report.stale_removal_keeps and not self.report.failures:
-            self._keep_skipped_entities(last_checkpoint_state, cur_checkpoint_state)
-
         # Compute per-entity-type summary before any early-exit checks
-        # so the summary is always available in the report.
+        # so the summary is always available in the report. It is built before
+        # kept URNs are added, so it compares what this run emitted.
         self.report.entity_type_deletion_summary = self._build_checkpoint_comparison(
+            last_checkpoint_state, cur_checkpoint_state
+        )
+        # Before the checks below: a keep whose matcher fails reports a failure,
+        # and kept URNs must not count as a mass deletion.
+        kept_urns = self._keep_skipped_entities(
             last_checkpoint_state, cur_checkpoint_state
         )
         copy_previous_state_and_exit = False
@@ -376,8 +321,10 @@ class StaleEntityRemovalHandler(
             copy_previous_state_and_exit = True
 
         # Check if the entity delta is below the fail-safe threshold.
+        # Kept URNs are in both states; counted, they would hide a large drop in
+        # the part of the source that was read.
         entity_difference_percent = cur_checkpoint_state.get_percent_entities_changed(
-            last_checkpoint_state
+            last_checkpoint_state, excluded_urns=kept_urns
         )
         if not copy_previous_state_and_exit and (
             entity_difference_percent
@@ -395,7 +342,8 @@ class StaleEntityRemovalHandler(
                 context=f"previous_run={last_checkpoint_state.urn_count()} entities, "
                 f"current_run={cur_checkpoint_state.urn_count()} entities, "
                 f"change={entity_difference_percent:.1f}%, "
-                f"threshold={self.stateful_ingestion_config.fail_safe_threshold}",
+                f"threshold={self.stateful_ingestion_config.fail_safe_threshold}"
+                + (f", kept_from_stale_removal={len(kept_urns)}" if kept_urns else ""),
             )
             copy_previous_state_and_exit = True
 
@@ -407,6 +355,9 @@ class StaleEntityRemovalHandler(
             for urn in last_checkpoint_state.urns:
                 self.add_entity_to_state("", urn)
             return
+
+        if kept_urns:
+            self._report_kept_entities(len(kept_urns))
 
         # Everything looks good, emit the soft-deletion workunits
         for urn in last_checkpoint_state.get_urns_not_in(
@@ -435,40 +386,55 @@ class StaleEntityRemovalHandler(
         self,
         last_checkpoint_state: GenericCheckpointState,
         cur_checkpoint_state: GenericCheckpointState,
-    ) -> None:
-        # Materialized first: adding kept URNs to the current state below would
-        # otherwise change the difference while it is being read.
-        not_emitted = list(
+    ) -> Set[str]:
+        """Carry the previous run's URNs under kept scopes into this run's state,
+        and return them."""
+        keeps = self.state_provider.stale_removal_keeps
+        if not keeps:
+            return set()
+        # Replaced, not appended: a source with several stale-removal runs (one
+        # checkpoint per workspace) reaches this once per run with the same keeps.
+        kept_scopes: LossyList[str] = LossyList()
+        kept_scopes.extend(keeps.scopes)
+        self.report.stale_removal_kept_scopes = kept_scopes
+        # On a failure the whole previous state is copied forward, which already
+        # covers every kept scope.
+        if self.report.failures:
+            return set()
+
+        selection = keeps.select(
             last_checkpoint_state.get_urns_not_in(
                 type="*", other_checkpoint_state=cur_checkpoint_state
             )
         )
-        # Counted per run, not read back from the report: one report can serve
-        # several stale-removal runs (e.g. one checkpoint per workspace).
-        kept = 0
-        for urn in not_emitted:
-            if self.report.is_kept_from_stale_removal(urn):
-                self.add_entity_to_state(guess_entity_type(urn), urn)
-                kept += 1
-        if not kept:
-            return
+        if selection.broken:
+            # A failure, so the whole previous state is copied forward and nothing
+            # is soft-deleted: a matcher that raises cannot be trusted for the URNs
+            # it already rejected either.
+            self.report.failure(
+                title="Could not check entities against a skipped scope",
+                message="Checking previous entities against a part of the source "
+                "this run skipped raised an error, so stale entity removal was "
+                "skipped for this run.",
+                context=f"scope={selection.broken.scope}, urn={selection.broken.urn}",
+                exc=selection.broken.error,
+            )
+            return set()
+        for urn in selection.urns:
+            self.add_entity_to_state(guess_entity_type(urn), urn)
+        return set(selection.urns)
+
+    def _report_kept_entities(self, kept: int) -> None:
+        # Counted per run: one report can serve several stale-removal runs.
         self.report.stale_removal_kept_entities += kept
         self.report.warning(
             title="Kept entities the source skipped from stale entity removal",
             message="Entities from the previous run under parts of the source "
             "this run skipped were kept instead of being soft-deleted.",
-            context=f"{kept} entities kept; skipped: {self._kept_scopes_summary()}",
+            context=f"{kept} entities kept; "
+            f"skipped: {_summarize(self.state_provider.stale_removal_keeps.scopes)}",
             log=False,
         )
-
-    def _kept_scopes_summary(self) -> str:
-        scopes = self.report.stale_removal_kept_scopes
-        # A LossyList holds a sample; len() is the total number of scopes added.
-        sampled = list(scopes)
-        summary = ", ".join(sampled)
-        if len(scopes) > len(sampled):
-            summary += f" and {len(scopes) - len(sampled)} more"
-        return summary
 
     def add_entity_to_state(self, type: str, urn: str) -> None:
         if not self.is_checkpointing_enabled() or self._ignore_new_state():

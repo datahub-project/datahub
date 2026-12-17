@@ -23,6 +23,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
     StatefulStaleMetadataRemovalConfig,
 )
+from datahub.ingestion.source.state.stale_removal_keeps import StaleRemovalKeeps
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
     StatefulIngestionSourceBase,
@@ -76,6 +77,10 @@ class DummySourceConfig(StatefulIngestionConfigBase, DatasetSourceConfigMixin):
     keep_from_stale_removal: List[str] = Field(
         default=[],
         description="Datasets this dummy source skips and keeps from stale removal.",
+    )
+    keep_with_broken_matcher: Optional[str] = Field(
+        default=None,
+        description="A dataset this dummy source skips, kept by a matcher that raises.",
     )
     dpi_id_to_ingest: Optional[str] = Field(
         default=None,
@@ -151,7 +156,11 @@ class DummySource(StatefulIngestionSourceBase):
             self.reporter.failure("Dummy error", "Error")
         for kept in self.source_config.keep_from_stale_removal:
             self.reporter.warning("Skipped a dataset", kept)
-            self.reporter.keep_from_stale_removal(kept, _dataset_matcher(kept))
+            self.state_provider.keep_from_stale_removal(kept, _dataset_matcher(kept))
+        if self.source_config.keep_with_broken_matcher:
+            self.state_provider.keep_from_stale_removal(
+                self.source_config.keep_with_broken_matcher, _raise
+            )
 
     def get_report(self) -> SourceReport:
         return self.reporter
@@ -608,29 +617,77 @@ def test_a_run_that_skipped_everything_still_hits_the_no_metadata_fail_safe(
     )
 
     assert pipeline2.has_failures()
+    assert _report(pipeline2).events_produced == 0
     assert not _report(pipeline2).soft_deleted_stale_entities
     assert len(_state_urns(pipeline2)) == 3
 
 
-def test_a_broken_keep_matcher_keeps_everything_and_warns_once() -> None:
-    report = StaleEntityRemovalSourceReport()
+def _raise(urn: str) -> bool:
+    raise ValueError("cannot parse")
 
+
+def test_a_broken_keep_matcher_stops_the_selection() -> None:
+    keeps = StaleRemovalKeeps()
     calls: List[str] = []
 
     def broken(urn: str) -> bool:
         calls.append(urn)
-        raise ValueError("cannot parse")
+        return _raise(urn)
 
-    report.keep_from_stale_removal("s3://bkt/data", broken)
+    keeps.add("first", lambda urn: urn == "urn:li:corpuser:user1")
+    keeps.add("s3://bkt/data", broken)
+    selection = keeps.select(
+        ["urn:li:corpuser:user1", "urn:li:corpuser:user2", "urn:li:corpuser:user3"]
+    )
 
-    assert report.is_kept_from_stale_removal("urn:li:corpuser:user1")
-    assert report.is_kept_from_stale_removal("urn:li:corpuser:user2")
-    # The warnings list groups by title and message, so only the call count and the
-    # context entries show whether the matcher warned once or once per URN.
-    assert calls == ["urn:li:corpuser:user1"]
-    [warning] = report.warnings
-    assert warning.title == "Could not check entities against a skipped scope"
-    assert len(warning.context) == 1
+    assert selection.urns == ["urn:li:corpuser:user1"]
+    assert calls == ["urn:li:corpuser:user2"]
+    assert selection.broken is not None
+    assert (selection.broken.scope, selection.broken.urn) == (
+        "s3://bkt/data",
+        "urn:li:corpuser:user2",
+    )
+
+
+def test_a_broken_keep_matcher_fails_the_run_and_deletes_nothing(tmp_path, mock_time):
+    _run_kept_pipeline(tmp_path, 100.0, {})
+    # dummy_dataset3 would be soft-deleted if the broken matcher only warned.
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        100.0,
+        {
+            "dataset_patterns": {"allow": ["dummy_dataset1"]},
+            "keep_with_broken_matcher": "dummy_dataset2",
+        },
+    )
+
+    report2 = _report(pipeline2)
+    assert "Could not check entities against a skipped scope" in [
+        f.title for f in report2.failures
+    ]
+    assert not report2.soft_deleted_stale_entities
+    assert len(_state_urns(pipeline2)) == 3
+
+
+def test_kept_entities_do_not_hide_a_large_drop_in_what_was_read(tmp_path, mock_time):
+    _run_kept_pipeline(tmp_path, 40.0, {})
+    # Of the datasets read, one of two is gone (50%). Counting the kept dataset
+    # on both sides would make that one of three (33%), under the threshold.
+    pipeline2 = _run_kept_pipeline(
+        tmp_path,
+        40.0,
+        {
+            "dataset_patterns": {"allow": ["dummy_dataset1"]},
+            "keep_from_stale_removal": ["dummy_dataset2"],
+        },
+    )
+
+    report2 = _report(pipeline2)
+    assert pipeline2.has_failures()
+    assert not report2.soft_deleted_stale_entities
+    assert report2.stale_removal_kept_entities == 0
+    assert _KEPT_WARNING not in [w.title for w in report2.warnings]
+    assert len(_state_urns(pipeline2)) == 3
 
 
 def test_keeps_do_not_run_when_a_failure_copies_the_whole_state(tmp_path, mock_time):
@@ -653,12 +710,15 @@ def test_keeps_do_not_run_when_a_failure_copies_the_whole_state(tmp_path, mock_t
 
 
 def _stale_removal_run(
-    report: StaleEntityRemovalSourceReport, previous_urns: List[str]
+    report: StaleEntityRemovalSourceReport,
+    keeps: StaleRemovalKeeps,
+    previous_urns: List[str],
 ) -> GenericCheckpointState:
     """One stale-removal run against `report` that emitted nothing new."""
     current = GenericCheckpointState()
     state_provider = mock.Mock()
     state_provider.is_stateful_ingestion_configured.return_value = True
+    state_provider.stale_removal_keeps = keeps
     state_provider.get_current_checkpoint.return_value = mock.Mock(state=current)
     state_provider.get_last_checkpoint.return_value = mock.Mock(
         state=GenericCheckpointState(urns=previous_urns)
@@ -681,29 +741,37 @@ def _dataset_urn(name: str) -> str:
     return str(DatasetUrn.create_from_ids("dummy", name, DEFAULT_ENV))
 
 
+def _report_with_events() -> StaleEntityRemovalSourceReport:
+    report = StaleEntityRemovalSourceReport()
+    report.events_produced = 1
+    return report
+
+
 def test_kept_entities_are_counted_per_stale_removal_run() -> None:
     # One report serves several stale-removal runs when a source keeps one
     # checkpoint per workspace; each run's warning must count only its own keeps.
-    report = StaleEntityRemovalSourceReport()
-    report.events_produced = 1
-    report.keep_from_stale_removal("everything", lambda urn: True)
+    report = _report_with_events()
+    keeps = StaleRemovalKeeps()
+    keeps.add("everything", lambda urn: True)
 
     for workspace in ["ws_a", "ws_b"]:
-        current = _stale_removal_run(report, [_dataset_urn(workspace)])
+        current = _stale_removal_run(report, keeps, [_dataset_urn(workspace)])
         assert current.urns == [_dataset_urn(workspace)]
 
     assert report.stale_removal_kept_entities == 2
+    assert list(report.stale_removal_kept_scopes) == ["everything"]
     [warning] = [w for w in report.warnings if w.title == _KEPT_WARNING]
     assert [context.split()[0] for context in warning.context] == ["1", "1"]
 
 
 def test_kept_warning_says_how_many_scopes_were_not_listed() -> None:
-    report = StaleEntityRemovalSourceReport()
-    report.events_produced = 1
+    report = _report_with_events()
+    keeps = StaleRemovalKeeps()
     for index in range(12):
-        report.keep_from_stale_removal(f"scope_{index}", lambda urn: True)
+        keeps.add(f"scope_{index}", lambda urn: True)
+    keeps.add("scope_0", lambda urn: True)
 
-    _stale_removal_run(report, [_dataset_urn("kept")])
+    _stale_removal_run(report, keeps, [_dataset_urn("kept")])
 
     [warning] = [w for w in report.warnings if w.title == _KEPT_WARNING]
     [context] = warning.context
