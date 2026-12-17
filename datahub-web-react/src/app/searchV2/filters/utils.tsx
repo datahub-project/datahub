@@ -634,13 +634,16 @@ function convertToFilterPredicate(filter: FacetFilterInput, availableFilters: Fa
     // fall back to the field type's natural default: free-form TEXT fields filter by CONTAINS,
     // everything else by EQUALS. Mirrors getDefaultFieldOperatorType, inlined to avoid a circular
     // import between this module and value/utils.
+    // Use `??`, not `||`: FilterOperatorType is a numeric enum and EQUALS is 0, so `||` would
+    // replace an explicit EQUAL condition with the TEXT default and show "contains" in the UI.
+    const explicitOperator = filter.condition
+        ? convertBackendToFrontendOperatorType({
+              operator: filter.condition,
+              negated: filter.negated || false,
+          })
+        : undefined;
     const operator =
-        (filter.condition &&
-            convertBackendToFrontendOperatorType({
-                operator: filter.condition,
-                negated: filter.negated || false,
-            })) ||
-        (field.type === FieldType.TEXT ? FilterOperatorType.CONTAINS : FilterOperatorType.EQUALS);
+        explicitOperator ?? (field.type === FieldType.TEXT ? FilterOperatorType.CONTAINS : FilterOperatorType.EQUALS);
 
     const values = getFilterValues(filter, availableFilters);
     const defaultOptions = getDefaultFilterOptions(filter, availableFilters);
