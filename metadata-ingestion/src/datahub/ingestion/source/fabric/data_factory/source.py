@@ -8,6 +8,7 @@ from datahub.api.entities.dataprocess.dataprocess_instance import (
     DataProcessInstance,
     InstanceRunResult,
 )
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -30,15 +31,22 @@ from datahub.ingestion.source.fabric.common.models import (
     ItemJobStatus,
     WorkspaceKey,
 )
+from datahub.ingestion.source.fabric.common.pipeline_notebooks import (
+    TRIDENT_NOTEBOOK_ACTIVITY_TYPE,
+    resolve_notebook_target,
+)
 from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
 from datahub.ingestion.source.fabric.common.sensitivity import (
     SENSITIVITY_LABEL_CAPABILITY,
     SensitivityLabelEmitter,
 )
 from datahub.ingestion.source.fabric.common.urn_generator import (
+    FABRIC_ONELAKE_PLATFORM,
     make_activity_job_id,
     make_activity_job_urn,
     make_activity_run_id,
+    make_notebook_flow_urn,
+    make_notebook_name,
     make_pipeline_flow_id,
     make_pipeline_flow_urn,
     make_pipeline_run_id,
@@ -56,10 +64,8 @@ from datahub.ingestion.source.fabric.data_factory.config import (
     FabricDataFactorySourceConfig,
 )
 from datahub.ingestion.source.fabric.data_factory.lineage import (
-    TRIDENT_NOTEBOOK_ACTIVITY_TYPE,
     CopyActivityLineageExtractor,
     InvokePipelineLineageExtractor,
-    NotebookActivityLineageResolver,
 )
 from datahub.ingestion.source.fabric.data_factory.models import (
     InvokePipelineActivityLineage,
@@ -82,7 +88,6 @@ from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 from datahub.sdk.entity import Entity
-from datahub.specific.datajob import DataJobPatchBuilder
 from datahub.utilities.urns.data_process_instance_urn import (
     DataProcessInstanceUrn,
 )
@@ -179,7 +184,7 @@ def _parse_iso_to_millis(iso_str: str) -> int:
 @capability(SourceCapability.GLOSSARY_TERMS, SENSITIVITY_LABEL_CAPABILITY)
 @capability(
     SourceCapability.LINEAGE_COARSE,
-    "Enabled by default via Copy and InvokePipeline activities, and notebook activities from the Fabric OneLake source's notebook lineage",
+    "Enabled by default via Copy and InvokePipeline activities",
 )
 @capability(
     SourceCapability.DELETION_DETECTION,
@@ -262,21 +267,6 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                     platform_instance=self.config.platform_instance,
                     platform_instance_map=self.config.platform_instance_map,
                 )
-                self._notebook_lineage_resolver = NotebookActivityLineageResolver(
-                    graph=self.ctx.graph,
-                    report=self.report,
-                    env=self.config.env,
-                    platform_instance=self.config.platform_instance,
-                )
-                if self.ctx.graph is None:
-                    self.report.info(
-                        title="Notebook Activity Lineage Needs a DataHub Graph",
-                        message="Notebook activities are linked to their notebook "
-                        "but get no table lineage: it is read from the Fabric "
-                        "OneLake source's output in DataHub, and this run has no "
-                        "connection to DataHub.",
-                        log=False,
-                    )
                 self._invoke_pipeline_extractor = InvokePipelineLineageExtractor(
                     pipeline_activities_cache=self._pipeline_activities_cache,
                     report=self.report,
@@ -568,17 +558,8 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 input_urns, output_urns = self._extract_activity_lineage(
                     activity, pipeline_item
                 )
-                lineage_known = True
-                if (
-                    self.config.include_lineage
-                    and activity.type == TRIDENT_NOTEBOOK_ACTIVITY_TYPE
-                ):
-                    notebook_tables = self._link_notebook_activity(
-                        activity, pipeline_item, custom_props
-                    )
-                    lineage_known = notebook_tables is not None
-                    if notebook_tables is not None:
-                        input_urns, output_urns = notebook_tables
+                if activity.type == TRIDENT_NOTEBOOK_ACTIVITY_TYPE:
+                    self._link_notebook_activity(activity, pipeline_item, custom_props)
 
                 datajob_urn_str = str(activity_urn_map[activity.name])
                 self._merge_cross_pipeline_info(
@@ -588,7 +569,7 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                     invoke_pipeline_lineage,
                 )
 
-                has_io = lineage_known and (upstream_edges or input_urns or output_urns)
+                has_io = upstream_edges or input_urns or output_urns
                 datajob = DataJob(
                     name=make_activity_job_id(activity.name),
                     flow=dataflow,
@@ -616,17 +597,6 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 datajob._set_container(workspace_key)
 
                 yield datajob
-                if not lineage_known and upstream_edges:
-                    # The full aspect is left out to keep the notebook lineage an
-                    # earlier run wrote, so the dependsOn edges, which are known
-                    # here, are added by patch instead.
-                    patch = DataJobPatchBuilder(datajob_urn_str)
-                    for edge in upstream_edges:
-                        patch.add_input_datajob(edge)
-                    for i, mcp in enumerate(patch.build()):
-                        yield MetadataWorkUnit(
-                            id=f"{datajob_urn_str}-depends-on-patch-{i}", mcp_raw=mcp
-                        )
                 self.report.report_activity_scanned()
             except Exception as e:
                 self.report.warning(
@@ -682,26 +652,45 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
         activity: PipelineActivity,
         pipeline_item: FabricItem,
         custom_props: dict[str, str],
-    ) -> Optional[tuple[list[str], list[str]]]:
-        """Return the notebook's tables, or None when none were found.
+    ) -> None:
+        """Point a notebook step at the notebook it runs.
 
-        None leaves the activity's lineage aspect out, so a failed lookup, a
-        missing graph or a notebook OneLake has no lineage for yet does not
-        overwrite the lineage an earlier run wrote.
+        The notebook's tables belong to the Fabric OneLake source, which models
+        each notebook as a pipeline of per-table jobs. The step links to that
+        pipeline and to the notebook dataset rather than copying the tables, so
+        each table keeps one producer.
         """
-        activity_key = f"{pipeline_item.name}.{activity.name}"
-        lineage = self._notebook_lineage_resolver.resolve(
-            activity, pipeline_item.workspace_id
+        target = resolve_notebook_target(
+            activity.type_properties, pipeline_item.workspace_id
         )
-        if lineage is None:
-            self.report.report_notebook_activity_without_lineage(activity_key)
-            return [], []
-        custom_props.update(lineage.custom_properties)
-        if lineage.lookup_failed or not (lineage.input_urns or lineage.output_urns):
-            self.report.report_notebook_activity_without_lineage(activity_key)
-            return None
+        if target is None:
+            self.report.report_notebook_activity_not_linked(
+                f"{pipeline_item.name}.{activity.name}"
+            )
+            return
+        workspace_id, notebook_id = target
+        custom_props.update(
+            {
+                "notebook_id": notebook_id,
+                "notebook_workspace_id": workspace_id,
+                "notebook_urn": make_dataset_urn_with_platform_instance(
+                    platform=FABRIC_ONELAKE_PLATFORM,
+                    name=make_notebook_name(workspace_id, notebook_id),
+                    platform_instance=self.config.platform_instance,
+                    env=self.config.env,
+                ),
+                "notebook_pipeline_urn": str(
+                    make_notebook_flow_urn(
+                        workspace_id=workspace_id,
+                        notebook_id=notebook_id,
+                        platform=FABRIC_ONELAKE_PLATFORM,
+                        env=self.config.env,
+                        platform_instance=self.config.platform_instance,
+                    )
+                ),
+            }
+        )
         self.report.report_notebook_activity_linked()
-        return lineage.input_urns, lineage.output_urns
 
     def _extract_copy_activity_lineage(
         self,
