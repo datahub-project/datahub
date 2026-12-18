@@ -176,19 +176,6 @@ def _document_meta_key(topic: str, schema_text: str) -> Tuple[str, str]:
     return topic, md5(schema_text.encode()).hexdigest()
 
 
-_AvroResolutionKey = Tuple[
-    str, Tuple[Tuple[Optional[str], Optional[str], Optional[int]], ...]
-]
-
-
-def _avro_resolution_key(schema: Schema) -> _AvroResolutionKey:
-    # The same text can reference different subjects, so the references are part
-    # of the key.
-    return schema.schema_str or "", tuple(
-        (ref.name, ref.subject, ref.version) for ref in schema.references or []
-    )
-
-
 @dataclass
 class JsonSchemaWrapper:
     name: str
@@ -263,9 +250,6 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # small entry per topic, alongside the batch of schema fields fetched for
         # every topic before any is emitted.
         self._document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
-        # Avro schemas with their registry references inlined, so the field parse
-        # and documentSchema/keySchema share one resolution (and its registry calls).
-        self._resolved_avro: Dict[_AvroResolutionKey, str] = {}
 
     @classmethod
     def create(
@@ -379,17 +363,6 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 )
         return json.dumps(schema_node, separators=(",", ":"))
 
-    def _resolved_avro_schema_str(self, schema: Schema) -> str:
-        if not schema.references:
-            # Nothing to resolve, so nothing worth keeping.
-            return self.get_schema_str_replace_confluent_ref_avro(schema)
-        key = _avro_resolution_key(schema)
-        resolved = self._resolved_avro.get(key)
-        if resolved is None:
-            resolved = self.get_schema_str_replace_confluent_ref_avro(schema)
-            self._resolved_avro[key] = resolved
-        return resolved
-
     def _stored_schema_str(self, schema: Schema) -> str:
         """The schema text to store as documentSchema/keySchema.
 
@@ -397,9 +370,12 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         decode, so an Avro schema with references is stored self-contained rather
         than naming types that live in other registry subjects. Everything else is
         stored as the registry returned it.
+
+        Resolved again rather than cached from the field parse: the registry client
+        caches the referenced subjects, so this normally costs no extra registry calls.
         """
         if schema.schema_type == "AVRO" and schema.references:
-            return self._resolved_avro_schema_str(schema)
+            return self.get_schema_str_replace_confluent_ref_avro(schema)
         return schema.schema_str or ""
 
     def get_schemas_from_confluent_ref_protobuf(
@@ -612,7 +588,7 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # Parse the schema and convert it to SchemaFields.
         fields: List[SchemaField] = []
         if schema.schema_type == "AVRO":
-            cleaned_str = self._resolved_avro_schema_str(schema)
+            cleaned_str: str = self.get_schema_str_replace_confluent_ref_avro(schema)
             avro_schema = avro.schema.parse(
                 cleaned_str,
                 validate_names=False,

@@ -501,7 +501,7 @@ def test_referenced_avro_schema_is_stored_self_contained(
 
 
 def test_batch_keeps_registry_schema_and_stores_it_self_contained(
-    make_registry: RegistryFactory, kafka_clients: KafkaClientMocks
+    make_registry: RegistryFactory,
 ) -> None:
     payment = _payment_schema([{"name": "total", "type": "io.acryl.common.Amount"}])
     registry = _amount_registry(make_registry, payment)
@@ -521,11 +521,6 @@ def test_batch_keeps_registry_schema_and_stores_it_self_contained(
     assert metadata is not None
     assert isinstance(metadata.platformSchema, KafkaSchemaClass)
     _parsed_record(metadata.platformSchema.documentSchema)
-    # One resolution serves both the field parse and the stored schema.
-    get_latest_version = kafka_clients.registry.return_value.get_latest_version
-    assert [c.kwargs for c in get_latest_version.call_args_list].count(
-        {"subject_name": AMOUNT_SUBJECT}
-    ) == 1
 
 
 def test_unmatched_avro_reference_leaves_topic_schemaless(
