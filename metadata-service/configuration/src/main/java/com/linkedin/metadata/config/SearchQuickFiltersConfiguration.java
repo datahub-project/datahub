@@ -6,13 +6,13 @@ import lombok.Data;
 @Data
 public class SearchQuickFiltersConfiguration {
   /** Max number of platform quick filters, ranked by asset count */
-  public Integer platformCount;
+  private Integer platformCount;
 
   /** Max number of source entity type quick filters, taken in prioritizedSourceEntityTypes order */
-  public Integer sourceEntityCount;
+  private Integer sourceEntityCount;
 
   /**
    * Max number of DataHub entity type quick filters, taken in prioritizedDatahubEntityTypes order
    */
-  public Integer datahubEntityCount;
+  private Integer datahubEntityCount;
 }

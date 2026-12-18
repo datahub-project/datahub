@@ -274,11 +274,16 @@ public class GetQuickFiltersResolver
                 entityAggregations.getFilterValues().stream()
                     .filter(val -> val.getValue().equalsIgnoreCase(entityType))
                     .findFirst();
-            if (entityFilter.isPresent()
-                && entityFilter.get().getFacetCount() > 0
-                && addedEntityTypes.add(entityFilter.get().getValue())) {
-              entityTypes.add(mapQuickFilter(context, ENTITY_FILTER_NAME, entityFilter.get()));
+            if (entityFilter.isEmpty() || entityFilter.get().getFacetCount() <= 0) {
+              return;
             }
+            // Skip a type an earlier group already added.
+            final String type = entityFilter.get().getValue();
+            if (addedEntityTypes.contains(type)) {
+              return;
+            }
+            addedEntityTypes.add(type);
+            entityTypes.add(mapQuickFilter(context, ENTITY_FILTER_NAME, entityFilter.get()));
           }
         });
 

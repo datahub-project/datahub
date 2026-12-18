@@ -250,6 +250,50 @@ public class GetQuickFiltersResolverTest {
    * Runs the resolver and returns the maxAggValues search flag it sent with the search, checking
    * that only the platform and entity type facets were requested.
    */
+  @Test
+  public static void testGetQuickFiltersSearchesAsTheCallingUser() throws Exception {
+    EntityClient client = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            client.searchAcrossEntities(
+                any(),
+                Mockito.anyList(),
+                Mockito.anyString(),
+                Mockito.any(),
+                Mockito.anyInt(),
+                Mockito.anyInt(),
+                Mockito.anyList(),
+                Mockito.anyList()))
+        .thenReturn(new SearchResult().setMetadata(getHappyPathTestData()));
+    final GetQuickFiltersResolver resolver =
+        new GetQuickFiltersResolver(client, Mockito.mock(ViewService.class), null, null);
+
+    final String actorUrn = "urn:li:corpuser:quickfilters";
+    QueryContext mockContext = getMockAllowContext(actorUrn);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(new GetQuickFiltersInput());
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+    resolver.get(mockEnv).get();
+
+    // The search runs with the caller's session and authorizer, not a system context, so the
+    // search layer applies the caller's view authorization.
+    ArgumentCaptor<OperationContext> opContext = ArgumentCaptor.forClass(OperationContext.class);
+    Mockito.verify(client)
+        .searchAcrossEntities(
+            opContext.capture(),
+            Mockito.argThat(names -> !names.isEmpty()),
+            Mockito.anyString(),
+            Mockito.any(),
+            Mockito.anyInt(),
+            Mockito.anyInt(),
+            Mockito.anyList(),
+            Mockito.anyList());
+    OperationContext searched = opContext.getValue();
+    Assert.assertEquals(searched.getSessionAuthentication().getActor().toUrnStr(), actorUrn);
+    Assert.assertSame(
+        searched.getAuthorizationContext().getAuthorizer(),
+        mockContext.getOperationContext().getAuthorizationContext().getAuthorizer());
+  }
+
   private static int requestedMaxAggValues(
       @Nullable SearchQuickFiltersConfiguration config,
       @Nullable Integer defaultMaxAggValues,
@@ -355,7 +399,7 @@ public class GetQuickFiltersResolverTest {
                 Mockito.anyInt(),
                 Mockito.anyInt(),
                 Mockito.eq(Collections.emptyList()),
-                Mockito.anyList()))
+                Mockito.eq(List.of("platform", "_entityType"))))
         .thenThrow(new RemoteInvocationException());
 
     final GetQuickFiltersResolver resolver =
