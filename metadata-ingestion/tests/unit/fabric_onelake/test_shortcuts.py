@@ -93,6 +93,7 @@ def test_lakehouse_with_no_shortcuts_returns_an_empty_result() -> None:
     src = MagicMock()
     src.config.shortcuts.enabled = True
     src.client.list_shortcuts.return_value = []
+    src.client.is_lakehouse_schemas_enabled.return_value = False
     assert (
         FabricOneLakeSource._load_lakehouse_shortcuts(src, "ws-1", "lh-1")
         == LakehouseShortcuts()
@@ -163,6 +164,7 @@ def _source(include_lineage: bool = True) -> FabricOneLakeSource:
     client = MagicMock()
     client.get_workspace_display_name.return_value = "Sales Workspace"
     client.get_item_display_name.return_value = "Sales Lakehouse"
+    client.is_lakehouse_schemas_enabled.return_value = False
     src.client = client
     return src
 
@@ -410,7 +412,7 @@ SCHEMA_SHORTCUT = {
 
 
 def test_schema_shortcut_maps_each_table_to_the_target_schema() -> None:
-    shortcuts = LakehouseShortcuts()
+    shortcuts = LakehouseShortcuts(schemas_enabled=True)
     shortcuts.add(SCHEMA_SHORTCUT)
 
     shortcut = shortcuts.lookup("Shared_Silver", "orders")
@@ -429,15 +431,23 @@ def test_schema_shortcut_maps_each_table_to_the_target_schema() -> None:
     assert shortcuts.lookup("gold", "orders") is None
 
 
-def test_table_shortcut_wins_over_schema_reading_of_the_same_payload() -> None:
-    # Schemas-disabled lakehouse: the same payload shape is a dbo table shortcut.
-    shortcuts = LakehouseShortcuts()
-    shortcuts.add({**SCHEMA_SHORTCUT, "path": "Tables", "name": "orders"})
+def test_schemas_disabled_lakehouse_reads_the_payload_as_a_dbo_table() -> None:
+    shortcuts = LakehouseShortcuts(schemas_enabled=False)
+    # Named `dbo` on purpose: every table of a schemas-disabled lakehouse is
+    # looked up under `dbo`, so this must not become a schema shortcut.
+    shortcuts.add({**SCHEMA_SHORTCUT, "name": "dbo"})
 
-    shortcut = shortcuts.lookup("dbo", "orders")
-
+    shortcut = shortcuts.lookup("dbo", "dbo")
     assert shortcut is not None
     assert shortcut.upstream_table_name == "silver"
+    assert shortcuts.lookup("dbo", "orders") is None
+
+
+def test_schemas_enabled_lakehouse_does_not_read_a_schema_shortcut_as_a_table() -> None:
+    shortcuts = LakehouseShortcuts(schemas_enabled=True)
+    shortcuts.add(SCHEMA_SHORTCUT)
+
+    assert shortcuts.lookup("dbo", "shared_silver") is None
 
 
 def test_only_shortcuts_directly_under_tables_are_schema_shortcuts() -> None:
@@ -472,7 +482,7 @@ def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
         table_name="orders",
         columns=[_column("OrderId")],
     )
-    shortcuts = LakehouseShortcuts()
+    shortcuts = LakehouseShortcuts(schemas_enabled=True)
     shortcuts.add(SCHEMA_SHORTCUT)
     _table_dataset(
         src,
@@ -490,3 +500,32 @@ def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,ws-1.lh-3.silver.orders,PROD)"
     ]
     assert src.report.shortcut_upstreams_not_ingested == []
+
+
+def test_load_reads_shortcuts_with_the_lakehouse_schemas_setting() -> None:
+    src = _source()
+    _client(src).is_lakehouse_schemas_enabled.return_value = True
+    _client(src).list_shortcuts.return_value = [SCHEMA_SHORTCUT]
+
+    shortcuts = src._load_lakehouse_shortcuts("ws-1", "lh-1")
+
+    assert shortcuts is not None
+    assert shortcuts.lookup("shared_silver", "orders") is not None
+    assert src.report.warnings == []
+
+
+def test_schema_shortcut_to_a_whole_tables_folder_targets_dbo() -> None:
+    shortcut = parse_schema_shortcut(
+        {
+            **SCHEMA_SHORTCUT,
+            "target": {
+                "type": "OneLake",
+                "oneLake": {"workspaceId": "ws-1", "itemId": "lh-3", "path": "Tables"},
+            },
+        }
+    )
+
+    assert shortcut is not None
+    table = shortcut.table_shortcut("orders")
+    assert (table.upstream_schema_name, table.upstream_table_name) == ("dbo", "orders")
+    assert table.origin_path == "Tables/orders"

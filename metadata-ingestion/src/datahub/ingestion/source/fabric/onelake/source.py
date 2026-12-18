@@ -1026,8 +1026,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Parsing is inside the try too: a malformed payload must not escape
         # and skip the lakehouse, which would let stale removal soft-delete
         # its tables.
-        shortcuts = LakehouseShortcuts()
         try:
+            shortcuts = LakehouseShortcuts(
+                schemas_enabled=self.client.is_lakehouse_schemas_enabled(
+                    workspace_id, lakehouse_id
+                )
+            )
             for payload in self.client.list_shortcuts(workspace_id, lakehouse_id):
                 shortcuts.add(payload)
         except Exception as e:
@@ -1045,7 +1049,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
         logger.info(
             f"Found {len(shortcuts.tables)} table and {len(shortcuts.schemas)} "
-            f"schema shortcut payload(s) in lakehouse {lakehouse_id}"
+            f"schema shortcut(s) in lakehouse {lakehouse_id}"
         )
         return shortcuts
 
