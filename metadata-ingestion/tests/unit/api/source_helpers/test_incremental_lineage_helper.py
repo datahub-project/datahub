@@ -1,3 +1,4 @@
+import json
 import re
 import unittest
 from typing import List, Optional
@@ -133,6 +134,101 @@ def test_incremental_table_lineage_empty_upstreams(tmp_path, pytestconfig):
     )
 
     assert [wu.metadata for wu in processed_wus] == []
+
+
+def test_incremental_lineage_fine_grained_only():
+    urn = make_dataset_urn(platform, "dataset1")
+    upstream_urn = make_dataset_urn(platform, "upstream1")
+    aspect = models.UpstreamLineageClass(
+        upstreams=[],
+        fineGrainedLineages=[
+            models.FineGrainedLineageClass(
+                upstreamType=models.FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                downstreamType=models.FineGrainedLineageDownstreamTypeClass.FIELD,
+                upstreams=[make_schema_field_urn(upstream_urn, "col_a")],
+                downstreams=[make_schema_field_urn(urn, "col_a")],
+            )
+        ],
+    )
+
+    processor = AutoIncrementalLineageProcessor(mock.MagicMock())
+    processed_wus = list(
+        processor.process(
+            [
+                MetadataChangeProposalWrapper(
+                    entityUrn=urn, aspect=aspect, systemMetadata=system_metadata
+                ).as_workunit()
+            ]
+        )
+    )
+
+    assert len(processed_wus) == 1
+    mcp = processed_wus[0].metadata
+    assert isinstance(mcp, models.MetadataChangeProposalClass)
+    assert mcp.changeType == "PATCH"
+    assert mcp.aspect is not None
+    ops = json.loads(mcp.aspect.value)
+    assert len(ops) == 1
+    assert ops[0]["op"] == "add"
+    assert ops[0]["path"] == (
+        f"/fineGrainedLineages/NONE/{make_schema_field_urn(urn, 'col_a')}"
+        f"/NONE/{make_schema_field_urn(upstream_urn, 'col_a')}"
+    )
+
+def test_incremental_lineage_fine_grained_no_upstream_columns():
+    urn = make_dataset_urn(platform, "dataset1")
+    aspect = models.UpstreamLineageClass(
+        upstreams=[],
+        fineGrainedLineages=[
+            models.FineGrainedLineageClass(
+                upstreamType=models.FineGrainedLineageUpstreamTypeClass.NONE,
+                downstreamType=models.FineGrainedLineageDownstreamTypeClass.FIELD,
+                upstreams=[],
+                downstreams=[make_schema_field_urn(urn, "col_a")],
+            )
+        ],
+    )
+    processor = AutoIncrementalLineageProcessor(mock.MagicMock())
+    processed = list(
+        processor.process(
+            [
+                MetadataChangeProposalWrapper(
+                    entityUrn=urn, aspect=aspect, systemMetadata=system_metadata
+                ).as_workunit()
+            ]
+        )
+    )
+    assert processed == []
+
+
+def test_incremental_lineage_fine_grained_multiple_downstreams_skipped():
+    urn = make_dataset_urn(platform, "dataset1")
+    upstream_urn = make_dataset_urn(platform, "upstream1")
+    aspect = models.UpstreamLineageClass(
+        upstreams=[],
+        fineGrainedLineages=[
+            models.FineGrainedLineageClass(
+                upstreamType=models.FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                downstreamType=models.FineGrainedLineageDownstreamTypeClass.FIELD_SET,
+                upstreams=[make_schema_field_urn(upstream_urn, "col_a")],
+                downstreams=[
+                    make_schema_field_urn(urn, "col_a"),
+                    make_schema_field_urn(urn, "col_b"),
+                ],
+            )
+        ],
+    )
+    processor = AutoIncrementalLineageProcessor(mock.MagicMock())
+    processed = list(
+        processor.process(
+            [
+                MetadataChangeProposalWrapper(
+                    entityUrn=urn, aspect=aspect, systemMetadata=system_metadata
+                ).as_workunit()
+            ]
+        )
+    )
+    assert processed == []
 
 
 def test_incremental_column_lineage(tmp_path, pytestconfig):

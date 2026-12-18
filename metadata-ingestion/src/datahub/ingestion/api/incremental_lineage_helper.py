@@ -29,13 +29,23 @@ def convert_upstream_lineage_to_patch(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
-) -> MetadataWorkUnit:
+) -> Optional[MetadataWorkUnit]:
     patch_builder = DatasetPatchBuilder(urn, system_metadata)
     for upstream in aspect.upstreams:
         patch_builder.add_upstream_lineage(upstream)
     for fine_upstream in aspect.fineGrainedLineages or []:
-        patch_builder.add_fine_grained_lineage(fine_upstream)
-    mcp = next(iter(patch_builder.build()))
+        try:
+            patch_builder.add_fine_grained_lineage(fine_upstream)
+        except TypeError:
+            logger.warning(
+                "Skipping column lineage for %s: a patch needs exactly one downstream, got %d",
+                urn,
+                len(fine_upstream.downstreams or []),
+            )
+    mcps = list(patch_builder.build())
+    if not mcps:
+        return None
+    mcp = mcps[0]
     return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
 
 
