@@ -126,10 +126,6 @@ from datahub.utilities.file_backed_collections import (
 logger = logging.getLogger(__name__)
 
 
-class AdminScanDeniedError(Exception):
-    pass
-
-
 VISUALS_LOST_NOT_FETCHED = "definition not fetched"
 VISUALS_LOST_NOT_PARSED = "definition not parsed"
 VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
@@ -987,9 +983,16 @@ class PowerBiAPI:
             )
         except Exception as e:
             self.log_http_error(message="Unable to fetch get scan result.")
-            if data_resolver.is_permission_error(e):
-                raise AdminScanDeniedError() from e
-            raise
+            # Denied admin access is how the recipe is set up, so it returns no
+            # result like an empty scan; any other error is raised so the
+            # Phase 1 handler reports it as a failure.
+            if not data_resolver.is_permission_error(e):
+                raise
+            logger.warning(
+                "Dataset lineage can not be ingestion because this user does not have access to the PowerBI Admin "
+                "API. "
+            )
+            return None
 
         logger.debug("Waiting for scan to complete")
         if (
@@ -2708,24 +2711,15 @@ class PowerBiAPI:
         downstream phases to avoid redundant per-workspace API calls.
         """
         workspaces_by_id = {workspace.id: workspace for workspace in workspaces}
+        scan_result = self._get_scan_result(list(workspaces_by_id))
         excluded_ids: Set[str] = set()
-        # Denied admin access is how the recipe is set up and holds on every
-        # run, so it stays a warning. An empty scan loses the datasets the scan
-        # is the source of, so it is a failure, or stale-entity removal would
-        # soft-delete them. Scan errors and timeouts raise to the Phase 1 handler.
-        report = self.__reporter.failure
-        try:
-            scan_result = self._get_scan_result(list(workspaces_by_id))
-        except AdminScanDeniedError:
-            logger.warning(
-                "Dataset lineage can not be ingestion because this user does not have access to the PowerBI Admin "
-                "API. "
-            )
-            scan_result = None
-            report = self.__reporter.warning
         if not scan_result:
+            # Denied admin access, or a scan that succeeded without returning
+            # these workspaces. Like a workspace left out of a larger scan this
+            # is a warning, since it can hold on every run; scan errors and
+            # timeouts raise to the Phase 1 handler as failures instead.
             for ws in workspaces:
-                report(
+                self.__reporter.warning(
                     title="Incomplete Scan Metadata",
                     message=(
                         "Scan returned no metadata for this workspace; it "

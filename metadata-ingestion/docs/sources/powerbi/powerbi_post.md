@@ -146,7 +146,7 @@ In `workspace_apis` mode, anything that would leave entities missing from a run 
 - A dataflow mashup member that cannot be split out of the mashup (`Dataflow Query Not Parsed`), since it may define a load-enabled entity. A query whose M expression does not parse is only a warning.
 - Every semantic-model definition in the run failing (`No Item Definitions Fetched`).
 
-In `admin_scan` mode, a workspace scan that fails, times out or returns nothing is a failure (`Incomplete Scan Metadata`), since the scan is where the batch's datasets come from. Without admin API access it is a warning, and a workspace the scan leaves out is a warning too.
+In `admin_scan` mode, a workspace scan that fails or times out is a failure (`Incomplete Scan Metadata`), since the scan is where the batch's datasets come from. Without admin API access it is a warning, and so is a workspace the scan leaves out.
 
 Other problems, such as a report definition that cannot be fetched (outside the visuals case above), a DAX reference or Fabric endpoint that does not resolve, or a dataflow outside `workspace_id_pattern`, are warnings in the ingestion report, each with a title naming the cause. With `enrich_from_item_definitions`, definition failures are warnings too, since the scan already provided the entities; only the visuals case above stays a failure.
 
