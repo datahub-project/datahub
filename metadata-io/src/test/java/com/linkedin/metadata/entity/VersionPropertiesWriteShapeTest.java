@@ -12,16 +12,19 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
@@ -40,17 +43,21 @@ import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSide
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.run.AspectRowSummary;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -62,6 +69,8 @@ import org.testng.annotations.Test;
  * the versioning side effects registered: one per real change. The side effect decides a written
  * version's isLatest on the write itself, so an unchanged re-send writes nothing, and every change
  * log already carries the flag (default search never sees an unflagged older version).
+ *
+ * <p>Also: a rollback's re-sends go out only after every row of the rollback is rolled back.
  */
 public class VersionPropertiesWriteShapeTest {
 
@@ -78,6 +87,22 @@ public class VersionPropertiesWriteShapeTest {
   private Database server;
   private long time = 1000L;
 
+  /** Proposals the producer was handed and the consumer hasn't applied yet, oldest first. */
+  private final Deque<MCPItem> unconsumed = new ArrayDeque<>();
+
+  /** What the producer was handed while a rollback ran, in order ("MCL ..." or "MCP ..."). */
+  private final List<String> produced = new ArrayList<>();
+
+  /**
+   * While set, the consumer runs alongside the rollback, one row behind: the proposals queued by
+   * the time a row's change log is produced are applied when the next row's change log is.
+   */
+  private boolean consumerAlongsideRollback;
+
+  private int readyToConsume;
+
+  private boolean consuming;
+
   @BeforeMethod
   public void setup() {
     server = EbeanTestUtils.createTestServer(getClass().getSimpleName());
@@ -91,8 +116,32 @@ public class VersionPropertiesWriteShapeTest {
             new PlainAspectTableResolver(),
             new PassThroughScopedTransactionFactory(server));
     producer = mock(EventProducer.class);
+    unconsumed.clear();
+    produced.clear();
+    consumerAlongsideRollback = false;
+    readyToConsume = 0;
     when(producer.produceMetadataChangeLog(any(OperationContext.class), any(), any(), any()))
-        .thenReturn(CompletableFuture.completedFuture(null));
+        .thenAnswer(
+            i -> {
+              final MetadataChangeLog mcl = i.getArgument(3);
+              if (consumerAlongsideRollback && !consuming) {
+                produced.add("MCL " + mcl.getEntityUrn() + " " + mcl.getAspectName());
+                consume(readyToConsume);
+                readyToConsume = unconsumed.size();
+              }
+              return CompletableFuture.completedFuture(null);
+            });
+    when(producer.produceMetadataChangeProposal(
+            any(OperationContext.class), any(Urn.class), any(MCPItem.class)))
+        .thenAnswer(
+            i -> {
+              final MCPItem item = i.getArgument(2);
+              if (consumerAlongsideRollback && !consuming) {
+                produced.add("MCP " + item.getUrn() + " " + item.getAspectName());
+              }
+              unconsumed.add(item);
+              return CompletableFuture.completedFuture(null);
+            });
     entityService =
         new EntityServiceImpl(
             aspectDao,
@@ -189,11 +238,142 @@ public class VersionPropertiesWriteShapeTest {
     assertTrue(rowVersion(V1) > v1Version, "the row's version never goes down");
   }
 
+  /**
+   * Run A writes v2 soft-deleted; run B restores and links it, so B also owns v1's flag and the
+   * set's pointer. Rolling back B restores v2's status (hidden) before it removes v2's link. A
+   * re-send applied in that window must not write v2's row (a flag write with another run id keeps
+   * the link: the rollback then skips the row). So the re-sends go out only after every row is
+   * rolled back, and are built from the final rows: none for v2, one for v1.
+   */
+  @Test
+  public void testRollbackSendsItsResendsAfterEveryRowIsRolledBack() {
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(rollback-order,dataset)");
+    final Urn v1 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rollback-v1,PROD)");
+    final Urn v2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rollback-v2,PROD)");
+    link(set, v1, "a", "setup");
+    consume();
+    writeStatus(v2, true, "A");
+    consume();
+    writeStatus(v2, false, "B");
+    link(set, v2, "b", "B");
+    consume();
+    assertEquals(storedSet(set).getLatest(), v2, "B made v2 latest");
+
+    // Rows of run B as the rollback lists them: by urn, then aspect.
+    final List<AspectRowSummary> rows =
+        List.of(
+            row(v1, VERSION_PROPERTIES_ASPECT_NAME),
+            row(v2, STATUS_ASPECT_NAME),
+            row(v2, VERSION_PROPERTIES_ASPECT_NAME),
+            row(set, VERSION_SET_PROPERTIES_ASPECT_NAME));
+    consumerAlongsideRollback = true;
+    entityService.rollbackRun(opContext, rows, "B", true);
+    consumerAlongsideRollback = false;
+    final List<String> resends = new ArrayList<>(produced);
+    resends.removeIf(e -> e.startsWith("MCL "));
+    consume();
+
+    assertNull(storedVersionProperties(v2), "the rollback removed v2's link");
+    assertEquals(storedSet(set).getLatest(), v1);
+    assertEquals(storedVersionProperties(v1).isIsLatest(), Boolean.TRUE);
+
+    // Every row's change log is produced before the first re-send.
+    final int lastChangeLog =
+        produced.stream()
+            .filter(e -> e.startsWith("MCL "))
+            .mapToInt(produced::lastIndexOf)
+            .max()
+            .orElse(-1);
+    final int firstResend =
+        produced.stream()
+            .filter(e -> e.startsWith("MCP "))
+            .mapToInt(produced::indexOf)
+            .min()
+            .orElse(-1);
+    assertEquals(
+        produced.stream().filter(e -> e.startsWith("MCL ")).count(), 4L, "one change log per row");
+    assertTrue(firstResend > lastChangeLog, "re-sends after every row: " + produced);
+    assertEquals(
+        resends,
+        List.of("MCP " + v1 + " " + VERSION_PROPERTIES_ASPECT_NAME),
+        "one re-send of v1, none of v2");
+  }
+
+  /** Applies the produced proposals, as the MCP consumer would; a refused one is dropped. */
+  private void consume() {
+    consume(Integer.MAX_VALUE);
+  }
+
+  /** Applies the {@code count} oldest produced proposals. */
+  private void consume(int count) {
+    if (consuming) {
+      return;
+    }
+    consuming = true;
+    try {
+      for (int applied = 0; applied < count && !unconsumed.isEmpty(); applied++) {
+        final MCPItem item = unconsumed.poll();
+        try {
+          entityService.ingestProposal(
+              opContext,
+              AspectsBatchImpl.builder()
+                  .mcps(
+                      List.of(item.getMetadataChangeProposal()),
+                      new AuditStamp().setTime(time).setActor(ACTOR),
+                      opContext.getRetrieverContext())
+                  .build(opContext),
+              false);
+        } catch (RuntimeException e) {
+          // The consumer logs a refused proposal and moves on.
+        }
+      }
+    } finally {
+      consuming = false;
+    }
+  }
+
+  private void writeStatus(Urn urn, boolean removed, String runId) {
+    time += 1000L;
+    entityService.ingestProposal(
+        opContext,
+        AspectsBatchImpl.builder()
+            .retrieverContext(opContext.getRetrieverContext())
+            .items(
+                List.of(
+                    ChangeItemImpl.builder()
+                        .urn(urn)
+                        .aspectName(STATUS_ASPECT_NAME)
+                        .recordTemplate(new Status().setRemoved(removed))
+                        .auditStamp(new AuditStamp().setTime(time).setActor(ACTOR))
+                        .systemMetadata(new SystemMetadata().setRunId(runId).setLastObserved(time))
+                        .build(opContext.getAspectRetriever())))
+            .build(opContext),
+        false);
+  }
+
+  private static AspectRowSummary row(Urn urn, String aspectName) {
+    return new AspectRowSummary().setUrn(urn.toString()).setAspectName(aspectName);
+  }
+
+  private VersionProperties storedVersionProperties(Urn urn) {
+    return (VersionProperties)
+        entityService.getLatestAspect(opContext, urn, VERSION_PROPERTIES_ASPECT_NAME);
+  }
+
+  private VersionSetProperties storedSet(Urn set) {
+    return (VersionSetProperties)
+        entityService.getLatestAspect(opContext, set, VERSION_SET_PROPERTIES_ASPECT_NAME);
+  }
+
   private void link(Urn urn, String sortId, String runId) {
+    link(SET, urn, sortId, runId);
+  }
+
+  private void link(Urn set, Urn urn, String sortId, String runId) {
     time += 1000L;
     final VersionProperties properties =
         new VersionProperties()
-            .setVersionSet(SET)
+            .setVersionSet(set)
             .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
             .setVersion(new VersionTag().setVersionTag(sortId))
             .setSortId(sortId);

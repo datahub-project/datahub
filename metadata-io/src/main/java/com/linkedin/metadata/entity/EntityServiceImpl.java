@@ -4198,6 +4198,14 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     List<AspectRowSummary> removedAspects = new ArrayList<>();
     List<RollbackResult> removedAspectResults = new ArrayList<>();
     AtomicInteger rowsDeletedFromEntityDeletion = new AtomicInteger(0);
+    // A rollback runs its rows' post-commit side effects once, after every row is rolled back, so
+    // each sees the rollback's final rows. Run after each row, a side effect (a versioning re-send,
+    // applied by the consumer while the rollback goes on) could write a row this rollback hasn't
+    // removed yet, and the rollback would then skip it. Known gap: RollbackService rolls back a run
+    // a page of rows at a time, one call per page, so a page's side effects can still run before
+    // the next page's rows are rolled back.
+    final List<MetadataChangeLog> rollbackSideEffects =
+        deletePurpose == DeletePurpose.ROLLBACK ? new ArrayList<>() : null;
 
     List<Future<?>> futures =
         aspectRows.stream()
@@ -4224,7 +4232,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           aspectToRemove.getAspectName(),
                           conditions,
                           hardDelete,
-                          deletePurpose);
+                          deletePurpose,
+                          null,
+                          rollbackSideEffects);
                   if (result != null) {
                     // Strict handling keeps the original lookup, which logs and skips an unknown
                     // aspect below instead of throwing.
@@ -4273,6 +4283,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 })
             .filter(Objects::nonNull)
             .collect(Collectors.toList());
+
+    if (rollbackSideEffects != null && !rollbackSideEffects.isEmpty()) {
+      processPostCommitMCLSideEffects(opContext, rollbackSideEffects);
+    }
 
     futures.forEach(
         f -> {
@@ -4341,7 +4355,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             Collections.emptyMap(),
             true,
             DeletePurpose.ORDINARY,
-            ceiling);
+            ceiling,
+            null);
 
     if (result != null) {
       AspectRowSummary summary = new AspectRowSummary();
@@ -4656,7 +4671,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       boolean hardDelete,
       DeletePurpose deletePurpose) {
     return deleteAspectWithoutMCL(
-        opContext, urn, aspectName, conditions, hardDelete, deletePurpose, null);
+        opContext, urn, aspectName, conditions, hardDelete, deletePurpose, null, null);
   }
 
   /**
@@ -4692,6 +4707,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * @param ceiling with a key-aspect hard delete: the entity goes only when every latest row of it,
    *     read under lock in the delete transaction, is at or below its captured version and none is
    *     new since the capture; otherwise nothing is deleted
+   * @param deferredSideEffects null to run the row's post-commit side effects before returning;
+   *     otherwise their change logs are added to it, and the caller runs them
    */
   @Nullable
   private RollbackResult deleteAspectWithoutMCL(
@@ -4701,7 +4718,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull Map<String, String> conditions,
       boolean hardDelete,
       DeletePurpose deletePurpose,
-      @Nullable DeleteCeiling ceiling) {
+      @Nullable DeleteCeiling ceiling,
+      @Nullable List<MetadataChangeLog> deferredSideEffects) {
     // The caller's stamp, as on the delete changelog: the soft-delete status and the side-effect
     // changelogs name who removed it, and the system only when the system runs it.
     final AuditStamp auditStamp = opContext.getAuditStamp();
@@ -5148,19 +5166,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 dataProductPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
-      // Only a hard run rollback that deletes the row filters its side effects. One that restores
-      // an earlier version runs them as any other write does: the restored value can still
-      // reference what the cleanup removes. A soft rollback lists only rows of entities that are
-      // not soft-deleted, so it may never reach a target the filter would count on it removing.
-      // The filter checks the run id alone, so a rollback with other conditions is not filtered.
-      final boolean filterSideEffects =
-          deletePurpose == DeletePurpose.ROLLBACK
-              && hardDelete
-              && result.getChangeType() == ChangeType.DELETE
-              && conditions.size() == 1
-              && conditions.get("runId") != null;
-      processPostCommitMCLSideEffects(
-          opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
+      if (deferredSideEffects != null) {
+        deferredSideEffects.addAll(mclsForSideEffects);
+      } else {
+        processPostCommitMCLSideEffects(opContext, mclsForSideEffects);
+      }
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):

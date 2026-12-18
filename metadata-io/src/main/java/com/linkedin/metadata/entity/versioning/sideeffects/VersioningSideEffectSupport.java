@@ -611,7 +611,8 @@ public final class VersioningSideEffectSupport {
    * re-sends the member's versionProperties (without isLatest, which a proposal may not carry) so
    * the latest rule re-decides its set in a transaction of its own. Rollback restores rows one at a
    * time and runs no in-transaction side effect, so without this a rolled-back run can leave two
-   * versions latest, or none visible.
+   * versions latest, or none visible. The rollback runs these side effects once, after all its rows
+   * are rolled back, so the re-send is built from the final rows.
    *
    * <p>The re-send is built from the stored versionProperties row and applies to that row only: it
    * keeps the row's run id (a later rollback of that run still removes it), is skipped when the row
