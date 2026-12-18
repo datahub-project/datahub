@@ -1,36 +1,57 @@
 import logging
-from abc import ABC, abstractmethod
+from abc import ABC
 
 from datahub.configuration.source_common import PlatformDetail
-from datahub.ingestion.source.powerbi.config import (
-    PowerBiDashboardSourceConfig,
-    PowerBIPlatformDetail,
+from datahub.ingestion.source.common.m_query.config import PowerBIPlatformDetail
+from datahub.ingestion.source.common.m_query.instance_resolver import (
+    AbstractDataPlatformInstanceResolver,
+    ServerToPlatformInstanceResolver,
 )
-from datahub.ingestion.source.powerbi.m_query.odbc import normalize_dsn_key
+from datahub.ingestion.source.powerbi.config import PowerBiDashboardSourceConfig
 
 logger = logging.getLogger(__name__)
 
-
-class AbstractDataPlatformInstanceResolver(ABC):
-    @abstractmethod
-    def get_platform_instance(
-        self, data_platform_detail: PowerBIPlatformDetail
-    ) -> PlatformDetail:
-        pass
+# Re-exported so existing importers keep working after the resolver moved into
+# the shared M-Query engine.
+__all__ = [
+    "AbstractDataPlatformInstanceResolver",
+    "BaseAbstractDataPlatformInstanceResolver",
+    "ServerToPlatformInstanceResolver",
+    "ResolvePlatformInstanceFromServerToPlatformInstance",
+    "ResolvePlatformInstanceFromDatasetTypeMapping",
+    "create_dataplatform_instance_resolver",
+]
 
 
 class BaseAbstractDataPlatformInstanceResolver(
     AbstractDataPlatformInstanceResolver, ABC
 ):
+    # Backward-compat shim: the old two-level hierarchy stored the connector
+    # config on this intermediate base. The engine collapsed it into
+    # ``AbstractDataPlatformInstanceResolver``; kept so external subclasses that
+    # relied on the base's ``config`` attribute keep working.
     config: PowerBiDashboardSourceConfig
 
-    def __init__(self, config):
+    def __init__(self, config: PowerBiDashboardSourceConfig) -> None:
         self.config = config
+
+
+class ResolvePlatformInstanceFromServerToPlatformInstance(
+    BaseAbstractDataPlatformInstanceResolver, ServerToPlatformInstanceResolver
+):
+    # The server-based resolver moved into the shared engine as
+    # ServerToPlatformInstanceResolver. This subclass keeps the old name and
+    # keeps ``isinstance(..., BaseAbstractDataPlatformInstanceResolver)`` true,
+    # as it was before the move, without the engine depending on Power BI types.
+    config: PowerBiDashboardSourceConfig
 
 
 class ResolvePlatformInstanceFromDatasetTypeMapping(
     BaseAbstractDataPlatformInstanceResolver
 ):
+    # Legacy PowerBI resolver backed by the deprecated ``dataset_type_mapping``
+    # recipe field. Retained only for backward compatibility; new recipes should
+    # use ``server_to_platform_instance``.
     def get_platform_instance(
         self, data_platform_detail: PowerBIPlatformDetail
     ) -> PlatformDetail:
@@ -51,33 +72,6 @@ class ResolvePlatformInstanceFromDatasetTypeMapping(
 
         if isinstance(platform, PlatformDetail):
             return platform
-
-        return PlatformDetail.model_validate({})
-
-
-class ResolvePlatformInstanceFromServerToPlatformInstance(
-    BaseAbstractDataPlatformInstanceResolver
-):
-    def get_platform_instance(
-        self, data_platform_detail: PowerBIPlatformDetail
-    ) -> PlatformDetail:
-        server = data_platform_detail.data_platform_server
-        if not server:
-            return PlatformDetail.model_validate({})
-
-        mapping = self.config.server_to_platform_instance
-        if server in mapping:
-            return mapping[server]
-
-        # Oracle TNS aliases are case-insensitive in the source system but recipe
-        # keys are case-sensitive strings; fall back to case-insensitive match.
-        # The same fold drops one pair of surrounding braces: for a DSN-only ODBC
-        # connect string the server is the DSN, which extract_dsn now returns
-        # unbraced, while recipes written earlier may key it as "{My DSN}".
-        server_key = normalize_dsn_key(server)
-        for key, value in mapping.items():
-            if normalize_dsn_key(key) == server_key:
-                return value
 
         return PlatformDetail.model_validate({})
 

@@ -136,9 +136,6 @@ export class RepositoryEntity implements Entity<Repository> {
         },
         {
             component: SidebarDomainSection,
-            properties: {
-                updateOnly: true,
-            },
         },
         {
             component: SidebarTagsSection,

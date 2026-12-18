@@ -1,13 +1,3 @@
-"""Verdicts for `probe filter` on data-lake sources, from the same PathSpec
-calls ingestion makes.
-
-path_specs are not AllowDenyPatterns, so none of the pattern machinery in
-agent/filter_check applies; a source exposes these through
-probe_verdict_override. Everything here takes ingestion-equivalent specs and URIs
-in their scheme -- for GCS that is s3://, because GCSSource rewrites both
-before matching (see equivalent_s3_path_specs).
-"""
-
 from dataclasses import replace
 from typing import Callable, List, Optional, Sequence
 
@@ -49,6 +39,9 @@ CONTAINER_WARNING = (
 )
 
 
+# path_specs are not AllowDenyPatterns, so agent/filter_check's pattern matching does
+# not apply. Specs and URIs are in ingestion's scheme: s3:// for GCS, because
+# GCSSource rewrites both before matching.
 def _matches(path: str, glob: str) -> bool:
     """The glob test PathSpec.allowed applies: `*` does not match a leading dot."""
     return PathSpec.glob_matches(path, glob)
@@ -123,8 +116,8 @@ def _dataset_reason(
         if not _table_name_parses(spec, folder):
             warn(UNPARSED_TABLE_WARNING)
         return None
-    dirname, startswith = listing_prefix(spec.include)
-    if not uri.startswith(dirname + startswith):
+    root = listing_prefix(spec.include)
+    if not uri.startswith(root.prefix + root.startswith):
         return ""
     # S3Source.get_workunits_internal passes
     # ignore_ext=is_s3_platform() and use_s3_content_type; GCS never sets it.

@@ -1,5 +1,21 @@
 extend type Query {
   """
+  List the search templates a View of the given type may name, matched by name or description.
+  A global View may name global and system templates; a personal View also the caller's
+  personal templates.
+  """
+  listSearchTemplates(
+    input: ListSearchTemplatesInput!
+  ): ListSearchTemplatesResult
+
+  """
+  A search template by urn. Null when it does not exist or the urn is not a search template. An
+  authorization error when the caller may not read it, whether or not it exists. A system template
+  is returned to every caller.
+  """
+  searchTemplate(urn: String!): SearchTemplate
+
+  """
   Full text search against a specific DataHub Entity Type
   """
   search(input: SearchInput!): SearchResults
@@ -79,6 +95,160 @@ extend type Query {
   browse endpoint.
   """
   browseV2(input: BrowseV2Input!): BrowseResultsV2
+}
+
+extend type Mutation {
+  """
+  Create a search template. Any user can create a PERSONAL template; a GLOBAL one requires the
+  Manage Global Search Templates platform privilege. The caller becomes the template's owner.
+  Returns the urn of the new template.
+  """
+  createSearchTemplate(input: CreateSearchTemplateInput!): String
+
+  """
+  Replace the properties of a search template, and optionally change its type. A PERSONAL
+  template can be changed by its owners; a GLOBAL one by its owners or a holder of the Manage
+  Global Search Templates privilege. Making a template GLOBAL requires an owner who also holds
+  that privilege. System templates cannot be changed. Returns the urn of the template.
+  """
+  updateSearchTemplate(urn: String!, input: UpdateSearchTemplateInput!): String
+
+  """
+  Delete a search template. Allowed to the same users as updateSearchTemplate. System templates,
+  and templates that are still referenced, cannot be deleted.
+  """
+  deleteSearchTemplate(urn: String!): Boolean
+}
+
+"""
+Who a search template belongs to, as for a View
+"""
+enum SearchTemplateType {
+  """
+  Changed only by its owners. Only its owners' personal Views can use it, and no template can
+  reference it.
+  """
+  PERSONAL
+
+  """
+  Shared. Changed by its owners or by a holder of the Manage Global Search Templates privilege,
+  and any template or View can reference it.
+  """
+  GLOBAL
+}
+
+"""
+Input for creating a search template
+"""
+input CreateSearchTemplateInput {
+  """
+  The type of the new template
+  """
+  type: SearchTemplateType!
+
+  """
+  The searchTemplateProperties aspect as a JSON string. A type in the JSON must match type.
+  """
+  properties: String!
+}
+
+"""
+Input for updating a search template
+"""
+input UpdateSearchTemplateInput {
+  """
+  The searchTemplateProperties aspect as a JSON string. It replaces the stored properties. A type
+  in the JSON must match the resulting type of the template.
+  """
+  properties: String!
+
+  """
+  The new type of the template. Unset keeps the stored type.
+  """
+  type: SearchTemplateType
+}
+
+"""
+A search template, as listed for choosing the template a View names
+"""
+type SearchTemplate {
+  """
+  The urn of the template
+  """
+  urn: String!
+
+  """
+  The display name of the template
+  """
+  name: String!
+
+  """
+  What the template ranks or matches
+  """
+  description: String
+
+  """
+  Who the template belongs to. A system template, and one with no type, is GLOBAL.
+  """
+  type: SearchTemplateType!
+
+  """
+  Whether the template is a system template, which only the system changes: one marked
+  editable false, as every shipped template is
+  """
+  system: Boolean!
+}
+
+"""
+Input for listing the search templates a View may name
+"""
+input ListSearchTemplatesInput {
+  """
+  The starting offset of the result set, default 0
+  """
+  start: Int
+
+  """
+  The maximum number of templates to return, default 20
+  """
+  count: Int
+
+  """
+  Optional text matched against the template name and description
+  """
+  query: String
+
+  """
+  The type of the View the template is for. Only templates that View may name are returned.
+  """
+  viewType: DataHubViewType!
+}
+
+"""
+The result of listing search templates
+"""
+type ListSearchTemplatesResult {
+  """
+  The starting offset of the result set
+  """
+  start: Int!
+
+  """
+  The number of templates returned in searchTemplates. It can be less than the requested count:
+  templates the caller may not read, and templates deleted since they were indexed, are left out.
+  """
+  count: Int!
+
+  """
+  The total number of templates that match, counted before templates the caller may not read are
+  left out
+  """
+  total: Int!
+
+  """
+  The templates
+  """
+  searchTemplates: [SearchTemplate!]!
 }
 
 """

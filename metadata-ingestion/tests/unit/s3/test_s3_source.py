@@ -526,6 +526,37 @@ def test_s3_emit_folders_only_emits_containers_no_datasets(s3_resource, s3_clien
     assert source.report.folders_scanned == 2
 
 
+def test_s3_emit_folders_only_with_a_partial_folder_name_wildcard(
+    s3_resource, s3_client
+):
+    # The old walk listed media/<folder>/_raw/, which the path spec then rejected,
+    # so this path spec emitted nothing before.
+    bucket = "media-bucket"
+    s3_client.create_bucket(Bucket=bucket)
+    for key in [
+        "media/sales_raw/a.csv",
+        "media/events_raw/b.csv",
+        "media/sales_clean/c.csv",
+    ]:
+        s3_client.put_object(Bucket=bucket, Key=key, Body=b"x")
+
+    source = make_s3_source_for_spec(
+        PathSpec(include=f"s3://{bucket}/media/*_raw/", emit_folders_only=True)
+    )
+
+    names: List[str] = []
+    for wu in source.get_workunits_internal():
+        if getattr(wu.metadata, "aspectName", None) != "containerProperties":
+            continue
+        assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        aspect = wu.metadata.aspect
+        assert isinstance(aspect, ContainerPropertiesClass)
+        names.append(aspect.name)
+
+    assert sorted(names) == ["events_raw", "media", "media-bucket", "sales_raw"]
+    assert source.report.folders_scanned == 2
+
+
 def test_s3_emit_folders_only_applies_exclude_and_hidden(s3_resource, s3_client):
     bucket = "media-bucket"
     s3_client.create_bucket(Bucket=bucket)
