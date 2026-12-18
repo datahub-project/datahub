@@ -57,9 +57,9 @@ source:
     #   my_dsn: databricks
 
     # Set platform to "powerbi" when the models are also ingested by the Power BI
-    # connector. Its tables then keep everything the Power BI connector writes
-    # (names, schemas, custom properties, lineage); this connector only adds
-    # the semantic model aspects Power BI does not emit.
+    # connector. The tables, semantic models and metrics are then left to the
+    # Power BI connector; this one emits the server and model containers and
+    # the cube under the powerbi platform, and ignores emit_semantic_model.
     # This needs a Power BI Premium endpoint: server: "powerbi://api.powerbi.com/v1.0/myorg/<workspace>".
     # platform: "powerbi"
 

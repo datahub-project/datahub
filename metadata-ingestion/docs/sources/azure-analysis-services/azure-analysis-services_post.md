@@ -30,13 +30,13 @@ column-level lineage for DAX measures and calculated columns, derived from
 
 The catalog is always a dataset with subtype `Cube`. Its schema lists each visible column and each
 measure as `Table.Name`. A column or measure is left off when it, or its table, is marked hidden.
-Hidden measures are included when `emit_semantic_model.ingest_hidden_metrics.enabled` is set, which also requires `emit_semantic_model.enabled`. The cube's upstream
+Hidden measures are included when `emit_semantic_model.ingest_hidden_metrics.enabled` is set, which also requires `emit_semantic_model.enabled` and is ignored with `platform: powerbi`. The cube's upstream
 lineage points at the physical tables its partitions read, such as Databricks tables, and does not
 pass through the model's own table datasets.
 
 #### Semantic model
 
-`emit_semantic_model.enabled` (default false) also emits the catalog as a semantic model entity. Its summary lists the tables, and the active relationships
+`emit_semantic_model.enabled` (default false) also emits the catalog as a semantic model entity. It is ignored with `platform: powerbi` (see below). Its summary lists the tables, and the active relationships
 between them. Each table is a dataset with subtype `Semantic Model Dataset`; its columns and
 measures stay on that dataset as schema fields.
 
@@ -56,29 +56,33 @@ breaks the metrics page. The measure's display name is kept on the metric. DAX i
 relationships are not emitted. The TMSL
 definition, when `extract_model_definition` is enabled, is the semantic model's native definition.
 
-#### Power BI URN alignment
+#### Power BI XMLA endpoint with `platform: powerbi`
 
-Set `platform: powerbi` (requires `server` to be a Power BI Premium `powerbi://` endpoint) to make the
-table URNs mirror the Power BI connector's table naming (`<dataset>.<table>`). An AAS-backed Power BI
-semantic model then enriches the tables the Power BI connector creates instead of appearing as a
-separate platform.
+Set `platform: powerbi` (requires `server` to be a Power BI Premium `powerbi://` endpoint) when the
+Power BI connector also ingests the same workspace. The Power BI connector then owns everything it
+writes for a Power BI dataset, and this connector does not compete with it:
 
-In this mode the table datasets belong to the Power BI connector, and the two connectors complement
-each other instead of overwriting each other:
+- The tables are the Power BI connector's datasets. It writes their name, description, schema,
+  subtypes, view definition, custom properties, container, status and upstream lineage as whole
+  aspects on every run, and derives the same M-Query lineage from the same model, so this
+  connector writes nothing on them. Run the Power BI connector to create the tables.
+- The Power BI connector also owns each dataset's semantic model, its metrics, and the tables'
+  semantic model membership and dimension aspects (`emit_semantic_model_entities` on that
+  connector). `emit_semantic_model`, including its hidden-measure options, is ignored in this mode,
+  and the run reports a warning when it is set: a second model from this connector would show each
+  dataset twice and flip the tables' membership between runs.
 
-- The Power BI connector writes each table's name, description, schema, subtypes, view definition,
-  custom properties, container, status and upstream lineage as whole aspects on every run, so this
-  connector writes none of them. Power BI derives the same M-Query lineage from the same model.
-  Run the Power BI connector to create the tables.
-- This connector adds only what the Power BI connector never writes: the semantic model membership
-  and dimension aspects, when `emit_semantic_model.enabled` is set.
-- These work units are not primary, so stale-entity removal in this connector never soft-deletes a
-  Power BI table.
+This connector still emits the server and model containers and the cube dataset, with its
+upstream lineage, under the `powerbi` platform.
 
-The server and model containers, the cube dataset and the semantic model are still emitted in full,
-under the `powerbi` platform.
+#### URN casing
 
-`convert_urns_to_lowercase` lowercases the semantic model id and the table dataset names inside their URNs. It defaults to false, so a model keeps the catalog casing Analysis Services returns. Power BI lineage lowercases upstream dataset URNs by default, so set `convert_urns_to_lowercase: true` here when the table URNs must match that lineage. The displayed names are unchanged. Do not change this after the first ingestion: it re-keys every dataset and the semantic model.
+`convert_urns_to_lowercase` (default false) lowercases the cube and table dataset names inside their
+URNs, and their upstream lineage URNs. When the semantic model is emitted, it also lowercases the
+semantic model id, its server segment and the metric ids. Power BI lineage lowercases upstream
+dataset URNs by default, so set `convert_urns_to_lowercase: true` when these URNs must match that
+lineage. The displayed names are unchanged. Do not change this after the first ingestion: it
+re-keys every dataset and the semantic model.
 
 ### Limitations
 

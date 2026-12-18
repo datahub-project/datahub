@@ -227,10 +227,22 @@ class AasMapper:
         self.ctx = ctx
         self.server_name = server_name
         self.lineage_extractor = lineage_extractor
-        # When the platform is overridden to ``powerbi`` the URNs deliberately
-        # mirror the Power BI connector's naming so both connectors describe the
-        # same logical entity and merge in the catalog.
+        # With ``platform: powerbi`` the tables are the Power BI connector's
+        # datasets, so only the containers and the cube are emitted here.
         self._align_powerbi = self.config.platform == constants.PLATFORM_POWERBI
+        # The Power BI connector owns a Power BI dataset's semanticModel and
+        # metrics; its URNs can use the workspace GUID, which the XMLA endpoint
+        # does not expose. A model built here would show each dataset twice
+        # and flip the tables' semanticModelProperties between runs.
+        self._emit_semantic_model = (
+            self.config.emit_semantic_model.enabled and not self._align_powerbi
+        )
+        if self.config.emit_semantic_model.enabled and self._align_powerbi:
+            self.report.warning(
+                title=constants.TITLE_SEMANTIC_MODEL_OWNED_BY_POWERBI,
+                message=constants.MESSAGE_SEMANTIC_MODEL_OWNED_BY_POWERBI,
+                context=f"server={self.server_name}",
+            )
 
     # Container keys
 
@@ -253,21 +265,8 @@ class AasMapper:
 
     # URN naming
 
-    def _table_dataset_name(self, catalog: str, table_name: str) -> str:
-        if self._align_powerbi:
-            # Power BI's ``form_full_table_name``: ``<dataset>.<table>`` with
-            # spaces replaced by underscores. Matching it lets an AAS-backed
-            # Power BI dataset stitch to the Power BI connector's tables.
-            full_table_name = (
-                f"{catalog.replace(' ', '_')}.{table_name.replace(' ', '_')}"
-            )
-            if self.config.include_workspace_name_in_dataset_urn:
-                # Mirror Power BI's optional workspace prefix. The workspace name
-                # is the ``<workspace>`` segment of the XMLA endpoint, exposed as
-                # ``server_name``; Power BI lowercases it and swaps spaces.
-                workspace_identifier = self.server_name.replace(" ", "_").lower()
-                full_table_name = f"{workspace_identifier}.{full_table_name}"
-            return full_table_name
+    @staticmethod
+    def _table_dataset_name(catalog: str, table_name: str) -> str:
         return f"{catalog}.{table_name}"
 
     def _dataset_name(self, name: str) -> str:
@@ -514,7 +513,7 @@ class AasMapper:
             yield from workunits
 
         # The cube is always emitted. The semantic model and its metrics are opt-in.
-        if self.config.emit_semantic_model.enabled:
+        if self._emit_semantic_model:
             yield from self._without_withheld(
                 model, _SEMANTIC_MODEL, self._map_semantic_model(model)
             )
@@ -536,7 +535,7 @@ class AasMapper:
         # Hidden measures reach the cube and metrics only when the semantic model
         # switch and its hidden-metrics option are both on.
         return (
-            self.config.emit_semantic_model.enabled
+            self._emit_semantic_model
             and self.config.emit_semantic_model.ingest_hidden_metrics.enabled
         )
 
@@ -591,7 +590,10 @@ class AasMapper:
                 physical_upstreams.append(lineage_edge.dataset)
 
         if self._align_powerbi:
-            yield from self._powerbi_table_enrichment(model, table, dataset_urn)
+            # The table is the Power BI connector's dataset, which writes every
+            # aspect this connector could add (semantic ones included) whole on
+            # each run, so anything written here would flip between runs. Only
+            # the physical upstreams above are kept, for the cube.
             return
 
         dataset = self._new_dataset(
@@ -614,12 +616,12 @@ class AasMapper:
             ),
             extra_aspects=(
                 [self._semantic_model_properties(model, table)]
-                if self.config.emit_semantic_model.enabled
+                if self._emit_semantic_model
                 else None
             ),
         )
         yield from dataset.as_workunits()
-        if self.config.emit_semantic_model.enabled:
+        if self._emit_semantic_model:
             yield from self._dimension_annotations(table, dataset_urn)
 
     def _semantic_model_properties(
@@ -631,37 +633,6 @@ class AasMapper:
             alias=table.name,
             semanticModel=self._semantic_model_urn(model.catalog),
         )
-
-    def _semantic_model_membership(
-        self, model: AasTabularModel, table: AasTable, dataset_urn: str
-    ) -> Iterable[MetadataWorkUnit]:
-        # platform=powerbi only: the dataset belongs to the Power BI connector,
-        # so these stay standalone, non-primary MCPs rather than an SDK entity
-        # that would also rewrite Power BI's whole aspects.
-        yield from self._dimension_annotations(
-            table, dataset_urn, is_primary_source=False
-        )
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=self._semantic_model_properties(model, table),
-        ).as_workunit(is_primary_source=False)
-
-    def _powerbi_table_enrichment(
-        self, model: AasTabularModel, table: AasTable, dataset_urn: str
-    ) -> Iterable[MetadataWorkUnit]:
-        # In platform=powerbi mode the table URN is the Power BI connector's
-        # own dataset. That connector writes datasetProperties (custom
-        # properties included), schemaMetadata, subTypes, viewProperties,
-        # container, dataPlatformInstance, status and upstreamLineage as whole
-        # aspects on every run, so even a patch to any of them is replaced on
-        # its next run and the two connectors would keep flipping the values.
-        # Power BI also derives the same M-Query lineage from the same model.
-        # This connector therefore writes only aspects Power BI never emits:
-        # the semantic-model membership and dimension annotations. The work
-        # units are not primary, so stale removal here never soft-deletes a
-        # dataset Power BI owns.
-        if self.config.emit_semantic_model.enabled:
-            yield from self._semantic_model_membership(model, table, dataset_urn)
 
     def _table_lineage(
         self,
@@ -704,7 +675,7 @@ class AasMapper:
         # emitted. A calculated table carries Calculated Table; a table backed
         # by an M/Power Query partition carries View.
         subtypes: List[str] = []
-        if self.config.emit_semantic_model.enabled:
+        if self._emit_semantic_model:
             subtypes.append(DatasetSubTypes.SEMANTIC_MODEL_DATASET)
         if table.is_calculated:
             subtypes.append(DatasetSubTypes.CALCULATED_TABLE)
@@ -975,7 +946,7 @@ class AasMapper:
         return not (table.is_hidden or is_hidden)
 
     def _dimension_annotations(
-        self, table: AasTable, dataset_urn: str, is_primary_source: bool = True
+        self, table: AasTable, dataset_urn: str
     ) -> Iterable[MetadataWorkUnit]:
         # Every column that is not hidden is a dimension of the model. The
         # annotation is anchored on the column's schemaField entity.
@@ -994,7 +965,7 @@ class AasMapper:
                         isTime=isinstance(column.datahub_data_type, DateTypeClass)
                     ),
                 ),
-            ).as_workunit(is_primary_source=is_primary_source)
+            ).as_workunit()
             self.report.dimensions_emitted += 1
 
     def _measure_upstream_datasets(
@@ -1031,7 +1002,7 @@ class AasMapper:
                 continue
             for measure in table.measures:
                 hidden = not self._is_exposed(table, measure.is_hidden)
-                if hidden and not hidden_metrics.enabled:
+                if hidden and not self._ingest_hidden_measures:
                     continue
                 metric_id = escape_percent(measure.name)
                 if self.config.convert_urns_to_lowercase:

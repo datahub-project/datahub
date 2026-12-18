@@ -196,6 +196,7 @@ Settings:
 - **The default follows the server:** on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, off for OSS and older Cloud servers. Set `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
 - **It needs `include_workspace_name_in_dataset_urn: true`**, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
 - **`extract_datasets_to_containers` has no effect:** the semanticModel replaces the dataset container.
+- **Azure Analysis Services does not compete:** that connector does not write Power BI semantic models when it reads the XMLA endpoint with `platform: powerbi`.
 
 Switching between the shapes, in either direction:
 

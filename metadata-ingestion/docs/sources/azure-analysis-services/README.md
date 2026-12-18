@@ -11,6 +11,8 @@ columns and measures, and its upstream lineage points directly at the physical t
 partitions read, such as Databricks tables. Set `emit_semantic_model.enabled` to also emit a
 semantic model whose member datasets are the model's tables, with visible columns as dimensions and
 measures as metrics. Set `emit_semantic_model.ingest_hidden_metrics.enabled` to include hidden measures.
+With `platform: powerbi`, the semantic model options are ignored: the Power BI connector owns the
+semantic models, metrics and tables of Power BI datasets.
 Relationships are foreign-key constraints. The TMSL definition is stored on the cube, and on the
 semantic model when that option is enabled. Optional features include upstream lineage parsed
 from partition M/Power Query and native SQL, and intra-model column-level lineage derived from

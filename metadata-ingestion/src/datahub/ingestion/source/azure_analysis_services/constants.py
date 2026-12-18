@@ -304,6 +304,14 @@ TITLE_EMPTY_MODEL = "Tabular model has no tables"
 MESSAGE_EMPTY_MODEL = (
     "The model has no tables; only its containers and cube dataset are emitted."
 )
+TITLE_SEMANTIC_MODEL_OWNED_BY_POWERBI = "Semantic model left to the Power BI connector"
+MESSAGE_SEMANTIC_MODEL_OWNED_BY_POWERBI = (
+    "emit_semantic_model, including its ingest_hidden_metrics options, is ignored "
+    "with platform 'powerbi': the Power BI connector owns the semantic models, "
+    "metrics and table memberships of Power BI datasets, and hidden measures stay "
+    "off the cube. Enable emit_semantic_model_entities on the Power BI connector "
+    "instead."
+)
 TITLE_TABLE_MAPPING_FAILED = "Table mapping failed"
 MESSAGE_TABLE_MAPPING_FAILED = "Skipped a table that could not be mapped to metadata."
 TITLE_SQL_PARTITION_NO_PLATFORM = "SQL partition has no known source platform"
