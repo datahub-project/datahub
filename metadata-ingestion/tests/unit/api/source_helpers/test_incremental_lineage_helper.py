@@ -175,6 +175,7 @@ def test_incremental_lineage_fine_grained_only():
         f"/NONE/{make_schema_field_urn(upstream_urn, 'col_a')}"
     )
 
+
 def test_incremental_lineage_fine_grained_no_upstream_columns():
     urn = make_dataset_urn(platform, "dataset1")
     aspect = models.UpstreamLineageClass(
