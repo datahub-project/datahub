@@ -50,6 +50,8 @@ If you don't want to add an Entra application as a member in your workspace, the
 - [Power BI Parameters](https://learn.microsoft.com/en-us/power-query/power-query-query-parameters) are resolved from the scan's M expressions, which carry each parameter's current value. Only text, number and logical values are resolved; a list, date or computed parameter is left unresolved, so a source that takes its server or database from one gets no upstream lineage.
 - Dataset profiling is unavailable, as it requires access to the non-admin workspace API
 
+To keep those for some workspaces, set `enrich_member_workspaces: true` and add the Entra application as a member of them. Every workspace is still listed and scanned through the admin APIs, and report pages, paginated report lineage, dataset parameters and profiling are fetched through the regular APIs for the workspaces the application belongs to. A service principal can be a member of at most 1,000 workspaces, so this is how one recipe covers a larger tenant. If the member workspaces cannot be listed, the run reports a failure and ingests nothing, so charts from earlier runs stay as they were.
+
 #### Admin APIs ingestion
 
 To grant admin API access to the Entra application:

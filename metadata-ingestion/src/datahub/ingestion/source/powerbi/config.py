@@ -394,6 +394,8 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
     semantic_model_definitions_unsupported: int = 0
     fabric_report_definitions_denied: int = 0
     dataset_parameters_failed: int = 0
+    # enrich_member_workspaces: workspaces the service principal belongs to
+    member_workspaces_found: int = 0
     fabric_lro_timeouts: int = 0
     # Fabric SQL analytics endpoints registered from the item listing: a
     # warehouse is its own endpoint, a lakehouse's comes from its properties.
@@ -933,6 +935,15 @@ class PowerBiDashboardSourceConfig(
         description="Retrieve metadata using PowerBI Admin API only. If this is enabled, then Report Pages will not "
         "be extracted. Admin API access is required if this setting is enabled",
     )
+    enrich_member_workspaces: bool = pydantic.Field(
+        default=False,
+        description="With `admin_apis_only`, also call the regular APIs for the workspaces "
+        "the service principal is a member of, to fetch report pages, paginated report "
+        "lineage, dataset parameters and profiling there. Every workspace is still "
+        "listed and scanned through the admin APIs, so one recipe covers the whole "
+        "tenant. A service principal can be a member of at most 1,000 workspaces; the "
+        "others are ingested as with `admin_apis_only` alone.",
+    )
     # Extract independent datasets
     extract_independent_datasets: bool = pydantic.Field(
         default=False,
@@ -1315,6 +1326,15 @@ class PowerBiDashboardSourceConfig(
             self.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS
             or self.enrich_from_item_definitions
         )
+
+    @model_validator(mode="after")
+    def validate_enrich_member_workspaces(self) -> "PowerBiDashboardSourceConfig":
+        if self.enrich_member_workspaces and not self.admin_apis_only:
+            raise ValueError(
+                "enrich_member_workspaces only applies with admin_apis_only: true; "
+                "without it every listed workspace is already a member workspace."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_enrich_from_item_definitions(self) -> "PowerBiDashboardSourceConfig":
