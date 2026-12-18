@@ -232,7 +232,9 @@ class SubProcessIngestionTask(Task):
         return (
             exec_out_dir,
             artifact_output_dir,
-            f"{artifact_output_dir}/artifacts/ingestion_report.json",
+            # The raw report stays in exec_out_dir, which is removed after the
+            # run; finalize_task_output writes the masked copy to artifacts/.
+            f"{exec_out_dir}/ingestion_report.json",
         )
 
     def _prepare_subprocess_environment(
@@ -657,7 +659,11 @@ class SubProcessIngestionTask(Task):
         `finally` block without fear of masking an in-flight exception.
         """
         SubProcessTaskUtil.finalize_task_output(
-            report_out_file, exec_out_dir, shared_logs.get_lines(), ctx
+            report_out_file,
+            exec_out_dir,
+            shared_logs.get_lines(),
+            ctx,
+            masked_report_path=f"{artifact_output_dir}/artifacts/ingestion_report.json",
         )
 
         if cancelled:
