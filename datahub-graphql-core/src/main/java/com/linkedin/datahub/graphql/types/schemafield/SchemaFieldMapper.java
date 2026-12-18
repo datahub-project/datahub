@@ -46,6 +46,8 @@ public class SchemaFieldMapper implements ModelMapper<EntityResponse, SchemaFiel
   public SchemaFieldEntity apply(
       @Nullable QueryContext context, @Nonnull final EntityResponse entityResponse) {
     Urn entityUrn = entityResponse.getUrn();
+    // A parent of an entity type GraphQL can't map (e.g. added by a newer version before a
+    // rollback) leaves `parent` unset.
     final SchemaFieldEntity result = this.mapSchemaFieldUrn(context, entityUrn);
 
     EnvelopedAspectMap aspectMap = entityResponse.getAspects();
@@ -100,7 +102,7 @@ public class SchemaFieldMapper implements ModelMapper<EntityResponse, SchemaFiel
         AI_CONTEXT_ASPECT_NAME,
         (schemaField, dataMap) ->
             schemaField.setAiContext(
-                AiContextMapper.map(new com.linkedin.common.AiContext(dataMap))));
+                AiContextMapper.map(context, new com.linkedin.common.AiContext(dataMap))));
 
     return result;
   }

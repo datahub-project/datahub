@@ -66,6 +66,7 @@ import io.datahubproject.openapi.controller.GenericEntitiesController;
 import io.datahubproject.openapi.exception.InvalidUrnException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.util.RequestInputUtil;
+import io.datahubproject.openapi.util.SearchTemplateFlags;
 import io.datahubproject.openapi.v3.models.AspectItem;
 import io.datahubproject.openapi.v3.models.FacetMetadata;
 import io.datahubproject.openapi.v3.models.Filter;
@@ -204,11 +205,24 @@ public class EntityController
                   "Point In Time keep alive, accepts a time based string like \"5m\" for five minutes.")
           @RequestParam(value = "pitKeepAlive", required = false, defaultValue = "5m")
           String pitKeepAlive,
+      @Parameter(
+              schema = @Schema(nullable = true),
+              description = "Caller-selected search template URN (urn:li:searchTemplate:<id>).")
+          @RequestParam(value = "searchTemplate", required = false)
+          String searchTemplate,
+      @Parameter(
+              schema = @Schema(nullable = true),
+              description =
+                  "When true, the response includes the templates visited while choosing the result.")
+          @RequestParam(value = "includeExplain", required = false)
+          Boolean includeExplain,
       @RequestBody @Nonnull GenericEntityAspectsBodyV3 entityAspectsBody)
       throws URISyntaxException {
 
-    final Collection<String> resolvedEntityNames =
-        RequestInputUtil.resolveEntityNames(entityRegistry, entityAspectsBody.getEntities());
+    final boolean namesEntityTypes = !CollectionUtils.isEmpty(entityAspectsBody.getEntities());
+    final Collection<String> requestedEntityNames =
+        RequestInputUtil.resolveEntityNames(
+            entityRegistry, namesEntityTypes ? entityAspectsBody.getEntities() : null);
     Authentication authentication = AuthenticationContext.getAuthentication();
 
     OperationContext opContext =
@@ -219,11 +233,20 @@ public class EntityController
                     authentication.getActor().toUrnStr(),
                     request,
                     "scrollEntities",
-                    resolvedEntityNames)
+                    requestedEntityNames)
                 .withUsageOperation(UsageOperation.SEARCH_QUERY),
             authorizationChain,
             authentication,
             true);
+
+    // With no types named, scroll the types the caller may read rather than denying the request
+    // because one type in the registry (a secret, say) is restricted. Named types are kept, so an
+    // unreadable one is still denied below.
+    final Collection<String> resolvedEntityNames =
+        namesEntityTypes
+            ? requestedEntityNames
+            : EntityAuthorizationUtils.filterAPIAuthorizedSearchEntityTypes(
+                opContext, requestedEntityNames);
 
     if (!EntityAuthorizationUtils.isAPIAuthorizedSearchEntityTypes(
         opContext, resolvedEntityNames)) {
@@ -256,30 +279,36 @@ public class EntityController
           Collections.singletonList(SearchUtil.sortBy(sortField, SortOrder.valueOf(sortOrder)));
     }
 
+    // An empty type list means "every type" to the search service.
     ScrollResult result =
-        searchService.scrollAcrossEntities(
-            opContext
-                .withSearchFlags(flags -> DEFAULT_SEARCH_FLAGS)
-                .withSearchFlags(
-                    flags ->
-                        flags
-                            .setSkipCache(skipCache)
-                            .setSkipAggregates(skipAggregation)
-                            .setIncludeSoftDeleted(includeSoftDelete)
-                            .setSliceOptions(
-                                sliceId != null && sliceMax != null
-                                    ? new SliceOptions().setId(sliceId).setMax(sliceMax)
-                                    : null,
-                                SetMode.IGNORE_NULL)),
-            resolvedEntityNames,
-            query,
-            Optional.ofNullable(entityAspectsBody.getFilter())
-                .map(Filter::toRecordTemplate)
-                .orElse(null),
-            sortCriteria,
-            scrollId,
-            pitKeepAlive != null && pitKeepAlive.isEmpty() ? null : pitKeepAlive,
-            count);
+        resolvedEntityNames.isEmpty()
+            ? searchService.emptyScrollResult(count)
+            : searchService.scrollAcrossEntities(
+                opContext
+                    .withSearchFlags(flags -> DEFAULT_SEARCH_FLAGS)
+                    .withSearchFlags(
+                        flags ->
+                            SearchTemplateFlags.apply(
+                                flags
+                                    .setSkipCache(skipCache)
+                                    .setSkipAggregates(skipAggregation)
+                                    .setIncludeSoftDeleted(includeSoftDelete)
+                                    .setSliceOptions(
+                                        sliceId != null && sliceMax != null
+                                            ? new SliceOptions().setId(sliceId).setMax(sliceMax)
+                                            : null,
+                                        SetMode.IGNORE_NULL),
+                                searchTemplate,
+                                includeExplain)),
+                resolvedEntityNames,
+                query,
+                Optional.ofNullable(entityAspectsBody.getFilter())
+                    .map(Filter::toRecordTemplate)
+                    .orElse(null),
+                sortCriteria,
+                scrollId,
+                pitKeepAlive != null && pitKeepAlive.isEmpty() ? null : pitKeepAlive,
+                count);
 
     // This endpoint can scroll across multiple entity types at once, unlike
     // GenericEntitiesController's single-type getEntities — so a result page can mix query and
@@ -699,6 +728,10 @@ public class EntityController
         .scrollId(scrollId)
         .facets(facets)
         .totalCount(totalCount)
+        .routeChain(
+            searchResultMetadata != null && searchResultMetadata.hasRouteChain()
+                ? new ArrayList<>(searchResultMetadata.getRouteChain())
+                : null)
         .build();
   }
 

@@ -41,6 +41,10 @@ def metric_view_supported() -> bool:
     return _TABLE_TYPE_METRIC_VIEW is not None
 
 
+def is_metric_view_type(table_type: object) -> bool:
+    return _TABLE_TYPE_METRIC_VIEW is not None and table_type == _TABLE_TYPE_METRIC_VIEW
+
+
 # TODO: (maybe) Replace with standardized types in sql_types.py
 DATA_TYPE_REGISTRY: dict = {
     ColumnTypeName.BOOLEAN: BooleanTypeClass,
@@ -124,17 +128,7 @@ class CommonProperty:
 
 
 @dataclass
-class Metastore(CommonProperty):
-    global_metastore_id: Optional[str]  # Global across clouds and regions
-    metastore_id: Optional[str]
-    owner: Optional[str]
-    cloud: Optional[str]
-    region: Optional[str]
-
-
-@dataclass
 class Catalog(CommonProperty):
-    metastore: Optional[Metastore]
     owner: Optional[str]
     type: Optional[Union[CatalogType, CustomCatalogType]]
     connection_name: Optional[str] = None
@@ -151,6 +145,40 @@ class Schema(CommonProperty):
     owner: Optional[str]
 
 
+def make_schema(
+    catalog: Catalog,
+    name: str,
+    comment: Optional[str] = None,
+    owner: Optional[str] = None,
+) -> Schema:
+    """The Schema UnityCatalogApiProxy builds for one schema of `catalog`,
+    with the id schema_pattern is matched against."""
+    return Schema(
+        id=f"{catalog.id}.{escape_unity_name(name)}",
+        name=name,
+        catalog=catalog,
+        comment=comment,
+        owner=owner,
+    )
+
+
+@dataclass
+class Volume(CommonProperty):
+    schema: Schema
+    volume_type: Optional[str]
+    storage_location: Optional[str]
+    owner: Optional[str]
+    created_at: Optional[datetime]
+    created_by: Optional[str]
+    updated_at: Optional[datetime]
+    updated_by: Optional[str]
+    volume_id: Optional[str]
+    metastore_id: Optional[str]
+    browse_only: Optional[bool]
+    access_point: Optional[str]
+    encryption_algorithm: Optional[str]
+
+
 @dataclass
 class Column(CommonProperty):
     type_text: str
@@ -161,6 +189,10 @@ class Column(CommonProperty):
     nullable: Optional[bool]
     comment: Optional[str]
     partition_index: Optional[int] = None
+    # For a metric view, Unity Catalog moves a field's comment, display_name,
+    # synonyms, format and window out of the YAML it returns and into this
+    # JSON's `metadata`.
+    type_json: Optional[str] = None
 
 
 @dataclass
@@ -178,7 +210,7 @@ class ServicePrincipal:
 
 
 def escape_unity_name(value: str) -> str:
-    """A metastore, catalog or schema name as it appears in the ids that
+    """A catalog or schema name as it appears in the ids that
     catalog_pattern and schema_pattern are matched against.
 
     Shared by UnityCatalogApiProxy, which builds those ids, and by the recipe
@@ -200,7 +232,6 @@ def qualified_table_name(catalog: str, schema: str, table: str) -> str:
 
 @dataclass(frozen=True, order=True)
 class TableReference:
-    metastore: Optional[str]
     catalog: str
     schema: str
     table: str
@@ -209,23 +240,15 @@ class TableReference:
     @classmethod
     def create(cls, table: "Table") -> "TableReference":
         return cls(
-            (
-                table.schema.catalog.metastore.id
-                if table.schema.catalog.metastore
-                else None
-            ),
             table.schema.catalog.name,
             table.schema.name,
             table.name,
         )
 
     @classmethod
-    def create_from_lineage(
-        cls, d: dict, metastore: Optional[Metastore]
-    ) -> Optional["TableReference"]:
+    def create_from_lineage(cls, d: dict) -> Optional["TableReference"]:
         try:
             return cls(
-                metastore.id if metastore else None,
                 d["catalog_name"],
                 d["schema_name"],
                 d.get("table_name", d["name"]),  # column vs table query output
@@ -236,10 +259,7 @@ class TableReference:
             return None
 
     def __str__(self) -> str:
-        if self.metastore:
-            return f"{self.metastore}.{self.catalog}.{self.schema}.{self.table}"
-        else:
-            return self.qualified_table_name
+        return self.qualified_table_name
 
     @property
     def qualified_table_name(self) -> str:
@@ -270,7 +290,7 @@ class ExternalTableReference:
 
             return cls(
                 path=d["path"],
-                has_permission=d.get("has_permission") or True,
+                has_permission=bool(d.get("has_permission", True)),
                 name=d.get("securable_name"),
                 type=securable_type,
                 storage_location=d.get("storage_location"),
@@ -317,10 +337,7 @@ class Table(CommonProperty):
             TableType.MATERIALIZED_VIEW,
             HiveTableType.HIVE_VIEW,
         ]
-        self.is_metric_view = (
-            _TABLE_TYPE_METRIC_VIEW is not None
-            and self.table_type == _TABLE_TYPE_METRIC_VIEW
-        )
+        self.is_metric_view = is_metric_view_type(self.table_type)
 
 
 # Databricks masks statement_text / query_text as this placeholder for principals

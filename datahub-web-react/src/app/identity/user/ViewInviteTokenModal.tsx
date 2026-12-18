@@ -1,13 +1,13 @@
-import { Button, Modal, Text, Tooltip } from '@components';
-import { Typography, message } from 'antd';
+import { Button, Modal, Text, Tooltip, toast } from '@components';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
 
 import analytics, { EventType } from '@app/analytics';
+import { INVITE_TOKEN_PARAM, buildAuthTokenLink } from '@app/auth/authTokenUrl';
+import { useUserContext } from '@app/context/useUserContext';
 import SimpleSelectRole from '@app/identity/user/SimpleSelectRole';
 import { PageRoutes } from '@conf/Global';
-import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
 import { useCreateInviteTokenMutation } from '@graphql/mutations.generated';
 import { useGetInviteTokenQuery } from '@graphql/role.generated';
@@ -36,7 +36,18 @@ const InviteLinkDiv = styled.div`
     align-items: center;
 `;
 
-const CopyText = styled(Typography.Text)`
+const ActionsContainer = styled.div`
+    display: flex;
+    gap: 10px;
+`;
+
+const InfoContainer = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 10px;
+`;
+
+const CopyText = styled(Text)`
     display: flex;
     gap: 10px;
     align-items: center;
@@ -52,29 +63,38 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
     const { t } = useTranslation('entity.identity');
     const { t: tc } = useTranslation('common.actions');
     const baseUrl = window.location.origin;
+    const { loaded: privilegesLoaded, platformPrivileges } = useUserContext();
+    const canManagePolicies = platformPrivileges?.managePolicies || false;
     const [selectedRole, setSelectedRole] = useState<DataHubRole>();
+    const roleUrn = canManagePolicies ? selectedRole?.urn : undefined;
 
-    // Code related to getting or creating an invite token
+    // Privileges load asynchronously. Querying before they arrive treats a policy manager as
+    // credentials-only and flashes a role-less link.
     const { data: getInviteTokenData } = useGetInviteTokenQuery({
-        skip: !open,
-        variables: { input: { roleUrn: selectedRole?.urn } },
+        skip: !open || !privilegesLoaded,
+        variables: { input: { roleUrn } },
     });
 
     const [inviteToken, setInviteToken] = useState<string>(getInviteTokenData?.getInviteToken?.inviteToken || '');
+
+    const [expiresAt, setExpiresAt] = useState<number | null | undefined>(
+        getInviteTokenData?.getInviteToken?.expiresAt,
+    );
 
     const [createInviteTokenMutation] = useCreateInviteTokenMutation();
 
     useEffect(() => {
         if (getInviteTokenData?.getInviteToken?.inviteToken) {
             setInviteToken(getInviteTokenData.getInviteToken.inviteToken);
+            setExpiresAt(getInviteTokenData.getInviteToken.expiresAt);
         }
     }, [getInviteTokenData]);
 
-    const createInviteToken = (roleUrn?: string) => {
+    const createInviteToken = (inviteRoleUrn?: string) => {
         createInviteTokenMutation({
             variables: {
                 input: {
-                    roleUrn,
+                    roleUrn: inviteRoleUrn,
                 },
             },
         })
@@ -82,22 +102,22 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
                 if (!errors) {
                     analytics.event({
                         type: EventType.CreateInviteLinkEvent,
-                        roleUrn,
+                        roleUrn: inviteRoleUrn,
                     });
                     setInviteToken(data?.createInviteToken?.inviteToken || '');
-                    message.success(t('inviteToken.generateSuccess'));
+                    setExpiresAt(data?.createInviteToken?.expiresAt);
+                    toast.success(t('inviteToken.generateSuccess'));
                 }
             })
             .catch((e) => {
-                message.destroy();
-                message.error({
-                    content: t('inviteToken.createError', { roleName: selectedRole?.name, error: e.message || '' }),
+                toast.destroy();
+                toast.error(t('inviteToken.createError', { roleName: selectedRole?.name, error: e.message || '' }), {
                     duration: 3,
                 });
             });
     };
 
-    const inviteLink = `${baseUrl}${resolveRuntimePath(`${PageRoutes.SIGN_UP}?invite_token=${inviteToken}`)}`;
+    const inviteLink = buildAuthTokenLink(baseUrl, PageRoutes.SIGN_UP, INVITE_TOKEN_PARAM, inviteToken);
 
     return (
         <Modal
@@ -109,38 +129,60 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
             onCancel={onClose}
         >
             <ModalSection>
-                <InviteLinkDiv>
-                    <SimpleSelectRole
-                        selectedRole={selectedRole}
-                        onRoleSelect={setSelectedRole}
-                        placeholder={t('inviteToken.noRole')}
-                        size="md"
-                    />
-                    <CopyText className="meticulous-ignore">
-                        <pre className="meticulous-ignore">{inviteLink}</pre>
-                    </CopyText>
-                    <Tooltip title={t('inviteToken.copyTooltip')}>
-                        <Button
-                            onClick={() => {
-                                navigator.clipboard.writeText(inviteLink);
-                                message.success(t('inviteToken.copiedSuccess'));
-                            }}
-                        >
-                            {tc('copy')}
-                        </Button>
-                    </Tooltip>
-                    <Tooltip title={t('inviteToken.generateNewLinkTooltip')}>
-                        <Button
-                            variant="outline"
-                            onClick={() => {
-                                createInviteToken(selectedRole?.urn);
-                            }}
-                        >
-                            {tc('refresh')}
-                        </Button>
-                    </Tooltip>
-                </InviteLinkDiv>
-                <ModalSectionFooter color="textSecondary">{t('inviteToken.footerText')}</ModalSectionFooter>
+                {privilegesLoaded && (
+                    <>
+                        <InviteLinkDiv>
+                            <InfoContainer>
+                                {canManagePolicies && (
+                                    <SimpleSelectRole
+                                        selectedRole={selectedRole}
+                                        onRoleSelect={setSelectedRole}
+                                        placeholder={t('inviteToken.noRole')}
+                                        size="md"
+                                    />
+                                )}
+                                <CopyText type="span">
+                                    <pre className="meticulous-ignore">{inviteLink}</pre>
+                                </CopyText>
+                            </InfoContainer>
+                            <ActionsContainer>
+                                <Tooltip title={t('inviteToken.copyTooltip')}>
+                                    <Button
+                                        onClick={() => {
+                                            navigator.clipboard.writeText(inviteLink);
+                                            toast.success(t('inviteToken.copiedSuccess'));
+                                        }}
+                                    >
+                                        {tc('copy')}
+                                    </Button>
+                                </Tooltip>
+                                <Tooltip title={t('inviteToken.generateNewLinkTooltip')}>
+                                    <Button
+                                        variant="outline"
+                                        onClick={() => {
+                                            createInviteToken(roleUrn);
+                                        }}
+                                    >
+                                        {tc('refresh')}
+                                    </Button>
+                                </Tooltip>
+                            </ActionsContainer>
+                        </InviteLinkDiv>
+                        <ModalSectionFooter color="textSecondary">
+                            {t(canManagePolicies ? 'inviteToken.footerText' : 'inviteToken.footerTextNoRole')}
+                        </ModalSectionFooter>
+                        {expiresAt ? (
+                            <ModalSectionFooter color="textSecondary">
+                                {t('inviteToken.expiresAt', {
+                                    date: new Date(expiresAt).toLocaleString(undefined, {
+                                        dateStyle: 'medium',
+                                        timeStyle: 'short',
+                                    }),
+                                })}
+                            </ModalSectionFooter>
+                        ) : null}
+                    </>
+                )}
             </ModalSection>
         </Modal>
     );

@@ -1,6 +1,9 @@
 from typing import Dict, Iterator, List
 from unittest.mock import MagicMock, patch
 
+import pytest
+import requests_mock as rm
+
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -22,13 +25,18 @@ from datahub.metadata.schema_classes import (
     GlobalTagsClass,
     GlossaryTermsClass,
     OwnershipClass,
+    SchemaMetadataClass,
+    UpstreamLineageClass,
 )
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk.container import Container
+
+_API_URL = "https://demo.cubecloud.dev/cubejs-api"
 
 
 def _source(**overrides: object) -> CubeSource:
     base: Dict[str, object] = {
-        "api_url": "https://demo.cubecloud.dev/cubejs-api",
+        "api_url": _API_URL,
         "api_token": "t",
     }
     base.update(overrides)
@@ -208,7 +216,7 @@ def test_chart_inputs_use_logical_datasets_when_sm_enabled() -> None:
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders_view.orders,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)",
     }
@@ -286,7 +294,7 @@ def test_chart_inputs_omit_skipped_semantic_model_view() -> None:
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)",
     }
 
@@ -327,11 +335,12 @@ def test_chart_input_omits_dangling_urn_when_semantic_model_emission_crashes() -
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,orders,PROD)",
     }
     assert "urn:li:dataset:(urn:li:dataPlatform:cube,broken_view,PROD)" not in (
-        info.inputs or []  # type: ignore[attr-defined]
+        e.destinationUrn
+        for e in info.inputEdges or []  # type: ignore[attr-defined]
     )
 
 
@@ -376,11 +385,12 @@ def test_chart_input_omits_dangling_urn_for_view_filtered_by_pattern() -> None:
     )
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,orders,PROD)",
     }
     assert "urn:li:dataset:(urn:li:dataPlatform:cube,filtered_view,PROD)" not in (
-        info.inputs or []  # type: ignore[attr-defined]
+        e.destinationUrn
+        for e in info.inputEdges or []  # type: ignore[attr-defined]
     )
 
 
@@ -512,7 +522,7 @@ def test_build_chart_sets_inputs_and_owner() -> None:
 
     aspects = _aspects(list(chart.as_workunits()))
     info = aspects["ChartInfoClass"]
-    assert set(info.inputs or []) == {  # type: ignore[attr-defined]
+    assert {e.destinationUrn for e in info.inputEdges or []} == {  # type: ignore[attr-defined]
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders_view,PROD)",
         "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)",
     }
@@ -669,3 +679,146 @@ def test_build_dashboard_no_warning_when_reports_disabled() -> None:
     )
     assert dashboard.charts == []
     assert len(source.report.warnings) == 0
+
+
+_PRIVATE_CUBE = {
+    "type": "cube",
+    "name": "orders",
+    "public": False,
+    "table_references": [{"schema": "public", "table": "orders"}],
+}
+_PUBLIC_VIEW = {"type": "view", "name": "orders_view", "public": True}
+
+
+@pytest.mark.parametrize(
+    "include_private, refuse_private, expected_lineage, expected_failures",
+    [
+        pytest.param(False, False, {}, [], id="off"),
+        pytest.param(
+            True,
+            False,
+            {"orders": ["public.orders"], "orders_view": ["orders"]},
+            [],
+            id="on",
+        ),
+        pytest.param(
+            True, True, {}, ["Cube private entities unavailable"], id="refused"
+        ),
+    ],
+)
+def test_view_over_private_cube_reaches_warehouse_only_with_include_private(
+    requests_mock: rm.Mocker,
+    include_private: bool,
+    refuse_private: bool,
+    expected_lineage: Dict[str, List[str]],
+    expected_failures: List[str],
+) -> None:
+    # Cube Cloud leaves private cubes out of the Metadata API, and prunes the
+    # view's references to them, unless include_private is requested.
+    def entities(
+        request: rm.request._RequestObjectProxy, context: rm.response._Context
+    ) -> Dict[str, object]:
+        if request.json().get("include_private"):
+            if refuse_private:
+                context.status_code = 403
+                return {}
+            data = [
+                _PRIVATE_CUBE,
+                {
+                    **_PUBLIC_VIEW,
+                    "cube_references": [{"type": "upstream", "cube": "orders"}],
+                },
+            ]
+        else:
+            data = [_PUBLIC_VIEW]
+        return {
+            "data": data,
+            "pagination": {"offset": 0, "limit": 100, "total": len(data)},
+        }
+
+    requests_mock.get(f"{_API_URL}/v1/meta", json={"cubes": []})
+    requests_mock.post(f"{_API_URL}/v1/entities/all", json=entities)
+    requests_mock.get(
+        f"{_API_URL}/v1/data-sources",
+        json={"data": {"data_sources": [{"name": "default", "type": "postgres"}]}},
+    )
+    source = _source(
+        deployment_type="CLOUD",
+        warehouse_platform="postgres",
+        include_hidden=True,
+        include_private=include_private,
+    )
+
+    lineage: Dict[str, List[str]] = {}
+    for wu in source.get_workunits_internal():
+        aspect = wu.metadata.aspect  # type: ignore[union-attr]
+        if isinstance(aspect, UpstreamLineageClass):
+            lineage[DatasetUrn.from_string(wu.get_urn()).name] = [
+                DatasetUrn.from_string(u.dataset).name for u in aspect.upstreams
+            ]
+
+    assert lineage == expected_lineage
+    # The source's own report is what stale removal checks.
+    assert [f.title for f in source.report.failures] == expected_failures
+    assert not source.report.warnings
+
+
+@pytest.mark.parametrize(
+    "include_private, expected_fields",
+    [(False, ["status"]), (True, ["revenue", "status"])],
+)
+def test_private_member_of_public_cube_is_ingested_with_include_private(
+    requests_mock: rm.Mocker, include_private: bool, expected_fields: List[str]
+) -> None:
+    def entities(
+        request: rm.request._RequestObjectProxy, context: rm.response._Context
+    ) -> Dict[str, object]:
+        measures = (
+            [{"name": "revenue", "public": False}]
+            if request.json().get("include_private")
+            else []
+        )
+        return {
+            "data": [
+                {
+                    "type": "cube",
+                    "name": "orders",
+                    "measures": measures,
+                    "dimensions": [{"name": "status"}],
+                }
+            ],
+            "pagination": {"offset": 0, "limit": 100, "total": 1},
+        }
+
+    requests_mock.get(
+        f"{_API_URL}/v1/meta",
+        json={
+            "cubes": [
+                {
+                    "name": "orders",
+                    "type": "cube",
+                    "dimensions": [{"name": "orders.status", "type": "string"}],
+                }
+            ]
+        },
+    )
+    requests_mock.post(f"{_API_URL}/v1/entities/all", json=entities)
+    requests_mock.get(
+        f"{_API_URL}/v1/data-sources",
+        json={"data": {"data_sources": [{"name": "default", "type": "postgres"}]}},
+    )
+    source = _source(
+        deployment_type="CLOUD",
+        warehouse_platform="postgres",
+        include_hidden=True,
+        include_private=include_private,
+    )
+
+    [schema] = [
+        wu.metadata.aspect  # type: ignore[union-attr]
+        for wu in source.get_workunits_internal()
+        if isinstance(wu.metadata.aspect, SchemaMetadataClass)  # type: ignore[union-attr]
+    ]
+
+    assert [f.fieldPath for f in schema.fields] == expected_fields
+    assert not source.report.failures

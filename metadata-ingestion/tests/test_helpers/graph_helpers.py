@@ -7,6 +7,7 @@ from datahub.emitter.mce_builder import Aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.emitter.rest_emitter import EmitMode
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
@@ -188,3 +189,68 @@ class MockDataHubGraph(DataHubGraph):
 
     def sink_to_file(self, file: Path) -> None:
         write_metadata_file(file, self.emitted)
+
+
+class MockDataHubGraphWithSearch(MockDataHubGraph):
+    """MockDataHubGraph that answers exists and get_urns_by_filter from
+    entity_graph, instead of through execute_graphql as the base class does."""
+
+    def exists(self, entity_urn: str) -> bool:
+        return entity_urn in self.entity_graph
+
+    def get_entity_raw(
+        self, entity_urn: str, aspects: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        if aspects is not None:
+            # As DataHubGraph.get_entity_raw does, so callers can't pass an empty list here.
+            assert aspects, "if provided, aspects must be a non-empty list"
+        stored = self.entity_graph.get(entity_urn, {})
+        return {
+            "aspects": {
+                name: {
+                    "value": pre_json_transform(
+                        aspect if isinstance(aspect, dict) else aspect.to_obj()
+                    ),
+                    "version": 1,
+                }
+                for name, aspect in stored.items()
+                if aspects is None or name in aspects
+            }
+        }
+
+    def get_urns_by_filter(  # type: ignore[override]
+        self,
+        *,
+        entity_types: Optional[List[str]] = None,
+        extraFilters: Optional[List[Dict[str, Any]]] = None,
+        **kwargs: Any,
+    ) -> Iterable[str]:
+        """Supports EQUAL filters on top-level fields of the entity's properties
+        aspect, including their ``.keyword`` subfield and ``has<Field>`` flags
+        (e.g. domainProperties ``name``, ``parentDomain.keyword``,
+        ``hasParentDomain``)."""
+
+        def field_value(properties: Any, field: str) -> Any:
+            field = field.removesuffix(".keyword")
+            if hasattr(properties, field):
+                return getattr(properties, field)
+            if field.startswith("has"):
+                flag_of = field[3].lower() + field[4:]
+                return "true" if getattr(properties, flag_of, None) else "false"
+            return None
+
+        for urn, aspects in self.entity_graph.items():
+            entity_type = urn.split(":")[2]
+            if entity_types and entity_type not in entity_types:
+                continue
+            aspect_name = f"{entity_type}Properties"
+            properties = aspects.get(aspect_name)
+            if isinstance(properties, dict):
+                # import_file stores raw dict aspects; normalize them like get_aspect.
+                properties = ASPECT_NAME_MAP[aspect_name].from_obj(properties)
+            if all(
+                properties is not None
+                and field_value(properties, rule["field"]) in rule["values"]
+                for rule in extraFilters or []
+            ):
+                yield urn

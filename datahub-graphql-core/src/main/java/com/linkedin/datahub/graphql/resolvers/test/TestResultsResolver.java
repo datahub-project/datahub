@@ -9,12 +9,13 @@ import com.linkedin.datahub.graphql.generated.Test;
 import com.linkedin.datahub.graphql.generated.TestResult;
 import com.linkedin.datahub.graphql.generated.TestResultType;
 import com.linkedin.datahub.graphql.generated.TestResults;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import javax.annotation.Nonnull;
@@ -24,6 +25,9 @@ import lombok.extern.slf4j.Slf4j;
 /** GraphQL Resolver used for fetching the list of tests for an entity */
 @Slf4j
 public class TestResultsResolver implements DataFetcher<CompletableFuture<TestResults>> {
+
+  private static final UnknownDataGuard UNREPRESENTABLE =
+      UnknownDataGuard.forSite(TestResultsResolver.class, "test result");
 
   private final EntityClient _entityClient;
 
@@ -76,11 +80,9 @@ public class TestResultsResolver implements DataFetcher<CompletableFuture<TestRe
 
   private List<TestResult> mapTestResults(
       final @Nonnull List<com.linkedin.test.TestResult> gmsResults) {
-    final List<TestResult> results = new ArrayList<>();
-    for (com.linkedin.test.TestResult gmsResult : gmsResults) {
-      results.add(mapTestResult(gmsResult));
-    }
-    return results;
+    // A result whose type only a newer version defines (read after a rollback) is left out.
+    return UnknownEnumValues.mapRepresentable(
+        UNREPRESENTABLE, "test result", gmsResults, this::mapTestResult);
   }
 
   private TestResult mapTestResult(final @Nonnull com.linkedin.test.TestResult gmsResult) {
@@ -88,7 +90,7 @@ public class TestResultsResolver implements DataFetcher<CompletableFuture<TestRe
     final Test partialTest = new Test();
     partialTest.setUrn(gmsResult.getTest().toString());
     testResult.setTest(partialTest);
-    testResult.setType(TestResultType.valueOf(gmsResult.getType().toString()));
+    testResult.setType(UnknownEnumValues.require(TestResultType.class, gmsResult.getType()));
     return testResult;
   }
 }

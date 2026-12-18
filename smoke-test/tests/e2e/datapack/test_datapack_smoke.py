@@ -2,14 +2,16 @@
 
 Tests run against a live DataHub instance and verify:
   1. `datahub datapack list` returns registry packs
-  2. `datahub datapack load bootstrap` loads data into DataHub
-  3. demo-data source (default config) loads bootstrap data
+  2. `datahub datapack load` of an isolation pack ingests a dataset test_e2e does not use
+  3. `datahub datapack unload` of that pack removes only that dataset
   4. demo-data source with showcase-ecommerce loads rich metadata
-  5. `datahub datapack unload` cleans up loaded data
+  5. a structured property reloaded after a hard unload is renamed, because
+     the search index keeps the deleted property's field
 """
 
 import json
 import logging
+from pathlib import Path
 from typing import Dict, List
 
 import pytest
@@ -17,14 +19,29 @@ import pytest
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.metadata.schema_classes import StatusClass
-from tests.e2e.utils import execute_graphql, run_datahub_cmd, with_test_retry
+from datahub.metadata.schema_classes import (
+    StatusClass,
+    StructuredPropertiesClass,
+    StructuredPropertyDefinitionClass,
+)
+from tests.e2e.utils import (
+    execute_graphql,
+    materialize_with_unique_name,
+    run_datahub_cmd,
+    unique_suffix,
+    with_test_retry,
+)
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.domain(Domain.INGESTION)
+
+# Not present in bootstrap_mce.json. The token is only the dataset key, so a
+# run-unique rewrite does not touch the description.
+_ISOLATION_PACK_FILE = Path(__file__).parent / "isolation_probe.json"
+_ISOLATION_NAME = "isolation_probe"
 
 # Showcase pack definitions file sets status.removed=false then propertyDefinition.
 # After datapack unload (rollback), these entities are soft-deleted with no definition.
@@ -98,38 +115,94 @@ class TestDatapackCLI:
         assert "verified" in result.output
 
 
+def _search_dataset_urns(auth_session, query_text: str) -> List[str]:
+    query = f"""{{
+        search(input: {{type: DATASET, query: "{query_text}", start: 0, count: 10}}) {{
+            searchResults {{
+                entity {{
+                    urn
+                }}
+            }}
+        }}
+    }}"""
+    res = execute_graphql(auth_session, query)
+    return [hit["entity"]["urn"] for hit in res["data"]["search"]["searchResults"]]
+
+
 class TestDemoDataBootstrap:
-    """Test that the demo-data source loads bootstrap data by default."""
+    """Load and unload a pack whose URNs are not in bootstrap_mce.json."""
 
-    def test_load_bootstrap_via_cli(self, auth_session):
-        """datahub datapack load bootstrap ingests data into DataHub."""
-        result = run_datahub_cmd(
-            ["datapack", "load", "bootstrap", "--no-time-shift"],
-            env=_datapack_cli_env(auth_session),
+    def test_load_and_unload_isolation_pack(self, auth_session, tmp_path):
+        """A run-unique pack is searchable after load and gone after unload."""
+        pack_file, unique_name = materialize_with_unique_name(
+            str(_ISOLATION_PACK_FILE), _ISOLATION_NAME, tmp_path
         )
-        assert result.exit_code == 0, f"CLI failed: {result.output}"
-
-        @with_test_retry()
-        def _check():
-            # Bootstrap pack contains SampleCypressHiveDataset among others
-            query = """{
-                search(input: {type: DATASET, query: "*", start: 0, count: 0}) {
-                    total
-                }
-            }"""
-            res = execute_graphql(auth_session, query)
-            total = res["data"]["search"]["total"]
-            assert total > 0, "Expected datasets after loading bootstrap pack"
-
-        _check()
-
-    def test_unload_bootstrap_via_cli(self, auth_session):
-        """datahub datapack unload removes previously loaded data."""
-        result = run_datahub_cmd(
-            ["datapack", "unload", "bootstrap"],
-            env=_datapack_cli_env(auth_session),
+        dataset_urn = (
+            f"urn:li:dataset:(urn:li:dataPlatform:datapacksmoke,{unique_name},PROD)"
         )
-        assert result.exit_code == 0, f"CLI failed: {result.output}"
+        pack_name = f"datapack-smoke-{unique_name}"
+        cli_env = _datapack_cli_env(auth_session)
+        unloaded = False
+
+        def _unload() -> None:
+            nonlocal unloaded
+            result = run_datahub_cmd(
+                ["datapack", "unload", pack_name],
+                env=cli_env,
+            )
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+            unloaded = True
+
+        try:
+            result = run_datahub_cmd(
+                [
+                    "datapack",
+                    "load",
+                    pack_name,
+                    "--url",
+                    Path(pack_file).resolve().as_uri(),
+                    "--trust-custom",
+                    "--no-time-shift",
+                ],
+                env=cli_env,
+            )
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+
+            @with_test_retry()
+            def _check_loaded() -> None:
+                urns = _search_dataset_urns(auth_session, unique_name)
+                assert dataset_urn in urns, (
+                    f"Expected isolation dataset after loading the pack, got {urns}"
+                )
+
+            _check_loaded()
+            _unload()
+
+            @with_test_retry()
+            def _check_gone() -> None:
+                urns = _search_dataset_urns(auth_session, unique_name)
+                assert dataset_urn not in urns, (
+                    f"Expected isolation dataset to be gone after unload, got {urns}"
+                )
+
+            _check_gone()
+        finally:
+            if not unloaded:
+                try:
+                    cleanup = run_datahub_cmd(
+                        ["datapack", "unload", pack_name],
+                        env=cli_env,
+                    )
+                    if cleanup.exit_code != 0:
+                        logger.warning(
+                            "cleanup failed for datapack %s: %s",
+                            pack_name,
+                            cleanup.output,
+                        )
+                except Exception:
+                    logger.warning(
+                        "cleanup failed for datapack %s", pack_name, exc_info=True
+                    )
 
 
 class TestShowcaseData:
@@ -233,3 +306,117 @@ class TestShowcaseData:
             assert total > 0, f"Expected showcase structured properties, got {total}"
 
         _check()
+
+
+def _write_reload_pack(directory: Path, property_id: str, dataset_urn: str) -> Path:
+    """A two-file pack: a structured property definition, then an assignment."""
+    property_urn = f"urn:li:structuredProperty:{property_id}"
+    definitions = [
+        {
+            "entityType": "structuredProperty",
+            "entityUrn": property_urn,
+            "changeType": "UPSERT",
+            "aspectName": "propertyDefinition",
+            "aspect": {
+                "json": {
+                    "qualifiedName": property_id,
+                    "displayName": "Datapack reload probe",
+                    "valueType": "urn:li:dataType:datahub.string",
+                    "cardinality": "SINGLE",
+                    "entityTypes": ["urn:li:entityType:datahub.dataset"],
+                }
+            },
+        }
+    ]
+    data = [
+        {
+            "entityType": "dataset",
+            "entityUrn": dataset_urn,
+            "changeType": "UPSERT",
+            "aspectName": "structuredProperties",
+            "aspect": {
+                "json": {
+                    "properties": [
+                        {"propertyUrn": property_urn, "values": [{"string": "a"}]}
+                    ]
+                }
+            },
+        }
+    ]
+    index = {
+        "files": [
+            {"path": "02-definitions.json", "wait_for_completion": True},
+            "03-data.json",
+        ]
+    }
+    (directory / "02-definitions.json").write_text(json.dumps(definitions))
+    (directory / "03-data.json").write_text(json.dumps(data))
+    index_file = directory / "index.json"
+    index_file.write_text(json.dumps(index))
+    return index_file
+
+
+class TestStructuredPropertyReload:
+    """Pins the loader's rename against the server's real rejection text."""
+
+    def test_reload_after_hard_unload_renames_the_property(
+        self, auth_session, openapi_graph_client, tmp_path
+    ):
+        # Search field names come from the qualified name, so keep it simple.
+        property_id = f"datapacksmoke_reload_{unique_suffix()}"
+        renamed_urn = f"urn:li:structuredProperty:{property_id}_reload1"
+        dataset_urn = (
+            f"urn:li:dataset:(urn:li:dataPlatform:datapacksmoke,{property_id},PROD)"
+        )
+        index_url = _write_reload_pack(tmp_path, property_id, dataset_urn).as_uri()
+        pack_name = f"datapack-smoke-{property_id}"
+        cli_env = _datapack_cli_env(auth_session)
+        load_args = [
+            "datapack",
+            "load",
+            pack_name,
+            "--url",
+            index_url,
+            "--trust-custom",
+            "--no-time-shift",
+            "--no-cache",
+        ]
+
+        def _hard_unload() -> None:
+            result = run_datahub_cmd(
+                ["datapack", "unload", pack_name, "--hard"], env=cli_env
+            )
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+
+        try:
+            result = run_datahub_cmd(load_args, env=cli_env)
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+            # The property's search field must exist before it is deleted.
+            wait_for_writes_to_sync()
+            _hard_unload()
+            wait_for_writes_to_sync()
+
+            result = run_datahub_cmd(load_args, env=cli_env)
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+            assert f"{property_id}_reload1" in result.output, result.output
+            # 03-data.json is not waited, so its assignment may still be queued.
+            wait_for_writes_to_sync()
+
+            definition = openapi_graph_client.get_aspect(
+                renamed_urn, StructuredPropertyDefinitionClass
+            )
+            assert definition is not None
+            assert definition.qualifiedName == f"{property_id}_reload1"
+            assigned = openapi_graph_client.get_aspect(
+                dataset_urn, StructuredPropertiesClass
+            )
+            assert assigned is not None
+            assert [p.propertyUrn for p in assigned.properties] == [renamed_urn]
+        finally:
+            cleanup = run_datahub_cmd(
+                ["datapack", "unload", pack_name, "--hard"], env=cli_env
+            )
+            if cleanup.exit_code != 0:
+                logger.warning(
+                    "cleanup failed for datapack %s: %s", pack_name, cleanup.output
+                )

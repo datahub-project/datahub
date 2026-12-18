@@ -357,9 +357,11 @@ Shortcut detection is enabled by default (`shortcuts.enabled`). Each lakehouse i
 | `shortcut_origin_item_id`        | Target lakehouse/item GUID (OneLake targets only)                                       |
 | `shortcut_origin_item_name`      | Target item display name, resolved via `GET /workspaces/{id}/items/{id}`                |
 
+In a schemas-enabled lakehouse, a shortcut directly under `Tables` is a **schema shortcut**: every table under that local schema is the table of the same name under the target schema. Those tables get the same tag and properties, with `shortcut_origin_path` set to the target path followed by the table name.
+
 Display names are resolved once per workspace and item. If the caller cannot read the target workspace or item, the `_name` properties are omitted and the GUIDs remain.
 
-`shortcuts.include_lineage` (off by default) also emits an upstream dataset when the shortcut target is another OneLake table (`Tables/<schema>/<table>` or `Tables/<table>`). When that origin table is ingested in the same run and both tables have schema, each shortcut column is linked to the origin column of the same name. Shortcuts to ADLS, S3, and other external locations keep the tag and origin properties and do not get a dataset upstream. The caller needs `OneLake.Read.All` or `OneLake.ReadWrite.All`.
+`shortcuts.include_lineage` (off by default) also emits an upstream dataset when the shortcut target is another OneLake table (`Tables/<schema>/<table>` or `Tables/<table>`, or a table under a `Tables/<schema>` schema shortcut) even when this run does not ingest that origin table. The upstream URN comes from the target's workspace and item IDs, so the edge connects when the origin is ingested by a later run or by another recipe that uses the same `platform_instance`, `env` and `convert_urns_to_lowercase`. When the run ingests the origin and both tables have schema, each shortcut column is also linked to the origin column of the same name, so column lineage needs both workspaces in the same recipe. An origin that the run does not ingest (for example in a workspace excluded by `workspace_pattern`, one the identity cannot read, or one ingested by another recipe) gets table-level lineage only, and is listed under `shortcut_upstreams_not_ingested` in the report. The shortcut API does not return the target's item type, so a target in an item this connector does not ingest (a mirrored, SQL or KQL database) gets an upstream that only another source can fill in. Shortcuts to ADLS, S3, and other external locations keep the tag and origin properties and do not get a dataset upstream. The caller needs `OneLake.Read.All` or `OneLake.ReadWrite.All`.
 
 #### Notebooks
 
@@ -377,7 +379,57 @@ When `profiling.enabled` is `true`, the connector profiles each ingested table t
 
 `profile_pattern` filters tables as `schema.table` and columns as `schema.table.column`, the same way `mssql-odbc` does. Column metrics (`include_field_null_count`, `include_field_distinct_count`, min/max/mean/median/stddev, quantiles, histograms, distinct value frequencies, and sample values), `profile_table_level_only`, `query_combiner_enabled`, and `max_workers` all apply. Set `turn_off_expensive_profiling_metrics` to skip quantiles, histograms, frequencies, and sample values.
 
+`profile_table_row_limit`, `profile_table_size_limit`, and `profile_if_updated_since_days` are not enforced: every ingested table that `profile_pattern` allows is profiled, whatever its size or last update. The `mssql-odbc` source does not enforce them either. Use `profile_pattern` to keep large tables out of profiling.
+
 `profiling.enabled` requires `sql_endpoint.enabled=true`.
+
+#### Probe support
+
+`datahub recipe probe` lists what the recipe's credential can see and judges it
+the way ingestion will, without running an ingestion. Commands take display
+names, which every `*_pattern` matches, and also accept GUIDs (the ids in
+DataHub URNs). `datahub recipe probe methods --recipe recipe.yml` lists every
+command and its parameters.
+
+```bash
+datahub recipe probe run workspaces --recipe recipe.yml
+datahub recipe probe run tables --recipe recipe.yml \
+  --workspace sales-ws --item lh_main --schema dbo
+datahub recipe probe filter --recipe recipe.yml --kind Table \
+  --parent sales-ws --parent lh_main --parent dbo --name orders
+```
+
+- `workspaces`, `lakehouses` and `warehouses` return each item's `name` and
+  `id`. `schemas`, `tables` and `views` return names, and `columns`,
+  `view_definition` and `sql_endpoint` describe one object.
+- Tables of a schemas-disabled lakehouse are under `dbo`. `table_pattern` and
+  `view_pattern` match `<schema>.<name>`.
+- Pass `--item-type Lakehouse` or `--item-type Warehouse` only when a lakehouse
+  and a warehouse share a name.
+- A table or view verdict applies `schema_pattern` and `table_pattern` or
+  `view_pattern`. It does not apply `lakehouse_pattern`, `warehouse_pattern` or
+  `workspace_pattern`, because a parent path cannot say whether the item is a
+  lakehouse or a warehouse, and the result carries a warning saying so. Judge
+  those levels with `--kind "Fabric Lakehouse"`, `--kind "Fabric Warehouse"` or
+  `--kind "Fabric Workspace"`.
+- `extract_lakehouses`, `extract_warehouses` and `extract_views` set to `false`
+  are reported as the reason a lakehouse, warehouse or view is excluded.
+- `probe filter --kind "Fabric Schema"` does not model `extract_schemas: false`:
+  ingestion then emits no schema containers, but `schema_pattern` still filters
+  the tables, so the verdict still applies to them.
+- Address workspaces and items by display name when a listing feeds
+  `probe filter --from-run`. A GUID works for `probe run`, but the listing's
+  parent path then carries the GUID, and patterns match display names. The
+  result warns when this happens.
+- `views`, `columns` and `view_definition` connect to the item's SQL Analytics
+  Endpoint. They need `sql_endpoint.enabled: true` and the ODBC driver on the
+  machine running the probe. `sql_endpoint` makes REST calls only, and reports
+  the endpoint host ingestion would connect to.
+- An empty `tables` result with a warning means the listing was refused (HTTP
+  403 on a schemas-enabled lakehouse, or 404 on a staging warehouse). It does
+  not mean there are no tables. Ingestion skips these items silently.
+- The probe reads metadata only: no rows, no `queryinsights` query history, and
+  no item definitions.
 
 ### Limitations
 
@@ -388,12 +440,14 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
   - Unsupported data types
   - Permission issues
   - Table count limits in very large databases
+- **Unreadable Schemas**: In a schemas-enabled lakehouse, a schema whose table listing returns HTTP 403 or 404 (typically a schema shortcut to a workspace the ingestion identity cannot read, or to a deleted target) is skipped with a warning. Its tables from earlier runs are kept from stale-entity removal until the schema can be read again or is denied with `schema_pattern`.
 - **Graceful Degradation**: If schema extraction fails for a table, the table will still be ingested without column metadata (no ingestion failure)
 - **View Extraction Requires SQL Endpoint**: Views are only discovered through the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, or if the endpoint is unreachable for a given Lakehouse/Warehouse, views in that item will not be ingested.
 - **Usage Statistics Retention**: Fabric `queryinsights` retains query history for only **30 days**. Older usage cannot be backfilled, regardless of the configured `usage.start_time`.
 - **Usage Statistics Requires SQL Endpoint**: Usage extraction reads `queryinsights.exec_requests_history` over the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, the configuration validator will reject `usage.include_usage_statistics=true`. If the endpoint is unreachable for a specific Lakehouse/Warehouse, usage for that item is skipped without failing the run.
 - **Profiling Requires SQL Endpoint**: Table and column profiling queries the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, the configuration validator will reject `profiling.enabled=true`. If the endpoint is unreachable for a specific Lakehouse/Warehouse, profiling for that item is skipped.
-- **Shortcuts Are Lakehouse Tables**: Shortcut detection lists `Tables` shortcuts on lakehouses. File shortcuts and warehouse items are not tagged. If the shortcuts API fails for a lakehouse, that lakehouse is ingested without shortcut tags.
+- **Profiling Covers Tables Only**: Views are registered for usage tracking but are not profiled — only Delta/warehouse tables are.
+- **Shortcuts Are Lakehouse Tables**: Shortcut detection lists `Tables` shortcuts on lakehouses. File shortcuts and warehouse items are not tagged. Schema shortcuts are supported only for schemas-enabled lakehouses, where the tables under them are listed by the OneLake table API. If the shortcuts API fails for a lakehouse, that lakehouse is ingested without shortcut tags.
 
 ### Troubleshooting
 

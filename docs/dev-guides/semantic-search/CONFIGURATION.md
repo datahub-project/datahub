@@ -19,6 +19,12 @@ ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES=document
 ELASTICSEARCH_SEMANTIC_VECTOR_DIMENSION=3072
 ```
 
+### Server-Side Embedding Generation
+
+Set `ELASTICSEARCH_SEMANTIC_GENERATION_ENABLED=true` to have GMS write embeddings for its active service profile itself. When generation is on, the documents ingestion recipe skips that profile and still embeds connector-owned models.
+
+Turn generation on only when the DataHub CLI (`acryl-datahub`) that runs your documents recipes is the first release that includes this skip or a later one, including the managed documents recipe. An older CLI does not skip the service profile, and GMS rejects its writes to that profile.
+
 ### Application Configuration
 
 In `metadata-service/configuration/src/main/resources/application.yaml`, you need to configure:
@@ -83,7 +89,7 @@ elasticsearch:
         type: ${EMBEDDING_PROVIDER_TYPE:openai}
         maxCharacterLength: ${EMBEDDING_PROVIDER_MAX_CHAR_LENGTH:2048}
         bedrock:
-          awsRegion: ${BEDROCK_EMBEDDING_AWS_REGION:us-west-2}
+          awsRegion: ${BEDROCK_EMBEDDING_AWS_REGION:${BEDROCK_AWS_REGION:${AWS_REGION:us-west-2}}}
           model: ${BEDROCK_EMBEDDING_MODEL:cohere.embed-english-v3}
 
         # OpenAI configuration (used when type is "openai")
@@ -461,12 +467,15 @@ When using multiple models, the configured provider model (`BEDROCK_EMBEDDING_MO
 GMS needs credentials to generate query embeddings at search time:
 
 ```bash
-# Mount AWS credentials in Docker
+# The config is read-only. The SSO cache is a separate writable mount so a refresh can
+# write a token without making the rest of ~/.aws writable.
 volumes:
   - ${HOME}/.aws:/home/datahub/.aws:ro
+  - ${HOME}/.aws/sso/cache:/home/datahub/.aws/sso/cache:rw
 
-# Set profile
+# Embeddings use BEDROCK_EMBEDDING_AWS_REGION, then BEDROCK_AWS_REGION, then AWS_REGION.
 AWS_PROFILE=your-profile
+AWS_REGION=us-west-2
 ```
 
 ### Query Parameters
@@ -553,9 +562,8 @@ logging:
     com.linkedin.metadata.search: DEBUG
 ```
 
-Check logs for:
+At startup, GMS logs (at INFO) whether semantic dual-write is enabled and for which entities:
 
 ```
-[DEBUG-DUALWRITE] shouldWriteToSemanticIndex returned: true
-Semantic dual-write enabled=true, enabledEntities=[document]
+Creating UpdateIndicesV2Strategy bean with semantic search enabled: true, entities: [document]
 ```

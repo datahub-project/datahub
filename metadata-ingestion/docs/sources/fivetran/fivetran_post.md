@@ -123,6 +123,27 @@ destination_to_platform_instance:
     env: PROD
 ```
 
+#### Probe support
+
+`datahub recipe probe` answers "what is in this Fivetran account, and what would my recipe pick up?" before a run. It reads from the same place ingestion does, which is chosen by `log_source`. In `log_database` mode that is the Fivetran log in your warehouse. In `rest_api` mode it is the Fivetran REST API, with the log used for lineage and sync history when `fivetran_log_config` is also set.
+
+```shell
+datahub recipe probe methods --recipe fivetran.yml
+datahub recipe probe run destinations --recipe fivetran.yml
+datahub recipe probe run connectors --recipe fivetran.yml --destination <destination_id>
+datahub recipe probe run connector_tables --recipe fivetran.yml --connector <connector_id or name>
+datahub recipe probe run sync_history --recipe fivetran.yml --connector <connector_id or name>
+datahub recipe probe filter --recipe fivetran.yml --kind Connector --parent <destination_id> --name <name>
+```
+
+Listings include connectors your patterns would drop, so `probe filter` can explain why. `--parent` judges `destination_patterns` as well as `connector_patterns`.
+
+In `rest_api` mode, ingestion keeps a connector when `connector_patterns` allows **either** its connector ID **or** its name. Save the listing with `probe run connectors --report-to out.json` and judge it with `probe filter --kind Connector --from-run out.json`, which passes each connector's `connector_id` alongside its name. With names alone the verdict covers the name only, and says so.
+
+In `log_database` mode, a connector whose log row has no `destination_id` is judged excluded as `null_destination_id`: ingestion stops the run on it unless `connector_patterns` drops it first.
+
+The probe returns metadata only: IDs, names, flags, table and column names, and run status. It never returns user emails or sync message text. It offers no raw SQL or REST passthrough, because the Fivetran log tables are ordinary warehouse tables that hold user emails and run messages, not a catalog.
+
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
@@ -156,7 +177,18 @@ source:
       # ... destination config ...
 ```
 
-For backward compatibility, the same fields are still accepted under `fivetran_log_config` (with a deprecation warning); top-level placement wins on conflict. When these limits are exceeded, only the most recent entries are ingested.
+For backward compatibility, the same fields are still accepted under `fivetran_log_config` (with a deprecation warning); top-level placement wins on conflict.
+
+The limits keep warehouse cost and ingestion time bounded, so they are not raised automatically. What happens when a connector exceeds a lineage limit depends on where its lineage is read from.
+
+**Lineage read from the Fivetran log** (`log_database` mode, or `rest_api` mode with a `fivetran_log_config` block, for connectors the log covers):
+
+- The limits count distinct table pairs and distinct column pairs, and keep the most recent ones per connector.
+- The ingestion report shows one warning per truncated connector, `Fivetran connector table lineage truncated` or `Fivetran connector column lineage truncated`. The warning names the connector and gives the number of pairs in the log, how many the query kept and how many it dropped, the setting to raise, and the value that would keep them all.
+- The `num_table_lineage_entries_dropped_by_limit` and `num_column_lineage_entries_dropped_by_limit` report counters hold the dropped pairs across connectors.
+- The column lineage limit counts all of a connector's column pairs together, so tables whose lineage was created earlier can lose all of their column lineage. Those tables still get table-level lineage, but their column lineage is emitted empty, which replaces any column lineage an earlier run published for them. Column pairs are emitted only for table pairs that also fit `max_table_lineage_per_connector`; when both limits truncate a connector, the column warning says so. If you need complete column lineage, raise `max_column_lineage_per_connector` to at least the total in the warning, and `max_table_lineage_per_connector` too if it was hit.
+
+**Lineage read from the Fivetran REST API** (`rest_api` mode, for connectors without lineage in a log): tables and columns are taken in schema order until a limit is reached, not newest first. The report shows the same warning titles, without counts, and these connectors don't add to the counters above.
 
 ### Troubleshooting
 

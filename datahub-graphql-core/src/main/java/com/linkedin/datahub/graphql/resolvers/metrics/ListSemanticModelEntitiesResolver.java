@@ -11,6 +11,7 @@ import com.linkedin.datahub.graphql.generated.SearchAcrossEntitiesInput;
 import com.linkedin.datahub.graphql.generated.SearchResults;
 import com.linkedin.datahub.graphql.generated.SemanticModel;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
+import com.linkedin.datahub.graphql.resolvers.search.SearchUtils;
 import com.linkedin.datahub.graphql.types.common.mappers.SearchFlagsInputMapper;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
 import com.linkedin.datahub.graphql.types.mappers.UrnSearchResultsMapper;
@@ -23,6 +24,7 @@ import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
@@ -61,6 +63,7 @@ public class ListSemanticModelEntitiesResolver
         bindArgument(environment.getArgument("input"), SearchAcrossEntitiesInput.class);
     final SearchAcrossEntitiesInput input =
         boundInput != null ? boundInput : new SearchAcrossEntitiesInput();
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final List<EntityType> inputEntityTypes =
         (input.getTypes() == null || input.getTypes().isEmpty())
@@ -93,8 +96,7 @@ public class ListSemanticModelEntitiesResolver
           final Filter finalFilter =
               inputFilter == null
                   ? membershipFilter
-                  : com.linkedin.datahub.graphql.resolvers.search.SearchUtils.combineFilters(
-                      inputFilter, membershipFilter);
+                  : FilterUtils.combineFilters(inputFilter, membershipFilter);
 
           final SearchFlags searchFlags;
           com.linkedin.datahub.graphql.generated.SearchFlags inputFlags = input.getSearchFlags();

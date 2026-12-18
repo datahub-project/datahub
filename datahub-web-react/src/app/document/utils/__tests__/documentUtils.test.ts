@@ -10,6 +10,7 @@ import {
     isAllowedRelatedAssetUrn,
     isDocumentUnpublished,
     isExternalDocument,
+    mapDocumentsToTreeNodes,
     resolveActorDisplayName,
     sortDocumentsByCreationTime,
 } from '@app/document/utils/documentUtils';
@@ -123,6 +124,21 @@ describe('documentUtils', () => {
             const result = documentToTreeNode(doc, false);
 
             expect(result.parentUrn).toBe(null);
+        });
+
+        it('maps a page of documents through a child-count map', () => {
+            const withChildren = createTestDocument({ urn: 'urn:li:document:parent' });
+            const leaf = createTestDocument({ urn: 'urn:li:document:leaf' });
+
+            expect(
+                mapDocumentsToTreeNodes([withChildren, leaf], {
+                    'urn:li:document:parent': 2,
+                    'urn:li:document:leaf': 0,
+                }),
+            ).toEqual([
+                expect.objectContaining({ urn: 'urn:li:document:parent', hasChildren: true, childCount: 2 }),
+                expect.objectContaining({ urn: 'urn:li:document:leaf', hasChildren: false, childCount: 0 }),
+            ]);
         });
 
         it('should correctly set hasChildren flag', () => {
@@ -534,6 +550,13 @@ describe('documentUtils', () => {
             expect(isAllowedRelatedAssetUrn('urn:li:glossaryTerm:term1')).toBe(true);
             expect(isAllowedRelatedAssetUrn('urn:li:container:abc')).toBe(true);
             expect(isAllowedRelatedAssetUrn('urn:li:tag:myTag')).toBe(true);
+        });
+
+        it('should return true for metrics and semantic models', () => {
+            const metricUrn = 'urn:li:metric:(urn:li:dataPlatform:dbt,analytics.model,revenue)';
+            const semanticModelUrn = 'urn:li:semanticModel:(urn:li:dataPlatform:dbt,analytics.orders_model,my_model)';
+            expect(isAllowedRelatedAssetUrn(metricUrn)).toBe(true);
+            expect(isAllowedRelatedAssetUrn(semanticModelUrn)).toBe(true);
         });
 
         it('should return false for entity types not in the allow list', () => {

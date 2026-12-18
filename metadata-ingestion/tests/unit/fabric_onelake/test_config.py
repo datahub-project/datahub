@@ -6,7 +6,6 @@ Tests configuration validation and default values.
 import pytest
 from pydantic import ValidationError
 
-from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.azure.azure_auth import (
     AzureAuthenticationMethod,
     AzureCredentialConfig,
@@ -234,18 +233,17 @@ class TestSqlEndpointDependencyValidator:
                 profiling=ProfilingConfig(enabled=True),
             )
 
-    def test_profile_pattern_is_passed_to_profiler(self) -> None:
-        pattern = AllowDenyPattern(allow=["dbo.orders"])
-        config = FabricOneLakeSourceConfig(
-            credential=AzureCredentialConfig(),
-            extract_views=False,
-            extract_schema=ExtractSchemaConfig(enabled=False),
-            usage=FabricUsageConfig(include_usage_statistics=False),
-            profile_pattern=pattern,
-            profiling=ProfilingConfig(enabled=True, include_field_null_count=True),
+    @pytest.mark.parametrize("profiling_enabled", [True, False])
+    def test_profile_pattern_reaches_the_profiler(
+        self, profiling_enabled: bool
+    ) -> None:
+        config = FabricOneLakeSourceConfig.model_validate(
+            {
+                "profile_pattern": {"allow": ["dbo.orders"]},
+                "profiling": {"enabled": profiling_enabled},
+            }
         )
         assert config.profiling._allow_deny_patterns.allow == ["dbo.orders"]
-        assert config.is_profiling_enabled()
 
     def test_ownership_type_accepts_datahub_types_and_custom_urns(self) -> None:
         technical = FabricOneLakeSourceConfig(
@@ -268,10 +266,17 @@ class TestSqlEndpointDependencyValidator:
         assert custom.extract_owners.ownership_type == "urn:li:ownershipType:architect"
         assert custom.extract_owners.cascade_ownership is False
 
+    @pytest.mark.parametrize(
+        "ownership_type",
+        ["not-a-type", "CUSTOM", "urn:li:ownershipType:", "urn:li:corpuser:x"],
+    )
+    def test_ownership_type_rejects_unknown_and_bare_custom(
+        self, ownership_type: str
+    ) -> None:
         with pytest.raises(ValidationError):
             FabricOneLakeSourceConfig(
                 credential=AzureCredentialConfig(),
-                extract_owners={"ownership_type": "not-a-type"},
+                extract_owners={"ownership_type": ownership_type},
             )
 
     def test_usage_requires_enabled_sql_endpoint(self) -> None:

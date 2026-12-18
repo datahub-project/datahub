@@ -3,7 +3,7 @@ import { useHistory } from 'react-router';
 import styled from 'styled-components';
 
 import analytics, { EventType } from '@app/analytics';
-import { EntityAndType } from '@app/entity/shared/types';
+import { EntityAndType } from '@app/entityV2/shared/types';
 import { OnboardingTour } from '@app/onboarding/OnboardingTour';
 import {
     SEARCH_RESULTS_BROWSE_SIDEBAR_ID,
@@ -13,17 +13,20 @@ import {
 import { useUpdateEducationStepsAllowList } from '@app/onboarding/useUpdateEducationStepsAllowList';
 import { useSelectedSortOption } from '@app/search/context/SearchContext';
 import { SearchResults } from '@app/searchV2/SearchResults';
+import { SearchTemplateOverrideBanner } from '@app/searchV2/SearchTemplateOverrideBanner';
 import SearchFiltersSection from '@app/searchV2/filters/SearchFiltersSection';
 import useFilterMode from '@app/searchV2/filters/useFilterMode';
 import useSearchFilterAnalytics from '@app/searchV2/filters/useSearchFilterAnalytics';
 import useGetSearchQueryInputs from '@app/searchV2/useGetSearchQueryInputs';
+import { useIsSearchViewReady } from '@app/searchV2/useIsSearchViewReady';
 import { useIsBrowseV2, useIsSearchV2, useSearchVersion } from '@app/searchV2/useSearchAndBrowseVersion';
 import { ENTITY_SUB_TYPE_FILTER_FIELDS, UnionType } from '@app/searchV2/utils/constants';
+import { mergeEnvIntoOriginFacets } from '@app/searchV2/utils/filterUtils';
 import { navigateToSearchUrl } from '@app/searchV2/utils/navigateToSearchUrl';
-import { getSearchCount } from '@app/searchV2/utils/searchUtils';
+import { getSearchCount, withSearchTemplate } from '@app/searchV2/utils/searchUtils';
 import { DownloadSearchResults, DownloadSearchResultsInput } from '@app/searchV2/utils/types';
 import { useDownloadScrollAcrossEntitiesSearchResults } from '@app/searchV2/utils/useDownloadScrollAcrossEntitiesSearchResults';
-import { scrollToTop } from '@app/shared/searchUtils';
+import { scrollToTop } from '@app/sharedV2/searchUtils';
 import { useAppConfig } from '@app/useAppConfig';
 import { SearchCfg } from '@src/conf';
 
@@ -47,7 +50,9 @@ export const SearchPage = () => {
     const showBrowseV2 = useIsBrowseV2();
     const searchVersion = useSearchVersion();
     const history = useHistory();
-    const { query, unionType, filters, orFilters, viewUrn, page, sortInput } = useGetSearchQueryInputs();
+    const { query, unionType, filters, orFilters, viewUrn, page, sortInput, searchTemplate, searchTemplateReady } =
+        useGetSearchQueryInputs();
+    const isViewReady = useIsSearchViewReady();
     const { filterModeRef } = useFilterMode(filters, unionType);
     const selectedSortOption = useSelectedSortOption();
 
@@ -58,10 +63,11 @@ export const SearchPage = () => {
 
     const {
         data,
-        loading,
+        loading: searchLoading,
         error,
         refetch: realRefetch,
     } = useGetSearchResultsForMultipleQuery({
+        skip: !isViewReady || !searchTemplateReady,
         variables: {
             input: {
                 types: [],
@@ -76,6 +82,7 @@ export const SearchPage = () => {
                     getSuggestions: true,
                     includeStructuredPropertyFacets: true,
                     skipHighlighting: config?.searchFlagsConfig?.defaultSkipHighlighting || false,
+                    ...(searchTemplate ? { searchTemplate } : {}),
                 },
             },
             // Counts are loaded after the cards render. Resolving them here waits on a lineage
@@ -84,6 +91,10 @@ export const SearchPage = () => {
         },
         fetchPolicy: 'cache-and-network',
     });
+
+    // A skipped query reports loading=false. Stay in the loading state until the view and the
+    // search template override are resolved so the page does not paint results it will replace.
+    const loading = searchLoading || !isViewReady || !searchTemplateReady;
 
     const total = data?.searchAcrossEntities?.total || 0;
 
@@ -114,7 +125,8 @@ export const SearchPage = () => {
     const downloadSearchResults = (
         input: DownloadSearchResultsInput,
     ): Promise<DownloadSearchResults | null | undefined> => {
-        return refetchForDownload(input);
+        // The download modal sends no search flags; an export matches the results shown
+        return refetchForDownload(withSearchTemplate(input, searchTemplate));
     };
 
     const onChangeFilters = (newFilters: Array<FacetFilterInput>) => {
@@ -233,7 +245,7 @@ export const SearchPage = () => {
             )}
             <SearchFiltersSection
                 loading={loading}
-                availableFilters={data?.searchAcrossEntities?.facets || []}
+                availableFilters={mergeEnvIntoOriginFacets(data?.searchAcrossEntities?.facets || [])}
                 activeFilters={filters}
                 unionType={unionType}
                 onChangeFilters={onChangeFilters}
@@ -245,6 +257,7 @@ export const SearchPage = () => {
                 setShowSelectMode={setIsSelectMode}
                 downloadSearchResults={downloadSearchResults}
             />
+            {searchTemplate && <SearchTemplateOverrideBanner searchTemplate={searchTemplate} error={error} />}
             <SearchResults
                 page={page}
                 query={query}

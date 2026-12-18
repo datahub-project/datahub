@@ -141,6 +141,9 @@ class FabricItemAnnotations:
 
     owner_user_principal_name: Optional[str] = None
     sensitivity_label_id: Optional[str] = None
+    # The item names a non-user identity (a service principal or managed
+    # identity), so the item creator must not be substituted as its owner.
+    owner_is_non_user: bool = False
 
 
 def item_has_principal(item: Mapping[str, object]) -> bool:

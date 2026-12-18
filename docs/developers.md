@@ -11,7 +11,7 @@ description: "Local development guide for DataHub contributors, including system
 - [Python 3.11](https://www.python.org/downloads/latest/python3.11/)
 - [Docker](https://www.docker.com/)
 - [Node 22.x](https://nodejs.org/en/about/previous-releases)
-- [Docker Compose >=2.20](https://docs.docker.com/compose/)
+- [Docker Compose >=2.24](https://docs.docker.com/compose/)
 - [Yarn >=v1.22](https://yarnpkg.com/en/docs/cli/) for documentation building
 - Docker engine with at least 8GB of memory to run tests.
 
@@ -600,7 +600,7 @@ There are a few other quickstart\* variants, like quickstartDebugMin, quickstart
 quickstartPgDebug, quickstartOS2 / quickstartOS2Debug (OpenSearch 2.x pin),
 quickstartOS3 (OpenSearch 3.x, image-based / CI), and
 quickstartOS3Debug (OpenSearch 3.x, local bind-mounts). Unversioned `quickstart` /
-`quickstartDebug` follow the current default engine (OpenSearch 2.x today).
+`quickstartDebug` follow the current default engine (OpenSearch 3.x today).
 
 For each of those variants, there is a corresponding reloadTask.
 

@@ -1,12 +1,15 @@
-import { Button, CodeBlock } from '@components';
+import { Button, Modal } from '@components';
 import React, { useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { useBaseEntity } from '@app/entity/shared/EntityContext';
+import { CodeBlock, type CodeBlockProps } from '@components/components/CodeBlock';
+
+import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
+import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { SidebarSection } from '@app/entityV2/shared/containers/profile/sidebar/SidebarSection';
 import { DBT_URN } from '@app/ingest/source/builder/constants';
-import { useIsEmbeddedProfile } from '@app/shared/useEmbeddedProfileLinkProps';
 import EntitySidebarContext from '@app/sharedV2/EntitySidebarContext';
+import { useIsEmbeddedProfile } from '@app/sharedV2/useEmbeddedProfileLinkProps';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { GetDataJobQuery } from '@src/graphql/dataJob.generated';
 
@@ -88,7 +91,9 @@ interface HelperProps {
 function SidebarLogicSection({ title, statement, highlightedStrings, externalUrl }: HelperProps) {
     const { t } = useTranslation('entity.shared.containers');
     const { t: tv } = useTranslation('entity.profile.view');
+    const { t: tc } = useTranslation('common.actions');
     const isEmbeddedProfile = useIsEmbeddedProfile();
+    const [showFullContentModal, setShowFullContentModal] = useState(false);
 
     const highlightedLineNumbers = new Set(highlightedStrings?.map((s) => findLineNumberToHighlight(statement, s)));
     const baseEntity = useBaseEntity<GetDatasetQuery>();
@@ -115,34 +120,42 @@ function SidebarLogicSection({ title, statement, highlightedStrings, externalUrl
     const code = showFormatted ? formattedLogic || statement : statement;
     const codeLanguage = language?.toLowerCase() ?? DEFAULT_LANGUAGE;
     const onLanguageChange = (value: string) => setShowFormatted(value === FORMATTED_OPTION);
-    const openFullProfile = () => window.open(`${externalUrl}/View Definition`, '_blank', 'noopener,noreferrer');
+    const openFullProfile = () =>
+        window.open(`${externalUrl}/${EntityTabPath.VIEW_DEFINITION}`, '_blank', 'noopener,noreferrer');
+    const onSeeFull = () => (isEmbeddedProfile ? openFullProfile() : setShowFullContentModal(true));
+    const closeModal = () => setShowFullContentModal(false);
+
+    const codeBlockProps: CodeBlockProps = {
+        code,
+        language: codeLanguage,
+        languageLabel: false,
+        languageOptions,
+        selectedLanguage,
+        onLanguageChange,
+        showLineNumbers: true,
+        highlightedLines: highlightedLineNumbers,
+        showCopy: true,
+        showHeader: true,
+    };
 
     return (
         <SidebarSection
             title={title}
             content={
                 <>
-                    <CodeBlock
-                        code={code}
-                        language={codeLanguage}
-                        languageLabel={false}
-                        languageOptions={languageOptions}
-                        selectedLanguage={selectedLanguage}
-                        onLanguageChange={onLanguageChange}
-                        showLineNumbers
-                        hideLineNumbers
-                        wrap
-                        highlightedLines={highlightedLineNumbers}
-                        maxHeight={320}
-                        overflow="auto"
-                        showCopy
-                        showHeader
-                    />
-                    {isEmbeddedProfile && (
-                        <Button variant="text" onClick={openFullProfile}>
-                            {t('sidebar.logic.seeFullButton')}
-                        </Button>
-                    )}
+                    <Modal
+                        title={title}
+                        width="1000px"
+                        buttons={[{ text: tc('close'), variant: 'filled', onClick: closeModal }]}
+                        open={showFullContentModal}
+                        onCancel={closeModal}
+                    >
+                        <CodeBlock {...codeBlockProps} />
+                    </Modal>
+                    <CodeBlock {...codeBlockProps} hideLineNumbers maxHeight={320} overflow="auto" />
+                    <Button variant="text" onClick={onSeeFull}>
+                        {t('sidebar.logic.seeFullButton')}
+                    </Button>
                 </>
             }
         />

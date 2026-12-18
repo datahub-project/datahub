@@ -23,7 +23,15 @@ import com.linkedin.data.template.SetMode;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.CachingAspectRetriever;
+import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
+import com.linkedin.metadata.config.resolver.ConfigKeyConstants;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
+import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
@@ -31,12 +39,21 @@ import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.metadata.query.filter.RelationshipDirection;
+import com.linkedin.metadata.query.filter.SortCriterion;
+import com.linkedin.metadata.query.filter.SortOrder;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver.Intent;
+import com.linkedin.metadata.search.elasticsearch.query.filter.DomainExpansionRewriter;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterContext;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
@@ -56,6 +73,8 @@ import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.query.TermsQueryBuilder;
+import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.sort.FieldSortBuilder;
 import org.testng.Assert;
 import org.testng.annotations.BeforeClass;
 import org.testng.annotations.Test;
@@ -263,7 +282,7 @@ public class ESUtilsTest {
             .setCriteria(
                 new CriterionArray(buildCriterion("_entityType", Condition.EQUAL, "CHART")));
 
-    Filter result = ESUtils.toV3EntityFilter(opContext, filter);
+    Filter result = EntityFilter.toEntityFilter(opContext, filter);
 
     CriterionArray and = result.getOr().get(0).getAnd();
     // V3 root fields keep the V2 .keyword subfield, so other criteria pass through unchanged
@@ -277,7 +296,7 @@ public class ESUtilsTest {
     assertFalse(and.get(2).hasValues());
     assertEquals(result.getCriteria().get(0).getValues(), List.of("chart"));
     // The search DAO and the request handlers both normalize, so a second pass changes nothing
-    assertEquals(ESUtils.toV3EntityFilter(opContext, result), result);
+    assertEquals(EntityFilter.toEntityFilter(opContext, result), result);
   }
 
   @Test
@@ -431,6 +450,132 @@ public class ESUtilsTest {
             + "}";
 
     assertEquals(result.toString(), expected);
+  }
+
+  @Test
+  public void testGetQueryBuilderFromCriterionIn() {
+    final Criterion inCriterion =
+        buildCriterion("myTestField", Condition.IN, "value1", "value2", "value3");
+
+    QueryBuilder result =
+        ESUtils.getQueryBuilderFromCriterion(
+            inCriterion,
+            false,
+            new HashMap<>(),
+            mock(OperationContext.class),
+            QueryFilterRewriteChain.EMPTY);
+
+    assertTrue(result instanceof TermsQueryBuilder, result.toString());
+    TermsQueryBuilder termsQuery = (TermsQueryBuilder) result;
+    assertEquals(termsQuery.fieldName(), "myTestField.keyword");
+    assertEquals(termsQuery.values(), List.of("value1", "value2", "value3"));
+    assertEquals(termsQuery.queryName(), "myTestField");
+  }
+
+  /**
+   * A negated WITHIN filter on a domain must exclude the data products' assets too: the rewritten
+   * should-bool sits under the must_not, not beside it.
+   */
+  @Test
+  public void testNegatedDomainWithinIncludesDataProducts() {
+    GraphRetriever graphRetriever = Mockito.spy(GraphRetriever.class);
+    when(graphRetriever.scrollRelatedEntities(
+            any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Set<String> relationshipTypes = invocation.getArgument(4);
+              List<RelatedEntities> entities =
+                  relationshipTypes.contains("IsPartOf")
+                      ? List.of()
+                      : List.of(
+                          new RelatedEntities(
+                              "AssociatedWith",
+                              "urn:li:dataProduct:dp1",
+                              "urn:li:domain:parent",
+                              RelationshipDirection.OUTGOING,
+                              null));
+              return new RelatedEntitiesScrollResult(
+                  entities.size(), entities.size(), null, entities);
+            });
+    CachingAspectRetriever aspectRetriever = mock(CachingAspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry())
+        .thenReturn(TestOperationContexts.defaultEntityRegistry());
+    OperationContext base = TestOperationContexts.systemContextNoSearchAuthorization();
+    OperationContext opContext =
+        base.toBuilder()
+            .retrieverContext(
+                RetrieverContext.builder()
+                    .aspectRetriever(aspectRetriever)
+                    .cachingAspectRetriever(
+                        TestOperationContexts.emptyActiveUsersAspectRetriever(
+                            TestOperationContexts::defaultEntityRegistry))
+                    .graphRetriever(graphRetriever)
+                    .searchRetriever(SearchRetriever.EMPTY)
+                    .build())
+            .build(base.getSessionAuthentication(), false);
+    OperationContext flagOn =
+        TestOperationContexts.withConfigOverride(
+            opContext,
+            ConfigKeyConstants.SearchService.QueryFilterRewriter.DomainExpansion
+                .INCLUDE_DATA_PRODUCTS,
+            true);
+    QueryFilterRewriteChain chain =
+        QueryFilterRewriteChain.of(
+            DomainExpansionRewriter.builder()
+                .config(new DomainExpansionRewriterConfiguration(false, 100, 100, false))
+                .build());
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "domains",
+                                    Condition.DESCENDANTS_INCL,
+                                    true,
+                                    "urn:li:domain:parent")))));
+
+    BoolQueryBuilder result =
+        (BoolQueryBuilder) ESUtils.buildFilterQuery(filter, false, new HashMap<>(), flagOn, chain);
+
+    String json = result.toString();
+    assertTrue(json.contains("must_not"), json);
+    assertTrue(json.contains("urn:li:dataProduct:dp1"), json);
+    BoolQueryBuilder negated = (BoolQueryBuilder) result.should().get(0);
+    BoolQueryBuilder clause = (BoolQueryBuilder) negated.mustNot().get(0);
+    assertEquals(clause.should().size(), 2, json);
+    assertEquals(clause.minimumShouldMatch(), "1", json);
+  }
+
+  /** A saved View or search filter using IN goes through buildFilterQuery and must not throw. */
+  @Test
+  public void testBuildFilterQueryWithInCondition() {
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "platform",
+                                    Condition.IN,
+                                    "urn:li:dataPlatform:hive",
+                                    "urn:li:dataPlatform:snowflake")))));
+
+    String result =
+        ESUtils.buildFilterQuery(
+                filter, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY)
+            .toString();
+
+    assertTrue(result.contains("\"terms\""), result);
+    assertTrue(result.contains("\"platform.keyword\""), result);
+    assertFalse(result.contains("platform_urn"), result);
+    assertTrue(result.contains("urn:li:dataPlatform:hive"), result);
+    assertTrue(result.contains("urn:li:dataPlatform:snowflake"), result);
   }
 
   @Test
@@ -1070,6 +1215,196 @@ public class ESUtilsTest {
             + "  }\n"
             + "}";
     assertEquals(result.toString(), expected);
+  }
+
+  @Test
+  public void testGetQueryBuilderFromUrnStructPropCaseInsensitiveValue() {
+    // Search V2 has no .lowercase subfield. IEQUAL stays a case-insensitive term on the keyword.
+    final Criterion singleValueCriterion =
+        buildCriterion("structuredProperties.steward", Condition.IEQUAL, "urn:li:corpuser:jdoe");
+
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    QueryBuilder result =
+        ESUtils.getQueryBuilderFromCriterion(
+            singleValueCriterion, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY);
+    String expected =
+        "{\n"
+            + "  \"bool\" : {\n"
+            + "    \"should\" : [\n"
+            + "      {\n"
+            + "        \"term\" : {\n"
+            + "          \"structuredProperties.steward\" : {\n"
+            + "            \"value\" : \"urn:li:corpuser:jdoe\",\n"
+            + "            \"case_insensitive\" : true,\n"
+            + "            \"boost\" : 1.0\n"
+            + "          }\n"
+            + "        }\n"
+            + "      }\n"
+            + "    ],\n"
+            + "    \"adjust_pure_negative\" : true,\n"
+            + "    \"minimum_should_match\" : \"1\",\n"
+            + "    \"boost\" : 1.0,\n"
+            + "    \"_name\" : \"structuredProperties.steward\"\n"
+            + "  }\n"
+            + "}";
+    assertEquals(result.toString(), expected);
+  }
+
+  @Test
+  public void testGetQueryBuilderFromUrnStructPropCaseInsensitiveValueOnV3() {
+    // A term query does not run keyword_normalizer, so the value is lowercased and ASCII-folded.
+    final Criterion singleValueCriterion =
+        buildCriterion(
+            "structuredProperties.steward", Condition.IEQUAL, "URN:LI:CORPUSER:JOS\u00c9");
+
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    QueryBuilder result =
+        ESUtils.getQueryBuilderFromCriterion(
+            singleValueCriterion,
+            false,
+            new HashMap<>(),
+            opContext,
+            QueryFilterRewriteChain.EMPTY,
+            mock(
+                com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver
+                    .class));
+    assertTrue(
+        result.toString().contains("structuredProperties.steward.lowercase"), result.toString());
+    assertTrue(result.toString().contains("urn:li:corpuser:jose"), result.toString());
+    assertFalse(result.toString().contains("case_insensitive"), result.toString());
+  }
+
+  @Test
+  public void testV3KeywordSuffixResolvesToTheRoot() {
+    assertEquals(ESUtils.toV3KeywordField(null, "domains.keyword", null), "domains");
+    assertEquals(ESUtils.toKeywordField(null, "domains.keyword", false, null), "domains.keyword");
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getEntityRegistry()).thenReturn(TestOperationContexts.defaultEntityRegistry());
+    when(retriever.getLatestAspectObjects(any(), any(), any())).thenReturn(Map.of());
+    assertEquals(
+        ESUtils.toV3KeywordField(
+            null, "structuredProperties.certification_status.keyword", retriever),
+        "structuredProperties.certification_status");
+  }
+
+  @Test
+  public void testV3SortReadsStructuredPropertyKeywordRoot() {
+    SearchFieldResolver resolver = mock(SearchFieldResolver.class);
+    OperationFingerprint opContext = mock(OperationFingerprint.class);
+
+    assertEquals(
+        sortField("structuredProperties.ab.fgh.ten.keyword", resolver, opContext, aspectRetriever),
+        "structuredProperties.ab_fgh_ten");
+    assertEquals(
+        sortField(
+            "structuredProperties.ab.fgh.ten.keyword", resolver, opContext, aspectRetrieverV1),
+        "structuredProperties._versioned.ab_fgh_ten.00000000000001.string");
+    assertEquals(
+        sortField(
+            "structuredProperties.date_here.with_dot.keyword",
+            resolver,
+            opContext,
+            aspectRetriever),
+        "structuredProperties.date_here_with_dot");
+    assertEquals(
+        sortField("structuredProperties.steward.keyword", resolver, opContext, aspectRetriever),
+        "structuredProperties.steward");
+    assertEquals(
+        sortField("sourceCreatedAt", resolver, opContext, aspectRetriever), "sourceCreatedAt");
+
+    when(resolver.contains("name.keyword")).thenReturn(true);
+    when(resolver.exactPath("name.keyword", Intent.SORT)).thenReturn("name");
+    assertEquals(sortField("name.keyword", resolver, opContext, aspectRetriever), "name");
+
+    assertEquals(
+        sortField("structuredProperties.ab.fgh.ten.keyword", null, opContext, aspectRetriever),
+        "structuredProperties.ab.fgh.ten.keyword");
+  }
+
+  @Test
+  public void testSystemFieldsSortAsIndexFields() {
+    List<EntitySpec> entitySpecs =
+        List.of(TestOperationContexts.defaultEntityRegistry().getEntitySpec("dataset"));
+
+    SearchSourceBuilder timeSource = new SearchSourceBuilder();
+    ESUtils.buildSortOrder(
+        timeSource,
+        List.of(
+            new SortCriterion()
+                .setField(MappingConstants.SYSTEM_MODIFIED_TIME_FIELD)
+                .setOrder(SortOrder.DESCENDING)),
+        entitySpecs);
+    FieldSortBuilder timeSort = (FieldSortBuilder) timeSource.sorts().get(0);
+    assertEquals(timeSort.getFieldName(), MappingConstants.SYSTEM_MODIFIED_TIME_FIELD);
+    assertEquals(timeSort.unmappedType(), "date");
+
+    SearchSourceBuilder actorSource = new SearchSourceBuilder();
+    ESUtils.buildSortOrder(
+        actorSource,
+        List.of(
+            new SortCriterion()
+                .setField(MappingConstants.SYSTEM_MODIFIED_ACTOR_FIELD)
+                .setOrder(SortOrder.ASCENDING)),
+        entitySpecs);
+    FieldSortBuilder actorSort = (FieldSortBuilder) actorSource.sorts().get(0);
+    assertEquals(actorSort.getFieldName(), MappingConstants.SYSTEM_MODIFIED_ACTOR_FIELD);
+    assertEquals(actorSort.unmappedType(), "keyword");
+  }
+
+  private static String sortField(
+      String field,
+      SearchFieldResolver resolver,
+      OperationFingerprint opContext,
+      AspectRetriever retriever) {
+    SearchSourceBuilder source = new SearchSourceBuilder();
+    ESUtils.buildSortOrder(
+        source,
+        List.of(new SortCriterion().setField(field).setOrder(SortOrder.ASCENDING)),
+        List.of(),
+        resolver,
+        opContext,
+        retriever);
+    return ((FieldSortBuilder) source.sorts().get(0)).getFieldName();
+  }
+
+  @Test
+  public void testResolvedUrnCaseInsensitiveValueIsAsciiFolded() {
+    SearchFieldResolver resolver = mock(SearchFieldResolver.class);
+    when(resolver.contains("tags")).thenReturn(true);
+    when(resolver.supports(eq("tags"), any())).thenReturn(true);
+    when(resolver.exactPath(eq("tags"), any())).thenReturn("tags_urn");
+    when(resolver.lowercaseFullUrnPath("tags")).thenReturn("tags_urn.lowercase");
+
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    QueryBuilder result =
+        ESUtils.getQueryBuilderFromCriterion(
+            buildCriterion("tags", Condition.IEQUAL, "URN:LI:TAG:JOS\u00c9"),
+            false,
+            new HashMap<>(),
+            opContext,
+            QueryFilterRewriteChain.EMPTY,
+            resolver);
+    assertTrue(result.toString().contains("tags_urn.lowercase"), result.toString());
+    assertTrue(result.toString().contains("urn:li:tag:jose"), result.toString());
+    assertFalse(result.toString().contains("case_insensitive"), result.toString());
+  }
+
+  @Test
+  public void testGetQueryBuilderFromParsedUrnStructPropCaseInsensitiveValue() {
+    final Criterion singleValueCriterion =
+        buildCriterion("structuredProperties.steward__urn_name", Condition.IEQUAL, "Confidential");
+
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    QueryBuilder result =
+        ESUtils.getQueryBuilderFromCriterion(
+            singleValueCriterion, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY);
+    assertTrue(result.toString().contains("structuredProperties.steward__urn_name"));
+    assertTrue(result.toString().contains("case_insensitive"));
+    assertFalse(result.toString().contains(".lowercase"));
   }
 
   @Test

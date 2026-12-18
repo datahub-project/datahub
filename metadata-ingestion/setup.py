@@ -35,6 +35,8 @@ base_requirements = {
     # vulnerability), but Airflow 2.x constraints pin jaraco.context to older versions (e.g., 5.3.0).
     # This constraint is NOT included here to maintain Airflow compatibility.
     # Security is enforced for Docker image builds via docker/snippets/ingestion/constraints.txt.
+    # sentry-sdk 3.0 rejects include_local_variables, which telemetry relies on to keep
+    # frame locals out of events. Find its replacement before raising the ceiling.
     "sentry-sdk>=1.33.1,<3.0.0",
     # For JSON logging support via DATAHUB_LOG_CONFIG_FILE
     "python-json-logger>=2.0.0,<5.0.0",
@@ -155,9 +157,10 @@ kafka_protobuf = {
 
 usage_common = {
     # 0.6.0 fixes CVE-2026-59893, CVE-2026-54284, CVE-2026-71491, CVE-2026-59894 and a
-    # quadratic-CPU DoS in format(reindent=...). Airflow constraints pin sqlparse lower,
-    # but the airflow-plugin pulls no sqlparse-bearing extra, so it is unaffected.
-    "sqlparse>=0.6.0,<1.0.0",
+    # quadratic-CPU DoS in format(reindent=...); 0.6.1 fixes CVE-2026-112307. Airflow
+    # constraints pin sqlparse lower, but the airflow-plugin pulls no sqlparse-bearing
+    # extra, so it is unaffected.
+    "sqlparse>=0.6.1,<1.0.0",
 }
 
 sqlglot_lib = {
@@ -175,7 +178,9 @@ sqlglot_lib = {
     # the release when that happens, keep it here and set DATAHUB_SQLGLOT_DISABLE_C
     # to force pure-Python sqlglot at runtime (see
     # datahub/_force_pure_python_sqlglot.py).
-    "sqlglot[c]==30.12.0",
+    # 30.21.0 rewrote pushdown_projections to raise on unexpanded stars; see
+    # datahub/sql_parsing/_legacy_pushdown_projections.py for the fallback.
+    "sqlglot[c]==30.22.0",
 }
 
 dbt_common = {
@@ -188,9 +193,12 @@ cachetools_lib = {
 }
 
 # Skip pyarrow 0.14.0-14.0.0 due to CVE-2023-47248: https://avd.aquasec.com/nvd/cve-2023-47248
-# Note: feast<=0.47.0 (constrained by numpy<2) requires pyarrow<18.1.0, resolved automatically
+# The cap allows pyarrow 26.0.1, the first release whose bundled Brotli has the decoder
+# out-of-bounds write fix (CVE-2026-111497). pyarrow 26 needs Python >=3.11 and NumPy >=2.0
+# at import time; its metadata does not declare the NumPy floor.
+# Note: feast<=0.47.0 needs numpy<2 and pyarrow<18.1.0; Python 3.10 still resolves it.
 pyarrow_common = {
-    "pyarrow>14.0.0,<24.0.0",
+    "pyarrow>14.0.0,<27.0.0",
 }
 
 sqlalchemy_lib = {
@@ -222,7 +230,7 @@ aws_common = {
 
 path_spec_common = {
     "parse>=1.19.0,<2.0.0",
-    "wcmatch<11.0.0",
+    "wcmatch>=10.1,<13.0.0",
 }
 
 looker_common = {
@@ -339,31 +347,26 @@ snowflake_common = {
     "msal<2.0.0",
     "tenacity>=8.0.1,<9.0.0",
     *cachetools_lib,
+    *path_spec_common,
 }
 
 trino = {
     "trino[sqlalchemy]>=0.308,<=0.336.0",
 }
 
-pyhive_common = {
-    # DataHub maintains a fork of PyHive
-    # - 0.6.11 adds support for table comments and column comments,
-    #   and also releases HTTP and HTTPS transport schemes
-    # - 0.6.12 adds support for Spark Thrift Server
-    # - 0.6.13 adds a small fix for Databricks
-    # - 0.6.14 uses pure-sasl instead of sasl so it builds on Python 3.11
-    # - 0.6.15 adds support for thrift > 0.14 (cherry-picked from https://github.com/apache/thrift/pull/2491)
-    # - 0.6.16 fixes a regression in 0.6.15 (https://github.com/acryldata/PyHive/pull/9)
-    # - 0.6.17 fixes the 'HTTPMessage' object has no attribute 'pop' error
-    # - 0.6.18 fixes SASL encode/decode swap and 4-byte framing for QOP auth-int/auth-conf modes
-    #   (https://github.com/acryldata/PyHive/pull/11)
-    "acryl-pyhive[hive-pure-sasl]==0.6.18",
-    # As per https://github.com/datahub-project/datahub/issues/8405
-    # and https://github.com/dropbox/PyHive/issues/417, version 0.14.0
-    # of thrift broke PyHive's hive+http transport.
-    # Fixed by https://github.com/apache/thrift/pull/2491 in version 0.17.0
-    # which is unfortunately not on PyPi.
-    # Instead, we put the fix in our PyHive fork, so no thrift pin is needed.
+# Kerberos (GSSAPI) over Thrift SASL, for HiveServer2 and the Hive Metastore.
+thrift_sasl_common = {
+    "pure-sasl>=0.6.2,<1.0.0",
+    "thrift-sasl>=0.4.3,<1.0.0",
+}
+
+# HiveServer2 / Spark Thrift Server driver for DataHub's Hive SQLAlchemy dialects.
+hive_common = thrift_sasl_common | {
+    "impyla>=0.24.0,<1.0.0",
+}
+
+presto_common = {
+    "presto-python-client>=0.8.4,<1.0.0",
 }
 
 microsoft_common = {
@@ -438,12 +441,19 @@ abs_base = {
 azure_data_factory = {
     "azure-identity>=1.21.0,<2.0.0",
     "azure-mgmt-datafactory>=9.0.0,<10.0.0",
+    *sqlglot_lib,
 }
 
 file_profiling = {
     # cpc_sketch (distinct count) and kll_floats_sketch (approx median) give us
     # Deequ-equivalent approximate metrics without a JVM or pyspark/pydeequ.
     "datasketches>=5.0.0,<6.0.0",
+    # The profiler reads Avro files with fastavro.
+    "fastavro>=1.2.0,<2.0.0",
+    # pyarrow resolves tz-aware timestamps (e.g. CSV values ending in "Z" infer as
+    # tz=UTC) through zoneinfo, which needs a tz database. Slim images have no system
+    # zoneinfo, so ship IANA data via tzdata. Same pin as databricks_common.
+    "tzdata>=2022.7,<2030",
     # cachetools is used by the profiling config
     *cachetools_lib,
 }
@@ -456,6 +466,10 @@ delta_lake = {
     "deltalake>=0.6.3, != 0.6.4, != 0.18.0, <1.0.0; platform_system == 'Darwin' and platform_machine == 'arm64'",
     "deltalake>=0.6.3, != 0.6.4, <1.0.0; platform_system != 'Darwin' or platform_machine != 'arm64'",
 }
+
+# Dependencies of the shared M-Query lineage engine (source/common/m_query),
+# kept apart so every connector that parses M-Query pulls the same set.
+m_query_common = {"sqlparse>=0.6.1,<1.0.0", "mini-racer==0.14.1"} | sqlglot_lib
 
 powerbi_report_server = {"requests<3.0.0", "requests_ntlm<2.0.0"}
 
@@ -477,10 +491,17 @@ databricks_common = {
     # TODO: When upgrading to >=3.0.0, remove proxy authentication monkey patching
     # in src/datahub/ingestion/source/unity/proxy.py (_patch_databricks_sql_proxy_auth)
     # as the fix was included natively in 3.0.0 via https://github.com/databricks/databricks-sql-python/pull/354
-    "databricks-sql-connector>=4.1.2,<5.0.0",
+    # 4.7.0 relaxes the oauthlib cap to <5.0.0, allowing oauthlib>=4.0.0
+    # (fixes CVE-2026-49264 / CVE-2026-49265)
+    "databricks-sql-connector>=4.7.0,<5.0.0",
     # connector 4.x split the SQLAlchemy dialect into a separate package; required so
     # create_engine("databricks://...") can load the dialect for SQLAlchemy profiling.
     "databricks-sqlalchemy>=2.0.0,<3.0.0",
+    # The SQL connector returns tz-aware Arrow timestamps. pyarrow needs a tz database
+    # to convert them, and slim images have no system zoneinfo, so ship IANA data via
+    # tzdata (zoneinfo's fallback). 2022.7 matches the floor pandas uses. Versions are
+    # year-based and carry only data, so the cap is loose to avoid yearly bumps.
+    "tzdata>=2022.7,<2030",
 }
 
 databricks = {
@@ -494,7 +515,8 @@ mysql_common = sql_common | mysql | aws_common
 sac = {
     "requests<3.0.0",
     # GHSA-jj8c-mmj3-mmgv: OAuth cache CSRF; fixed in >=1.6.11
-    "Authlib>=1.6.11,<2.0.0",
+    # CVE-2026-96760: fixed in 1.9.0
+    "Authlib>=1.9.0,<2.0.0",
     # Safe XML parsing for Data Export Service $metadata (shared sap_common.edmx).
     "defusedxml>=0.7.1,<0.8.0",
 }
@@ -529,9 +551,11 @@ onnx_embeddings = {
 
 unstructured_lib = {
     # Unstructured.io core library for document partitioning with markdown support
-    # CVE-2026-71428: SSRF in partition(url=...) fixed in 0.24.0+ (requires Python 3.11+)
-    "unstructured[md]==0.24.1",
-    # unstructured 0.24.x requires ingest >=1.4.0
+    # CVE-2026-71428: SSRF in partition(url=...) fixed in 0.24.0+ (requires Python 3.11+).
+    # 0.24.x capped filelock<4, holding resolved envs on the 3.x line affected by
+    # CVE-2026-112940; 0.27.x requires filelock>=4.2.1, which carries the fix.
+    "unstructured[md]==0.27.37",
+    # unstructured 0.27.x accepts ingest >=1.4.0,<2
     "unstructured-ingest==1.4.28",
     # JSONPath for custom property extraction
     "jsonpath-ng==1.7.0",
@@ -591,8 +615,9 @@ plugins: Dict[str, Set[str]] = {
     }
     | aws_common,
     "datahub-rest": rest_common,
-    # 3.13.1 minimum for Airflow 2.7.3+ constraint compatibility; Docker/constraints enforce >=3.20.3 where needed.
-    "sync-file-emitter": {"filelock>=3.13.1,<4.0.0"},
+    # 3.13.1 minimum for Airflow 2.7.3+ constraint compatibility (and filelock 4.2.1+ needs Python 3.11+);
+    # Docker/constraints enforce >=4.2.1 where needed.
+    "sync-file-emitter": {"filelock>=3.13.1,<5.0.0"},
     # DataHub Lite defaults to the stdlib sqlite3 engine, so this extra only
     # pulls in the `datahub lite serve` stack. The optional duckdb engine lives
     # in its own extra below.
@@ -648,19 +673,18 @@ plugins: Dict[str, Set[str]] = {
     },
     "fabric-onelake": {
         "sqlalchemy>=1.4,<3.0",
-        # greenlet is imported directly by the SQLAlchemy profiler's
-        # query_combiner, which report.py pulls in at module import.
+        # query_combiner, used by the SQLAlchemy profiler, imports greenlet.
         "greenlet<4.0.0",
         "pyodbc>=4.0,<6.0.0",
         # upper bound added to pass check-python-deps.yml github workflow
         "azure-identity>=1.21.0,<2.0",
         # upper bound added to pass check-python-deps.yml github workflow
         "requests>=2.28.0,<3.0",
-        # operation_config, imported by the profiling config, requires cachetools
-        # at module import. Without it the source is disabled as a missing extra.
     }
     | sqlglot_lib
     | usage_common
+    # operation_config, imported by the profiling config, requires cachetools
+    # at module import. Without it the source is disabled as a missing extra.
     | cachetools_lib,
     "bigid": {"requests>=2.28.0,<3.0"},
     "bigquery": sql_common
@@ -676,6 +700,8 @@ plugins: Dict[str, Set[str]] = {
     | postgres_common
     | aws_common
     | {"sqlalchemy-cockroachdb>=2.0.0,<3.0.0"},
+    # smart-open backs the http(s) and s3 file systems used to read the CSV.
+    "csv-enricher": aws_common | {"smart-open[s3]>=5.2.1,<8.0.0"},
     "datahub-lineage-file": set(),
     "datahub-business-glossary": set(),
     "dataplex": dataplex_common | cachetools_lib,
@@ -693,7 +719,8 @@ plugins: Dict[str, Set[str]] = {
     "dynamodb": aws_common,
     # opensearch-py, not elasticsearch-py: the latter only supports Elasticsearch and rejects OpenSearch.
     # 3.x generated APIs are keyword-only; require >=3 so 2.x is not installed.
-    "elasticsearch": {"opensearch-py>=3.0.0,<4.0.0", *cachetools_lib},
+    # aws_common provides credential resolution for optional AWS IAM (SigV4) auth.
+    "elasticsearch": {"opensearch-py>=3.0.0,<4.0.0", *aws_common, *cachetools_lib},
     "excel": {
         "openpyxl>=3.1.5,<4.0.0",
         "pandas<3.0.0",
@@ -708,31 +735,33 @@ plugins: Dict[str, Set[str]] = {
         # interpreter shutdown -- intermittently segfaulting the process (exit 139)
         # after ingestion had already succeeded.
         "cassandra-driver>=3.30.1,<4.0.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        "numpy<2",
+        # The profiler uses only np.mean/std/median/percentile, which behave the same on
+        # NumPy 2. The earlier numpy<2 pin worked around a "numpy.dtype size changed"
+        # error from old compiled wheels; current wheels build against NumPy 2. It also
+        # held "all" on NumPy 1, which blocks pyarrow 26.
+        "numpy<3",
         *cachetools_lib,
     },
     "feast": {
         # 0.47 declares fastapi>=0.68 with no upper bound, so starlette>=1.3.1
         # can resolve. 0.34–0.46 pin a FastAPI that cannot take Starlette 1.3.
-        # feast>=0.48 requires numpy>=2, so numpy<2 below still caps feast at 0.47.
+        # feast>=0.48 requires numpy>=2. Python 3.13 already resolved a NumPy 2 feast; 3.11
+        # and 3.12 now do too. Keeping feast on NumPy 1 held the universal lock, and the
+        # constraints.txt exported from it, on pyarrow 18 for every extra.
         "feast>=0.47.0,<1",
         # feast pulls starlette via fastapi; same CVE floor as datahub-lite.
         "starlette>=1.3.1,<2.0.0",
         "flask-openid>=1.3.0,<2.0.0",
         "dask[dataframe]<2024.7.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        "numpy<2",
+        "numpy<3",
     },
     "flink": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     "grafana": {"requests<3.0.0", *sqlglot_lib},
     "omni": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     # usage_common (sqlparse) is required by SqlParsingAggregator, used for view lineage.
-    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common,
+    # path_spec_common: storage lineage folds S3 table Locations with the data lake
+    # sources' PathSpec model (datalake_lineage_config).
+    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common | path_spec_common,
     # hdbcli is supported officially by SAP, sqlalchemy-hana is built on top but not officially supported
     "hana": sql_common
     | {
@@ -741,16 +770,12 @@ plugins: Dict[str, Set[str]] = {
         "hdbcli>=2.11.20,<3.0.0; platform_machine != 'aarch64' and platform_machine != 'arm64'",
         "defusedxml>=0.7.1,<0.8.0",
     },
-    "hive": sql_common
-    | pyhive_common
-    | {
-        "databricks-dbapi<0.7.0",
-    },
+    "hive": sql_common | hive_common,
     # keep in sync with presto-on-hive until presto-on-hive will be removed
     # Supports both SQL (psycopg2/pymysql) and Thrift (pymetastore) connection types
     # kerberos is required for GSSAPI auth (pure-sasl delegates to it)
     "hive-metastore": sql_common
-    | pyhive_common
+    | thrift_sasl_common
     | {
         "psycopg2-binary<3.0.0",
         "pymysql[rsa]>=1.0.2,<2.0.0",
@@ -769,19 +794,28 @@ plugins: Dict[str, Set[str]] = {
     },
     # sqlglot_lib: view lineage reuses datahub.sql_parsing (sqlglot), which is not
     # in the base install; JPype1/jdk4py bridge to the JDBC driver (no SQLAlchemy).
-    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     "json-schema": {"requests<3.0.0"},
-    "kafka": kafka_common | kafka_protobuf,
+    # sqlglot_lib: Flink stream-processing lineage parses transform SQL for
+    # best-effort column-level lineage via datahub.sql_parsing.
+    "kafka": kafka_common | kafka_protobuf | sqlglot_lib,
     "kafka-connect": sql_common
-    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     # kafka_protobuf reused for Glue Schema Registry PROTOBUF support
     # (kinesis_schema_registry imports protobuf_util at module load).
     "kinesis": aws_common | kafka_protobuf,
+    "langfuse": {"requests<3.0.0"},
+    # Glue Schema Registry PROTOBUF schemas also need the kafka extra (grpc).
+    "sqs": aws_common,
+    "sns": aws_common,
     "ldap": {"python-ldap>=2.4,<4.0.0"},
     "looker": looker_common,
     "lookml": looker_common,
     "metabase": {"requests<3.0.0"} | sqlglot_lib,
-    "microstrategy": {"requests<3.0.0"} | sqlglot_lib,
+    # usage_common: microstrategy emits no usage through it, but SQL-view lineage
+    # goes through create_lineage_from_sql_statements in sqlglot_lineage, which
+    # imports usage_common and so pulls sqlparse in via sql_formatter.
+    "microstrategy": {"requests<3.0.0"} | sqlglot_lib | usage_common,
     "mlflow": {
         "mlflow-skinny>=2.3.0,<2.21.0",
         # Pinned to avoid the breaking change introduced in MLflow 2.21.0 where search_registered_models injects an implicit filter
@@ -811,10 +845,10 @@ plugins: Dict[str, Set[str]] = {
     "openapi": {"requests<3.0.0"},
     "oracle": sql_common | {"oracledb<4.0.0"},
     "postgres": sql_common | postgres_common | aws_common,
-    "presto": sql_common | pyhive_common | trino,
+    "presto": sql_common | presto_common | trino,
     # presto-on-hive is an alias for hive-metastore and needs to be kept in sync
     "presto-on-hive": sql_common
-    | pyhive_common
+    | thrift_sasl_common
     | {
         "psycopg2-binary<3.0.0",
         "pymysql[rsa]>=1.0.2,<2.0.0",
@@ -857,7 +891,7 @@ plugins: Dict[str, Set[str]] = {
     "snowplow": snowplow,
     # Floor at 0.235.2: first release pinning sqlglot~=30.8.0. Cap at <0.237 after
     # vetting 0.236. Excluded from the pyproject/uv lock and from the "all" extra
-    # because DataHub pins sqlglot[c]==30.12.0 and no released sqlmesh accepts that
+    # because DataHub pins sqlglot[c]==30.22.0 and no released sqlmesh accepts that
     # yet — install with ``pip install 'acryl-datahub[sqlmesh]'`` (setuptools path)
     # in a dedicated environment. Re-vet and restore to the lock when sqlmesh bumps.
     "sqlmesh": {"sqlmesh>=0.235.2,<0.237", *cachetools_lib}
@@ -887,12 +921,16 @@ plugins: Dict[str, Set[str]] = {
     "starburst-trino-usage": sql_common | usage_common | trino,
     "starrocks": sql_common | {"starrocks>=1.3.3,<2.0", "lark>=1.3.1,<2.0"},
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
-    "powerbi": (
-        microsoft_common
-        | {"sqlparse>=0.6.0,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
-        | sqlglot_lib
-    ),
+    "powerbi": microsoft_common | m_query_common | {"more-itertools<11.0.0"},
     "powerbi-report-server": powerbi_report_server,
+    # Shares the Power BI M-query lineage engine, plus azure-identity for
+    # XMLA-over-HTTP auth and defusedxml for safe rowset parsing.
+    "azure-analysis-services": m_query_common
+    | {
+        "azure-identity>=1.21.0,<2.0.0",
+        "requests<3.0.0",
+        "defusedxml>=0.7.1,<0.8.0",
+    },
     "vertica": sql_common | {"sqlalchemy-vertica-python>=0.6.3,<0.7.0"},
     "unity-catalog": databricks_common | databricks | sql_common,
     # databricks is alias for unity-catalog and needs to be kept in sync
@@ -901,6 +939,7 @@ plugins: Dict[str, Set[str]] = {
     "confluence": confluence_common,
     "google-drive": google_drive_common,
     "github-documents": set(),
+    "gitlab-documents": {"tenacity>=8.0.1,<9.0.0"},
     "unstructured": unstructured_lib,
     "fivetran": snowflake_common
     | bigquery_common
@@ -915,7 +954,11 @@ plugins: Dict[str, Set[str]] = {
     # path (richer metadata, run history support).
     "dlt": {"dlt>=1.0.0,<2.0.0"},
     "snaplogic": set(),
-    "qlik-sense": sqlglot_lib | {"requests<3.0.0", "websocket-client<2.0.0"},
+    # path_spec_common: QVD folder containers use the data lake sources'
+    # ContainerWUCreator, whose module imports PathSpec.
+    "qlik-sense": sqlglot_lib
+    | path_spec_common
+    | {"requests<3.0.0", "websocket-client<2.0.0"},
     "quicksight": aws_common | sqlglot_lib,
     # usage_common: sigma emits no usage itself, but SqlParsingAggregator imports
     # usage_common, which pulls sqlparse in via sql_formatter.
@@ -927,6 +970,7 @@ plugins: Dict[str, Set[str]] = {
     "sac": sac,
     "neo4j": {"pandas<3.0.0", "neo4j<7.0.0"},
     "vertexai": {"google-cloud-aiplatform>=1.80.0,<2.0.0"},
+    "hightouch": {"requests<3.0.0"} | usage_common | sqlglot_lib,
     "pinecone": {"pinecone-client>=3.0.0,<6.0.0"},
     # Debug/utility plugins
     "debug-recording": {
@@ -970,7 +1014,7 @@ all_exclude_plugins: Set[str] = {
     # Feast tends to have overly restrictive dependencies and hence doesn't
     # play nice with the "all" installation.
     "feast",
-    # SQLMesh pins sqlglot~=30.8.0; DataHub pins sqlglot[c]==30.12.0. Until
+    # SQLMesh pins sqlglot~=30.8.0; DataHub pins sqlglot[c]==30.22.0. Until
     # sqlmesh widens its pin, keep it out of "all" so lock resolution succeeds.
     "sqlmesh",
     # Debug recording is an optional debugging tool.
@@ -1079,6 +1123,7 @@ base_dev_requirements = {
             "aerospike",
             "airbyte",
             "athena",
+            "azure-analysis-services",
             "bigquery",
             "clickhouse",
             "clickhouse-usage",
@@ -1094,6 +1139,7 @@ base_dev_requirements = {
             "druid",
             "elasticsearch",
             "feast",
+            "hightouch",
             "iceberg",
             "iceberg-catalog",
             "microstrategy",
@@ -1115,6 +1161,8 @@ base_dev_requirements = {
             "sagemaker",
             "kafka",
             "kinesis",
+            "sqs",
+            "sns",
             "datahub-rest",
             "datahub-lite",
             "duckdb",
@@ -1143,6 +1191,7 @@ base_dev_requirements = {
             "nifi",
             "notion",
             "github-documents",
+            "gitlab-documents",
             "vertica",
             "mode",
             "fivetran",
@@ -1239,6 +1288,7 @@ entry_points = {
         "sqlalchemy = datahub.ingestion.source.sql.sql_generic:SQLAlchemyGenericSource",
         "airbyte = datahub.ingestion.source.airbyte.source:AirbyteSource",
         "athena = datahub.ingestion.source.sql.athena:AthenaSource",
+        "azure-analysis-services = datahub.ingestion.source.azure_analysis_services.source:AzureAnalysisServicesSource",
         "azure-ad = datahub.ingestion.source.identity.azure_ad:AzureADSource",
         "azure-data-factory = datahub.ingestion.source.azure_data_factory.adf_source:AzureDataFactorySource",
         "fabric-onelake = datahub.ingestion.source.fabric.onelake.source:FabricOneLakeSource",
@@ -1249,7 +1299,7 @@ entry_points = {
         "clickhouse = datahub.ingestion.source.sql.clickhouse:ClickHouseSource",
         "clickhouse-usage = datahub.ingestion.source.usage.clickhouse_usage:ClickHouseUsageSource",
         "cockroachdb = datahub.ingestion.source.sql.cockroachdb:CockroachDBSource",
-        "confluence = datahub.ingestion.source.confluence.confluence_source:ConfluenceSource",
+        "confluence = datahub.ingestion.source.confluence.source:ConfluenceSource",
         "google-drive = datahub.ingestion.source.google_drive.google_drive_source:GoogleDriveSource",
         "delta-lake = datahub.ingestion.source.delta_lake:DeltaLakeSource",
         "s3 = datahub.ingestion.source.s3:S3Source",
@@ -1273,6 +1323,9 @@ entry_points = {
         "kafka = datahub.ingestion.source.kafka.kafka:KafkaSource",
         "kafka-connect = datahub.ingestion.source.kafka_connect.kafka_connect:KafkaConnectSource",
         "kinesis = datahub.ingestion.source.kinesis.kinesis:KinesisSource",
+        "langfuse = datahub.ingestion.source.langfuse.langfuse:LangfuseSource",
+        "sqs = datahub.ingestion.source.aws_messaging.sqs_source:SqsSource",
+        "sns = datahub.ingestion.source.aws_messaging.sns_source:SnsSource",
         "ldap = datahub.ingestion.source.ldap:LDAPSource",
         "looker = datahub.ingestion.source.looker.looker_source:LookerDashboardSource",
         "lookml = datahub.ingestion.source.looker.lookml_source:LookMLSource",
@@ -1334,6 +1387,7 @@ entry_points = {
         "unity-catalog = datahub.ingestion.source.unity.source:UnityCatalogSource",
         "notion = datahub.ingestion.source.notion.notion_source:NotionSource",
         "github-documents = datahub.ingestion.source.github_documents.github_documents_source:GitHubDocumentsSource",
+        "gitlab-documents = datahub.ingestion.source.gitlab_documents.gitlab_documents_source:GitLabDocumentsSource",
         "gcs = datahub.ingestion.source.gcs.gcs_source:GCSSource",
         "sql-queries = datahub.ingestion.source.sql_queries:SqlQueriesSource",
         "dlt = datahub.ingestion.source.dlt.dlt:DltSource",
@@ -1349,6 +1403,7 @@ entry_points = {
         "odcs = datahub.ingestion.source.odcs.odcs_source:ODCSSource",
         "vertexai = datahub.ingestion.source.vertexai.vertexai:VertexAISource",
         "hex = datahub.ingestion.source.hex.hex:HexSource",
+        "hightouch = datahub.ingestion.source.hightouch.hightouch:HightouchSource",
         "timescaledb = datahub.ingestion.source.sql.timescaledb:TimescaleDBSource",
         "omni = datahub.ingestion.source.omni.omni:OmniSource",
         "pinecone = datahub.ingestion.source.pinecone.pinecone_source:PineconeSource",
@@ -1389,6 +1444,7 @@ entry_points = {
         "add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:AddDatasetDataProduct",
         "simple_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:SimpleAddDatasetDataProduct",
         "pattern_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:PatternAddDatasetDataProduct",
+        "dataproduct_mapping_based_on_tags = datahub.ingestion.transformer.dataset_dataproduct_based_on_tags:DatasetTagDataProductMapper",
         "replace_external_url = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlDataset",
         "replace_external_url_container = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlContainer",
         "pattern_cleanup_dataset_usage_user = datahub.ingestion.transformer.pattern_cleanup_dataset_usage_user:PatternCleanupDatasetUsageUser",
@@ -1418,6 +1474,7 @@ entry_points = {
         "s3 = datahub.ingestion.fs.s3_fs:S3FileSystem",
         "file = datahub.ingestion.fs.local_fs:LocalFileSystem",
         "http = datahub.ingestion.fs.http_fs:HttpFileSystem",
+        "https = datahub.ingestion.fs.http_fs:HttpFileSystem",
     ],
 }
 
@@ -1443,6 +1500,7 @@ setuptools.setup(
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
         "Intended Audience :: Developers",
         "Intended Audience :: Information Technology",
         "Intended Audience :: System Administrators",
@@ -1461,8 +1519,11 @@ setuptools.setup(
         "datahub": ["py.typed", "constraints.txt"],
         "datahub.metadata": ["schema.avsc"],
         "datahub.metadata.schemas": ["*.avsc"],
-        "datahub.ingestion.source.powerbi.m_query.mquery_bridge": ["bundle.js.gz"],
+        "datahub.ingestion.source.common.m_query.mquery_bridge": ["bundle.js.gz"],
         "datahub.ingestion.autogenerated": ["*.json"],
+        # Read at runtime by montecarlo/constants.py:get_known_data_platforms().
+        "datahub.ingestion.autogenerated.connector_registry": ["datahub.json"],
+        "datahub.ingestion.source.odcs.odcs_schema": ["*.json"],
         "datahub.cli.gql": ["*.gql"],
         "datahub.cli.resources": ["*.md"],
         "datahub.cli.datapack.resources": ["*.md", "*.json"],
