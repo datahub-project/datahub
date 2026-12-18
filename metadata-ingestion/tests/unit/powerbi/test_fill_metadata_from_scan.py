@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Set, cast
 from unittest import mock
 
 import pytest
+import requests
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.powerbi.config import (
@@ -34,7 +35,10 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_tiles,
     new_powerbi_user,
 )
-from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
+from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import (
+    AdminScanDeniedError,
+    PowerBiAPI,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
 )
@@ -184,34 +188,57 @@ def test_fill_metadata_populates_fabric_artifacts_from_scan_response():
     assert ws_a.fabric_artifacts["lake-1"].artifact_type == "Lakehouse"
 
 
-def test_fill_metadata_warns_per_workspace_when_scan_api_fails():
-    """``_get_scan_result`` swallows HTTP errors (401/403/429/5xx) and returns
-    None. Each requested workspace must surface an Incomplete Scan Metadata
-    warning in the source report so the gap is discoverable; otherwise the
-    failure is invisible outside raw logs."""
+@pytest.mark.parametrize(
+    "scan_patch,expect_failure",
+    [
+        pytest.param(
+            {"side_effect": AdminScanDeniedError()}, False, id="admin_api_denied_warns"
+        ),
+        # What AdminAPIResolver.get_scan_result returns for a scan with no workspaces.
+        pytest.param({"return_value": None}, True, id="empty_scan_fails"),
+    ],
+)
+def test_fill_metadata_reports_each_workspace_when_scan_has_no_result(
+    scan_patch: Dict[str, Any], expect_failure: bool
+) -> None:
+    """Denied admin access holds on every run, so it stays a warning. An empty
+    scan drops the datasets the scan provides, so it is a failure, or
+    stale-entity removal soft-deletes them."""
     api = _make_api()
     requested = [_make_workspace("WS-A"), _make_workspace("WS-B", name="Sales")]
-    with mock.patch.object(api, "_get_scan_result", return_value=None):
+    with mock.patch.object(api, "_get_scan_result", **scan_patch):
         excluded = api.fill_metadata_from_scan_result(workspaces=requested)
 
-    assert excluded == set(), (
-        "No workspaces are excluded by a failed scan — they must still flow "
-        "into Phase 2 with empty scan_result"
-    )
-    warnings_by_ctx = {
-        ctx: w
-        for w in api.reporter.warnings
-        if w.title == "Incomplete Scan Metadata"
-        for ctx in (w.context or [])
-    }
-    assert any("WS-A" in c for c in warnings_by_ctx), (
-        f"WS-A must be flagged with Incomplete Scan Metadata; "
-        f"got contexts={list(warnings_by_ctx)}"
-    )
-    assert any("WS-B" in c for c in warnings_by_ctx), (
-        f"WS-B must be flagged with Incomplete Scan Metadata; "
-        f"got contexts={list(warnings_by_ctx)}"
-    )
+    assert excluded == set()
+    title = "Incomplete Scan Metadata"
+    failed = [f for f in api.reporter.failures if f.title == title]
+    warned = [w for w in api.reporter.warnings if w.title == title]
+    reported, other = (failed, warned) if expect_failure else (warned, failed)
+    contexts = [c for entry in reported for c in entry.context]
+    assert any("WS-A" in c for c in contexts), contexts
+    assert any("WS-B" in c for c in contexts), contexts
+    assert other == []
+
+
+def _http_error(status_code: int) -> requests.exceptions.HTTPError:
+    response = requests.Response()
+    response.status_code = status_code
+    return requests.exceptions.HTTPError(response=response)
+
+
+def test_get_scan_result_tells_denied_admin_access_from_other_errors() -> None:
+    api = _make_api()
+    resolver = api._PowerBiAPI__admin_api_resolver  # type: ignore[attr-defined]
+    with (
+        mock.patch.object(resolver, "create_scan_job", side_effect=_http_error(403)),
+        pytest.raises(AdminScanDeniedError),
+    ):
+        api._get_scan_result(["WS-A"])
+    with (
+        mock.patch.object(resolver, "create_scan_job", side_effect=_http_error(500)),
+        pytest.raises(requests.exceptions.HTTPError),
+    ):
+        api._get_scan_result(["WS-A"])
 
 
 def test_get_workspaces_does_not_set_fabric_artifacts_from_groups_payload():
@@ -896,12 +923,13 @@ def test_get_workunits_internal_phase1_batch_failure_isolates_other_batches(capl
     )
 
     # context is a LossyList[str] (one entry per workspace in the failed batch);
-    # flatten across all "Incomplete Scan Metadata" warnings.
+    # flatten across all "Incomplete Scan Metadata" failures. admin_scan mode
+    # gets its datasets from the scan, so a failed batch must stop stale removal.
     warned_contexts = [
         ctx
-        for w in source.reporter.warnings
-        if w.title == "Incomplete Scan Metadata"
-        for ctx in w.context
+        for f in source.reporter.failures
+        if f.title == "Incomplete Scan Metadata"
+        for ctx in f.context
     ]
     assert any("WS-2" in c for c in warned_contexts), (
         f"WS-2 (in failed batch) must be flagged with Incomplete Scan Metadata; got {warned_contexts}"
@@ -914,8 +942,8 @@ def test_get_workunits_internal_phase1_batch_failure_isolates_other_batches(capl
     )
 
     # Regression guard: the Phase 1 except block must not emit a separate
-    # batch-level logger.warning on top of the per-workspace reporter.warning.
-    # reporter.warning(exc=...) already records the traceback once per
+    # batch-level logger.warning on top of the per-workspace reporter.failure.
+    # reporter.failure(exc=...) already records the traceback once per
     # workspace; an additional standalone logger.warning would produce N+1
     # overlapping log entries for a single failure.
     batch_level_lines = [
@@ -926,7 +954,7 @@ def test_get_workunits_internal_phase1_batch_failure_isolates_other_batches(capl
         and not any(f"WS-{i}" in r.getMessage() for i in range(4))
     ]
     assert batch_level_lines == [], (
-        "Phase 1 must not double-log: only per-workspace reporter.warning "
+        "Phase 1 must not double-log: only per-workspace reporter.failure "
         f"entries are expected; got extra batch-level lines: "
         f"{[r.getMessage() for r in batch_level_lines]}"
     )
