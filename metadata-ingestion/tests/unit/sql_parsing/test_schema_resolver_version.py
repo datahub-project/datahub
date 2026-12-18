@@ -99,6 +99,8 @@ def test_readable_marker_states(
     if expected == "v2" and mode == "shadow":
         expected = "shadow"
     assert version == resolver.version == expected
+    # Read once per graph, whatever it says.
+    assert get_aspect.call_count == 1
     assert get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
 
 
