@@ -508,21 +508,21 @@ def get_sql_agg_query_log() -> str:
     return os.getenv("DATAHUB_SQL_AGG_QUERY_LOG", "DISABLED")
 
 
-SchemaResolverV2Mode = Literal["false", "true", "shadow"]
+# "shadow": v2 runs alongside v1, and v1 answers.
+SchemaResolverVersion = Literal["v1", "v2", "shadow"]
 
 
-def get_schema_resolver_v2_mode() -> SchemaResolverV2Mode:
-    """DATAHUB_SCHEMA_RESOLVER_V2: "true" runs SchemaResolver v2, "shadow" runs it
-    alongside v1 (which still answers), "false" or unset runs v1. Any other value
-    runs v1 with a warning."""
+def get_configured_schema_resolver_version() -> SchemaResolverVersion:
+    """The SchemaResolver version DATAHUB_SCHEMA_RESOLVER_V2 asks for: "true" is v2,
+    "shadow" is shadow, "false" or unset is v1. Any other value is v1 with a warning."""
     value = os.getenv("DATAHUB_SCHEMA_RESOLVER_V2", "").strip().lower()
     if value == "true":
-        return "true"
+        return "v2"
     if value == "shadow":
         return "shadow"
     if value not in ("", "false"):
         _warn_unrecognized_schema_resolver_v2(value)
-    return "false"
+    return "v1"
 
 
 @functools.lru_cache(maxsize=None)

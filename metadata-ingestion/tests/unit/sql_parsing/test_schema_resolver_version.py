@@ -140,11 +140,16 @@ def test_unreadable_marker_in_shadow_runs_v1(
     assert resolver.version == "v1"
 
 
-def test_no_graph_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without a graph there is no marker to read and nothing to search.
-    monkeypatch.setenv(_ENV_VAR, "true")
+@pytest.mark.parametrize(
+    "mode, expected", [("", "v1"), ("true", "v2"), ("shadow", "shadow")]
+)
+def test_no_graph_runs_the_configured_version(
+    monkeypatch: pytest.MonkeyPatch, mode: str, expected: str
+) -> None:
+    # Without a graph nothing is searched, so there is no backfill to wait for.
+    monkeypatch.setenv(_ENV_VAR, mode)
     resolver = make_schema_resolver(platform="snowflake", graph=None)
-    assert resolver.version == "v1"
+    assert resolver.version == expected
 
 
 @pytest.mark.parametrize(

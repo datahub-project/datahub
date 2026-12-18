@@ -8,7 +8,6 @@ from typing import (
     Dict,
     Iterable,
     List,
-    Literal,
     Optional,
     Protocol,
     Set,
@@ -19,6 +18,7 @@ from requests.models import HTTPError
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
+from datahub.configuration.env_vars import SchemaResolverVersion
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -45,9 +45,6 @@ SchemaInfo = Dict[str, str]
 # instead of failing the run.
 # OSError covers timeouts, connection and HTTP errors; ValueError covers JSON errors.
 _GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
-
-# "shadow": v2 runs alongside v1, and v1 answers.
-SchemaResolverVersion = Literal["v1", "v2", "shadow"]
 
 
 @dataclass
