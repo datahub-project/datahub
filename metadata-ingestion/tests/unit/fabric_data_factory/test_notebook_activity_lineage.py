@@ -295,3 +295,4 @@ def test_a_lookup_that_finds_no_tables_keeps_earlier_lineage() -> None:
         e for e in emitted if isinstance(e, DataJob) and e.name == "run_notebook"
     )
     assert notebook_job._get_aspect(DataJobInputOutputClass) is None
+    assert [e for e in emitted if isinstance(e, MetadataWorkUnit)]
