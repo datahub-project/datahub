@@ -112,24 +112,32 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     if (!VersioningSideEffectSupport.isRollback(operationContext)) {
       return Stream.empty();
     }
-    final List<MCPItem> resends = new ArrayList<>();
+    // One re-send per version: a rollback restores a version's row and its set's pointer in the
+    // same pass, and both re-send that version's stored row.
+    final Map<Urn, MCPItem> resends = new LinkedHashMap<>();
     for (MCLItem mcl : mclItems) {
       if (mcl.getChangeType() != ChangeType.UPSERT) {
         continue;
       }
       if (VERSION_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
         // The stored row, not the change log's copy: the re-send applies only to that row.
+        if (resends.containsKey(mcl.getUrn())) {
+          continue;
+        }
         final SystemAspect row =
             VersioningSideEffectSupport.storedVersionPropertiesRow(
                 operationContext, mcl.getUrn(), retrieverContext);
         if (row != null) {
           VersioningSideEffectSupport.rollbackResend(
                   operationContext, mcl.getUrn(), row, mcl.getAuditStamp(), retrieverContext)
-              .ifPresent(resends::add);
+              .ifPresent(resend -> resends.put(mcl.getUrn(), resend));
         }
       } else if (VERSION_SET_PROPERTIES_ASPECT_NAME.equals(mcl.getAspectName())) {
         final VersionSetProperties restored = mcl.getAspect(VersionSetProperties.class);
-        if (restored == null || !restored.hasLatest() || restored.hasHead()) {
+        if (restored == null
+            || !restored.hasLatest()
+            || restored.hasHead()
+            || resends.containsKey(restored.getLatest())) {
           continue;
         }
         final SystemAspect pointer =
@@ -152,10 +160,10 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
                 pointer,
                 mcl.getAuditStamp(),
                 retrieverContext)
-            .ifPresent(resends::add);
+            .ifPresent(resend -> resends.put(restored.getLatest(), resend));
       }
     }
-    return resends.stream();
+    return resends.values().stream();
   }
 
   /** A versionProperties write of this batch, with the member it makes. */
