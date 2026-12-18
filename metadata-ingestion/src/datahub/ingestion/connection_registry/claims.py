@@ -301,7 +301,10 @@ def _settle(
         key=lambda h: h.pipeline,
     )
     identity = {fp for h in info.holders for fp in h.fingerprints}
-    info.fingerprints = sorted(identity)
+    if info.origin != DataPlatformConnectionClaimOriginClass.MANUAL:
+        # A manual claim keeps the fingerprints recorded with it: connectors that
+        # confirm it add holders but do not rewrite what an operator stated.
+        info.fingerprints = sorted(identity)
     if identity and any(
         c.instance != info.instance
         and c.fingerprints
@@ -320,6 +323,23 @@ def _holder_fingerprints(
     info: Optional[DataPlatformConnectionInfoClass],
 ) -> Dict[str, List[str]]:
     return {h.pipeline: list(h.fingerprints) for h in info.holders} if info else {}
+
+
+def _last_fingerprints(
+    info: Optional[DataPlatformConnectionInfoClass], pipeline_name: Optional[str]
+) -> List[str]:
+    """The server this pipeline last reported on the claim, as a holder or as a
+    conflict. A run that cannot read its server keeps it, so a later split is still
+    seen."""
+    if info is None or not pipeline_name:
+        return []
+    for holder in info.holders:
+        if holder.pipeline == pipeline_name:
+            return list(holder.fingerprints)
+    for conflict in info.conflicts:
+        if conflict.pipeline == pipeline_name:
+            return list(conflict.fingerprints)
+    return []
 
 
 def _holders(
@@ -351,16 +371,7 @@ def _with_conflict(
     instead of presenting the claim's. What the claim says is unchanged. The conflict
     records the server this pipeline read, so a different server behind the same
     address is told apart from the same server under another name."""
-    known = list(fingerprints) or _holder_fingerprints(existing).get(pipeline_name, [])
-    if not known:
-        known = next(
-            (
-                list(c.fingerprints)
-                for c in existing.conflicts
-                if c.pipeline == pipeline_name
-            ),
-            [],
-        )
+    known = list(fingerprints) or _last_fingerprints(existing, pipeline_name)
     conflicted = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
     conflicted.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
     conflicted.conflicts = sorted(
@@ -464,10 +475,12 @@ def _desired_claim(
                 )
     if pipeline_name:
         # A run that could not read the server's identity keeps the one it read before.
-        own = list(claim.fingerprints) or previous_fingerprints.get(pipeline_name, [])
+        own = list(claim.fingerprints) or _last_fingerprints(existing, pipeline_name)
         if own:
             fingerprints[pipeline_name] = own
-    env: Optional[str] = None if joined_on_other_env else claim.env
+    # An operator's manual claim states its env; recipes that join it do not clear it.
+    manual_write = origin == DataPlatformConnectionClaimOriginClass.MANUAL
+    env: Optional[str] = None if joined_on_other_env and not manual_write else claim.env
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
             env = None
@@ -475,6 +488,13 @@ def _desired_claim(
         # connector agrees with stays a manual claim.
         if _precedence(existing.origin) > _precedence(origin):
             origin = existing.origin
+    stated: List[str] = []
+    if origin == DataPlatformConnectionClaimOriginClass.MANUAL:
+        stated = (
+            list(existing.fingerprints)
+            if pipeline_name and existing is not None and same_instance
+            else sorted(claim.fingerprints)
+        )
     return _settle(
         DataPlatformConnectionInfoClass(
             platform=claim.key.platform_urn,
@@ -485,6 +505,7 @@ def _desired_claim(
             conflicts=conflicts,
             origin=origin,
             state=DataPlatformConnectionClaimStateClass.ACTIVE,
+            fingerprints=stated,
             holders=_holders(sorted(claimed_by), fingerprints),
             normalizerVersion=NORMALIZER_VERSION,
         ),
@@ -856,24 +877,21 @@ def _write_versioned(
 
 def _another_server_on_the_instance(
     claim: ConnectionClaim,
-    existing: Optional[DataPlatformConnectionInfoClass],
     desired: DataPlatformConnectionInfoClass,
     pipeline_name: Optional[str],
 ) -> List[str]:
-    """A report entry when this recipe holds a claim with other recipes for the same
-    instance, and its server shares no identity with one of theirs; none otherwise.
-    Each other holder is compared on its own: with two recipes on each server, every
-    recipe finds its peer in the pooled identity. The only holder pointing the
+    """A report entry when this recipe holds the claim as written with another recipe
+    whose server shares no identity with its own; none otherwise. Each other holder is
+    compared on its own: with two recipes on each server, every recipe finds its peer
+    in the pooled identity. Checked on the claim as written, so the run that moves a
+    claim onto another server's instance is warned too. The only holder pointing the
     address at a new server is not a second server."""
-    if existing is None or existing.instance != desired.instance:
-        return []
-    own = set(claim.fingerprints)
+    servers = _holder_fingerprints(desired)
+    own = set(servers.get(pipeline_name or "", []))
     others = [
-        set(h.fingerprints)
-        for h in existing.holders
-        if h.pipeline != pipeline_name
-        and h.pipeline in existing.claimedBy
-        and h.fingerprints
+        set(fps)
+        for pipeline, fps in servers.items()
+        if pipeline != pipeline_name and fps
     ]
     if not own or all(own & other for other in others):
         return []
@@ -918,11 +936,6 @@ def _claim_one(
         unchanged = False
         as_conflict = False
         desired = _desired_claim(claim, existing, pipeline_name, origin)
-        # Resolving is unchanged: consumers get the instance both recipes emit. The
-        # recipes' own tables already collide under it, which only they can fix.
-        shared_instance.extend(
-            _another_server_on_the_instance(claim, existing, desired, pipeline_name)
-        )
         if (
             existing is not None
             and existing.instance != desired.instance
@@ -984,6 +997,11 @@ def _claim_one(
                 env_conflicts.append(
                     f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
                 )
+        # Resolving is unchanged: consumers get the instance both recipes emit. The
+        # recipes' own tables already collide under it, which only they can fix.
+        shared_instance.extend(
+            _another_server_on_the_instance(claim, desired, pipeline_name)
+        )
         if existing == desired:
             unchanged = True
             return None
@@ -1050,8 +1068,11 @@ def _withdraw_instance(
             ]
             agreed.claimedBy = sorted({*existing.claimedBy, pipeline_name})
             known = _holder_fingerprints(existing)
-            if claim.fingerprints:
-                known[pipeline_name] = list(claim.fingerprints)
+            own = list(claim.fingerprints) or _last_fingerprints(
+                existing, pipeline_name
+            )
+            if own:
+                known[pipeline_name] = own
             agreed.holders = _holders(agreed.claimedBy, known)
             _settle(agreed, existing)
             return None if agreed == existing else agreed
@@ -1077,8 +1098,11 @@ def _withdraw_instance(
             for c in existing.conflicts:
                 if c.instance is None:
                     known[c.pipeline] = list(c.fingerprints)
-            if claim.fingerprints:
-                known[pipeline_name] = list(claim.fingerprints)
+            own = list(claim.fingerprints) or _last_fingerprints(
+                existing, pipeline_name
+            )
+            if own:
+                known[pipeline_name] = own
             withdrawn.holders = _holders(withdrawn.claimedBy, known)
             withdrew = True
             return _settle(withdrawn, existing)
