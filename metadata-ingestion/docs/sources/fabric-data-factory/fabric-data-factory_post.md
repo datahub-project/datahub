@@ -8,11 +8,11 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 The connector extracts **dataset-level lineage** from these Fabric activity types:
 
-| Activity Type      | Lineage Behavior                                                       |
-| ------------------ | ---------------------------------------------------------------------- |
-| **Copy**           | Creates lineage from input dataset(s) to output dataset                |
-| **InvokePipeline** | Creates pipeline-to-pipeline lineage to the child pipeline             |
-| **Notebook**       | Links the step to the notebook it runs                                 |
+| Activity Type      | Lineage Behavior                                           |
+| ------------------ | ---------------------------------------------------------- |
+| **Copy**           | Creates lineage from input dataset(s) to output dataset    |
+| **InvokePipeline** | Creates pipeline-to-pipeline lineage to the child pipeline |
+| **Notebook**       | Links the step to the notebook it runs                     |
 
 Lineage is enabled by default (`include_lineage: true`).
 
