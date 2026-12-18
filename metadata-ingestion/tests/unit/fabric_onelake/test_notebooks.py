@@ -276,6 +276,61 @@ def test_inline_content_after_language_selector_is_kept() -> None:
     assert "%%sql" not in logic
 
 
+def test_comment_naming_a_section_keyword_stays_in_the_cell() -> None:
+    source = """# CELL ********************
+
+df = spark.read.table("my_table")
+# METADATA cleanup below
+df.write.saveAsTable("my_output")
+
+# METADATA ********************
+
+# META {"language": "python"}
+"""
+    logic = notebook_view_logic(source, "python")
+    assert logic is not None
+    assert 'df.write.saveAsTable("my_output")' in logic
+    assert "# META {" not in logic
+
+
+def test_sql_notebook_cells_use_the_sql_comment_prefix() -> None:
+    source = """-- CELL ********************
+
+SELECT col_a FROM my_table
+
+-- METADATA ********************
+
+-- META {"language": "sparksql"}
+
+-- CELL ********************
+
+SELECT col_b FROM my_table
+"""
+    logic = notebook_view_logic(source, "sparksql")
+    assert logic is not None
+    assert "SELECT col_a FROM my_table" in logic
+    assert "SELECT col_b FROM my_table" in logic
+    assert "META {" not in logic
+
+
+def test_windows_line_endings_still_split_cells() -> None:
+    logic = notebook_view_logic(_FABRIC_SOURCE.replace("\n", "\r\n"), "python")
+    assert logic is not None
+    assert "META" not in logic
+    assert "# \u2500\u2500 Cell 2 \u2500\u2500" in logic
+
+
+def test_a_comment_starting_with_magic_is_not_a_magic_prefix() -> None:
+    source = """# CELL ********************
+
+# MAGICAL numbers below
+x = 42
+"""
+    logic = notebook_view_logic(source, "python")
+    assert logic is not None
+    assert "# MAGICAL numbers below" in logic
+
+
 def test_notebook_view_logic_empty_is_none() -> None:
     assert notebook_view_logic(None, "python") is None
     assert notebook_view_logic("   ", "python") is None
