@@ -342,6 +342,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # per workspace/item and reused across all shortcuts in the run.
         self._workspace_display_names: Dict[str, Optional[str]] = {}
         self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
+        # Spark writes only to lakehouses, so only they resolve catalog writes.
+        self._lakehouse_names: Dict[Tuple[str, str], Optional[str]] = {}
         # Notebooks are deferred until every workspace is scanned, so their
         # process view is emitted after the tables it links to.
         self._pending_notebooks: list[PendingNotebook] = []
@@ -599,6 +601,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     self._item_display_names[(workspace.id, lakehouse.id)] = (
                         lakehouse.name
                     )
+                    self._lakehouse_names[(workspace.id, lakehouse.id)] = lakehouse.name
                     # Filter lakehouses
                     if not self.config.lakehouse_pattern.allowed(lakehouse.name):
                         self.report.report_lakehouse_filtered(lakehouse.name)
@@ -1632,7 +1635,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         name, not id. A name shared by two items cannot be resolved safely.
         """
         by_name: Dict[Tuple[str, str], Optional[Tuple[str, str]]] = {}
-        for (workspace_id, item_id), item_name in self._item_display_names.items():
+        for (workspace_id, item_id), item_name in self._lakehouse_names.items():
             workspace_name = self._workspace_display_names.get(workspace_id)
             if not workspace_name or not item_name:
                 continue

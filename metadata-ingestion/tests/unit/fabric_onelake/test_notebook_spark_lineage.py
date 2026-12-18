@@ -600,7 +600,7 @@ def test_source_resolves_item_names_and_refuses_shared_ones() -> None:
     source = FabricOneLakeSource.__new__(FabricOneLakeSource)
     other_ws = "33333333-3333-3333-3333-333333333333"
     source._workspace_display_names = {WS: "Sales", other_ws: "Ops"}
-    source._item_display_names = {
+    source._lakehouse_names = {
         (WS, LH): "LH_Gold",
         (other_ws, "a"): "lh_dup",
         (other_ws, "b"): "lh_dup",
@@ -611,3 +611,18 @@ def test_source_resolves_item_names_and_refuses_shared_ones() -> None:
     assert resolve("sales", "lh_gold") == (WS, LH)
     assert resolve("ops", "lh_dup") is None
     assert resolve("sales", "missing") is None
+
+
+def test_catalog_write_under_an_execute_header_is_resolved() -> None:
+    namespace = _catalog_namespace("default", "sales", "lh_gold", "gold")
+    plan = f"""== Physical Plan ==
+Execute CreateDataSourceTableAsSelectCommand (1)
+
+
+(1) Execute CreateDataSourceTableAsSelectCommand
+Arguments: `{namespace}`.`gold_orders`, ErrorIfExists, [id]
+"""
+
+    lineage = extract_spark_lineage([plan], _resolver)
+
+    assert list(lineage) == [SparkTableRef(WS, LH, "gold_orders", "gold")]

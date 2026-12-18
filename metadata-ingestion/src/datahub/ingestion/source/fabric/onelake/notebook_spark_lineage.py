@@ -42,14 +42,15 @@ _CATALOG_WRITE_RE = re.compile(
     r"|InsertIntoStatement|WriteToDataSourceV2)(?:Exec(?:V\d+)?)?\b"
 )
 
-# A plan node header, `(3) AtomicReplaceTableAsSelect`, and its arguments line.
-_PLAN_NODE_RE = re.compile(r"^\((?P<num>\d+)\) (?P<node>\S+)")
+# A plan node header, `(3) AtomicReplaceTableAsSelect` or
+# `(1) Execute InsertIntoHadoopFsRelationCommand`, and its arguments line.
+_PLAN_NODE_RE = re.compile(r"^\((?P<num>\d+)\) (?:Execute )?(?P<node>\S+)")
 _PLAN_ARGUMENTS_PREFIX = "Arguments: "
 
 # Fabric names a catalog table `<namespace>.<table>`, where the namespace is the
 # base32hex of `<catalog>%<workspace>%<item>[%<schema>]` (lowercase, unpadded).
 _CATALOG_IDENT_RE = re.compile(
-    r"(?<![\w.@])(?P<namespace>[0-9a-v]{16,})\.`?(?P<table>[A-Za-z0-9_]+)`?"
+    r"(?<![\w.@])`?(?P<namespace>[0-9a-v]{16,})`?\.`?(?P<table>[A-Za-z0-9_]+)`?"
 )
 _NAMESPACE_SEPARATOR = "%"
 
