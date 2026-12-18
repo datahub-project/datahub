@@ -266,10 +266,17 @@ class TestSqlEndpointDependencyValidator:
         assert custom.extract_owners.ownership_type == "urn:li:ownershipType:architect"
         assert custom.extract_owners.cascade_ownership is False
 
+    @pytest.mark.parametrize(
+        "ownership_type",
+        ["not-a-type", "CUSTOM", "urn:li:ownershipType:", "urn:li:corpuser:x"],
+    )
+    def test_ownership_type_rejects_unknown_and_bare_custom(
+        self, ownership_type: str
+    ) -> None:
         with pytest.raises(ValidationError):
             FabricOneLakeSourceConfig(
                 credential=AzureCredentialConfig(),
-                extract_owners={"ownership_type": "not-a-type"},
+                extract_owners={"ownership_type": ownership_type},
             )
 
     def test_usage_requires_enabled_sql_endpoint(self) -> None:

@@ -57,6 +57,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.auth import FabricAuthHelper
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace, WorkspaceKey
+from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
 from datahub.ingestion.source.fabric.common.sensitivity import (
     SENSITIVITY_LABEL_CAPABILITY,
     SensitivityLabelEmitter,
@@ -203,9 +204,10 @@ class WarehouseSchemaKey(WarehouseKey):
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
 @capability(
     SourceCapability.OWNERSHIP,
-    "Optionally enabled via `extract_owners`. Item default identity "
+    "Enabled by default; disable with `extract_owners.enabled: false`. Item "
+    "default identity "
     "userPrincipalName, when the identity is a user. A warehouse or notebook "
-    "with no default identity uses creatorPrincipal from the admin item API. "
+    "with no default identity uses creatorPrincipal from the admin item API, which needs Fabric administrator rights. "
     "`extract_owners.ownership_type` sets the DataHub ownership type. "
     "Children inherit it when `extract_owners.cascade_ownership` is true.",
 )
@@ -455,6 +457,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Shortcut datasets wait until every table has been seen, so an origin
         # ingested later in the run can contribute column lineage.
         yield from self._emit_deferred_shortcut_datasets()
+        report_owner_lookup_gaps(self.report, self.client_report)
 
         # Drain the aggregator. Emits view lineage and (when usage is enabled)
         # datasetUsageStatistics / operation aspects. Deferred to the end so
