@@ -933,17 +933,12 @@ def _claim_one(
     result = _write_versioned(
         graph, claim.key.urn, _noting_conflicts(_build, conflicted)
     )
-    for entry in rejected:
-        report.claims_rejected.append(entry)
-    for entry in outranked:
-        report.claims_outranked.append(entry)
-    for entry in env_conflicts:
-        report.claims_env_conflicts.append(entry)
-    for entry in shared_instance:
-        report.claims_shared_instance.append(entry)
+    report.claims_rejected.extend(rejected)
+    report.claims_outranked.extend(outranked)
+    report.claims_env_conflicts.extend(env_conflicts)
+    report.claims_shared_instance.extend(shared_instance)
     if result.error is None:
-        for entry in conflicted:
-            report.claims_conflicted.append(entry)
+        report.claims_conflicted.extend(conflicted)
     if unchanged:
         report.claims_unchanged += 1
     if result.error is not None:
