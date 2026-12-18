@@ -177,6 +177,41 @@ PowerBI Source will extract lineage for the below listed PowerBI Data Sources:
 
 Native SQL query parsing is supported for `Snowflake`, `Amazon Redshift`, `Oracle`, and ODBC data sources.
 
+#### Semantic Model and Metric Entities
+
+In the classic shape each Power BI dataset is a `Semantic Model` **container** whose tables are `Table` datasets, and measures are schema fields on those tables.
+
+With `emit_semantic_model_entities` on, each Power BI dataset maps to first-class semantic entities instead:
+
+- the dataset becomes a **`semanticModel`** entity, filed under its workspace,
+- each table becomes a logical dataset with subtype **`Semantic Model Dataset`**. It keeps its dataset URN and every aspect of the classic shape (schema, lineage, ownership, tags), and its columns and measures are annotated as dimensions and measures,
+- each measure becomes a **`metric`** entity with its DAX expression. It reads its own table and the tables its DAX references, and with `extract_column_level_lineage` the fields too.
+
+Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical table`.
+
+Settings:
+
+- **The default follows the server:** on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, off for OSS and older Cloud servers. Set `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
+- **It needs `include_workspace_name_in_dataset_urn: true`**, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
+- **`extract_datasets_to_containers` has no effect:** the semanticModel replaces the dataset container.
+
+Switching between the shapes, in either direction:
+
+- **Run with a `stateful_ingestion` block enabled in the recipe.** Stale-entity removal then deletes what only the previous shape emitted: the dataset containers (with `extract_datasets_to_containers`) when turning it on, the semanticModel and metric entities when turning it off. Removal is skipped for a run that reports a failure. When more than `fail_safe_threshold` (75% by default) of the previous entities would go, removal is skipped and the run fails, which turning it off can trigger.
+- **Tables keep their URNs.** The first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations stay on the tables, pointing at the removed model, until the tables are deleted.
+
+:::caution Pin the setting
+Left unset, the shape is decided on every run from the server version and the Metrics setting, so a server upgrade or a failed server check can switch it. Removed entities are soft-deleted: what you added to them in DataHub (documentation, owners, glossary terms, tags, domains) is hidden with them and comes back if they are restored. Set `emit_semantic_model_entities` to `true` or `false` to keep one shape.
+:::
+
+```yaml
+source:
+  type: powerbi
+  config:
+    emit_semantic_model_entities: true
+    include_workspace_name_in_dataset_urn: true
+```
+
 #### ODBC Hierarchical Navigation
 
 When a table navigates an ODBC source (`Odbc.DataSource(..., [HierarchicalNavigation=true])`), the upstream URN is built from the navigation levels in the shape that platform's own source plugin emits:

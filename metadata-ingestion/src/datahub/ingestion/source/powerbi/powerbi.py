@@ -60,6 +60,9 @@ from datahub.ingestion.source.common.m_query.config import (
     PowerBIPlatformDetail,
     SupportedDataPlatform,
 )
+from datahub.ingestion.source.common.semantic_model_gate import (
+    resolve_and_report_emission,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIAssetSubTypes,
     BIContainerSubTypes,
@@ -93,6 +96,10 @@ from datahub.ingestion.source.powerbi.powerbi_selection import (
     WORKSPACE_TYPE_FILTER,
     WorkspaceFacts,
     workspace_verdict,
+)
+from datahub.ingestion.source.powerbi.powerbi_semantic_model import (
+    MeasureUpstreams,
+    PowerBiSemanticModelMapper,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.composite_model import (
     remote_model_key,
@@ -162,6 +169,7 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
 )
 from datahub.metadata.urns import ChartUrn, DatasetUrn
+from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sqlglot_lineage import ColumnLineageInfo, ColumnRef
 from datahub.utilities.dedup_list import deduplicate_list
 from datahub.utilities.file_backed_collections import FileBackedDict
@@ -404,6 +412,24 @@ class _ModelReferenceResolver:
             resolved = self.field_urn(reference.table, reference.field)
         return self._record(measure.name, _reference_text(reference), resolved)
 
+    def own_column_field_urn(
+        self,
+        measure: powerbi_data_classes.Measure,
+        reference: powerbi_data_classes.DaxFieldReference,
+    ) -> Optional[str]:
+        """resolve_measure_reference skips own-table columns (self-edges on the
+        table), but a metric reads them like any other field."""
+        if reference.table is None:
+            if self.measure_owner(reference.field) is not None or _in_iterator(
+                measure, reference
+            ):
+                return None
+        elif reference.table.casefold() != self.table.name.casefold():
+            return None
+        if not self._is_own_column(reference.field):
+            return None
+        return self.field_urn(self.table.name, reference.field)
+
     def resolve_column_reference(
         self,
         column: powerbi_data_classes.Column,
@@ -567,6 +593,10 @@ class Mapper:
         self._workspaces: Mapping[str, powerbi_data_classes.Workspace] = {}
         self._emitted_workspace_urns: Set[str] = set()
         self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
+
+        self._semantic_mapper = PowerBiSemanticModelMapper(
+            config=config, reporter=reporter, tables=self
+        )
 
     @contextmanager
     def workspace_context(
@@ -2252,6 +2282,7 @@ class Mapper:
         dataset_key = (
             self.make_container_key_for_dataset(dataset)
             if self.__config.extract_datasets_to_containers
+            and not self.__config.emit_semantic_model_entities
             else None
         )
         if workspace_container_key is not None and (
@@ -2263,6 +2294,11 @@ class Mapper:
                     workspace_container_key,
                     dataset.workspace_name,
                 )
+        if self.__config.emit_semantic_model_entities:
+            return self._semantic_mapper.emit(
+                dataset, workspace, workspace_container_key
+            )
+
         if dataset_key is not None:
             dataset_mcps.extend(
                 self.generate_container_for_dataset(
@@ -2273,50 +2309,11 @@ class Mapper:
             )
 
         for table in dataset.tables:
-            # Create a URN for dataset
-            ds_urn = self.make_dataset_urn_for_table(table)
-
-            logger.debug(f"dataset_urn={ds_urn}")
-            if table.expression:
-                dataset_mcps.append(
-                    # A semantic-model table keeps the viewLogic it always
-                    # had, with "" collapsed to ", so its output is unchanged.
-                    self._view_properties_mcp(
-                        ds_urn,
-                        native_sql_parser.remove_special_characters(table.expression),
-                        materialized=False,
-                    )
-                )
-            if self.__config.extract_dataset_schema:
-                dataset_mcps.extend(self.extract_dataset_schema(table, ds_urn))
-
-            # normally, the person who configures the dataset will be the most accurate person for ownership
-            if (
-                self.__config.extract_ownership
-                and self.__config.ownership.dataset_configured_by_as_owner
-                and dataset.configuredBy
-            ):
-                user_urn = self.create_datahub_owner_urn(dataset.configuredBy)
-                owner_class = OwnerClass(owner=user_urn, type=OwnershipTypeClass.NONE)
-                dataset_mcps.append(
-                    MetadataChangeProposalWrapper(
-                        entityUrn=ds_urn,
-                        aspect=OwnershipClass(owners=[owner_class]),
-                    )
-                )
-
             dataset_mcps.extend(
-                self._dataset_identity_mcps(
-                    ds_urn,
-                    properties=DatasetPropertiesClass(
-                        name=table.name,
-                        # TMDL `///` table doc comments are more specific than
-                        # the dataset description; the scan API never supplies
-                        # them.
-                        description=table.description or dataset.description,
-                        externalUrl=dataset.webUrl,
-                        customProperties=self._table_custom_properties(table, dataset),
-                    ),
+                self.table_mcps(
+                    dataset,
+                    table,
+                    workspace,
                     subtype=BIContainerSubTypes.POWERBI_DATASET_TABLE,
                     browse_path=[
                         BrowsePathEntryClass(
@@ -2330,29 +2327,124 @@ class Mapper:
                             else None,
                         ),
                     ],
+                    container_key=dataset_key
+                    if dataset_key is not None
+                    else workspace_container_key,
                 )
             )
 
-            if self.__config.extract_lineage is True:
-                dataset_mcps.extend(self.extract_lineage(table, ds_urn, workspace))
-
-            dataset_mcps.extend(self._refresh_operation_mcps(dataset, ds_urn))
-
-            self.append_container_mcp(
-                dataset_mcps,
-                ds_urn,
-                dataset_key if dataset_key is not None else workspace_container_key,
-            )
-
-            self.append_tag_mcp(
-                dataset_mcps,
-                ds_urn,
-                Constant.DATASET,
-                dataset.tags,
-            )
-            self.extract_profile(dataset_mcps, dataset, table, ds_urn)
-
         return dataset_mcps
+
+    def table_mcps(
+        self,
+        dataset: powerbi_data_classes.PowerBIDataset,
+        table: powerbi_data_classes.Table,
+        workspace: powerbi_data_classes.Workspace,
+        *,
+        subtype: str,
+        browse_path: List[BrowsePathEntryClass],
+        container_key: Optional[ContainerKey],
+    ) -> List[MetadataChangeProposalWrapper]:
+        """Shared by the classic and semantic-model shapes, so a fix to one
+        reaches both."""
+        dataset_mcps: List[MetadataChangeProposalWrapper] = []
+        ds_urn = self.make_dataset_urn_for_table(table)
+
+        logger.debug(f"dataset_urn={ds_urn}")
+        if table.expression:
+            dataset_mcps.append(
+                # A semantic-model table keeps the viewLogic it always
+                # had, with "" collapsed to ", so its output is unchanged.
+                self._view_properties_mcp(
+                    ds_urn,
+                    native_sql_parser.remove_special_characters(table.expression),
+                    materialized=False,
+                )
+            )
+        if self.__config.extract_dataset_schema:
+            dataset_mcps.extend(self.extract_dataset_schema(table, ds_urn))
+
+        # normally, the person who configures the dataset will be the most accurate person for ownership
+        if (
+            self.__config.extract_ownership
+            and self.__config.ownership.dataset_configured_by_as_owner
+            and dataset.configuredBy
+        ):
+            user_urn = self.create_datahub_owner_urn(dataset.configuredBy)
+            owner_class = OwnerClass(owner=user_urn, type=OwnershipTypeClass.NONE)
+            dataset_mcps.append(
+                MetadataChangeProposalWrapper(
+                    entityUrn=ds_urn,
+                    aspect=OwnershipClass(owners=[owner_class]),
+                )
+            )
+
+        dataset_mcps.extend(
+            self._dataset_identity_mcps(
+                ds_urn,
+                properties=DatasetPropertiesClass(
+                    name=table.name,
+                    # TMDL `///` table doc comments are more specific than
+                    # the dataset description; the scan API never supplies
+                    # them.
+                    description=table.description or dataset.description,
+                    externalUrl=dataset.webUrl,
+                    customProperties=self._table_custom_properties(table, dataset),
+                ),
+                subtype=subtype,
+                browse_path=browse_path,
+            )
+        )
+
+        if self.__config.extract_lineage is True:
+            dataset_mcps.extend(self.extract_lineage(table, ds_urn, workspace))
+
+        dataset_mcps.extend(self._refresh_operation_mcps(dataset, ds_urn))
+
+        self.append_container_mcp(dataset_mcps, ds_urn, container_key)
+
+        self.append_tag_mcp(
+            dataset_mcps,
+            ds_urn,
+            Constant.DATASET,
+            dataset.tags,
+        )
+        self.extract_profile(dataset_mcps, dataset, table, ds_urn)
+        return dataset_mcps
+
+    def measure_upstreams(
+        self,
+        table: powerbi_data_classes.Table,
+        ds_urn: str,
+        measure: powerbi_data_classes.Measure,
+    ) -> MeasureUpstreams:
+        """Resolved as for classic fine-grained lineage, plus the measure's
+        own table."""
+        if table.dataset is None:
+            return MeasureUpstreams(datasets=[ds_urn], fields=[])
+        other_tables: List[UpstreamClass] = []
+        resolver = _ModelReferenceResolver(
+            table=table,
+            ds_urn=ds_urn,
+            upstream=other_tables,
+            table_urn=self.make_dataset_urn_for_table,
+            reporter=self.__reporter,
+            follow_dax_references=self.__config.extract_dax_reference_lineage,
+        )
+        fields: List[str] = []
+        for reference in measure.references:
+            field = resolver.own_column_field_urn(
+                measure, reference
+            ) or resolver.resolve_measure_reference(measure, reference)
+            if field is not None:
+                fields.append(field)
+        return MeasureUpstreams(
+            datasets=list(dict.fromkeys([ds_urn, *(u.dataset for u in other_tables)])),
+            fields=list(dict.fromkeys(fields)),
+        )
+
+    def take_semantic_model_entities(self) -> List[Entity]:
+        return self._semantic_mapper.take_entities()
 
     def paginated_report_datasource_urns(
         self,
@@ -3868,6 +3960,8 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             )  # Exit pipeline as we are not able to connect to PowerBI API Service. This exit will avoid raising
             # unwanted stacktrace on console
 
+        self._resolve_semantic_model_emission(ctx)
+
         self.mapper = Mapper(
             ctx,
             config,
@@ -4166,6 +4260,32 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 self.mapper.to_datahub_dataflow(dataflow=dataflow, workspace=workspace)
             )
 
+    def _resolve_semantic_model_emission(self, ctx: PipelineContext) -> None:
+        if not self.source_config.include_workspace_name_in_dataset_urn:
+            # Explicit true is rejected by the config validator, and auto-enable
+            # must not change every table URN, so skip the server probe.
+            self.source_config.emit_semantic_model_entities = False
+            self.reporter.semantic_model_emission_effective = False
+            self.reporter.semantic_model_emission_reason = (
+                "include_workspace_name_in_dataset_urn is false"
+            )
+            return
+        enabled = resolve_and_report_emission(
+            ctx.graph,
+            self.source_config.emit_semantic_model_entities,
+            self.reporter,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="Power BI datasets were emitted in the classic shape",
+        ).enabled
+        if enabled and self.source_config.extract_datasets_to_containers:
+            self.reporter.warning(
+                title="extract_datasets_to_containers Ignored",
+                message="Semantic model emission files each table under its "
+                "semanticModel, which replaces the Power BI dataset container, so "
+                "extract_datasets_to_containers has no effect.",
+            )
+        self.source_config.emit_semantic_model_entities = enabled
+
     def get_workspace_workunit(
         self, workspace: powerbi_data_classes.Workspace
     ) -> Iterable[MetadataWorkUnit]:
@@ -4213,6 +4333,10 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     yield wu
 
         yield from self.extract_independent_datasets(workspace)
+
+        # The semanticModel and metric entities of the datasets mapped above,
+        # in this workspace's stream so its stale-entity removal sees them.
+        yield from auto_workunit(self.mapper.take_semantic_model_entities())
 
     def _get_dashboard_patch_work_unit(
         self,

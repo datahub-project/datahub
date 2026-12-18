@@ -132,6 +132,10 @@ The [Cube](../../generated/ingestion/sources/cube.md) and [MicroStrategy](../../
 
 The [Databricks](../../generated/ingestion/sources/databricks.md) source emits a Semantic Model per metric view, a logical dataset per `source` / `joins` entry, and a Metric per measure. Set `include_metric_views: true`; `emit_semantic_model_entities` follows the server the same way as for Snowflake. This is in alpha.
 
+### From Power BI
+
+The [Power BI](../../generated/ingestion/sources/powerbi.md) source emits each Power BI dataset as a Semantic Model, its tables as Semantic Model Datasets (their URNs stay the same) and its measures as Metrics. It requires `include_workspace_name_in_dataset_urn: true`; with that set, `emit_semantic_model_entities` follows the server the same way as for Snowflake.
+
 ### From the DataHub Python SDK
 
 Emit metrics and semantic models programmatically from any script or connector using the high-level SDK builders (`datahub.sdk.SemanticModel`, `.Metric`, and `.SemanticModelDataset`):

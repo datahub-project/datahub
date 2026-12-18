@@ -110,6 +110,18 @@ class Workspace:
         return f"{self.name} ({self.id})"
 
 
+def workspace_dataset_identifier(
+    workspace_id: str,
+    workspace_name: str,
+    workspace_id_as_urn_part: Optional[bool] = False,
+) -> str:
+    """Workspace prefix of table URNs; semanticModel and metric paths build it
+    here too so they line up."""
+    if workspace_id_as_urn_part:
+        return workspace_id
+    return workspace_name.replace(" ", "_").lower()
+
+
 @dataclass
 class DataSource:
     id: str

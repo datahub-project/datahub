@@ -62,6 +62,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_dataset,
     new_powerbi_reports,
     urn_safe_name,
+    workspace_dataset_identifier,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
     AdminAPIResolver,
@@ -233,10 +234,8 @@ def form_full_table_name(
     )
 
     if config.include_workspace_name_in_dataset_urn:
-        workspace_identifier: str = (
-            workspace.id
-            if config.workspace_id_as_urn_part
-            else workspace.name.replace(" ", "_").lower()
+        workspace_identifier: str = workspace_dataset_identifier(
+            workspace.id, workspace.name, config.workspace_id_as_urn_part
         )
         full_table_name = f"{workspace_identifier}.{full_table_name}"
 
