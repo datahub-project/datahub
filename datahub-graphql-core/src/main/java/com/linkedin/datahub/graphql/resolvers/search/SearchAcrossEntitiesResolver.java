@@ -6,40 +6,28 @@ import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.getSearchEntityNames;
 import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.UrnUtils;
-import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
-import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.SearchAcrossEntitiesInput;
 import com.linkedin.datahub.graphql.generated.SearchResults;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.types.mappers.UrnSearchResultsMapper;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.query.SearchFlags;
-import com.linkedin.metadata.query.filter.Condition;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
-import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.service.ViewService;
-import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.view.DataHubViewInfo;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.function.FailableFunction;
@@ -121,15 +109,9 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                     combinedFilter, finalEntities, searchFlags, context);
             combinedFilter = defaults.filter();
 
-            boolean shouldIncludeStructuredPropertyFacets =
-                input.getSearchFlags() != null
-                        && input.getSearchFlags().getIncludeStructuredPropertyFacets() != null
-                    ? input.getSearchFlags().getIncludeStructuredPropertyFacets()
-                    : false;
             final List<String> structuredPropertyFacets =
-                shouldIncludeStructuredPropertyFacets
-                    ? new ArrayList<>(getStructuredPropertyFacets(context, finalEntities))
-                    : Collections.emptyList();
+                getStructuredPropertyFacetsIfRequested(
+                    _entityClient, context, input.getSearchFlags(), finalEntities);
             // Property facets come on top of the default facets. The search service adds the legacy
             // "entity" facet only for an empty facet list or one that names the entity type, so
             // name it to keep the facets a search without the flag returns.
@@ -196,61 +178,5 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
         },
         this.getClass().getSimpleName(),
         "get");
-  }
-
-  private List<String> getStructuredPropertyFacets(
-      final QueryContext context, final List<String> searchedEntityNames) {
-    try {
-      // Fetch each property's entityTypes so facets can be scoped to the searched entity types —
-      // aggregating an unrelated property across every searched index risks querying indexes where
-      // the field was never mapped.
-      SearchFlags searchFlags =
-          new SearchFlags()
-              .setSkipCache(true)
-              .setFetchExtraFields(new StringArray(STRUCTURED_PROPERTY_ENTITY_TYPES_FIELD));
-      SearchResult result =
-          _entityClient.searchAcrossEntities(
-              context.getOperationContext().withSearchFlags(flags -> searchFlags),
-              getSearchEntityNames(ImmutableList.of(EntityType.STRUCTURED_PROPERTY)),
-              "*",
-              createStructuredPropertyFilter(),
-              0,
-              100,
-              Collections.emptyList());
-      final ObjectMapper objectMapper = context.getOperationContext().getObjectMapper();
-      return result.getEntities().stream()
-          .filter(
-              entity ->
-                  structuredPropertyAppliesToEntityTypes(
-                      objectMapper,
-                      entity.getExtraFields() == null
-                          ? null
-                          : entity.getExtraFields().get(STRUCTURED_PROPERTY_ENTITY_TYPES_FIELD),
-                      searchedEntityNames))
-          .map(entity -> String.format("structuredProperties.%s", entity.getEntity().getId()))
-          .collect(Collectors.toList());
-    } catch (Exception e) {
-      log.error("Failed to get structured property facets to filter on", e);
-      return Collections.emptyList();
-    }
-  }
-
-  private Filter createStructuredPropertyFilter() {
-    return new Filter()
-        .setOr(
-            new ConjunctiveCriterionArray(
-                ImmutableList.of(
-                    new ConjunctiveCriterion()
-                        .setAnd(
-                            new CriterionArray(
-                                ImmutableList.of(
-                                    CriterionUtils.buildCriterion(
-                                        "filterStatus", Condition.EQUAL, "ENABLED")))),
-                    new ConjunctiveCriterion()
-                        .setAnd(
-                            new CriterionArray(
-                                ImmutableList.of(
-                                    CriterionUtils.buildCriterion(
-                                        "showInSearchFilters", Condition.EQUAL, "true")))))));
   }
 }
