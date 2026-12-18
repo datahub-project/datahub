@@ -1,5 +1,4 @@
-import { Modal } from '@components';
-import { message } from 'antd';
+import { Modal, toast } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -25,13 +24,14 @@ export default function EditDataProductModal({ dataProduct, onUpdateDataProduct,
         parentDataProductName: dataProduct.properties?.parentDataProduct?.properties?.name || undefined,
     });
     const [updateDataProductMutation] = useUpdateDataProductMutation();
+    const name = builderState.name.trim();
 
     function updateDataProduct() {
         updateDataProductMutation({
             variables: {
                 urn: dataProduct.urn,
                 input: {
-                    name: builderState.name,
+                    name,
                     description: builderState.description || undefined,
                     parentDataProduct: builderState.parentDataProductUrn || undefined,
                 },
@@ -39,7 +39,7 @@ export default function EditDataProductModal({ dataProduct, onUpdateDataProduct,
         })
             .then(({ data, errors }) => {
                 if (!errors) {
-                    message.success(t('dataProduct.updateSuccess'));
+                    toast.success(t('dataProduct.updateSuccess'));
                     if (data?.updateDataProduct) {
                         onUpdateDataProduct(data.updateDataProduct as DataProduct);
                     }
@@ -48,8 +48,8 @@ export default function EditDataProductModal({ dataProduct, onUpdateDataProduct,
             })
             .catch(() => {
                 onClose();
-                message.destroy();
-                message.error({ content: t('dataProduct.updateError') });
+                toast.destroy();
+                toast.error(t('dataProduct.updateError'));
             });
     }
 
@@ -70,7 +70,7 @@ export default function EditDataProductModal({ dataProduct, onUpdateDataProduct,
                     text: tc('update'),
                     onClick: updateDataProduct,
                     variant: 'filled',
-                    disabled: !builderState.name,
+                    disabled: !name,
                 },
             ]}
         >

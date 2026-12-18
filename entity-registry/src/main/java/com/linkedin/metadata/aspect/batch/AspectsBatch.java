@@ -45,6 +45,14 @@ public interface AspectsBatch {
   RetrieverContext getRetrieverContext();
 
   /**
+   * Whether a write that pre-commit validation or the aspect size limit rejects fails the batch, as
+   * it does for an API request, when the caller has no request context.
+   */
+  default boolean failsOnRejection() {
+    return false;
+  }
+
+  /**
    * Returns MCP items. Could be one of patch, upsert, etc.
    *
    * @return batch items
@@ -135,7 +143,14 @@ public interface AspectsBatch {
       @Nonnull RetrieverContext retrieverContext) {
     for (MutationHook mutationHook :
         retrieverContext.getAspectRetriever().getEntityRegistry().getAllMutationHooks()) {
-      mutationHook.applyWriteMutation(operationContext, changeMCPS, retrieverContext).count();
+      mutationHook
+          .applyWriteMutation(operationContext, changeMCPS, retrieverContext)
+          .forEach(
+              result -> {
+                if (Boolean.TRUE.equals(result.getSecond())) {
+                  result.getFirst().invalidateSemanticNoOp();
+                }
+              });
     }
   }
 

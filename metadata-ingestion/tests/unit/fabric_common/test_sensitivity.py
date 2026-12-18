@@ -3,8 +3,10 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from pydantic import ValidationError
 
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.fabric.common.auth import GRAPH_API_SCOPE
 from datahub.ingestion.source.fabric.common.models import (
@@ -26,6 +28,7 @@ from datahub.ingestion.source.fabric.onelake.config import FabricOneLakeSourceCo
 from datahub.ingestion.source.fabric.onelake.models import FabricLakehouse
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 from datahub.sdk.container import Container
+from datahub.sdk.dataset import Dataset
 from datahub.sdk.glossary_term import GlossaryTerm
 from datahub.sdk.tag import Tag
 
@@ -83,6 +86,81 @@ def test_resolver_requests_graph_filter_and_caches() -> None:
     auth.get_authorization_header.assert_called_once_with(scope=GRAPH_API_SCOPE)
 
 
+def test_failed_graph_lookup_is_reported() -> None:
+    report = SourceReport()
+    resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=report)
+
+    with patch(
+        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+        side_effect=requests.ConnectionError("graph down"),
+    ):
+        assert resolver.resolve("label-guid") is None
+
+    assert [w.title for w in report.warnings] == ["Sensitivity Label Lookup Failed"]
+
+
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(response=response)
+
+
+def test_permanent_graph_failure_is_not_retried_for_every_item() -> None:
+    resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=SourceReport())
+
+    with patch(
+        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+        side_effect=_http_error(403),
+    ) as get:
+        assert resolver.resolve("label-guid") is None
+        assert resolver.resolve("label-guid") is None
+
+    assert get.call_count == 1
+
+
+def test_transient_graph_failure_is_retried_for_the_next_item() -> None:
+    resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=SourceReport())
+
+    with patch(
+        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+        side_effect=[
+            _http_error(429),
+            _json_response({"value": [{"id": "label-guid", "name": "Confidential"}]}),
+        ],
+    ) as get:
+        assert resolver.resolve("label-guid") is None
+        label = resolver.resolve("label-guid")
+
+    assert label is not None
+    assert label.name == "Confidential"
+    assert get.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"value": []}, id="label_not_found"),
+        pytest.param({}, id="no_value"),
+        pytest.param({"value": [{"id": "label-guid"}]}, id="label_without_name"),
+    ],
+)
+def test_label_graph_cannot_name_is_cached_and_not_attached(payload: dict) -> None:
+    emitter = SensitivityLabelEmitter(
+        enabled=True, output="tag", auth_helper=MagicMock(), timeout=30
+    )
+    entity = MagicMock(spec=Dataset)
+
+    with patch(
+        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+        return_value=_json_response(payload),
+    ) as get:
+        assert emitter.attach(entity, "label-guid") == []
+        assert emitter.attach(entity, "label-guid") == []
+
+    assert get.call_count == 1
+    entity.add_tag.assert_not_called()
+
+
 def test_emitter_glossary_term_uses_label_description() -> None:
     emitter = SensitivityLabelEmitter(
         enabled=True,
@@ -95,7 +173,7 @@ def test_emitter_glossary_term_uses_label_description() -> None:
         name="Confidential",
         description="Secret data",
     )
-    entity = MagicMock()
+    entity = MagicMock(spec=Dataset)
 
     created = emitter.attach(entity, "label-guid")
     again = emitter.attach(entity, "label-guid")
@@ -123,7 +201,7 @@ def test_emitter_tag_uses_label_name_and_description() -> None:
         name="Highly Confidential",
         description="Restricted",
     )
-    entity = MagicMock()
+    entity = MagicMock(spec=Dataset)
 
     created = emitter.attach(entity, "label-guid")
 

@@ -5,7 +5,7 @@ import { ViewBuilderForm } from '@app/entityV2/view/builder/ViewBuilderForm';
 import { ViewBuilderMode } from '@app/entityV2/view/builder/types';
 import { DEFAULT_BUILDER_STATE, ViewBuilderState } from '@app/entityV2/view/types';
 import { hasAtLeastOneValidCondition } from '@app/entityV2/view/utils';
-import ClickOutside from '@app/shared/ClickOutside';
+import ClickOutside from '@app/sharedV2/ClickOutside';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import { Modal } from '@src/alchemy-components';
 import { ModalButton } from '@src/alchemy-components/components/Modal/Modal';
@@ -22,9 +22,11 @@ const MODAL_WIDTH = '60%';
 const MODAL_WRAP_CLASS = 'view-builder-modal';
 const CLICK_OUTSIDE_CLASS = 'test-builder-modal';
 const MODAL_WRAP_PROPS = { style: { overflow: 'hidden' } };
-// Flex column so the inner result lists shrink to fit on short viewports instead of being clipped
+// Flex column so the inner result lists shrink to fit on short viewports instead of being clipped.
+// The filters list keeps a minimum height; below it the body scrolls.
 const MODAL_BODY_STYLE = {
-    overflow: 'hidden',
+    overflowX: 'hidden' as const,
+    overflowY: 'auto' as const,
     maxHeight: '75vh',
     display: 'flex',
     flexDirection: 'column' as const,
@@ -44,8 +46,10 @@ export const ViewBuilderModal = ({ mode, urn, initialState, onSubmit, onCancel }
         }
     }, [urn, initialState]);
 
+    // A search template alone is enough: the View then scopes nothing and changes only the ranking
     const hasFilters = hasAtLeastOneValidCondition(viewBuilderState?.definition?.logicalPredicate);
-    const canSave = viewBuilderState.name && viewBuilderState.viewType && hasFilters;
+    const hasSearchTemplate = !!viewBuilderState.searchTemplate?.trim();
+    const canSave = viewBuilderState.name && viewBuilderState.viewType && (hasFilters || hasSearchTemplate);
 
     const titleText = useMemo(() => {
         if (mode === ViewBuilderMode.PREVIEW) return t('builder.titlePreview');

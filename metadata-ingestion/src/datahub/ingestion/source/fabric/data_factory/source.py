@@ -30,6 +30,7 @@ from datahub.ingestion.source.fabric.common.models import (
     ItemJobStatus,
     WorkspaceKey,
 )
+from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
 from datahub.ingestion.source.fabric.common.sensitivity import (
     SENSITIVITY_LABEL_CAPABILITY,
     SensitivityLabelEmitter,
@@ -164,9 +165,10 @@ def _parse_iso_to_millis(iso_str: str) -> int:
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(
     SourceCapability.OWNERSHIP,
-    "Optionally enabled via `extract_owners`. Item default identity "
+    "Enabled by default; disable with `extract_owners.enabled: false`. Item "
+    "default identity "
     "userPrincipalName, when the identity is a user. An item with no "
-    "default identity uses creatorPrincipal from the admin item API. "
+    "default identity uses creatorPrincipal from the admin item API, which needs Fabric administrator rights. "
     "`extract_owners.ownership_type` sets the DataHub ownership type. "
     "Children inherit it when `extract_owners.cascade_ownership` is true.",
 )
@@ -206,6 +208,7 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
             output=config.extract_sensitivity_label.output,
             auth_helper=auth_helper,
             timeout=config.api_timeout,
+            report=self.report,
         )
         self.report.client_report = self.client_report
 
@@ -318,6 +321,7 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 exc=e,
             )
         finally:
+            report_owner_lookup_gaps(self.report, self.client_report)
             self.client.close()
 
     def _fetch_pipeline_activities(self, workspace_id: str) -> list[FabricItem]:

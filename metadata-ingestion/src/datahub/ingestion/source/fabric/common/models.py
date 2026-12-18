@@ -9,7 +9,7 @@ References:
 """
 
 from dataclasses import dataclass
-from typing import Mapping, Optional
+from typing import List, Mapping, Optional
 
 from pydantic import model_validator
 
@@ -141,6 +141,9 @@ class FabricItemAnnotations:
 
     owner_user_principal_name: Optional[str] = None
     sensitivity_label_id: Optional[str] = None
+    # The item names a non-user identity (a service principal or managed
+    # identity), so the item creator must not be substituted as its owner.
+    owner_is_non_user: bool = False
 
 
 def item_has_principal(item: Mapping[str, object]) -> bool:
@@ -241,3 +244,11 @@ class FabricSparkSession:
     state: Optional[str] = None
     start_time_utc: Optional[str] = None  # ISO 8601
     end_time_utc: Optional[str] = None  # ISO 8601
+
+
+@dataclass
+class SparkSqlPlans:
+    plans: List[str]
+    # The page cap stopped the fetch, so later executions, often the writes,
+    # are missing.
+    truncated: bool = False

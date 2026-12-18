@@ -4,6 +4,8 @@ from pydantic import Field, field_validator
 
 from datahub.configuration.common import ConfigModel
 from datahub.emitter.mce_builder import validate_ownership_type
+from datahub.metadata.schema_classes import OwnershipTypeClass
+from datahub.utilities.urns.error import InvalidUrnError
 
 
 class FabricOwnershipConfig(ConfigModel):
@@ -37,7 +39,19 @@ class FabricOwnershipConfig(ConfigModel):
     @field_validator("ownership_type")
     @classmethod
     def _validate_ownership_type(cls, value: str) -> str:
-        ownership_type, ownership_type_urn = validate_ownership_type(value)
+        try:
+            ownership_type, ownership_type_urn = validate_ownership_type(value)
+        except InvalidUrnError as e:
+            # Pydantic reports only ValueError as a config error; anything else
+            # escapes as a raw traceback.
+            raise ValueError(f"Invalid ownership type URN: {e}") from e
+        if ownership_type == OwnershipTypeClass.CUSTOM and not ownership_type_urn:
+            # A bare CUSTOM owner carries no typeUrn, so DataHub cannot tell
+            # which custom ownership type it is.
+            raise ValueError(
+                "Use a custom ownership type URN (urn:li:ownershipType:<id>) "
+                "instead of CUSTOM."
+            )
         if ownership_type_urn:
             return ownership_type_urn
         return ownership_type

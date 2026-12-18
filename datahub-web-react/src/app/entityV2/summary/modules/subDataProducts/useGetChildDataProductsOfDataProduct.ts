@@ -1,8 +1,8 @@
 import { useCallback, useMemo } from 'react';
 
-import { useEntityData } from '@app/entity/shared/EntityContext';
+import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { useModuleContext } from '@app/homeV3/module/context/ModuleContext';
-import { useEntityRegistryV2 } from '@app/useEntityRegistry';
+import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useGetSearchResultsForMultipleQuery } from '@graphql/search.generated';
 import { Entity, EntityType } from '@types';
@@ -13,7 +13,7 @@ const MAX_ASSETS_TO_FETCH = 50;
 const PARENT_DATA_PRODUCT_FILTER_NAME = 'parentDataProduct';
 
 export const useGetChildDataProductsOfDataProduct = (initialCount = MAX_ASSETS_TO_FETCH) => {
-    const { isReloading, onReloadingFinished } = useModuleContext();
+    const { onReloadingFinished } = useModuleContext();
     const { urn } = useEntityData();
 
     const getInputVariables = useCallback(
@@ -43,11 +43,12 @@ export const useGetChildDataProductsOfDataProduct = (initialCount = MAX_ASSETS_T
     } = useGetSearchResultsForMultipleQuery({
         variables: getInputVariables(0, initialCount),
         skip: !urn,
-        fetchPolicy: isReloading ? 'cache-and-network' : 'cache-first',
+        // Children can change from another page (child deleted or moved), so always check the server.
+        fetchPolicy: 'cache-and-network',
         onCompleted: () => onReloadingFinished?.(),
     });
 
-    const entityRegistry = useEntityRegistryV2();
+    const entityRegistry = useEntityRegistry();
     const originEntities = useMemo(
         () => data?.searchAcrossEntities?.searchResults?.map((result) => result.entity) || [],
         [data?.searchAcrossEntities?.searchResults],

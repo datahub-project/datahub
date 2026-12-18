@@ -1,12 +1,3 @@
-"""Fabric notebook listing and fabricGitSource definition parsing.
-
-Notebooks are ingested as datasets with subtype Notebook, matching the
-Databricks Unity Catalog notebook emission. The path used by
-``notebook_pattern`` is the workspace folder path plus the display name
-(``/<folder>/.../<name>``), because the list API returns a folder id
-rather than a path string.
-"""
-
 import base64
 import re
 from dataclasses import dataclass
@@ -23,16 +14,19 @@ _LANGUAGE_BY_SUFFIX = {
 }
 
 # A section delimiter in an exported fabricGitSource file, e.g.
-# "# CELL ********************". The keyword decides the cell kind; the
-# "# META {...}" lines inside a METADATA block are not delimiters (no word
-# boundary after "META" in "METADATA"), so they stay inside the skipped block.
+# "# CELL ********************", written with the notebook language's comment
+# prefix ("--" for Spark SQL, "//" for Scala). The keyword decides the cell
+# kind. The run of asterisks is required, so a user comment such as
+# "# METADATA cleanup" inside a cell is not taken for a delimiter.
 # "# PARAMETERS CELL" is a parameterized code cell (pipeline inputs) and is
 # matched first so its content is not swallowed by the preceding block.
 _SECTION_RE = re.compile(
-    r"^#\s*(PARAMETERS\s+CELL|CELL|MARKDOWN|METADATA)\b.*$", re.MULTILINE
+    r"^(?:#|--|//)[ \t]*(PARAMETERS\s+CELL|CELL|MARKDOWN|METADATA)[ \t]+\*{5,}[ \t]*$",
+    re.MULTILINE,
 )
 # The "# MAGIC " line prefix some exports put on markdown and magic cells.
-_MAGIC_PREFIX_RE = re.compile(r"^#\s?MAGIC\s?", re.MULTILINE)
+# The word boundary keeps a user comment such as "# MAGICAL" intact.
+_MAGIC_PREFIX_RE = re.compile(r"^(?:#|--|//)[ \t]?MAGIC(?:[ \t]|$)", re.MULTILINE)
 # A leading cell magic that only *selects the cell language* (%%sql, %md, ...).
 # Restricted to known language/display selectors so executable magics the user
 # wrote - %pip, %run, %%configure, %sh, ... - are kept in the view definition.
@@ -46,7 +40,7 @@ _LEADING_MAGIC_RE = re.compile(
 )
 
 
-class _CellKind(str, Enum):
+class _CellKind(Enum):
     CODE = "code"
     MARKDOWN = "markdown"
 
@@ -151,6 +145,9 @@ def parse_notebook_cells(content: Optional[str]) -> List[ParsedCell]:
     """
     if not content or not content.strip():
         return []
+    # A file saved with Windows line endings leaves \r before each $, so no
+    # delimiter would match.
+    content = content.replace("\r\n", "\n")
 
     matches = list(_SECTION_RE.finditer(content))
     if not matches:

@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -20,6 +21,7 @@ import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphDefi
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphScope;
 import com.linkedin.metadata.graph.cache.service.internal.GraphComponentContext;
 import com.linkedin.metadata.graph.cache.service.read.GraphReadBackend;
+import com.linkedin.metadata.graph.cache.snapshot.EntityGraphSnapshot.DirectedEdge;
 import com.linkedin.metadata.graph.cache.snapshot.EntityGraphView;
 import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage;
 import com.linkedin.metadata.graph.cache.store.EntityGraphCacheKeys;
@@ -147,6 +149,7 @@ public class FullGraphScopeReadStrategyTest {
     when(backend.coverageSatisfies(
             eq(DEFINITION), eq(component.coverage()), eq(TraversalDirection.FORWARD)))
         .thenReturn(true);
+    when(view.containsVertex("urn:li:domain:child")).thenReturn(true);
     when(view.orderedForwardAncestors(eq("urn:li:domain:child"), eq(Integer.MAX_VALUE)))
         .thenReturn(List.of("urn:li:domain:root"));
 
@@ -161,6 +164,40 @@ public class FullGraphScopeReadStrategyTest {
   }
 
   @Test
+  public void walkCachedMissesWhenSeedIsNotInSnapshot() {
+    GraphReadBackend backend = mock(GraphReadBackend.class);
+    GraphComponentContext component =
+        new GraphComponentContext(
+            new EntityGraphView(
+                List.of(
+                    DirectedEdge.builder()
+                        .sourceUrn("urn:li:domain:child")
+                        .destinationUrn("urn:li:domain:root")
+                        .relationshipType("IsPartOf")
+                        .build())),
+            TraversalCoverage.fullComplete(),
+            CACHE_KEY);
+    when(backend.walkMissFromFreshness(
+            eq(DEFINITION), eq(CACHE_KEY), eq(TraversalDirection.FORWARD)))
+        .thenReturn(null);
+    when(backend.resolveComponent(DEFINITION, CACHE_KEY)).thenReturn(component);
+    when(backend.coverageSatisfies(
+            eq(DEFINITION), eq(component.coverage()), eq(TraversalDirection.FORWARD)))
+        .thenReturn(true);
+
+    FullGraphScopeReadStrategy strategy = new FullGraphScopeReadStrategy(backend);
+
+    AncestorWalkResult present = strategy.walkCached(DEFINITION, SOURCE, "urn:li:domain:child", 10);
+    assertTrue(present.isHit());
+    assertEquals(present.ancestorsOrEmpty(), List.of("urn:li:domain:root"));
+
+    AncestorWalkResult absent =
+        strategy.walkCached(DEFINITION, SOURCE, "urn:li:domain:written-after-build", 10);
+    assertTrue(absent.isMiss());
+    assertEquals(((AncestorWalkResult.Miss) absent).reason(), ReadMissReason.ABSENT);
+  }
+
+  @Test
   public void walkEphemeralReturnsFromFreshCacheWhenAvailable() {
     GraphReadBackend backend = mock(GraphReadBackend.class);
     when(backend.tryWalkOrderedForwardAncestorsFromFreshCache(
@@ -172,6 +209,39 @@ public class FullGraphScopeReadStrategyTest {
         strategy.walkEphemeral(DEFINITION, SOURCE, "urn:li:domain:child", 10);
 
     assertTrue(result.isHit());
+    assertEquals(result.ancestorsOrEmpty(), List.of("urn:li:domain:root"));
+  }
+
+  @Test
+  public void walkEphemeralReturnsAbsentFromFreshCacheWithoutLiveBuild() {
+    GraphReadBackend backend = mock(GraphReadBackend.class);
+    when(backend.tryWalkOrderedForwardAncestorsFromFreshCache(
+            eq(DEFINITION), eq(CACHE_KEY), eq("urn:li:domain:isolated"), eq(10)))
+        .thenReturn(AncestorWalkResult.miss(ReadMissReason.ABSENT));
+
+    FullGraphScopeReadStrategy strategy = new FullGraphScopeReadStrategy(backend);
+    AncestorWalkResult result =
+        strategy.walkEphemeral(DEFINITION, SOURCE, "urn:li:domain:isolated", 10);
+
+    assertTrue(result.isMiss());
+    assertEquals(((AncestorWalkResult.Miss) result).reason(), ReadMissReason.ABSENT);
+    verify(backend, never())
+        .walkOrderedForwardAncestorsFromLiveFullBuild(any(), any(), any(), anyInt());
+  }
+
+  @Test
+  public void walkEphemeralBuildsLiveWhenFreshCacheCannotAnswer() {
+    GraphReadBackend backend = mock(GraphReadBackend.class);
+    when(backend.tryWalkOrderedForwardAncestorsFromFreshCache(any(), any(), any(), anyInt()))
+        .thenReturn(null);
+    when(backend.walkOrderedForwardAncestorsFromLiveFullBuild(
+            eq(DEFINITION), eq(SOURCE), eq("urn:li:domain:child"), eq(10)))
+        .thenReturn(AncestorWalkResult.fromAncestors(List.of("urn:li:domain:root")));
+
+    FullGraphScopeReadStrategy strategy = new FullGraphScopeReadStrategy(backend);
+    AncestorWalkResult result =
+        strategy.walkEphemeral(DEFINITION, SOURCE, "urn:li:domain:child", 10);
+
     assertEquals(result.ancestorsOrEmpty(), List.of("urn:li:domain:root"));
   }
 }

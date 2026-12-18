@@ -30,6 +30,9 @@ import com.linkedin.metadata.config.search.PartialConfiguration;
 import com.linkedin.metadata.config.search.RefreshIntervals;
 import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchServiceConfiguration;
+import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
+import com.linkedin.metadata.config.search.SearchV3Configuration;
+import com.linkedin.metadata.config.search.StructuredPropertyQueryConfiguration;
 import com.linkedin.metadata.config.search.WordGramConfiguration;
 import com.linkedin.metadata.config.shared.LimitConfig;
 import com.linkedin.metadata.config.shared.ResultsLimitConfig;
@@ -41,8 +44,10 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchClientShimUtil;
+import com.linkedin.metadata.search.elasticsearch.client.shim.impl.OpenSearchSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.index.DelegatingMappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.DelegatingSettingsBuilder;
+import com.linkedin.metadata.search.elasticsearch.index.DocumentIdSchemeStampingMappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.NoOpMappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.SettingsBuilder;
@@ -50,14 +55,19 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettin
 import com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2MappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MultiEntityMappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MultiEntitySettingsBuilder;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.V3DocumentIdScheme;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -104,6 +114,25 @@ public class SearchTestUtils {
     return config;
   }
 
+  /** The shipped autocomplete template, as application.yaml configures it. */
+  public static final String TEST_AUTOCOMPLETE_TEMPLATE = "urn:li:searchTemplate:autocomplete";
+
+  /**
+   * Search V3 settings with the autocomplete seed set, as application.yaml sets it. Autocomplete
+   * reads its template from there even with templates off.
+   */
+  private static SearchV3Configuration testSearchV3Configuration() {
+    SearchV3Configuration v3 = new SearchV3Configuration();
+    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
+    Map<String, Object> autocomplete = new LinkedHashMap<>();
+    autocomplete.put("default", TEST_AUTOCOMPLETE_TEMPLATE);
+    Map<String, Map<String, Object>> defaults = new LinkedHashMap<>();
+    defaults.put("autocomplete", autocomplete);
+    templates.setDefaults(defaults);
+    v3.setTemplates(templates);
+    return v3;
+  }
+
   // Base configuration for tests
   private static final ElasticSearchConfiguration BASE_TEST_CONFIG =
       ElasticSearchConfiguration.builder()
@@ -115,13 +144,22 @@ public class SearchTestUtils {
                   // application.yaml defaults; SearchCommonTestConfiguration overrides them with
                   // its own tuned boosts for the Spring-based search tests.
                   .maxTermBucketSize(60)
+                  .v3(testSearchV3Configuration())
                   .exactMatch(testExactMatchConfiguration())
                   .wordGram(testWordGramConfiguration())
                   .partial(testPartialConfiguration())
+                  .structuredProperties(
+                      StructuredPropertyQueryConfiguration.builder()
+                          .cacheTtlSeconds(300)
+                          .defaultTextWeight(0.8f)
+                          .stemmedFactor(0.5f)
+                          .pageSize(500)
+                          .maxProperties(1000)
+                          .build())
                   .graph(
                       GraphQueryConfiguration.builder()
                           .batchSize(1000)
-                          .timeoutSeconds(5)
+                          .timeoutSeconds(10)
                           .enableMultiPathSearch(true)
                           .boostViaNodes(true)
                           .impact(
@@ -545,7 +583,7 @@ public class SearchTestUtils {
     List<SettingsBuilder> settingsBuilders = new ArrayList<>();
 
     if (entityIndexConfiguration.getV2().isEnabled()) {
-      settingsBuilders.add(new V2LegacySettingsBuilder(indexConfiguration, indexConvention));
+      settingsBuilders.add(new V2LegacySettingsBuilder(indexConfiguration, indexConvention, false));
     }
     if (entityIndexConfiguration.getV3().isEnabled()) {
       try {
@@ -561,8 +599,9 @@ public class SearchTestUtils {
 
   /**
    * Creates a DelegatingMappingsBuilder with the appropriate mappings builders based on the entity
-   * index configuration. This utility method encapsulates the common pattern of creating a list of
-   * MappingsBuilder implementations and passing them to DelegatingMappingsBuilder constructor.
+   * index configuration, using the default (OpenSearch) partial-ngram mapping shape. Tests that
+   * create indices on a real cluster should use {@link #createDelegatingMappingsBuilder(
+   * EntityIndexConfiguration, SearchClientShim)} so the mappings match what that engine stores.
    *
    * @param entityIndexConfiguration the entity index configuration to determine which builders to
    *     include
@@ -571,6 +610,17 @@ public class SearchTestUtils {
    */
   public static DelegatingMappingsBuilder createDelegatingMappingsBuilder(
       EntityIndexConfiguration entityIndexConfiguration) {
+    return createDelegatingMappingsBuilder(entityIndexConfiguration, null);
+  }
+
+  /**
+   * Creates a DelegatingMappingsBuilder as the GMS factories do: the partial-ngram mapping shape
+   * comes from the search client, since engines differ in what they store (ES8 drops {@code
+   * doc_values: false} from {@code search_as_you_type}). A null client uses the default shape.
+   */
+  public static DelegatingMappingsBuilder createDelegatingMappingsBuilder(
+      EntityIndexConfiguration entityIndexConfiguration,
+      @Nullable SearchClientShim<?> searchClient) {
 
     List<MappingsBuilder> builders = new ArrayList<>();
 
@@ -578,12 +628,19 @@ public class SearchTestUtils {
       builders.add(
           new V2MappingsBuilder(
               entityIndexConfiguration,
-              com.linkedin.metadata.search.elasticsearch.client.shim.impl.OpenSearchSearchClientShim
-                  .PARTIAL_NGRAM_CONFIG));
+              searchClient != null
+                  ? searchClient.partialNgramConfig()
+                  : OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+              ESUtils.KEYWORD_MAXLENGTH));
     }
     if (entityIndexConfiguration.getV3().isEnabled()) {
       try {
-        builders.add(new MultiEntityMappingsBuilder(entityIndexConfiguration));
+        // As the factory wires it: every V3 index is created with the document-id scheme stamp.
+        builders.add(
+            new DocumentIdSchemeStampingMappingsBuilder(
+                new MultiEntityMappingsBuilder(
+                    entityIndexConfiguration, searchClient, ESUtils.KEYWORD_MAXLENGTH, List.of()),
+                new V3DocumentIdScheme(new Sha256UrnEntityDocumentIdHasher())));
       } catch (IOException e) {
         throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);
       }

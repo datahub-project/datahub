@@ -2,16 +2,18 @@
 
 import logging
 from dataclasses import dataclass
-from typing import Any, List, Literal, Optional
+from typing import List, Literal, Optional, Tuple
 
 import requests
 from pydantic import Field
 
 from datahub.configuration.common import ConfigModel
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.fabric.common.auth import (
     GRAPH_API_SCOPE,
     FabricAuthHelper,
 )
+from datahub.sdk._shared import HasTags, HasTerms
 from datahub.sdk.entity import Entity
 from datahub.sdk.glossary_term import GlossaryTerm
 from datahub.sdk.tag import Tag
@@ -81,25 +83,43 @@ def sensitivity_label_filter(label_id: str) -> str:
     return f"id in ('{escaped}')"
 
 
+def _is_transient(error: Exception) -> bool:
+    if isinstance(error, (requests.Timeout, requests.ConnectionError)):
+        return True
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        status = error.response.status_code
+        return status == 429 or status >= 500
+    return False
+
+
 class SensitivityLabelResolver:
     """Look up a sensitivity label id in Microsoft Graph.
 
     GET /security/dataSecurityAndGovernance/sensitivityLabels?$filter=id in ('<guid>')
     """
 
-    def __init__(self, auth_helper: FabricAuthHelper, timeout: int):
+    def __init__(
+        self,
+        auth_helper: FabricAuthHelper,
+        timeout: int,
+        report: Optional[SourceReport] = None,
+    ):
         self._auth_helper = auth_helper
         self._timeout = timeout
+        self._report = report
         self._cache: dict[str, Optional[SensitivityLabel]] = {}
 
     def resolve(self, label_id: str) -> Optional[SensitivityLabel]:
         if label_id in self._cache:
             return self._cache[label_id]
-        label = self._fetch(label_id)
-        self._cache[label_id] = label
+        label, answered = self._fetch(label_id)
+        # A timeout or 429 says nothing about the label, so the next item
+        # carrying it asks again instead of losing the label for the run.
+        if answered:
+            self._cache[label_id] = label
         return label
 
-    def _fetch(self, label_id: str) -> Optional[SensitivityLabel]:
+    def _fetch(self, label_id: str) -> Tuple[Optional[SensitivityLabel], bool]:
         try:
             response = requests.get(
                 GRAPH_SENSITIVITY_LABELS_URL,
@@ -114,27 +134,42 @@ class SensitivityLabelResolver:
             response.raise_for_status()
             payload = response.json()
         except Exception as e:
-            logger.warning(f"Failed to resolve sensitivity label {label_id}: {e}")
-            return None
+            if self._report is not None:
+                self._report.warning(
+                    title="Sensitivity Label Lookup Failed",
+                    message=(
+                        "Microsoft Graph did not return the label, so items carrying "
+                        "it were ingested without it."
+                    ),
+                    context=f"label_id={label_id}",
+                    exc=e,
+                    log=False,
+                )
+            else:
+                logger.warning(f"Failed to resolve sensitivity label {label_id}: {e}")
+            return None, not _is_transient(e)
 
         values = payload.get("value") if isinstance(payload, dict) else None
         if not isinstance(values, list) or not values:
             logger.warning(f"Sensitivity label {label_id} was not returned by Graph")
-            return None
+            return None, True
         entry = values[0]
         if not isinstance(entry, dict):
-            return None
+            return None, True
         name = entry.get("name")
         if not isinstance(name, str) or not name:
             logger.warning(f"Sensitivity label {label_id} has no name")
-            return None
+            return None, True
         description = entry.get("description")
         if not isinstance(description, str):
             description = None
         resolved_id = entry.get("id")
         if not isinstance(resolved_id, str) or not resolved_id:
             resolved_id = label_id
-        return SensitivityLabel(id=resolved_id, name=name, description=description)
+        return (
+            SensitivityLabel(id=resolved_id, name=name, description=description),
+            True,
+        )
 
 
 class SensitivityLabelEmitter:
@@ -147,15 +182,16 @@ class SensitivityLabelEmitter:
         output: SensitivityLabelOutput,
         auth_helper: FabricAuthHelper,
         timeout: int,
+        report: Optional[SourceReport] = None,
     ):
         self.enabled = enabled
         self.output = output
         self._resolver = (
-            SensitivityLabelResolver(auth_helper, timeout) if enabled else None
+            SensitivityLabelResolver(auth_helper, timeout, report) if enabled else None
         )
         self._emitted: set[str] = set()
 
-    def attach(self, entity: Any, label_id: Optional[str]) -> List[Entity]:
+    def attach(self, entity: Entity, label_id: Optional[str]) -> List[Entity]:
         """Attach the label to ``entity`` and return the tag or term to emit once."""
         if not self.enabled or not label_id or self._resolver is None:
             return []
@@ -169,10 +205,14 @@ class SensitivityLabelEmitter:
                 display_name=label.name,
                 definition=label.description or "",
             )
+            if not isinstance(entity, HasTerms):
+                return []
             entity.add_term(term.urn)
             created: Entity = term
         else:
             tag = Tag(name=label.name, description=label.description)
+            if not isinstance(entity, HasTags):
+                return []
             entity.add_tag(tag.urn)
             created = tag
 

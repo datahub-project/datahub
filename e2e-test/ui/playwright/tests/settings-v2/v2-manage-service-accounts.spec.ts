@@ -7,6 +7,7 @@
 
 import { test } from '../../fixtures/base-test';
 import { ServiceAccountsPage } from '../../pages/settings/service-accounts.page';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 function getUniqueTestId(): number {
   return Math.floor(Math.random() * 100000);
@@ -25,7 +26,7 @@ test.describe('manage service accounts', () => {
     await serviceAccountsPage.navigate();
   });
 
-  test('create, generate token, and delete service account', async () => {
+  test('create, generate token, and delete service account', { tag: [TestTag.P0, DomainTag.Catalog] }, async () => {
     const id = getUniqueTestId();
     const name = `Test Service Account New UI ${id}`;
 
@@ -39,12 +40,12 @@ test.describe('manage service accounts', () => {
     await serviceAccountsPage.deleteServiceAccount(name);
   });
 
-  test('cancel creating service account should not create one', async () => {
+  test('cancel creating service account should not create one', { tag: [DomainTag.Catalog] }, async () => {
     const id = getUniqueTestId();
     await serviceAccountsPage.cancelCreateServiceAccount(`Cancel Test ${id}`);
   });
 
-  test('cancel deleting service account should keep it in the list', async () => {
+  test('cancel deleting service account should keep it in the list', { tag: [DomainTag.Catalog] }, async () => {
     const id = getUniqueTestId();
     const name = `Keep Test ${id}`;
 

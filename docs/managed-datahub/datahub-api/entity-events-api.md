@@ -35,16 +35,16 @@ Each entity event is serialized to JSON & follows a common base structure.
 
 **Common Fields**
 
-| Name                 | Type   | Description                                                                                                                                                                                            | Optional  |
-| -------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- |
-| **entityUrn**        | String | The unique identifier for the Entity being changed. For example, a Dataset's urn.                                                                                                                      | Fals**e** |
-| **entityType**       | String | The type of the entity being changed. Supported values include `dataset`, `chart`, `dashboard`, `dataFlow (Pipeline)`, `dataJob` (Task), `domain`, `tag`, `glossaryTerm`, `corpGroup`, & `corpUser.`   | False     |
-| **category**         | String | The category of the change, related to the kind of operation that was performed. Examples include `TAG`, `GLOSSARY_TERM`, `DOMAIN`, `LIFECYCLE`, and more.                                             | False     |
-| **operation**        | String | The operation being performed on the entity given the category. For example, `ADD` ,`REMOVE`, `MODIFY`. For the set of valid operations, see the full catalog below.                                   | False     |
-| **modifier**         | String | The modifier that has been applied to the entity. The value depends on the category. An example includes the URN of a tag being applied to a Dataset or Schema Field.                                  | True      |
-| **parameters**       | Dict   | Additional key-value parameters used to provide specific context. The precise contents depends on the category + operation of the event. See the catalog below for a full summary of the combinations. | True      |
-| **auditStamp.actor** | String | The urn of the actor who triggered the change.                                                                                                                                                         | False     |
-| **auditStamp.time**  | Number | The timestamp in milliseconds corresponding to the event.                                                                                                                                              | False     |
+| Name                 | Type   | Description                                                                                                                                                                                            | Optional |
+| -------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| **entityUrn**        | String | The unique identifier for the Entity being changed. For example, a Dataset's urn.                                                                                                                      | False    |
+| **entityType**       | String | The type of the entity being changed. Supported values include `dataset`, `chart`, `dashboard`, `dataFlow (Pipeline)`, `dataJob` (Task), `domain`, `tag`, `glossaryTerm`, `corpGroup`, & `corpUser.`   | False    |
+| **category**         | String | The category of the change, related to the kind of operation that was performed. Examples include `TAG`, `GLOSSARY_TERM`, `DOMAIN`, `LIFECYCLE`, and more.                                             | False    |
+| **operation**        | String | The operation being performed on the entity given the category. For example, `ADD` ,`REMOVE`, `MODIFY`. For the set of valid operations, see the full catalog below.                                   | False    |
+| **modifier**         | String | The modifier that has been applied to the entity. The value depends on the category. An example includes the URN of a tag being applied to a Dataset or Schema Field.                                  | True     |
+| **parameters**       | Dict   | Additional key-value parameters used to provide specific context. The precise contents depends on the category + operation of the event. See the catalog below for a full summary of the combinations. | True     |
+| **auditStamp.actor** | String | The urn of the actor who triggered the change.                                                                                                                                                         | False    |
+| **auditStamp.time**  | Number | The timestamp in milliseconds corresponding to the event.                                                                                                                                              | False    |
 
 For example, an event indicating that a Tag has been added to a particular Dataset would populate each of these fields:
 
@@ -724,13 +724,15 @@ This event is emitted when a new Action Request (Metadata Proposal) has been cre
 
 These are the common parameters for all Action Request create events.
 
-| Name              | Type   | Description                                                                                                                                        | Optional |
-| ----------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| actionRequestType | String | The type of Action Request. One of `TAG_ASSOCIATION`, `TERM_ASSOCIATION`, `CREATE_GLOSSARY_NODE`, `CREATE_GLOSSARY_TERM`, or `UPDATE_DESCRIPTION.` | False    |
-| resourceType      | String | The type of entity this Action Request is applied on, such as `dataset`.                                                                           | True     |
-| resourceUrn       | String | The entity this Action Request is applied on.                                                                                                      | True     |
-| subResourceType   | String | Filled if this Action Request is applied on a sub-resource, such as a `schemaField`.                                                               | True     |
-| subResource       | String | Identifier of the sub-resource if this proposal is applied on one.                                                                                 | True     |
+| Name              | Type   | Description                                                                                                                                                                                | Optional |
+| ----------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| actionRequestType | String | The type of Action Request. One of `TAG_ASSOCIATION`, `TERM_ASSOCIATION`, `CREATE_GLOSSARY_NODE`, `CREATE_GLOSSARY_TERM`, `CREATE_DOMAIN`, `CREATE_DATA_PRODUCT`, or `UPDATE_DESCRIPTION.` | False    |
+| resourceType      | String | The type of entity this Action Request is applied on, such as `dataset`.                                                                                                                   | True\*   |
+| resourceUrn       | String | The entity this Action Request is applied on.                                                                                                                                              | True\*   |
+| subResourceType   | String | Filled if this Action Request is applied on a sub-resource, such as a `schemaField`.                                                                                                       | True     |
+| subResource       | String | Identifier of the sub-resource if this proposal is applied on one.                                                                                                                         | True     |
+
+\* `resourceType` and `resourceUrn` are optional in general. Some proposal types set them; see the per-type tables below. For example, `CREATE_DOMAIN` and `CREATE_DATA_PRODUCT` always set `resourceType`, and `CREATE_DATA_PRODUCT` sets `resourceUrn` only when the proposed Data Product has a Domain.
 
 Parameters specific to different proposal types are listed below.
 
@@ -812,6 +814,54 @@ Parameters specific to different proposal types are listed below.
 }
 ```
 
+#### Create Domain Proposal Specific Parameters and Sample Event
+
+| Name         | Type   | Description                              | Optional |
+| ------------ | ------ | ---------------------------------------- | -------- |
+| resourceType | String | The entity type being created. `domain`. | False    |
+
+```
+{
+  "entityUrn": "urn:li:actionRequest:abc",
+  "entityType": "actionRequest",
+  "category": "LIFECYCLE",
+  "operation": "CREATED",
+  "parameters": {
+    "actionRequestType": "CREATE_DOMAIN",
+    "resourceType": "domain"
+  },
+  "auditStamp": {
+    "actor": "urn:li:corpuser:jdoe",
+    "time": 1649953100653
+  }
+}
+```
+
+#### Create Data Product Proposal Specific Parameters and Sample Event
+
+| Name         | Type   | Description                                                                                    | Optional |
+| ------------ | ------ | ---------------------------------------------------------------------------------------------- | -------- |
+| resourceType | String | Always `domain`.                                                                               | False    |
+| resourceUrn  | String | The Domain the proposed Data Product would belong to. Set only when the proposal has a Domain. | True     |
+
+```
+{
+  "entityUrn": "urn:li:actionRequest:abc",
+  "entityType": "actionRequest",
+  "category": "LIFECYCLE",
+  "operation": "CREATED",
+  "parameters": {
+    "actionRequestType": "CREATE_DATA_PRODUCT",
+    "resourceType": "domain",
+    "resourceUrn": "urn:li:domain:marketing"
+  },
+  "auditStamp": {
+    "actor": "urn:li:corpuser:jdoe",
+    "time": 1649953100653
+  }
+}
+```
+
 #### Update Description Proposal Specific Parameters
 
 | Name        | Type   | Description                       | Optional |
@@ -848,10 +898,11 @@ This event is emitted when an existing Action Request (proposal) changes status.
 
 These are the common parameters for all parameters.
 
-| Name                | Type   | Description                                                                               | Optional |
-| ------------------- | ------ | ----------------------------------------------------------------------------------------- | -------- |
-| actionRequestStatus | String | The status of the Action Request.                                                         | False    |
-| actionRequestResult | String | Only filled if the `actionRequestStatus` is `COMPLETED`. Either `ACCEPTED` or `REJECTED`. | True     |
+| Name                | Type   | Description                                                                                                                                          | Optional |
+| ------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| actionRequestStatus | String | The status of the Action Request.                                                                                                                    | False    |
+| actionRequestResult | String | Only filled if the `actionRequestStatus` is `COMPLETED`. Either `ACCEPTED` or `REJECTED`.                                                            | True     |
+| actionRequestNote   | String | The note left by the reviewer when completing the Action Request, e.g. the reason for accepting or rejecting it. Only filled if a note was provided. | True     |
 
 #### Sample Event
 
@@ -863,7 +914,8 @@ These are the common parameters for all parameters.
   "operation": "COMPLETED",
   "parameters": {
     "actionRequestStatus": "COMPLETED",
-    "actionRequestResult": "ACCEPTED"
+    "actionRequestResult": "ACCEPTED",
+    "actionRequestNote": "Approved, this tag matches our classification policy."
   },
   "auditStamp": {
     "actor": "urn:li:corpuser:jdoe",

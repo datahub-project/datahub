@@ -1,7 +1,10 @@
 package com.linkedin.metadata.resources.entity;
 
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -27,10 +30,13 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.entity.FilterExistingUrnsRequest;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.GraphReferenceOverLimit;
 import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.run.DeleteEntityResponse;
@@ -46,11 +52,22 @@ import java.net.URISyntaxException;
 import com.linkedin.data.DataMap;
 import com.linkedin.entity.Entity;
 import com.linkedin.metadata.search.EntitySearchService;
+import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.SearchEntityArray;
+import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.restli.internal.server.methods.AnyRecord;
+import com.datahub.authorization.AuthUtil;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.DatasetAspectArray;
+import com.linkedin.metadata.authorization.PoliciesConfig;
+import com.linkedin.metadata.snapshot.DatasetSnapshot;
+import com.linkedin.metadata.snapshot.Snapshot;
+import com.linkedin.restli.server.RestLiServiceException;
+import java.util.Map;
+import org.testng.annotations.DataProvider;
 import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.List;
@@ -70,6 +87,16 @@ public class EntityResourceTest {
   private Authorizer authorizer;
   private OperationContext systemOperationContext;
   private Engine parseqEngine;
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
+
+  @AfterMethod
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
+  }
 
   @BeforeMethod
   public void setup() {
@@ -96,7 +123,10 @@ public class EntityResourceTest {
             mock(DeleteEntityService.class),
             timeseriesAspectService,
             new ReliableHardDelete(entityService, false),
-            null));
+            null,
+            5000,
+            GraphReferenceOverLimit.SKIP,
+            List::of));
     entityResource.setAuthorizer(authorizer);
     entityResource.setSystemOperationContext(systemOperationContext);
 
@@ -146,6 +176,41 @@ public class EntityResourceTest {
     assertNotNull(task);
   }
 
+  @Test
+  public void testSearchAcrossOnlyUnknownEntityTypesDoesNotSearchEveryType() throws Exception {
+    // Every requested type is unknown to the registry (e.g. after a rollback): the search must not
+    // fall back to searching every entity type.
+    SearchService searchService = mock(SearchService.class);
+    when(searchService.getEntitiesToSearch(any(), any(), any())).thenReturn(List.of());
+    setSearchService(entityResource, searchService);
+
+    Task<SearchResult> task =
+        entityResource.searchAcrossEntities(
+            new String[] {"entityFromNewerBuild"}, "*", null, null, null, 0, 10, null);
+
+    assertNotNull(task);
+    verify(searchService).emptySearchResult(0, 10);
+    verify(searchService, never())
+        .searchAcrossEntities(
+            any(OperationContext.class), any(), any(), any(), any(), anyInt(), any(), any());
+  }
+
+  @Test
+  public void testScrollAcrossOnlyUnknownEntityTypesDoesNotScrollEveryType() throws Exception {
+    SearchService searchService = mock(SearchService.class);
+    when(searchService.getEntitiesToSearch(any(), any(), any())).thenReturn(List.of());
+    setSearchService(entityResource, searchService);
+
+    Task<ScrollResult> task =
+        entityResource.scrollAcrossEntities(
+            new String[] {"entityFromNewerBuild"}, "*", null, null, null, null, "5m", 10, null);
+
+    assertNotNull(task);
+    verify(searchService).emptyScrollResult(10);
+    verify(searchService, never())
+        .scrollAcrossEntities(
+            any(OperationContext.class), any(), any(), any(), any(), any(), any(), any());
+  }
   /**
    * Entities such as {@code structuredProperty} have no registered timeseries aspects. The delete
    * flow must not call {@link TimeseriesAspectService#deleteAspectValues} (or require timeseries
@@ -479,6 +544,318 @@ public class EntityResourceTest {
             any(),
             eq(0),
             eq(10));
+  }
+
+  @DataProvider(name = "legacyIngestAuthorizationCases")
+  public Object[][] legacyIngestAuthorizationCases() {
+    String create = "CREATE_ENTITY";
+    String edit = PoliciesConfig.EDIT_ENTITY_PRIVILEGE.getType();
+    return new Object[][] {
+      // granted privilege, entity exists, batch endpoint, expect allowed
+      {create, false, false, true},
+      {create, true, false, false},
+      {create, false, true, true},
+      {create, true, true, false},
+      {edit, false, false, true},
+      {edit, true, false, true},
+      {edit, true, true, true},
+    };
+  }
+
+  /**
+   * Legacy snapshot ingest must use the same existence-aware CREATE vs EDIT selection as
+   * ingestProposal: a create-only grant may create new entities but not overwrite existing ones.
+   */
+  @Test(dataProvider = "legacyIngestAuthorizationCases")
+  public void testLegacyIngestAuthorizationIsExistenceAware(
+      String grantedPrivilege, boolean entityExists, boolean batch, boolean expectAllowed)
+      throws Exception {
+    Urn urn = new DatasetUrn(new DataPlatformUrn("platform"), "name", FabricType.PROD);
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry())
+        .thenReturn(systemOperationContext.getEntityRegistry());
+    when(aspectRetriever.entityExists(any(OperationContext.class), eq(Set.of(urn))))
+        .thenReturn(Map.of(urn, entityExists));
+    entityResource.setSystemOperationContext(
+        TestOperationContexts.systemContextNoSearchAuthorization(aspectRetriever));
+    when(authorizer.authorize(any(AuthorizationRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              AuthorizationRequest request = invocation.getArgument(0);
+              return new AuthorizationResult(
+                  request,
+                  grantedPrivilege.equals(request.getPrivilege())
+                      ? AuthorizationResult.Type.ALLOW
+                      : AuthorizationResult.Type.DENY,
+                  "");
+            });
+    Entity entity =
+        new Entity()
+            .setValue(
+                Snapshot.create(
+                    new DatasetSnapshot()
+                        .setUrn(DatasetUrn.createFromUrn(urn))
+                        .setAspects(new DatasetAspectArray())));
+
+    // AuthUtil reads this flag directly, so it must be set rather than stubbed.
+    Field restApiAuthEnabled = AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+    restApiAuthEnabled.setAccessible(true);
+    Object previousRestApiAuthEnabled = restApiAuthEnabled.get(null);
+    restApiAuthEnabled.set(null, true);
+    boolean allowed;
+    try {
+      if (batch) {
+        entityResource.batchIngest(new Entity[] {entity}, null);
+      } else {
+        entityResource.ingest(entity, null);
+      }
+      allowed = true;
+    } catch (RestLiServiceException e) {
+      assertEquals(e.getStatus().getCode(), 403);
+      allowed = false;
+    } finally {
+      restApiAuthEnabled.set(null, previousRestApiAuthEnabled);
+    }
+    assertEquals(allowed, expectAllowed);
+  }
+
+  /** Read privileges of entity types a default non-admin can't read (secrets, invite tokens). */
+  private static final Set<String> RESTRICTED_READ_PRIVILEGES =
+      Set.of("MANAGE_SECRETS", "MANAGE_USER_CREDENTIALS");
+
+  private static final Urn SECRET_URN = UrnUtils.getUrn("urn:li:dataHubSecret:restricted-search");
+
+  /** Allows everything except the given privileges, as for a user who lacks them. */
+  private void stubAuthorizationDenying(Set<String> deniedPrivileges) {
+    when(authorizer.authorize(any(AuthorizationRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              AuthorizationRequest request = invocation.getArgument(0);
+              return new AuthorizationResult(
+                  request,
+                  deniedPrivileges.contains(request.getPrivilege())
+                      ? AuthorizationResult.Type.DENY
+                      : AuthorizationResult.Type.ALLOW,
+                  "");
+            });
+  }
+
+  /**
+   * A search service that, like the real one, lower-cases entity names, and returns a secret only
+   * when asked to search secrets.
+   */
+  private SearchService restrictedTypesSearchService(List<String> entitiesToSearch) {
+    SearchService searchService = mock(SearchService.class);
+    when(searchService.getEntitiesToSearch(any(), any(), any())).thenReturn(entitiesToSearch);
+    when(searchService.searchAcrossEntities(
+            any(OperationContext.class), any(), any(), any(), any(), anyInt(), any()))
+        .thenAnswer(
+            invocation -> {
+              List<String> searched = invocation.getArgument(1);
+              return new SearchResult()
+                  .setNumEntities(searched.contains("datahubsecret") ? 1 : 0)
+                  .setEntities(
+                      new SearchEntityArray(
+                          searched.contains("datahubsecret")
+                              ? List.of(new SearchEntity().setEntity(SECRET_URN))
+                              : List.of()))
+                  .setFrom(0)
+                  .setPageSize(10)
+                  .setMetadata(new SearchResultMetadata());
+            });
+    when(searchService.scrollAcrossEntities(
+            any(OperationContext.class), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              List<String> searched = invocation.getArgument(1);
+              return new ScrollResult()
+                  .setNumEntities(searched.contains("datahubsecret") ? 1 : 0)
+                  .setEntities(
+                      new SearchEntityArray(
+                          searched.contains("datahubsecret")
+                              ? List.of(new SearchEntity().setEntity(SECRET_URN))
+                              : List.of()))
+                  .setPageSize(10)
+                  .setMetadata(new SearchResultMetadata());
+            });
+    return searchService;
+  }
+
+  /** AuthUtil reads this flag directly, so it must be set rather than stubbed. */
+  private <T> T withRestApiAuthorization(java.util.concurrent.Callable<T> call) throws Exception {
+    Field restApiAuthEnabled = AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+    restApiAuthEnabled.setAccessible(true);
+    Object previous = restApiAuthEnabled.get(null);
+    restApiAuthEnabled.set(null, true);
+    try {
+      return call.call();
+    } finally {
+      restApiAuthEnabled.set(null, previous);
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<String> searchedEntityTypes(SearchService searchService, boolean scroll) {
+    ArgumentCaptor<List<String>> entities = ArgumentCaptor.forClass(List.class);
+    if (scroll) {
+      verify(searchService)
+          .scrollAcrossEntities(
+              any(OperationContext.class),
+              entities.capture(),
+              any(),
+              any(),
+              any(),
+              any(),
+              any(),
+              any());
+    } else {
+      verify(searchService)
+          .searchAcrossEntities(
+              any(OperationContext.class),
+              entities.capture(),
+              any(),
+              any(),
+              any(),
+              anyInt(),
+              any());
+    }
+    return entities.getValue();
+  }
+
+  @Test
+  public void testSearchAcrossWithoutEntityTypesSkipsTypesTheCallerCannotRead() throws Exception {
+    SearchService searchService =
+        restrictedTypesSearchService(List.of("dataset", "datahubsecret", "invitetoken"));
+    setSearchService(entityResource, searchService);
+    stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+    SearchResult result =
+        withRestApiAuthorization(
+            () ->
+                awaitTask(
+                    entityResource.searchAcrossEntities(
+                        null, "*", null, null, null, 0, 10, null)));
+
+    assertTrue(result.getEntities().isEmpty());
+    assertEquals(searchedEntityTypes(searchService, false), List.of("dataset"));
+  }
+
+  @Test
+  public void testScrollAcrossWithoutEntityTypesSkipsTypesTheCallerCannotRead() throws Exception {
+    SearchService searchService =
+        restrictedTypesSearchService(List.of("dataset", "datahubsecret", "invitetoken"));
+    setSearchService(entityResource, searchService);
+    stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+    ScrollResult result =
+        withRestApiAuthorization(
+            () ->
+                awaitTask(
+                    entityResource.scrollAcrossEntities(
+                        null, "*", null, null, null, null, "5m", 10, null)));
+
+    assertTrue(result.getEntities().isEmpty());
+    assertEquals(searchedEntityTypes(searchService, true), List.of("dataset"));
+  }
+
+  @Test
+  public void testSearchAcrossWithoutEntityTypesSearchesEveryTypeForAdmin() throws Exception {
+    SearchService searchService =
+        restrictedTypesSearchService(List.of("dataset", "datahubsecret", "invitetoken"));
+    setSearchService(entityResource, searchService);
+    stubAuthorizationDenying(Set.of());
+
+    withRestApiAuthorization(
+        () ->
+            awaitTask(
+                entityResource.searchAcrossEntities(null, "*", null, null, null, 0, 10, null)));
+
+    assertEquals(
+        searchedEntityTypes(searchService, false),
+        List.of("dataset", "datahubsecret", "invitetoken"));
+  }
+
+  @Test
+  public void testSearchAcrossNamingRestrictedEntityTypeIsDenied() throws Exception {
+    SearchService searchService = restrictedTypesSearchService(List.of("datahubsecret"));
+    setSearchService(entityResource, searchService);
+    stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+    RestLiServiceException denied =
+        org.testng.Assert.expectThrows(
+            RestLiServiceException.class,
+            () ->
+                withRestApiAuthorization(
+                    () ->
+                        entityResource.searchAcrossEntities(
+                            new String[] {"dataHubSecret"}, "*", null, null, null, 0, 10, null)));
+
+    assertEquals(denied.getStatus().getCode(), 403);
+    verify(searchService, never())
+        .searchAcrossEntities(any(OperationContext.class), any(), any(), any(), any(), anyInt(), any());
+  }
+
+  @Test
+  public void testScrollAcrossNamingRestrictedEntityTypeIsDenied() throws Exception {
+    SearchService searchService = restrictedTypesSearchService(List.of("datahubsecret"));
+    setSearchService(entityResource, searchService);
+    stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+    RestLiServiceException denied =
+        org.testng.Assert.expectThrows(
+            RestLiServiceException.class,
+            () ->
+                withRestApiAuthorization(
+                    () ->
+                        entityResource.scrollAcrossEntities(
+                            new String[] {"dataHubSecret"},
+                            "*",
+                            null,
+                            null,
+                            null,
+                            null,
+                            "5m",
+                            10,
+                            null)));
+
+    assertEquals(denied.getStatus().getCode(), 403);
+    verify(searchService, never())
+        .scrollAcrossEntities(
+            any(OperationContext.class), any(), any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  public void testSearchAcrossWithoutReadableEntityTypesReturnsEmptyResult() throws Exception {
+    SearchService searchService =
+        restrictedTypesSearchService(List.of("datahubsecret", "invitetoken"));
+    when(searchService.emptySearchResult(0, 10))
+        .thenReturn(
+            new SearchResult()
+                .setNumEntities(0)
+                .setEntities(new SearchEntityArray())
+                .setFrom(0)
+                .setPageSize(10)
+                .setMetadata(new SearchResultMetadata()));
+    setSearchService(entityResource, searchService);
+    stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+    SearchResult result =
+        withRestApiAuthorization(
+            () ->
+                awaitTask(
+                    entityResource.searchAcrossEntities(
+                        null, "*", null, null, null, 0, 10, null)));
+
+    assertTrue(result.getEntities().isEmpty());
+    verify(searchService, never())
+        .searchAcrossEntities(any(OperationContext.class), any(), any(), any(), any(), anyInt(), any());
+  }
+
+  private static void setSearchService(EntityResource entityResource, SearchService searchService)
+      throws Exception {
+    Field field = EntityResource.class.getDeclaredField("searchService");
+    field.setAccessible(true);
+    field.set(entityResource, searchService);
   }
 
   private static void setEntitySearchService(

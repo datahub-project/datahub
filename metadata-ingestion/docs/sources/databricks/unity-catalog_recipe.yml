@@ -22,7 +22,6 @@ source:
     # Comment out client_id/client_secret above to use Databricks unified auth (reads environment variables
     # and local Databricks configuration profiles)
 
-    include_metastore: false
     include_ownership: true
     include_ml_model_aliases: false
     ml_model_max_results: 1000
@@ -49,9 +48,6 @@ source:
 #      call_analyze: true
 
 #    catalogs: ["my_catalog"]
-#    schema_pattern:
-#      deny:
-#        - information_schema
 #    table_pattern:
 #      allow:
 #        - my_catalog.my_schema.my_table

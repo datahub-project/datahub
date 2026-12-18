@@ -1,5 +1,7 @@
+import logging
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import (
     Annotated,
     Dict,
@@ -12,10 +14,19 @@ from typing import (
     Union,
 )
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+)
 from typing_extensions import LiteralString, TypeAliasType
 
 from datahub.ingestion.api.source import SourceReport
+
+logger = logging.getLogger(__name__)
 
 BusinessMetadataValue = Union[str, bool, int, float]
 
@@ -43,6 +54,28 @@ NullAsEmptyList = TypeAliasType(
 )
 
 
+_DATETIME_ADAPTER: TypeAdapter[datetime] = TypeAdapter(datetime)
+
+
+def lenient_utc_datetime(value: object) -> Optional[datetime]:
+    # An unparseable timestamp must not fail validation of the whole entity, which
+    # would drop its tags and business metadata with it. A timestamp without an
+    # offset is taken as UTC rather than the ingestion host's local time.
+    if value is None:
+        return None
+    try:
+        parsed = _DATETIME_ADAPTER.validate_python(value)
+    except ValidationError:
+        logger.warning(f"Ignoring unparseable Stream Catalog timestamp {value!r}")
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+LenientUtcDatetime = Annotated[
+    Optional[datetime], BeforeValidator(lenient_utc_datetime)
+]
+
+
 class CatalogModel(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -55,6 +88,16 @@ class CatalogBusinessMetadataAttribute(CatalogModel):
 class CatalogEntity(CatalogModel):
     name: str
     qualified_name: Optional[str] = Field(default=None, alias="qualifiedName")
+    # Curated in Confluent alongside the tags and business metadata. `owner` is a
+    # display name and `ownerEmail` the addressable identity, so only the latter
+    # can form a corpuser urn.
+    owner: Optional[str] = None
+    owner_email: Optional[str] = Field(default=None, alias="ownerEmail")
+    description: Optional[str] = None
+    # Source-platform timestamps, which is what DatasetProperties.created and
+    # .lastModified document - "created in the source Data Platform, not on DataHub".
+    create_time: LenientUtcDatetime = Field(default=None, alias="createTime")
+    update_time: LenientUtcDatetime = Field(default=None, alias="updateTime")
     tags: NullAsEmptyList[str] = Field(default_factory=list)
     business_metadata: NullAsEmptyList[CatalogBusinessMetadataAttribute] = Field(
         default_factory=list
@@ -68,7 +111,7 @@ class CatalogEntity(CatalogModel):
         }
 
     def duplicate_business_metadata_names(self) -> List[str]:
-        # Only names with multiple non-null values — null siblings do not overwrite.
+        # Only names with multiple non-null values; null siblings do not overwrite.
         counts = Counter(
             attribute.name
             for attribute in self.business_metadata
