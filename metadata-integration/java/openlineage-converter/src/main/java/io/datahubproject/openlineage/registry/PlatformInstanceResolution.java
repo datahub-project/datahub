@@ -46,7 +46,9 @@ public final class PlatformInstanceResolution {
       @Nullable String configuredInstance,
       @Nonnull ResolvedEnv env,
       @Nonnull String label) {
-    Optional<Found> found = lookup(registry, connectionKey, platform, label);
+    // A configured instance is used whatever the registry says, so a conflict is no reason to warn.
+    Optional<Found> found =
+        lookup(registry, connectionKey, platform, label, configuredInstance == null);
     if (found.isEmpty()) {
       return new Result(configuredInstance, env.value());
     }
@@ -65,7 +67,11 @@ public final class PlatformInstanceResolution {
   private record Found(String keyId, PlatformInstanceRegistry.Claim claim) {}
 
   private static Optional<Found> lookup(
-      PlatformInstanceRegistry registry, String namespace, String platform, String label) {
+      PlatformInstanceRegistry registry,
+      String namespace,
+      String platform,
+      String label,
+      boolean reportMiss) {
     try {
       ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, platform);
       // A claim covers datasets on its own platform. A postgresql:// or jdbc: namespace keeps that
@@ -75,7 +81,7 @@ public final class PlatformInstanceResolution {
         return Optional.empty();
       }
       PlatformInstanceRegistry.Claim claim = registry.get(key.platform(), key.id());
-      if (claim == null) {
+      if (claim == null && reportMiss) {
         reportConflict(registry.conflict(key.platform(), key.id()), key.id(), label);
       }
       return Optional.ofNullable(claim).map(c -> new Found(key.id(), c));

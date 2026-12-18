@@ -88,22 +88,48 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
     return new SnapshotPlatformInstanceRegistry(claims, conflicts);
   }
 
-  /** Who uses which instance on a claim recipes disagree on. The address is not part of it. */
+  /** A pipeline on a claim and the instance it uses; a null instance means it uses none. */
+  public record PipelineUse(@Nonnull String pipeline, @Nullable String instance) {}
+
   private static String describeConflict(JSONObject entry) {
-    List<String> uses = new ArrayList<>();
-    String instance = nullableString(entry, "instance");
-    JSONArray claimedBy = entry.optJSONArray("claimedBy");
-    for (int i = 0; claimedBy != null && i < claimedBy.length(); i++) {
-      uses.add(claimedBy.getString(i) + " uses " + (instance == null ? "no instance" : instance));
+    List<String> claimedBy = new ArrayList<>();
+    JSONArray holders = entry.optJSONArray("claimedBy");
+    for (int i = 0; holders != null && i < holders.length(); i++) {
+      claimedBy.add(holders.getString(i));
     }
+    return describeConflict(nullableString(entry, "instance"), claimedBy, uses(entry));
+  }
+
+  private static String describeDisputed(JSONObject entry) {
+    return describeDisputed(nullableString(entry, "instance"), uses(entry));
+  }
+
+  private static List<PipelineUse> uses(JSONObject entry) {
+    List<PipelineUse> uses = new ArrayList<>();
     JSONArray others = entry.optJSONArray("conflicts");
     for (int i = 0; others != null && i < others.length(); i++) {
       JSONObject other = others.getJSONObject(i);
-      String otherInstance = nullableString(other, "instance");
       uses.add(
-          other.optString("pipeline", "?")
-              + " uses "
-              + (otherInstance == null ? "no instance" : otherInstance));
+          new PipelineUse(other.optString("pipeline", "?"), nullableString(other, "instance")));
+    }
+    return uses;
+  }
+
+  /**
+   * Who uses which instance on a claim recipes disagree on. The address is not part of it. Shared
+   * with the GMS OpenLineage endpoint, so both say the same thing.
+   */
+  @Nonnull
+  public static String describeConflict(
+      @Nullable String instance,
+      @Nonnull List<String> claimedBy,
+      @Nonnull List<PipelineUse> conflicts) {
+    List<String> uses = new ArrayList<>();
+    for (String pipeline : claimedBy) {
+      uses.add(pipeline + " uses " + instanceText(instance));
+    }
+    for (PipelineUse other : conflicts) {
+      uses.add(other.pipeline() + " uses " + instanceText(other.instance()));
     }
     return "recipes disagree on its platform instance (" + String.join("; ", uses) + ")";
   }
@@ -112,18 +138,13 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
    * Who disagrees with a claim that still resolves because it resolved before they did. The
    * disagreeing recipes' tables may resolve to this claim's instance by mistake.
    */
-  private static String describeDisputed(JSONObject entry) {
-    String instance = nullableString(entry, "instance");
-    String target = instance == null ? "no instance" : instance;
+  @Nonnull
+  public static String describeDisputed(
+      @Nullable String instance, @Nonnull List<PipelineUse> conflicts) {
+    String target = instanceText(instance);
     List<String> uses = new ArrayList<>();
-    JSONArray others = entry.getJSONArray("conflicts");
-    for (int i = 0; i < others.length(); i++) {
-      JSONObject other = others.getJSONObject(i);
-      String otherInstance = nullableString(other, "instance");
-      uses.add(
-          other.optString("pipeline", "?")
-              + " uses "
-              + (otherInstance == null ? "no instance" : otherInstance));
+    for (PipelineUse other : conflicts) {
+      uses.add(other.pipeline() + " uses " + instanceText(other.instance()));
     }
     return "resolved to "
         + target
@@ -132,6 +153,10 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
         + "); tables those recipes ingest may resolve to "
         + target
         + " by mistake";
+  }
+
+  private static String instanceText(@Nullable String instance) {
+    return instance == null ? "no instance" : instance;
   }
 
   /**

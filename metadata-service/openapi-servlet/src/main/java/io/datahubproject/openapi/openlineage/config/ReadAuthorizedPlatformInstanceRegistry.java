@@ -34,10 +34,20 @@ public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformIns
     if (claim == null) {
       return null;
     }
-    boolean readable =
-        decisions.computeIfAbsent(
-            connectionId,
-            id -> canRead.test(Urn.createFromTuple(DATA_PLATFORM_CONNECTION_ENTITY_NAME, id)));
-    return readable ? claim : null;
+    return readable(connectionId) ? claim : null;
+  }
+
+  /** A conflict names pipelines and instances, so it is shown only to callers who can read it. */
+  @Nullable
+  @Override
+  public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
+    String conflict = registry.conflict(platform, connectionId);
+    return conflict != null && readable(connectionId) ? conflict : null;
+  }
+
+  private boolean readable(String connectionId) {
+    return decisions.computeIfAbsent(
+        connectionId,
+        id -> canRead.test(Urn.createFromTuple(DATA_PLATFORM_CONNECTION_ENTITY_NAME, id)));
   }
 }
