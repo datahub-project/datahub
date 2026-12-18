@@ -17,6 +17,7 @@ from typing import (
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
+from datahub.configuration.env_vars import SchemaResolverVersion
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -51,9 +52,6 @@ _GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 
 # Keys whose casings a resolver keeps in memory before spilling to SQLite.
 _CASINGS_CACHE_SIZE = 10_000
-
-# "shadow": v2 runs alongside v1, and v1 answers.
-SchemaResolverVersion = Literal["v1", "v2", "shadow"]
 
 # The rule that decided a v2 answer, as named in the report.
 CasingRule = Literal[
