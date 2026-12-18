@@ -117,9 +117,10 @@ def test_delta_api_error_bodies_never_reach_the_logs(
     assert _SENTINEL not in caplog.text
 
 
-def test_refused_schema_is_skipped_and_later_schemas_still_listed() -> None:
-    # A schema shortcut to an unreadable workspace refuses its table listing;
-    # the schemas listed after it must still be read.
+@pytest.mark.parametrize("status", [403, 404])
+def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -> None:
+    # A schema shortcut to an unreadable or deleted target fails its table
+    # listing; the schemas listed after it must still be read.
     client = OneLakeClient(auth_helper=specced_auth_helper())
     degraded: List[str] = []
     refused: List[str] = []
@@ -129,7 +130,7 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed() -> None:
             {"schemas": [{"name": "gold"}, {"name": "shortcut"}, {"name": "silver"}]},
         ),
         fabric_response(200, {"tables": [{"name": "orders"}]}),
-        fabric_response(403, ('{"error": "' + _SENTINEL + '"}').encode()),
+        fabric_response(status, ('{"error": "' + _SENTINEL + '"}').encode()),
         fabric_response(200, {"tables": [{"name": "customers"}]}),
     ]
     with (
@@ -156,4 +157,5 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed() -> None:
         ("silver", "customers"),
     ]
     assert refused == ["shortcut"]
-    assert len(degraded) == 1 and _SENTINEL not in degraded[0]
+    # The listing is not empty, so the whole-lakehouse degrade is not signalled.
+    assert degraded == []

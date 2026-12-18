@@ -7,6 +7,7 @@ from datahub.ingestion.source.fabric.onelake.source import (
     LakehouseKey,
     LakehouseSchemaKey,
 )
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk.dataset import Dataset
 from tests.unit.fabric_onelake.conftest import LH_ID, WS, OneLakeSourceFactory
 
@@ -69,3 +70,35 @@ def test_refused_schema_is_warned_and_only_that_schema_kept_from_stale_removal(
     # Tables of other schemas keep normal stale-entity removal.
     assert not report.is_kept_from_stale_removal(_table_urn("gold", "returns"))
     assert not report.is_kept_from_stale_removal(_table_urn("shortcutx", "events"))
+
+
+def test_refused_schema_denied_by_schema_pattern_is_neither_warned_nor_kept(
+    make_onelake_source: OneLakeSourceFactory,
+) -> None:
+    source = make_onelake_source(schema_pattern={"deny": ["shortcut"]})
+
+    source._skip_refused_schema(WS.id, LH_ID, "shortcut")
+
+    assert list(source.report.warnings) == []
+    assert not source.report.is_kept_from_stale_removal(
+        _table_urn("shortcut", "events")
+    )
+
+
+def test_refused_schema_keep_follows_platform_instance_and_lowercasing(
+    make_onelake_source: OneLakeSourceFactory,
+) -> None:
+    source = make_onelake_source(
+        platform_instance="my_instance", convert_urns_to_lowercase=True
+    )
+
+    source._skip_refused_schema(WS.id, LH_ID, "Shortcut")
+
+    kept = DatasetUrn.create_from_ids(
+        PLATFORM, f"{WS.id}.{LH_ID}.shortcut.events", "PROD", "my_instance"
+    )
+    other_instance = DatasetUrn.create_from_ids(
+        PLATFORM, f"{WS.id}.{LH_ID}.shortcut.events", "PROD", "other"
+    )
+    assert source.report.is_kept_from_stale_removal(str(kept))
+    assert not source.report.is_kept_from_stale_removal(str(other_instance))

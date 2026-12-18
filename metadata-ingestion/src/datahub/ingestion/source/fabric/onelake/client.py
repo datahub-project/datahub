@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 # OneLake Delta Table APIs base URL
 ONELAKE_TABLE_API_BASE_URL = "https://onelake.table.fabric.microsoft.com"
 
+# Per-schema table-listing failures that affect only that schema: typically a
+# schema shortcut whose target workspace is unreadable (403) or gone (404).
+_SCHEMA_SKIP_STATUS_CODES = frozenset({403, 404})
+
 # The HTTP errors this module logs carry their status and operation, not the
 # response body: an error body can echo request details. BaseFabricClient.get
 # still logs the body on the same path (a shared fix is pending), so the probe
@@ -330,7 +334,6 @@ class OneLakeClient(BaseFabricClient):
         workspace_id: str,
         lakehouse_id: str,
         *,
-        on_degraded: Optional[Callable[[str], None]],
         on_schema_refused: Optional[Callable[[str], None]],
     ) -> Iterator[FabricTable]:
         # A schema shortcut to an item in a workspace the identity cannot read is
@@ -349,22 +352,20 @@ class OneLakeClient(BaseFabricClient):
                     )
                 )
             except requests.exceptions.HTTPError as e:
-                if e.response is None or e.response.status_code not in (401, 403):
+                # 403: the shortcut target's workspace is not readable. 404: the
+                # target was deleted. Both are confined to this schema; anything
+                # else (auth, throttling, server errors) is not, and still raises.
+                if (
+                    e.response is None
+                    or e.response.status_code not in _SCHEMA_SKIP_STATUS_CODES
+                    or on_schema_refused is None
+                ):
                     raise
                 logger.warning(
                     f"Skipping schema {schema_name} of lakehouse {lakehouse_id}: "
-                    f"table listing refused (HTTP {e.response.status_code})"
+                    f"table listing failed (HTTP {e.response.status_code})"
                 )
-                if on_degraded is not None:
-                    # Status and operation only: the response body can echo
-                    # request details.
-                    on_degraded(
-                        f"OneLake table API returned HTTP {e.response.status_code} "
-                        f"for schema {schema_name} of lakehouse {lakehouse_id}, so "
-                        f"that schema's tables were skipped."
-                    )
-                if on_schema_refused is not None:
-                    on_schema_refused(schema_name)
+                on_schema_refused(schema_name)
                 continue
             yield from tables
 
@@ -392,8 +393,9 @@ class OneLakeClient(BaseFabricClient):
             on_degraded: Told when a refused listing is returned as empty, so
                 a caller that must not mistake that for "no tables" can say so.
             on_schema_refused: Told the name of each schema whose table listing
-                was refused (401/403) and skipped, so the caller can keep that
-                schema's tables from stale-entity removal.
+                failed with 403 or 404 and was skipped, so the caller can keep that
+                schema's tables from stale-entity removal. Without it, such a
+                failure raises.
 
         Yields:
             FabricTable objects
@@ -411,7 +413,6 @@ class OneLakeClient(BaseFabricClient):
                 yield from self._list_tables_of_schemas_enabled_lakehouse(
                     workspace_id,
                     lakehouse_id,
-                    on_degraded=on_degraded,
                     on_schema_refused=on_schema_refused,
                 )
             except requests.exceptions.HTTPError as e:
@@ -502,7 +503,6 @@ class OneLakeClient(BaseFabricClient):
                         yield from self._list_tables_of_schemas_enabled_lakehouse(
                             workspace_id,
                             lakehouse_id,
-                            on_degraded=on_degraded,
                             on_schema_refused=on_schema_refused,
                         )
                     except Exception as fallback_error:

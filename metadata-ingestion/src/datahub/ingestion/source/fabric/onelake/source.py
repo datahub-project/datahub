@@ -650,11 +650,16 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
     def _skip_refused_schema(
         self, workspace_id: str, lakehouse_id: str, schema_name: str
     ) -> None:
+        # A denied schema is not ingested anyway: no warning, and its tables from
+        # earlier runs must stay eligible for stale-entity removal.
+        if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
+            return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
+        self.report.schemas_not_accessible.append(scope)
         self.report.warning(
             title="Lakehouse Schema Not Accessible",
             message=(
-                "Listing the tables of this schema was refused, so they were skipped "
+                "Listing the tables of this schema failed, so they were skipped "
                 "and kept from stale-entity removal. A schema shortcut to a workspace "
                 "the ingestion identity is not a member of causes this: add the "
                 "identity to that workspace, or deny the schema with schema_pattern."
