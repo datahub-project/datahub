@@ -82,6 +82,7 @@ from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 from datahub.sdk.entity import Entity
+from datahub.specific.datajob import DataJobPatchBuilder
 from datahub.utilities.urns.data_process_instance_urn import (
     DataProcessInstanceUrn,
 )
@@ -615,6 +616,17 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 datajob._set_container(workspace_key)
 
                 yield datajob
+                if not lineage_known and upstream_edges:
+                    # The full aspect is left out to keep the notebook lineage an
+                    # earlier run wrote, so the dependsOn edges, which are known
+                    # here, are added by patch instead.
+                    patch = DataJobPatchBuilder(datajob_urn_str)
+                    for edge in upstream_edges:
+                        patch.add_input_datajob(edge)
+                    for mcp in patch.build():
+                        yield MetadataWorkUnit(
+                            id=f"{datajob_urn_str}-depends-on-patch", mcp_raw=mcp
+                        )
                 self.report.report_activity_scanned()
             except Exception as e:
                 self.report.warning(
@@ -671,10 +683,11 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
         pipeline_item: FabricItem,
         custom_props: dict[str, str],
     ) -> Optional[tuple[list[str], list[str]]]:
-        """Return the notebook's tables, or None when they could not be read.
+        """Return the notebook's tables, or None when none were found.
 
-        None leaves the activity's lineage aspect out, so a failed DataHub
-        lookup does not overwrite the lineage an earlier run wrote.
+        None leaves the activity's lineage aspect out, so a failed lookup, a
+        missing graph or a notebook OneLake has no lineage for yet does not
+        overwrite the lineage an earlier run wrote.
         """
         activity_key = f"{pipeline_item.name}.{activity.name}"
         lineage = self._notebook_lineage_resolver.resolve(
@@ -684,13 +697,10 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
             self.report.report_notebook_activity_without_lineage(activity_key)
             return [], []
         custom_props.update(lineage.custom_properties)
-        if lineage.lookup_failed:
+        if lineage.lookup_failed or not (lineage.input_urns or lineage.output_urns):
             self.report.report_notebook_activity_without_lineage(activity_key)
             return None
-        if lineage.input_urns or lineage.output_urns:
-            self.report.report_notebook_activity_linked()
-        else:
-            self.report.report_notebook_activity_without_lineage(activity_key)
+        self.report.report_notebook_activity_linked()
         return lineage.input_urns, lineage.output_urns
 
     def _extract_copy_activity_lineage(

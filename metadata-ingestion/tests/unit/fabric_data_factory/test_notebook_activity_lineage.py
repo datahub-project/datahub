@@ -1,6 +1,7 @@
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.fabric.common.models import FabricItem, WorkspaceKey
 from datahub.ingestion.source.fabric.data_factory.config import (
@@ -9,7 +10,10 @@ from datahub.ingestion.source.fabric.data_factory.config import (
 from datahub.ingestion.source.fabric.data_factory.lineage import (
     NotebookActivityLineageResolver,
 )
-from datahub.ingestion.source.fabric.data_factory.models import PipelineActivity
+from datahub.ingestion.source.fabric.data_factory.models import (
+    ActivityDependency,
+    PipelineActivity,
+)
 from datahub.ingestion.source.fabric.data_factory.report import (
     FabricDataFactorySourceReport,
 )
@@ -246,3 +250,48 @@ def test_notebook_id_given_as_an_expression_string_is_not_linked() -> None:
 
     assert lineage is None
     graph.get_urns_by_filter.assert_not_called()
+
+
+def _source_with_dependency(graph: MagicMock) -> FabricDataFactorySource:
+    source = _source(graph)
+    notebook = _activity({"notebookId": NB})
+    notebook.depends_on = [ActivityDependency(activity="prep")]
+    source._pipeline_activities_cache = {
+        (WS, "pl-1"): [PipelineActivity(name="prep", type="Wait"), notebook]
+    }
+    return source
+
+
+def _emit_all(source: FabricDataFactorySource) -> List[Any]:
+    pipeline = FabricItem(id="pl-1", name="pipe", type="DataPipeline", workspace_id=WS)
+    dataflow = DataFlow(platform="fabric-data-factory", name=f"{WS}.pl-1", env="PROD")
+    return list(
+        source._emit_pipeline_activities(
+            pipeline, dataflow, WorkspaceKey(workspace_id=WS, env="PROD"), {}
+        )
+    )
+
+
+def test_a_failed_lookup_still_writes_the_dependency_edges_by_patch() -> None:
+    graph = MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("DataHub unreachable")
+
+    emitted = _emit_all(_source_with_dependency(graph))
+
+    notebook_job = next(
+        e for e in emitted if isinstance(e, DataJob) and e.name == "run_notebook"
+    )
+    assert notebook_job._get_aspect(DataJobInputOutputClass) is None
+    patches = [e for e in emitted if isinstance(e, MetadataWorkUnit)]
+    assert len(patches) == 1
+    assert patches[0].metadata.aspectName == "dataJobInputOutput"
+    assert "inputDatajobEdges" in patches[0].metadata.aspect.value.decode()
+
+
+def test_a_lookup_that_finds_no_tables_keeps_earlier_lineage() -> None:
+    emitted = _emit_all(_source_with_dependency(_graph({})))
+
+    notebook_job = next(
+        e for e in emitted if isinstance(e, DataJob) and e.name == "run_notebook"
+    )
+    assert notebook_job._get_aspect(DataJobInputOutputClass) is None
