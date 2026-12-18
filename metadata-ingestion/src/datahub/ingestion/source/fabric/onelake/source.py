@@ -272,6 +272,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             output=config.extract_sensitivity_label.output,
             auth_helper=auth_helper,
             timeout=config.api_timeout,
+            report=self.report,
         )
         # Link client report to source report for reporting
         self.report.client_report = self.client_report

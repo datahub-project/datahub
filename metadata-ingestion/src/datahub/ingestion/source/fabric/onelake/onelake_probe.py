@@ -122,6 +122,8 @@ class FabricOneLakeMetadataProbe(ProbeProviderBase):
                 FabricAuthHelper(config.credential),
                 timeout=config.api_timeout,
                 report=FabricOneLakeClientReport(),
+                include_owners=config.extract_owners.enabled,
+                include_sensitivity_labels=config.extract_sensitivity_label.enabled,
             ),
             config,
         )

@@ -3,8 +3,10 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from pydantic import ValidationError
 
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.fabric.common.auth import GRAPH_API_SCOPE
 from datahub.ingestion.source.fabric.common.models import (
@@ -81,6 +83,19 @@ def test_resolver_requests_graph_filter_and_caches() -> None:
     assert get.call_args.kwargs["params"] == {"$filter": "id in ('label-guid')"}
     assert get.call_args.kwargs["headers"]["Authorization"] == "Bearer token"
     auth.get_authorization_header.assert_called_once_with(scope=GRAPH_API_SCOPE)
+
+
+def test_failed_graph_lookup_is_reported() -> None:
+    report = SourceReport()
+    resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=report)
+
+    with patch(
+        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+        side_effect=requests.ConnectionError("graph down"),
+    ):
+        assert resolver.resolve("label-guid") is None
+
+    assert [w.title for w in report.warnings] == ["Sensitivity Label Lookup Failed"]
 
 
 def test_emitter_glossary_term_uses_label_description() -> None:

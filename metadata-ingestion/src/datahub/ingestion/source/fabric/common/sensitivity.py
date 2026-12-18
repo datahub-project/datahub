@@ -8,6 +8,7 @@ import requests
 from pydantic import Field
 
 from datahub.configuration.common import ConfigModel
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.fabric.common.auth import (
     GRAPH_API_SCOPE,
     FabricAuthHelper,
@@ -87,9 +88,15 @@ class SensitivityLabelResolver:
     GET /security/dataSecurityAndGovernance/sensitivityLabels?$filter=id in ('<guid>')
     """
 
-    def __init__(self, auth_helper: FabricAuthHelper, timeout: int):
+    def __init__(
+        self,
+        auth_helper: FabricAuthHelper,
+        timeout: int,
+        report: Optional[SourceReport] = None,
+    ):
         self._auth_helper = auth_helper
         self._timeout = timeout
+        self._report = report
         self._cache: dict[str, Optional[SensitivityLabel]] = {}
 
     def resolve(self, label_id: str) -> Optional[SensitivityLabel]:
@@ -114,7 +121,19 @@ class SensitivityLabelResolver:
             response.raise_for_status()
             payload = response.json()
         except Exception as e:
-            logger.warning(f"Failed to resolve sensitivity label {label_id}: {e}")
+            if self._report is not None:
+                self._report.warning(
+                    title="Sensitivity Label Lookup Failed",
+                    message=(
+                        "Microsoft Graph did not return the label, so items carrying "
+                        "it were ingested without it."
+                    ),
+                    context=f"label_id={label_id}",
+                    exc=e,
+                    log=False,
+                )
+            else:
+                logger.warning(f"Failed to resolve sensitivity label {label_id}: {e}")
             return None
 
         values = payload.get("value") if isinstance(payload, dict) else None
@@ -147,11 +166,12 @@ class SensitivityLabelEmitter:
         output: SensitivityLabelOutput,
         auth_helper: FabricAuthHelper,
         timeout: int,
+        report: Optional[SourceReport] = None,
     ):
         self.enabled = enabled
         self.output = output
         self._resolver = (
-            SensitivityLabelResolver(auth_helper, timeout) if enabled else None
+            SensitivityLabelResolver(auth_helper, timeout, report) if enabled else None
         )
         self._emitted: set[str] = set()
 

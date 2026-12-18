@@ -705,3 +705,19 @@ def test_a_refused_lakehouse_listing_is_said_once() -> None:
     with pytest.raises(ProbeReadFailed) as excinfo:
         _run({}, "tables", {**_ORDERS, "item_type": "Lakehouse"}, client=client)
     assert str(excinfo.value).count("403") == 1
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_probe_client_follows_the_owner_and_label_settings(enabled: bool) -> None:
+    config = FabricOneLakeSourceConfig.model_validate(
+        {
+            "extract_owners": {"enabled": enabled},
+            "extract_sensitivity_label": {"enabled": enabled},
+        }
+    )
+
+    probe = FabricOneLakeMetadataProbe.for_config(config)
+
+    assert probe._client.include_owners is enabled
+    assert probe._client.include_sensitivity_labels is enabled
+    probe._client.close()

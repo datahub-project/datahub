@@ -206,6 +206,7 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
             output=config.extract_sensitivity_label.output,
             auth_helper=auth_helper,
             timeout=config.api_timeout,
+            report=self.report,
         )
         self.report.client_report = self.client_report
 
