@@ -1257,8 +1257,9 @@ class MetabaseSource(StatefulIngestionSourceBase):
     def get_card_details_by_id(
         self, card_id: Union[int, str]
     ) -> Optional[MetabaseCard]:
-        # Use legacy-mbql=true to get MBQL 4 format for compatibility.
-        # Metabase 0.57+ returns MBQL 5 by default which has a different structure.
+        # Ask for MBQL 4 (legacy) where Metabase still honors the parameter.
+        # Newer versions ignore it and return MBQL 5, which MetabaseDatasetQuery
+        # converts back to the legacy shape.
         return self._fetch(
             MetabaseCard,
             self._url(_API_CARD, card_id=card_id),
