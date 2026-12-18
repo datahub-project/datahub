@@ -487,6 +487,17 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self._conn.close()
 
 
+class _TableCasings(TypedDict):
+    """Every casing of one table found so far, keyed by its lowercased URN."""
+
+    # Spellings registered in this run or returned by the GMS search, first-seen
+    # first, without duplicates.
+    urns: List[str]
+    # GMS was asked for this table's casings. A failed search counts too, so it is
+    # not repeated until `evict_failed_lookups`.
+    searched: bool
+
+
 class _AliasLookup:
     """v2: searches DataHub's dataset aliases once for every dataset stored under a
     table's lowercased URN, then picks one of those casings, or one registered in
@@ -494,48 +505,41 @@ class _AliasLookup:
 
     def __init__(self, store: SchemaResolver) -> None:
         self._store = store
-        # {lowercased_urn: URNs registered in this run}
-        self._registered: FileBackedDict[List[str]] = FileBackedDict(
+        # {lowercased_urn: _TableCasings}
+        self._table_casings: FileBackedDict[_TableCasings] = FileBackedDict(
             shared_connection=store._conn,
-            tablename="registered_casings",
-            cache_max_size=_CASINGS_CACHE_SIZE,
-        )
-        # {lowercased_urn: URNs GMS returned}; a failed search leaves an empty list,
-        # so the key is not searched again until evicted.
-        self._searched: FileBackedDict[List[str]] = FileBackedDict(
-            shared_connection=store._conn,
-            tablename="searched_casings",
+            tablename="table_casings",
             cache_max_size=_CASINGS_CACHE_SIZE,
         )
         # {key whose search failed: URNs answered under it without a schema}
         self._failed: Dict[str, Set[str]] = {}
         # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
         # and fetches as it would with v2 off.
-        self._private_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
-            FileBackedDict(shared_connection=store._conn, tablename="v2_schema_cache")
+        self._shadow_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
+            FileBackedDict(shared_connection=store._conn, tablename="shadow_schemas")
             if store.version == "shadow"
             else None
         )
 
     def register(self, urn: str) -> None:
         key = lowercased_urn(urn)
-        if key is None:
-            return
-        urns = self._registered.get(key, [])
-        if urn not in urns:
-            self._registered[key] = [*urns, urn]
+        if key is not None:
+            self._add_casings(key, [urn])
 
     def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
         exact = self._store.get_urn_for_table(table)
         key = lowercased_urn(exact)
         assert key is not None, exact
+        casings = self._table_casings.get(key)
         # Once per key, and not when the exact spelling is registered with a
-        # schema, since rule 1 picks it anyway.
+        # schema, since rule 1 picks it anyway. Before a search every casing was
+        # registered in this run.
         if (
             self._store.graph is not None
-            and key not in self._searched
+            and not (casings is not None and casings["searched"])
             and not (
-                exact in self._registered.get(key, [])
+                casings is not None
+                and exact in casings["urns"]
                 and self._schema(exact) is not None
             )
         ):
@@ -550,8 +554,11 @@ class _AliasLookup:
     def evict_failed_lookups(self) -> List[str]:
         failed, self._failed = self._failed, {}
         for key in failed:
-            with contextlib.suppress(KeyError):
-                del self._searched[key]
+            casings = self._table_casings.get(key)
+            if casings is not None:
+                self._table_casings[key] = _TableCasings(
+                    urns=casings["urns"], searched=False
+                )
         return sorted({urn for urns in failed.values() for urn in urns})
 
     def _pick(
@@ -571,11 +578,8 @@ class _AliasLookup:
         (*) Not on platforms where another case is another table (BigQuery, DB2).
         """
         store = self._store
-        stored = list(
-            dict.fromkeys(
-                [*self._registered.get(key, []), *self._searched.get(key, [])]
-            )
-        )
+        casings = self._table_casings.get(key)
+        stored = casings["urns"] if casings is not None else []
         schemas = {urn: self._schema(urn) for urn in stored}
         with_schema = [urn for urn in stored if schemas[urn] is not None]
         case_insensitive = store._prefers_urn_lower()
@@ -625,7 +629,7 @@ class _AliasLookup:
                 exc_info=True,
             )
             store.report.num_v2_search_failures += 1
-            self._searched[key] = []
+            self._add_casings(key, [], searched=True)
             self._failed.setdefault(key, set())
             return
 
@@ -637,16 +641,27 @@ class _AliasLookup:
             schema_info, original_paths = _graphql_schema_info_and_original_paths(
                 schema_metadata, urn
             )
-            if self._private_schemas is not None:
-                self._private_schemas[urn] = schema_info
+            if self._shadow_schemas is not None:
+                self._shadow_schemas[urn] = schema_info
             else:
                 store._save_to_cache(urn, schema_info, original_paths)
-        self._searched[key] = list(dict.fromkeys(urn for urn, _ in results))
+        self._add_casings(key, [urn for urn, _ in results], searched=True)
+
+    def _add_casings(self, key: str, urns: List[str], searched: bool = False) -> None:
+        casings = self._table_casings.get(key)
+        known = casings["urns"] if casings is not None else []
+        merged = _TableCasings(
+            urns=list(dict.fromkeys([*known, *urns])),
+            searched=searched or (casings is not None and casings["searched"]),
+        )
+        # Writing only on change keeps unchanged entries out of SQLite.
+        if merged != casings:
+            self._table_casings[key] = merged
 
     def _schema(self, urn: str) -> Optional[SchemaInfo]:
         schema_info = self._store._schema_cache.get(urn)
-        if schema_info is None and self._private_schemas is not None:
-            schema_info = self._private_schemas.get(urn)
+        if schema_info is None and self._shadow_schemas is not None:
+            schema_info = self._shadow_schemas.get(urn)
         return schema_info
 
 
