@@ -306,9 +306,10 @@ class PlatformInstanceResolver:
 
     @property
     def has_claims(self) -> bool:
-        """Whether any lookup can hit. Consumers skip extra work (e.g. fetching server
-        hostnames) when it cannot."""
-        return bool(self._entries)
+        """Whether any lookup can hit or explain a miss. Consumers skip extra work (e.g.
+        fetching server hostnames) when it cannot. A claim that is off counts: the
+        consumer still has to look it up to warn that recipes disagree."""
+        return bool(self._entries) or bool(self._conflicted)
 
     def lookup(self, key: ConnectionKey) -> Resolution:
         entry = self._entries.get((key.platform, key.id))
