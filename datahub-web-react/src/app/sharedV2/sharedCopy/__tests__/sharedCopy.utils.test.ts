@@ -8,10 +8,11 @@ import {
 
 import { CustomPropertiesEntry } from '@types';
 
+const LINK_URN = 'urn:li:dataset:(urn:li:dataPlatform:glue,consumer.db.orders_link,PROD)';
 const ORIGIN_URN = 'urn:li:dataset:(urn:li:dataPlatform:glue,producer.db.orders,PROD)';
 
 function properties(values: Record<string, string>): CustomPropertiesEntry[] {
-    return Object.entries(values).map(([key, value]) => ({ key, value }));
+    return Object.entries(values).map(([key, value]) => ({ key, value, associatedUrn: LINK_URN }));
 }
 
 describe('getSharedCopyOrigin', () => {
