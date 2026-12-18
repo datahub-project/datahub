@@ -2,7 +2,7 @@ import logging
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from time import sleep
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 
 import msal
 import requests
@@ -63,6 +63,39 @@ def is_http_failure(response: Response, message: str) -> bool:
     logger.debug(f"HTTP Status Code = {response.status_code}")
     logger.debug(f"HTTP Error Message = {response.text}")
     return True
+
+
+SCAN_POLL_INITIAL_SECONDS = 3
+SCAN_POLL_MAX_SECONDS = 30
+SCAN_STATUS_FAILED = "FAILED"
+HTTP_TOO_MANY_REQUESTS = 429
+
+
+class ThrottleCountingRetry(Retry):
+    """Retry that reports every HTTP 429 attempt, including the last one,
+    which urllib3 raises as MaxRetryError before any response reaches
+    requests' hooks."""
+
+    on_throttled: Optional[Callable[[], None]] = None
+
+    def new(self, **kw: Any) -> "ThrottleCountingRetry":
+        retry = super().new(**kw)
+        assert isinstance(retry, ThrottleCountingRetry)
+        retry.on_throttled = self.on_throttled
+        return retry
+
+    def increment(self, *args: Any, **kwargs: Any) -> "ThrottleCountingRetry":
+        # urllib3 passes the failed response by keyword.
+        response = kwargs.get("response")
+        if (
+            response is not None
+            and response.status == HTTP_TOO_MANY_REQUESTS
+            and self.on_throttled is not None
+        ):
+            self.on_throttled()
+        retry = super().increment(*args, **kwargs)
+        assert isinstance(retry, ThrottleCountingRetry)
+        return retry
 
 
 class SessionWithTimeout(requests.Session):
@@ -128,19 +161,20 @@ class DataResolverBase(ABC):
         logger.info(f"Connected to {self._get_authority_url()}")
 
         self._request_session = SessionWithTimeout(timeout=metadata_api_timeout)
-
-        # set re-try parameter for request_session
-        self._request_session.mount(
-            "https://",
-            HTTPAdapter(
-                max_retries=Retry(
-                    total=3,
-                    backoff_factor=1,
-                    allowed_methods=None,
-                    status_forcelist=[429, 500, 502, 503, 504],
-                )
-            ),
+        # PowerBI answers 429 when a tenant or per-user limit is hit. The retry
+        # adapter waits out Retry-After silently, so it counts them here.
+        self.throttled_responses = 0
+        retry = ThrottleCountingRetry(
+            total=3,
+            backoff_factor=1,
+            allowed_methods=None,
+            status_forcelist=[429, 500, 502, 503, 504],
         )
+        retry.on_throttled = self._count_throttled
+        self._request_session.mount("https://", HTTPAdapter(max_retries=retry))
+
+    def _count_throttled(self) -> None:
+        self.throttled_responses += 1
 
     @classmethod
     def urls_for(cls, environment: PowerBiEnvironment) -> Dict[str, str]:
@@ -824,76 +858,46 @@ class AdminAPIResolver(DataResolverBase):
 
         return scan_id
 
-    @staticmethod
-    def _calculate_max_retry(minimum_sleep: int, timeout: int) -> int:
-        if timeout < minimum_sleep:
-            logger.info(
-                f"Setting timeout to minimum_sleep time {minimum_sleep} seconds"
-            )
-            timeout = minimum_sleep
-
-        return timeout // minimum_sleep
-
-    def _is_scan_result_ready(
-        self,
-        scan_get_endpoint: str,
-        max_retry: int,
-        minimum_sleep_seconds: int,
-        scan_id: str,
-    ) -> bool:
-        logger.debug(f"Hitting URL={scan_get_endpoint}")
-        retry = 1
+    def wait_for_scan_to_complete(self, scan_id: str, timeout: int) -> bool:
+        """
+        Poll the PowerBi service for workspace scan to complete
+        """
+        scan_get_endpoint = AdminAPIResolver.API_ENDPOINTS[Constant.SCAN_GET].format(
+            POWERBI_ADMIN_BASE_URL=self._admin_base_url, SCAN_ID=scan_id
+        )
+        # Start fast for small scans, then back off towards the 30-60 second
+        # interval PowerBI recommends, so large batches with a long
+        # scan_timeout do not spend the tenant's scan status quota.
+        interval = SCAN_POLL_INITIAL_SECONDS
+        waited = 0
         while True:
-            logger.debug(f"retry = {retry}")
             res = self._request_session.get(
                 scan_get_endpoint,
                 headers=self.get_authorization_header(),
             )
-
-            logger.debug(f"Request response = {res}")
-
             res.raise_for_status()
 
-            if res.json()[Constant.STATUS].upper() == Constant.SUCCEEDED:
+            status = res.json()[Constant.STATUS].upper()
+            if status == Constant.SUCCEEDED:
                 logger.debug(f"Scan result is available for scan id({scan_id})")
                 return True
+            if status == SCAN_STATUS_FAILED:
+                logger.warning(f"PowerBI reported scan {scan_id} as failed.")
+                return False
 
-            if retry == max_retry:
+            remaining = timeout - waited
+            if remaining <= 0:
                 logger.warning(
-                    "Max retry reached when polling for scan job (lineage) result. Scan job is not "
-                    "available! Try increasing your max retry using config option scan_timeout"
+                    f"Scan {scan_id} did not complete within scan_timeout "
+                    f"({timeout} seconds); increase scan_timeout."
                 )
-                break
+                return False
 
-            logger.debug(
-                f"Waiting to check for scan job completion for {minimum_sleep_seconds} seconds."
-            )
-            sleep(minimum_sleep_seconds)
-            retry += 1
-
-        return False
-
-    def wait_for_scan_to_complete(self, scan_id: str, timeout: int) -> Any:
-        """
-        Poll the PowerBi service for workspace scan to complete
-        """
-        minimum_sleep_seconds = 3
-        max_retry: int = AdminAPIResolver._calculate_max_retry(
-            minimum_sleep_seconds, timeout
-        )
-        # logger.info(f"Max trial {max_retry}")
-
-        scan_get_endpoint = AdminAPIResolver.API_ENDPOINTS[Constant.SCAN_GET]
-        scan_get_endpoint = scan_get_endpoint.format(
-            POWERBI_ADMIN_BASE_URL=self._admin_base_url, SCAN_ID=scan_id
-        )
-
-        return self._is_scan_result_ready(
-            scan_get_endpoint=scan_get_endpoint,
-            max_retry=max_retry,
-            minimum_sleep_seconds=minimum_sleep_seconds,
-            scan_id=scan_id,
-        )
+            delay = min(interval, remaining)
+            logger.debug(f"Waiting {delay} seconds for scan {scan_id} to complete.")
+            sleep(delay)
+            waited += delay
+            interval = min(interval * 2, SCAN_POLL_MAX_SECONDS)
 
     def get_users(self, workspace_id: str, entity: str, entity_id: str) -> List[User]:
         """

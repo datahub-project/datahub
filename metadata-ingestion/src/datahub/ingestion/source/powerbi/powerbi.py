@@ -4429,6 +4429,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             yield from self.mapper.generate_missing_owner_containers()
 
         self._report_unmatched_athena_table_platform_overrides()
+        self.powerbi_client.report_throttling()
 
     def _report_unmatched_athena_table_platform_overrides(self) -> None:
         # A typo in an override silently leaves lineage on Athena, so surface every
