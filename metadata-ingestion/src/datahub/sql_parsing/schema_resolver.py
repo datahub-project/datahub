@@ -7,6 +7,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Literal,
     Optional,
     Protocol,
     Set,
@@ -27,7 +28,7 @@ from datahub.ingestion.source.bigquery_v2.bigquery_audit import BigqueryTableIde
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
-    from datahub.sql_parsing.schema_resolver_lookups import CasingRule, TableLookup
+    from datahub.sql_parsing.schema_resolver_lookups import TableLookup
 from datahub.metadata.schema_classes import SchemaFieldClass, SchemaMetadataClass
 from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
@@ -52,6 +53,16 @@ _GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 _CASINGS_CACHE_SIZE = 10_000
 
 
+# The rule that decided a v2 answer, as named in the report.
+CasingRule = Literal[
+    "exact_casing_with_schema",
+    "only_casing",
+    "only_casing_with_schema",
+    "lowercase_casing",
+    "no_casing_chosen",
+]
+
+
 @dataclass
 class SchemaResolverReport(Report):
     """Report class for tracking SchemaResolver cache performance."""
@@ -61,7 +72,7 @@ class SchemaResolverReport(Report):
 
     resolver_version: SchemaResolverVersion = "v1"
     # How each v2 answer was decided, by rule name (see `AliasLookup._pick`).
-    v2_rule_counts: "TopKDict[CasingRule, int]" = field(
+    v2_rule_counts: TopKDict[CasingRule, int] = field(
         default_factory=lambda: TopKDict(int)
     )
     num_v2_searches: int = 0
