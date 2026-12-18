@@ -189,13 +189,20 @@ With `emit_semantic_model_entities` on, each Power BI dataset maps to first-clas
 
 Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical table`.
 
-When it is on:
+Settings:
 
-- `emit_semantic_model_entities` defaults to following the server: it is on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, and off for OSS and older Cloud servers. Set it to `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
-- It needs `include_workspace_name_in_dataset_urn: true`, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
-- `extract_datasets_to_containers` has no effect: the semanticModel replaces the dataset container.
+- **The default follows the server:** on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, off for OSS and older Cloud servers. Set `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
+- **It needs `include_workspace_name_in_dataset_urn: true`**, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
+- **`extract_datasets_to_containers` has no effect:** the semanticModel replaces the dataset container.
 
-To switch between the shapes, in either direction, run with stateful ingestion enabled. Stale-entity removal then deletes what only the previous shape emitted: the dataset containers when turning it on, the semanticModel and metric entities when turning it off. The tables keep their URNs, and the first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations they had stay on the tables, pointing at the removed model, until the tables are deleted.
+Switching between the shapes, in either direction:
+
+- **Run with stateful ingestion enabled.** Stale-entity removal then deletes what only the previous shape emitted: the dataset containers when turning it on, the semanticModel and metric entities when turning it off. Without stateful ingestion they stay in place.
+- **Tables keep their URNs.** The first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations stay on the tables, pointing at the removed model, until the tables are deleted.
+
+:::caution Metadata added in DataHub
+Anything added in DataHub to the removed entities (documentation, owners, glossary terms, tags, domains) is soft-deleted with them. On DataHub Cloud 2.1.0 or later with `include_workspace_name_in_dataset_urn: true`, the switch happens on a CLI upgrade, without a recipe change.
+:::
 
 ```yaml
 source:
