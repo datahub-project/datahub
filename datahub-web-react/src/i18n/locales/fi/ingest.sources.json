@@ -13,6 +13,7 @@
     "sources.aerospike.description": "Tuo nimiavaruudet, joukot ja pääteltyt skeemat Aerospikesta.",
     "sources.airbyte.description": "Tuo yhteydet, lähteet, kohteet ja lineage Airbytestä (OSS ja Cloud).",
     "sources.airflow.description": "Tuo DAG:t, Tasks ja lineage Airflowsta.",
+    "sources.alloydb.description": "Tuo taulut, näkymät, tietokannat, skeemat ja tilastot AlloyDB:stä.",
     "sources.athena.description": "Tuo skeemat, taulut, näkymät ja lineage S3:ään Athenasta.",
     "sources.azureAd.description": "Tuo käyttäjät ja ryhmät Azure Active Directorystä.",
     "sources.azureDataFactory.description": "Tuo Data Factoryt, putket, aktiviteetit, ajohistoria ja lineage Azure Data Factorysta.",

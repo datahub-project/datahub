@@ -17,6 +17,8 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.sql.postgres import PostgresConfig, PostgresSource
 
+PLATFORM = "alloydb"
+
 # Schemas AlloyDB creates in every database for its managed extensions
 # (columnar engine, index advisor, ML integration, hypothetical indexes) and
 # its snapshot-based performance reports (pgsnap, perfsnap, helpobj). All are
@@ -72,7 +74,7 @@ class AlloyDBConfig(PostgresConfig):
     )
 
 
-@platform_name("AlloyDB")
+@platform_name("AlloyDB", id=PLATFORM)
 @config_class(AlloyDBConfig)
 @support_status(SupportStatus.ALPHA)
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
@@ -86,12 +88,14 @@ class AlloyDBSource(PostgresSource):
     """Google Cloud AlloyDB for PostgreSQL, ingested through the Postgres source
     with AlloyDB's system schemas and extension views filtered out by default.
 
-    Datasets keep the inherited `postgres` platform: BI and transformation tools
-    reach AlloyDB as Postgres and emit lineage to `postgres` URNs (see the Hex
-    source and the PowerBI platform mapping), so a separate platform would
-    split that lineage from the tables it points at."""
+    Datasets are on their own `alloydb` platform, so they show as AlloyDB rather
+    than as Postgres. SQL is still parsed with the Postgres dialect (see
+    get_dialect_str)."""
 
     # No create() override: @config_class generates one bound to AlloyDBConfig,
     # where PostgresSource.create would validate against PostgresConfig and drop
     # the AlloyDB defaults.
     config: AlloyDBConfig
+
+    def get_platform(self) -> str:
+        return PLATFORM

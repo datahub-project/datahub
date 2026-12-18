@@ -279,7 +279,7 @@ class ProfilingConfig(ProfilingBaseConfig):
             "Isolation level for the profiling connection. Defaults to unset, so "
             "the connection keeps the source's engine default: on MySQL that is the "
             "driver default, so one transaction spans the whole table profile; the "
-            "Postgres-family sources (postgres, timescaledb, cockroachdb) already "
+            "Postgres-family sources (postgres, timescaledb, cockroachdb, alloydb) already "
             "connect with AUTOCOMMIT unless `options.isolation_level` says "
             "otherwise. Set AUTOCOMMIT if profiling is pinning an InnoDB read view "
             "and growing the undo log on MySQL; each profiling SELECT then runs on "

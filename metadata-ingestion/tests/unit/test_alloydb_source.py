@@ -3,6 +3,7 @@ import pytest
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.sql.alloydb import AlloyDBConfig, AlloyDBSource
 from datahub.ingestion.source.sql.postgres import PostgresConfig
+from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 
 
 def _config(**kwargs: object) -> AlloyDBConfig:
@@ -11,7 +12,7 @@ def _config(**kwargs: object) -> AlloyDBConfig:
     )
 
 
-def test_create_applies_the_alloydb_defaults_and_keeps_the_postgres_platform() -> None:
+def test_create_applies_the_alloydb_defaults() -> None:
     # `datahub ingest` builds the source through create(). PostgresSource.create
     # validates against PostgresConfig, so a create() bound to the wrong config
     # would silently ingest AlloyDB's system schemas and extension views.
@@ -22,8 +23,13 @@ def test_create_applies_the_alloydb_defaults_and_keeps_the_postgres_platform() -
     assert isinstance(source.config, AlloyDBConfig)
     assert not source.config.schema_pattern.allowed("google_ml")
     assert not source.config.view_pattern.allowed("sales.public.g_columnar_jobs")
-    # Lineage from tools that reach AlloyDB as Postgres points at postgres URNs.
-    assert source.get_platform() == "postgres"
+    assert source.get_platform() == "alloydb"
+
+
+def test_alloydb_sql_is_parsed_as_postgres() -> None:
+    # sqlglot has no alloydb dialect; without the mapping, view and query
+    # lineage would be parsed with no dialect at all.
+    assert get_dialect_str("alloydb") == "postgres"
 
 
 def test_a_recipe_table_pattern_replaces_the_extension_view_defaults() -> None:
@@ -83,6 +89,6 @@ def test_default_patterns_drop_extension_objects_in_public(
 
 
 def test_alloydb_system_databases_are_postgres_defaults() -> None:
-    # Applies to the plain postgres source too, so AlloyDB recipes that keep
-    # postgres URNs don't fail connecting to them.
+    # Applies to the plain postgres source too, so `type: postgres` recipes
+    # pointed at AlloyDB don't fail connecting to them.
     assert {"alloydbadmin", "alloydbmetadata"} <= PostgresConfig.default_databases()

@@ -74,7 +74,6 @@ _NON_DATA_PLATFORM_SOURCES: Set[str] = {
     "hive-metastore",  # emits the configured engine (hive/presto/trino/...)
     "powerbi-report-server",  # emits the powerbi platform
     "matillion-dpc",  # emits the matillion platform
-    "alloydb",  # emits the postgres platform, so its URNs match tools that read AlloyDB as Postgres
 }
 
 # Best-effort guard for connectors that hard-code an external logo URL inline
