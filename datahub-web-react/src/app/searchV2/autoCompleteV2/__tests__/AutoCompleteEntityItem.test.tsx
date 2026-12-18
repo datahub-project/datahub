@@ -17,7 +17,7 @@ const column = {
 } as unknown as Entity;
 const dataset = { urn: DATASET_URN, type: EntityType.Dataset, name: 'ord_hdr' } as unknown as Entity;
 
-function renderItem(entity: Entity, flagEnabled: boolean) {
+function renderItem(entity: Entity, flagEnabled: boolean, variant: 'searchBar' | 'select' = 'searchBar') {
     const config = {
         ...DEFAULT_APP_CONFIG,
         featureFlags: { ...DEFAULT_APP_CONFIG.featureFlags, showSchemaFieldParentInSearch: flagEnabled },
@@ -26,7 +26,7 @@ function renderItem(entity: Entity, flagEnabled: boolean) {
         <MockedProvider>
             <TestPageContainer>
                 <AppConfigContext.Provider value={{ config, loaded: true, refreshContext: () => null }}>
-                    <AutoCompleteEntityItem entity={entity} query="CUST" />
+                    <AutoCompleteEntityItem entity={entity} query="CUST" variant={variant} />
                 </AppConfigContext.Provider>
             </TestPageContainer>
         </MockedProvider>,
@@ -45,6 +45,11 @@ describe('AutoCompleteEntityItem column rows', () => {
 
     it('adds no line to a column while the feature flag is off', () => {
         renderItem(column, false);
+        expect(screen.queryByTestId('entity-title-second-line')).toBeNull();
+    });
+
+    it('adds no line in a picker, where a click on the row selects it', () => {
+        renderItem(column, true, 'select');
         expect(screen.queryByTestId('entity-title-second-line')).toBeNull();
     });
 

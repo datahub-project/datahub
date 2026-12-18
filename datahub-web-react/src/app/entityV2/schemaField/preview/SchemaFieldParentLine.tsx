@@ -85,9 +85,12 @@ export default function SchemaFieldParentLine({ fieldPath, rawFieldPath, parent,
         e.stopPropagation();
         history.push(columnsUrl);
     };
+    // Only a dataset has a Columns tab to open the column on; any other parent is named without a link.
+    const hasColumnsTab = parentType === EntityType.Dataset;
     // Trans fills in the children: the dataset title and the field spec.
-    const link = (testId: string, bold: boolean) =>
-        surface === 'autocomplete' ? (
+    const link = (testId: string, bold: boolean) => {
+        if (!hasColumnsTab) return <span data-testid={testId} />;
+        return surface === 'autocomplete' ? (
             <ParentButton
                 role="link"
                 tabIndex={0}
@@ -100,6 +103,7 @@ export default function SchemaFieldParentLine({ fieldPath, rawFieldPath, parent,
             // Without this the click also reaches the card, which may select or navigate on its own.
             <ParentLink to={columnsUrl} $bold={bold} data-testid={testId} onClick={(e) => e.stopPropagation()} />
         );
+    };
 
     return (
         <Line title={fullPath} data-testid="entity-title-second-line">

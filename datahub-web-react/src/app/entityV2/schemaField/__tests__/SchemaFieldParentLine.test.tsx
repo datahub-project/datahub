@@ -9,6 +9,8 @@ import SchemaFieldParentLine from '@app/entityV2/schemaField/preview/SchemaField
 import CustomThemeProvider from '@src/CustomThemeProvider';
 import { AppConfigContext, DEFAULT_APP_CONFIG } from '@src/appConfigContext';
 
+import { EntityType } from '@types';
+
 type NamedEntity = { name?: string | null; properties?: { name?: string | null } | null };
 
 vi.mock('@app/useEntityRegistry', () => ({
@@ -80,6 +82,18 @@ describe('SchemaFieldParentLine', () => {
         );
         expect(screen.getByTestId('schema-field-parent-link').getAttribute('href')).toBe(COLUMNS_URL);
         expect(screen.getByTestId('schema-field-path-link').getAttribute('href')).toBe(COLUMNS_URL);
+    });
+
+    it('names a parent that is not a dataset without linking to a Columns tab it does not have', () => {
+        const chart = {
+            urn: 'urn:li:chart:(looker,sales_by_region)',
+            type: EntityType.Chart,
+            properties: { name: 'Sales by region' },
+        };
+        renderInApp(<SchemaFieldParentLine fieldPath="CUST_ID" parent={chart} />);
+        expect(screen.getByTestId('entity-title-second-line').textContent).toContain('Sales by region');
+        expect(screen.getByTestId('schema-field-parent-link').tagName).not.toBe('A');
+        expect(screen.getByTestId('schema-field-path-link').tagName).not.toBe('A');
     });
 
     it('shows just the field path when the dataset is unknown', () => {

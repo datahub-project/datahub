@@ -223,7 +223,9 @@ export default function AutoCompleteEntityItem({
         );
     }
 
-    if (showSchemaFieldParent && entity.type === EntityType.SchemaField) {
+    // Only the search bar: its rows navigate. Pickers that reuse this row select on click, and the line's
+    // links would take the click from them.
+    if (showSchemaFieldParent && variant === 'searchBar' && entity.type === EntityType.SchemaField) {
         const field = entity as SchemaFieldEntity;
         displayNameContent = (
             <>
