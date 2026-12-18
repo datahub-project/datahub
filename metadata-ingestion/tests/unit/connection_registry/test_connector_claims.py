@@ -567,6 +567,19 @@ def test_athena_on_an_s3_tables_catalog_from_connect_args_claims_nothing() -> No
     assert source.report.platform_instance_claims.claims_skipped is not None
 
 
+def test_athena_with_an_s3_tables_recipe_catalog_claims_nothing_on_another() -> None:
+    # The recipe's S3 Tables catalog became its platform_instance; connect_args then
+    # points the queries at the account's Glue catalog. That instance names a bucket,
+    # so it must not be claimed for the account.
+    source = _athena_source(catalog_name="s3tablescatalog/my-bucket")
+
+    stored = _athena_claims(
+        source, _athena_inspector("123456789012", catalog_name="AwsDataCatalog")
+    )
+
+    assert stored == {}
+
+
 def test_athena_claims_the_account_its_connection_session_reads_from() -> None:
     # The role comes from connect_args, not aws_role_arn: only the session PyAthena opened
     # knows which account the tables are read from.
