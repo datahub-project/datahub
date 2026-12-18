@@ -20,6 +20,7 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.util.RecordUtils;
@@ -1072,5 +1073,728 @@ public class EbeanEntityServiceTest
             .build(opContext),
         true,
         true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Versioned entities: a hard delete hands the removed versionProperties to post-commit side
+  // effects, and the version set's latest is repaired after the async write is consumed.
+  // ---------------------------------------------------------------------------
+
+  /** Records the versionProperties DELETE change logs that post-commit side effects see. */
+  private static final class VersionPropertiesDeletes
+      extends com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect {
+    final List<com.linkedin.metadata.aspect.batch.MCLItem> seen =
+        new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    @Override
+    public com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect setConfig(
+        com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig config) {
+      return this;
+    }
+
+    @Override
+    public com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig getConfig() {
+      return versioningConfig(
+          VersionPropertiesDeletes.class,
+          List.of("DELETE"),
+          com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME);
+    }
+
+    @Override
+    protected java.util.stream.Stream<com.linkedin.metadata.aspect.batch.ChangeMCP>
+        applyMCPSideEffect(
+            com.datahub.context.OperationFingerprint ctx,
+            Collection<com.linkedin.metadata.aspect.batch.ChangeMCP> items,
+            com.linkedin.metadata.aspect.RetrieverContext retrieverContext) {
+      return java.util.stream.Stream.empty();
+    }
+
+    @Override
+    protected java.util.stream.Stream<com.linkedin.metadata.aspect.batch.MCPItem> postMCPSideEffect(
+        com.datahub.context.OperationFingerprint ctx,
+        Collection<com.linkedin.metadata.aspect.batch.MCLItem> mcls,
+        com.linkedin.metadata.aspect.RetrieverContext retrieverContext) {
+      seen.addAll(mcls);
+      return java.util.stream.Stream.empty();
+    }
+  }
+
+  private static com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig versioningConfig(
+      Class<?> clazz, List<String> operations, String... aspectNames) {
+    return com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig.builder()
+        .className(clazz.getName())
+        .enabled(true)
+        .supportedOperations(operations)
+        .supportedEntityAspectNames(
+            java.util.Arrays.stream(aspectNames)
+                .map(
+                    a ->
+                        com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig
+                            .EntityAspectName.builder()
+                            .entityName(
+                                a.equals(
+                                        com.linkedin.metadata.Constants
+                                            .VERSION_SET_PROPERTIES_ASPECT_NAME)
+                                    ? com.linkedin.metadata.Constants.VERSION_SET_ENTITY_NAME
+                                    : "*")
+                            .aspectName(a)
+                            .build())
+                .collect(Collectors.toList()))
+        .build();
+  }
+
+  private static final List<String> WRITE_OPERATIONS =
+      List.of("UPSERT", "UPDATE", "PATCH", "CREATE", "CREATE_ENTITY", "DELETE");
+
+  /** The versioning plugins as the server configures them; the snapshot guard only when on. */
+  private static com.linkedin.metadata.models.registry.EntityRegistry versioningRegistry(
+      com.linkedin.metadata.models.registry.EntityRegistry base,
+      boolean entitySnapshotting,
+      List<com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect> extraSideEffects) {
+    final List<com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator> validators =
+        new java.util.ArrayList<>();
+    validators.add(
+        new com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator()
+            .setConfig(
+                versioningConfig(
+                    com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator
+                        .class,
+                    WRITE_OPERATIONS,
+                    com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME,
+                    com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME)));
+    if (entitySnapshotting) {
+      final com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator guard =
+          new com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator(
+              () -> mock(com.linkedin.metadata.entity.versioning.VersionSnapshotRules.class));
+      guard.setConfig(
+          com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig.builder()
+              .className(guard.getClass().getName())
+              .enabled(true)
+              .supportedOperations(
+                  List.of("UPSERT", "UPDATE", "PATCH", "CREATE", "CREATE_ENTITY", "DELETE"))
+              .supportedEntityAspectNames(
+                  List.of(
+                      com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig
+                          .EntityAspectName.ALL))
+              .build());
+      validators.add(guard);
+    }
+    final List<com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect> sideEffects =
+        new java.util.ArrayList<>();
+    sideEffects.add(
+        new com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect()
+            .setConfig(
+                versioningConfig(
+                    com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect
+                        .class,
+                    WRITE_OPERATIONS,
+                    com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME,
+                    STATUS_ASPECT_NAME,
+                    com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)));
+    sideEffects.add(
+        new com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect()
+            .setConfig(
+                versioningConfig(
+                    com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect
+                        .class,
+                    WRITE_OPERATIONS,
+                    STATUS_ASPECT_NAME,
+                    com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME)));
+    sideEffects.add(
+        new com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect()
+            .setConfig(
+                versioningConfig(
+                    com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect.class,
+                    List.of("UPSERT", "UPDATE", "PATCH", "CREATE", "CREATE_ENTITY"),
+                    com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)));
+    sideEffects.addAll(extraSideEffects);
+    return io.datahubproject.test.aspect.AspectTestUtils.enhanceRegistryWithPlugins(
+        base, validators, sideEffects);
+  }
+
+  /** A system context on {@code service} whose registry carries the given plugins. */
+  private static OperationContext contextWith(
+      EntityServiceImpl service,
+      com.linkedin.metadata.models.registry.EntityRegistry registry,
+      SearchRetriever searchRetriever) {
+    return TestOperationContexts.systemContext(
+        null,
+        null,
+        null,
+        () -> registry,
+        () ->
+            RetrieverContext.builder()
+                .aspectRetriever(
+                    EntityServiceAspectRetriever.builder()
+                        .entityService(service)
+                        .entityRegistry(registry)
+                        .build())
+                .cachingAspectRetriever(
+                    TestOperationContexts.emptyActiveUsersAspectRetriever(() -> registry))
+                .graphRetriever(GraphRetriever.EMPTY)
+                .searchRetriever(searchRetriever)
+                .build(),
+        null,
+        opContext ->
+            ((EntityServiceAspectRetriever) opContext.getAspectRetriever())
+                .setSystemOperationContext(opContext),
+        null);
+  }
+
+  /** A search index of version sets: what a scroll of a set returns, in this order. */
+  private static SearchRetriever versionSetIndex(Map<Urn, List<Urn>> members) {
+    final SearchRetriever search = mock(SearchRetriever.class);
+    when(search.scroll(
+            org.mockito.ArgumentMatchers.anyList(),
+            any(),
+            any(),
+            anyInt(),
+            org.mockito.ArgumentMatchers.anyList(),
+            any()))
+        .thenAnswer(
+            invocation -> {
+              final com.linkedin.metadata.query.filter.Filter filter = invocation.getArgument(1);
+              Urn set = null;
+              for (com.linkedin.metadata.query.filter.ConjunctiveCriterion and : filter.getOr()) {
+                for (com.linkedin.metadata.query.filter.Criterion c : and.getAnd()) {
+                  if ("versionSet".equals(c.getField())) {
+                    set = UrnUtils.getUrn(c.getValues().get(0));
+                  }
+                }
+              }
+              final com.linkedin.metadata.search.SearchEntityArray entities =
+                  new com.linkedin.metadata.search.SearchEntityArray();
+              for (Urn member : members.getOrDefault(set, List.of())) {
+                entities.add(new com.linkedin.metadata.search.SearchEntity().setEntity(member));
+              }
+              return new com.linkedin.metadata.search.ScrollResult()
+                  .setEntities(entities)
+                  .setNumEntities(entities.size())
+                  .setPageSize(entities.size());
+            });
+    return search;
+  }
+
+  private static Urn versionedDataset(String name) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+  }
+
+  private static com.linkedin.common.VersionProperties versionOf(Urn set, String sortId) {
+    return new com.linkedin.common.VersionProperties()
+        .setVersionSet(set)
+        .setVersioningScheme(com.linkedin.versionset.VersioningScheme.LEXICOGRAPHIC_STRING)
+        .setVersion(new com.linkedin.common.VersionTag().setVersionTag(sortId))
+        .setSortId(sortId);
+  }
+
+  private void ingestWith(
+      EntityServiceImpl service,
+      OperationContext ctx,
+      Urn urn,
+      RecordTemplate aspect,
+      SystemMetadata systemMetadata) {
+    service.ingestAspects(
+        ctx,
+        AspectsBatchImpl.builder()
+            .retrieverContext(ctx.getRetrieverContext())
+            .items(
+                List.of(
+                    ChangeItemImpl.builder()
+                        .urn(urn)
+                        .aspectName(PegasusUtils.getAspectNameFromSchema(aspect.schema()))
+                        .recordTemplate(aspect)
+                        .systemMetadata(
+                            systemMetadata == null
+                                ? AspectGenerationUtils.createSystemMetadata()
+                                : systemMetadata)
+                        .auditStamp(TEST_AUDIT_STAMP)
+                        .build(ctx.getAspectRetriever())))
+            .build(ctx),
+        true,
+        true);
+  }
+
+  @Test
+  public void testHardDeleteVersionedEntity_postCommitSeesVersionPropertiesDelete() {
+    final VersionPropertiesDeletes capture = new VersionPropertiesDeletes();
+    final OperationContext ctx =
+        contextWith(
+            _entityServiceImpl,
+            io.datahubproject.test.aspect.AspectTestUtils.enhanceRegistryWithPlugins(
+                _testEntityRegistry, List.of(), List.of(capture)),
+            SearchRetriever.EMPTY);
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(capture,dataset)");
+    final Urn v3 = versionedDataset("capture-v3");
+    final com.linkedin.common.VersionProperties vp = versionOf(set, "3").setIsLatest(true);
+    ingestWith(
+        _entityServiceImpl,
+        opContext,
+        v3,
+        vp,
+        AspectGenerationUtils.createSystemMetadata(1625792689, "run-capture"));
+
+    _entityServiceImpl.deleteUrn(ctx, v3);
+
+    assertEquals(capture.seen.size(), 1, capture.seen.toString());
+    final com.linkedin.metadata.aspect.batch.MCLItem mcl = capture.seen.get(0);
+    assertEquals(mcl.getUrn(), v3);
+    assertEquals(mcl.getChangeType(), com.linkedin.events.metadata.ChangeType.DELETE);
+    assertTrue(DataTemplateUtil.areEqual(mcl.getPreviousRecordTemplate(), vp));
+    assertEquals(mcl.getPreviousSystemMetadata().getRunId(), "run-capture");
+  }
+
+  @Test
+  public void testHardRollbackOfVersionedEntity_capturesToo() {
+    final VersionPropertiesDeletes capture = new VersionPropertiesDeletes();
+    final OperationContext ctx =
+        contextWith(
+            _entityServiceImpl,
+            io.datahubproject.test.aspect.AspectTestUtils.enhanceRegistryWithPlugins(
+                _testEntityRegistry, List.of(), List.of(capture)),
+            SearchRetriever.EMPTY);
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(rollback-capture,dataset)");
+    final Urn v3 = versionedDataset("rollback-capture-v3");
+    final SystemMetadata runR = AspectGenerationUtils.createSystemMetadata(1625792689, "run-R");
+    ingestWith(_entityServiceImpl, opContext, v3, versionOf(set, "3").setIsLatest(true), runR);
+
+    final AspectRowSummary key = new AspectRowSummary();
+    key.setRunId("run-R");
+    key.setAspectName(opContext.getKeyAspectName(v3));
+    key.setUrn(v3.toString());
+    _entityServiceImpl.rollbackRun(ctx, ImmutableList.of(key), "run-R", true);
+
+    assertEquals(
+        capture.seen.stream()
+            .filter(m -> m.getChangeType() == com.linkedin.events.metadata.ChangeType.DELETE)
+            .filter(m -> m.getUrn().equals(v3))
+            .count(),
+        1L,
+        capture.seen.toString());
+  }
+
+  @Test
+  public void testHardDeleteUnversionedEntity_noExtraMcl() {
+    final VersionPropertiesDeletes capture = new VersionPropertiesDeletes();
+    final OperationContext ctx =
+        contextWith(
+            _entityServiceImpl,
+            io.datahubproject.test.aspect.AspectTestUtils.enhanceRegistryWithPlugins(
+                _testEntityRegistry, List.of(), List.of(capture)),
+            SearchRetriever.EMPTY);
+    final Urn plain = versionedDataset("unversioned-delete");
+    ingestWith(_entityServiceImpl, opContext, plain, new Status().setRemoved(false), null);
+
+    _entityServiceImpl.deleteUrn(ctx, plain);
+
+    assertTrue(capture.seen.isEmpty(), capture.seen.toString());
+  }
+
+  /** A service like {@code _entityServiceImpl} over a spy of its DAO, to count reads. */
+  private EntityServiceImpl serviceOver(EbeanAspectDao dao) {
+    final PreProcessHooks preProcessHooks = new PreProcessHooks();
+    preProcessHooks.setUiEnabled(true);
+    final EntityServiceImpl service =
+        new EntityServiceImpl(
+            dao,
+            _mockProducer,
+            preProcessHooks,
+            new EntityServiceConfiguration()
+                .setAlwaysEmitChangeLog(false)
+                .setCdcModeChangeLog(cdcModeChangeLog)
+                .setEnableBrowseV2(true),
+            metricUtils);
+    service.setUpdateIndicesService(_mockUpdateIndicesService);
+    service.setRetentionService(_retentionService);
+    return service;
+  }
+
+  /** The reads of {@code urn}'s latest rows that asked for versionProperties alone. */
+  private static long versionPropertiesOnlyReads(EbeanAspectDao dao, Urn urn) {
+    return org.mockito.Mockito.mockingDetails(dao).getInvocations().stream()
+        .filter(i -> i.getMethod().getName().startsWith("getLatestAspects"))
+        .map(i -> (Map<?, ?>) i.getArgument(1))
+        .filter(
+            byUrn ->
+                java.util.Set.of(com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME)
+                    .equals(byUrn.get(urn.toString())))
+        .count();
+  }
+
+  @Test
+  public void testHardDeleteUnversionedDataset_noExtraVersionPropertiesRead() {
+    final EbeanAspectDao dao = spy(_aspectDao);
+    final EntityServiceImpl service = serviceOver(dao);
+    final Urn plain = versionedDataset("unversioned-delete-reads");
+    ingestWith(service, opContext, plain, new Status().setRemoved(false), null);
+    org.mockito.Mockito.clearInvocations(dao);
+
+    service.deleteUrn(opContext, plain);
+
+    assertEquals(versionPropertiesOnlyReads(dao, plain), 0L);
+    assertNull(service.getLatestAspect(opContext, plain, STATUS_ASPECT_NAME));
+  }
+
+  @Test
+  public void testHardRollbackOfUnversionedDataset_noExtraVersionPropertiesRead() {
+    final EbeanAspectDao dao = spy(_aspectDao);
+    final EntityServiceImpl service = serviceOver(dao);
+    final Urn plain = versionedDataset("unversioned-rollback-reads");
+    ingestWith(
+        service,
+        opContext,
+        plain,
+        new Status().setRemoved(false),
+        AspectGenerationUtils.createSystemMetadata(1625792689, "run-P"));
+    org.mockito.Mockito.clearInvocations(dao);
+
+    final AspectRowSummary key = new AspectRowSummary();
+    key.setRunId("run-P");
+    key.setAspectName(opContext.getKeyAspectName(plain));
+    key.setUrn(plain.toString());
+    service.rollbackRun(opContext, ImmutableList.of(key), "run-P", true);
+
+    assertEquals(versionPropertiesOnlyReads(dao, plain), 0L);
+  }
+
+  @Test
+  public void testHardDeleteVersionedEntity_ceilingRollback_noMcl() throws Exception {
+    final VersionPropertiesDeletes capture = new VersionPropertiesDeletes();
+    final OperationContext ctx =
+        contextWith(
+            _entityServiceImpl,
+            io.datahubproject.test.aspect.AspectTestUtils.enhanceRegistryWithPlugins(
+                _testEntityRegistry, List.of(), List.of(capture)),
+            SearchRetriever.EMPTY);
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(ceiling,dataset)");
+    final Urn v3 = versionedDataset("ceiling-v3");
+    ingestWith(_entityServiceImpl, opContext, v3, versionOf(set, "3").setIsLatest(true), null);
+    final DeleteCeiling ceiling = _entityServiceImpl.captureDeleteCeiling(opContext, v3).get();
+    // Written after the capture: the bounded delete keeps the entity.
+    ingestWith(_entityServiceImpl, opContext, v3, versionOf(set, "4").setIsLatest(true), null);
+
+    _entityServiceImpl.deleteUrn(ctx, v3, ceiling);
+
+    assertTrue(capture.seen.isEmpty(), capture.seen.toString());
+    assertNotNull(
+        _entityServiceImpl.getLatestAspect(
+            opContext, v3, com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME));
+  }
+
+  private static final java.util.concurrent.atomic.AtomicInteger PARITY_RUNS =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  /** What a classic set ends up as after a scenario, to compare snapshotting on and off. */
+  private record ClassicOutcome(
+      String latest, Map<String, Boolean> flags, List<String> producedAspects) {}
+
+  private EntityServiceImpl serviceWithSnapshotting(boolean entitySnapshotting) {
+    final PreProcessHooks preProcessHooks = new PreProcessHooks();
+    preProcessHooks.setUiEnabled(true);
+    final EntityServiceImpl service =
+        new EntityServiceImpl(
+            _aspectDao,
+            _mockProducer,
+            preProcessHooks,
+            new EntityServiceConfiguration()
+                .setAlwaysEmitChangeLog(false)
+                .setCdcModeChangeLog(cdcModeChangeLog)
+                .setEnableBrowseV2(true)
+                .setEntitySnapshotting(entitySnapshotting),
+            metricUtils);
+    service.setUpdateIndicesService(_mockUpdateIndicesService);
+    service.setRetentionService(_retentionService);
+    return service;
+  }
+
+  /** Ingests the proposals the producer was handed, as the MCP consumer would (system context). */
+  private List<String> consumeProduced(EntityServiceImpl service, OperationContext ctx) {
+    final org.mockito.ArgumentCaptor<com.linkedin.metadata.aspect.batch.MCPItem> produced =
+        org.mockito.ArgumentCaptor.forClass(com.linkedin.metadata.aspect.batch.MCPItem.class);
+    verify(_mockProducer, org.mockito.Mockito.atLeast(0))
+        .produceMetadataChangeProposal(
+            any(OperationContext.class), any(Urn.class), produced.capture());
+    org.mockito.Mockito.clearInvocations(_mockProducer);
+    final List<String> aspects = new java.util.ArrayList<>();
+    for (com.linkedin.metadata.aspect.batch.MCPItem item : produced.getAllValues()) {
+      aspects.add(item.getAspectName());
+      service.ingestProposal(
+          ctx,
+          AspectsBatchImpl.builder()
+              .mcps(
+                  List.of(item.getMetadataChangeProposal()),
+                  TEST_AUDIT_STAMP,
+                  ctx.getRetrieverContext())
+              .build(ctx),
+          false);
+    }
+    return aspects;
+  }
+
+  private ClassicOutcome outcome(
+      EntityServiceImpl service,
+      OperationContext ctx,
+      Urn set,
+      List<Urn> members,
+      List<String> produced) {
+    final com.linkedin.versionset.VersionSetProperties stored =
+        (com.linkedin.versionset.VersionSetProperties)
+            service.getLatestAspect(
+                ctx, set, com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME);
+    final Map<String, Boolean> flags = new java.util.LinkedHashMap<>();
+    for (int i = 0; i < members.size(); i++) {
+      final com.linkedin.common.VersionProperties vp =
+          (com.linkedin.common.VersionProperties)
+              service.getLatestAspect(
+                  ctx,
+                  members.get(i),
+                  com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME);
+      flags.put("v" + (i + 1), vp == null ? null : vp.isIsLatest());
+    }
+    final String latest = String.valueOf(members.indexOf(stored.getLatest()) + 1);
+    return new ClassicOutcome("v" + latest, flags, produced);
+  }
+
+  private ClassicOutcome hardDeleteLatestOfClassicSet(boolean entitySnapshotting) {
+    final String id = "parity-hard-" + entitySnapshotting + "-" + PARITY_RUNS.incrementAndGet();
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final List<Urn> members =
+        List.of(
+            versionedDataset(id + "-v1"),
+            versionedDataset(id + "-v2"),
+            versionedDataset(id + "-v3"));
+    final EntityServiceImpl service = serviceWithSnapshotting(entitySnapshotting);
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, entitySnapshotting, List.of()),
+            versionSetIndex(Map.of(set, List.of(members.get(2), members.get(1), members.get(0)))));
+    for (int i = 0; i < 3; i++) {
+      ingestWith(service, ctx, members.get(i), versionOf(set, String.valueOf(i + 1)), null);
+    }
+    consumeProduced(service, ctx);
+
+    service.deleteUrn(ctx, members.get(2));
+    final List<String> produced = consumeProduced(service, ctx);
+
+    return outcome(service, ctx, set, members, produced);
+  }
+
+  @DataProvider(name = "entitySnapshotting")
+  public Object[][] entitySnapshotting() {
+    return new Object[][] {{true}, {false}};
+  }
+
+  @Test(dataProvider = "entitySnapshotting")
+  public void testHardDeleteLatest_repairsSet_classic(boolean entitySnapshotting) {
+    final ClassicOutcome outcome = hardDeleteLatestOfClassicSet(entitySnapshotting);
+
+    assertEquals(outcome.latest(), "v2", outcome.toString());
+    assertEquals(outcome.flags().get("v2"), Boolean.TRUE, outcome.toString());
+    assertEquals(outcome.flags().get("v1"), Boolean.FALSE, outcome.toString());
+    assertEquals(
+        outcome.producedAspects(),
+        List.of(com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME));
+    assertEquals(outcome, hardDeleteLatestOfClassicSet(!entitySnapshotting));
+  }
+
+  private ClassicOutcome softDeleteAndRestoreLatestOfClassicSet(
+      boolean entitySnapshotting, List<String> steps) {
+    final String id = "parity-soft-" + entitySnapshotting + "-" + PARITY_RUNS.incrementAndGet();
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final List<Urn> members =
+        List.of(
+            versionedDataset(id + "-v1"),
+            versionedDataset(id + "-v2"),
+            versionedDataset(id + "-v3"));
+    final EntityServiceImpl service = serviceWithSnapshotting(entitySnapshotting);
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, entitySnapshotting, List.of()),
+            versionSetIndex(Map.of(set, List.of(members.get(2), members.get(1), members.get(0)))));
+    for (int i = 0; i < 3; i++) {
+      ingestWith(service, ctx, members.get(i), versionOf(set, String.valueOf(i + 1)), null);
+    }
+    consumeProduced(service, ctx);
+    for (String step : steps) {
+      ingestWith(
+          service, ctx, members.get(2), new Status().setRemoved("delete".equals(step)), null);
+    }
+    return outcome(service, ctx, set, members, consumeProduced(service, ctx));
+  }
+
+  @Test(dataProvider = "entitySnapshotting")
+  public void testSoftDeleteAndRestoreLatest_classic(boolean entitySnapshotting) {
+    final ClassicOutcome deleted =
+        softDeleteAndRestoreLatestOfClassicSet(entitySnapshotting, List.of("delete"));
+    assertEquals(deleted.latest(), "v2", deleted.toString());
+    assertEquals(deleted.flags().get("v2"), Boolean.TRUE, deleted.toString());
+    assertEquals(deleted.flags().get("v3"), Boolean.FALSE, deleted.toString());
+
+    final ClassicOutcome restored =
+        softDeleteAndRestoreLatestOfClassicSet(entitySnapshotting, List.of("delete", "restore"));
+    assertEquals(restored.latest(), "v3", restored.toString());
+    assertEquals(restored.flags().get("v3"), Boolean.TRUE, restored.toString());
+    assertEquals(restored.flags().get("v2"), Boolean.FALSE, restored.toString());
+
+    assertEquals(
+        deleted, softDeleteAndRestoreLatestOfClassicSet(!entitySnapshotting, List.of("delete")));
+    assertEquals(
+        restored,
+        softDeleteAndRestoreLatestOfClassicSet(!entitySnapshotting, List.of("delete", "restore")));
+  }
+
+  private ClassicOutcome directLatestWriteOnClassicSet(boolean entitySnapshotting, int target)
+      throws CloneNotSupportedException {
+    final String id = "parity-pin-" + entitySnapshotting + "-" + PARITY_RUNS.incrementAndGet();
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final List<Urn> members =
+        List.of(
+            versionedDataset(id + "-v1"),
+            versionedDataset(id + "-v2"),
+            versionedDataset(id + "-v3"));
+    final EntityServiceImpl service = serviceWithSnapshotting(entitySnapshotting);
+    final OperationContext ctx =
+        contextWith(
+            service,
+            versioningRegistry(_testEntityRegistry, entitySnapshotting, List.of()),
+            versionSetIndex(Map.of(set, List.of(members.get(2), members.get(1), members.get(0)))));
+    for (int i = 0; i < 3; i++) {
+      ingestWith(service, ctx, members.get(i), versionOf(set, String.valueOf(i + 1)), null);
+    }
+    consumeProduced(service, ctx);
+    final com.linkedin.versionset.VersionSetProperties pinned =
+        ((com.linkedin.versionset.VersionSetProperties)
+                service.getLatestAspect(
+                    ctx, set, com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME))
+            .copy()
+            .setLatest(members.get(target - 1));
+    try {
+      ingestWith(service, ctx, set, pinned, null);
+    } catch (RuntimeException e) {
+      // Refused; the outcome below shows nothing changed.
+    }
+    return outcome(service, ctx, set, members, consumeProduced(service, ctx));
+  }
+
+  /**
+   * A direct write naming an older visible version latest is refused: the pointer and every flag
+   * stay as the rule left them, with entity snapshotting on and off.
+   */
+  @Test(dataProvider = "entitySnapshotting")
+  public void testDirectLatestWriteBelowAVisibleLatest_isRefused_classic(boolean entitySnapshotting)
+      throws Exception {
+    final ClassicOutcome outcome = directLatestWriteOnClassicSet(entitySnapshotting, 1);
+
+    assertEquals(outcome.latest(), "v3", outcome.toString());
+    assertEquals(outcome.flags().get("v3"), Boolean.TRUE, outcome.toString());
+    assertEquals(outcome.flags().get("v2"), Boolean.FALSE, outcome.toString());
+    assertEquals(outcome.flags().get("v1"), Boolean.FALSE, outcome.toString());
+    assertEquals(outcome.producedAspects(), List.of(), outcome.toString());
+    assertEquals(outcome, directLatestWriteOnClassicSet(!entitySnapshotting, 1));
+  }
+
+  /**
+   * A restore by deleting {@code status} whose post-commit repair the guard refuses (here a status
+   * write soft-deleted v3 again before the repair ran, so storage reads v3 removed while the
+   * delete's change log restored it). The repair is logged and counted; the delete, already
+   * committed, still succeeds, and latest stays where it was.
+   */
+  @Test
+  public void testRestoreByStatusDelete_refusedRepair_isCountedAndTheDeleteSucceeds() {
+    final String id = "refused-repair-" + PARITY_RUNS.incrementAndGet();
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final List<Urn> members =
+        List.of(
+            versionedDataset(id + "-v1"),
+            versionedDataset(id + "-v2"),
+            versionedDataset(id + "-v3"));
+    final EntityServiceImpl service = serviceWithSnapshotting(false);
+    final com.linkedin.metadata.models.registry.EntityRegistry registry =
+        versioningRegistry(_testEntityRegistry, false, List.of());
+    final MetricUtils repairMetrics = mock(MetricUtils.class);
+    registry.getAllMCPSideEffects().stream()
+        .filter(
+            com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect.class
+                ::isInstance)
+        .map(
+            com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect.class
+                ::cast)
+        .forEach(sideEffect -> sideEffect.setMetricUtils(repairMetrics));
+    final java.util.concurrent.atomic.AtomicBoolean v3ReadsRemoved =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    final OperationContext ctx =
+        TestOperationContexts.systemContext(
+            null,
+            null,
+            null,
+            () -> registry,
+            () -> {
+              final EntityServiceAspectRetriever retriever =
+                  spy(
+                      EntityServiceAspectRetriever.builder()
+                          .entityService(service)
+                          .entityRegistry(registry)
+                          .build());
+              doAnswer(
+                      invocation -> {
+                        @SuppressWarnings("unchecked")
+                        final Map<Urn, Map<String, com.linkedin.entity.Aspect>> read =
+                            (Map<Urn, Map<String, com.linkedin.entity.Aspect>>)
+                                invocation.callRealMethod();
+                        final Set<String> aspectNames = invocation.getArgument(2);
+                        if (!v3ReadsRemoved.get()
+                            || !aspectNames.contains(STATUS_ASPECT_NAME)
+                            || !((Set<?>) invocation.getArgument(1)).contains(members.get(2))) {
+                          return read;
+                        }
+                        final Map<Urn, Map<String, com.linkedin.entity.Aspect>> stale =
+                            new java.util.HashMap<>(read);
+                        final Map<String, com.linkedin.entity.Aspect> v3 =
+                            new java.util.HashMap<>(stale.getOrDefault(members.get(2), Map.of()));
+                        v3.put(
+                            STATUS_ASPECT_NAME,
+                            new com.linkedin.entity.Aspect(new Status().setRemoved(true).data()));
+                        stale.put(members.get(2), v3);
+                        return stale;
+                      })
+                  .when(retriever)
+                  .getLatestAspectObjects(any(), any(), any());
+              return RetrieverContext.builder()
+                  .aspectRetriever(retriever)
+                  .cachingAspectRetriever(
+                      TestOperationContexts.emptyActiveUsersAspectRetriever(() -> registry))
+                  .graphRetriever(GraphRetriever.EMPTY)
+                  .searchRetriever(
+                      versionSetIndex(
+                          Map.of(set, List.of(members.get(2), members.get(1), members.get(0)))))
+                  .build();
+            },
+            null,
+            opContext ->
+                ((EntityServiceAspectRetriever) opContext.getAspectRetriever())
+                    .setSystemOperationContext(opContext),
+            null);
+    for (int i = 0; i < 3; i++) {
+      ingestWith(service, ctx, members.get(i), versionOf(set, String.valueOf(i + 1)), null);
+    }
+    ingestWith(service, ctx, members.get(2), new Status().setRemoved(true), null);
+    consumeProduced(service, ctx);
+    assertEquals(outcome(service, ctx, set, members, List.of()).latest(), "v2");
+
+    v3ReadsRemoved.set(true);
+    service.deleteAspect(ctx, members.get(2).toString(), STATUS_ASPECT_NAME, Map.of(), true);
+
+    verify(repairMetrics, org.mockito.Mockito.times(1))
+        .increment(
+            eq(
+                com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect
+                    .class),
+            eq(
+                com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport
+                    .REPAIR_FAILED_METRIC),
+            org.mockito.ArgumentMatchers.anyDouble());
+    assertEquals(consumeProduced(service, ctx), List.of(), "the refused repair is not proposed");
+    assertEquals(outcome(service, ctx, set, members, List.of()).latest(), "v2");
   }
 }

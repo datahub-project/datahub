@@ -327,7 +327,7 @@ public class EntityVersioningServiceTest {
 
     ScrollResult scrollResult =
         new ScrollResult().setEntities(relatedEntities).setMetadata(new SearchResultMetadata());
-    when(mockSearchRetriever.scroll(any(), any(), any(), eq(2), any(), any()))
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
         .thenReturn(scrollResult);
 
     // Execute
@@ -394,7 +394,7 @@ public class EntityVersioningServiceTest {
 
     ScrollResult scrollResult =
         new ScrollResult().setEntities(relatedEntities).setMetadata(new SearchResultMetadata());
-    when(mockSearchRetriever.scroll(any(), any(), any(), eq(2), any(), any()))
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
         .thenReturn(scrollResult);
 
     // Mock delete aspect response
@@ -419,6 +419,7 @@ public class EntityVersioningServiceTest {
             eq(true)))
         .thenReturn(Optional.of(versionPropsDeleteResult));
 
+    stubMembers(Map.of(TEST_DATASET_URN_2, member("AAAAAAAA")));
     // Execute
     List<RollbackResult> results =
         versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN);
@@ -498,7 +499,7 @@ public class EntityVersioningServiceTest {
 
     ScrollResult scrollResult =
         new ScrollResult().setEntities(relatedEntities).setMetadata(new SearchResultMetadata());
-    when(mockSearchRetriever.scroll(any(), any(), any(), eq(2), any(), any()))
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
         .thenReturn(scrollResult);
 
     // Mock delete aspect response
@@ -583,7 +584,7 @@ public class EntityVersioningServiceTest {
 
     ScrollResult scrollResult =
         new ScrollResult().setEntities(relatedEntities).setMetadata(new SearchResultMetadata());
-    when(mockSearchRetriever.scroll(any(), any(), any(), eq(2), any(), any()))
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
         .thenReturn(scrollResult);
 
     // Mock delete aspect response
@@ -608,6 +609,7 @@ public class EntityVersioningServiceTest {
             eq(true)))
         .thenReturn(Optional.of(versionPropsDeleteResult));
 
+    stubMembers(Map.of(TEST_DATASET_URN, member("AAAAAAAA")));
     // Execute
     List<RollbackResult> results =
         versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN_2);
@@ -670,7 +672,7 @@ public class EntityVersioningServiceTest {
 
     ScrollResult scrollResult =
         new ScrollResult().setEntities(relatedEntities).setMetadata(new SearchResultMetadata());
-    when(mockSearchRetriever.scroll(any(), any(), any(), eq(2), any(), any()))
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
         .thenReturn(scrollResult);
 
     // Mock delete aspect response
@@ -695,6 +697,8 @@ public class EntityVersioningServiceTest {
             eq(true)))
         .thenReturn(Optional.of(versionPropsDeleteResult));
 
+    stubMembers(
+        Map.of(TEST_DATASET_URN, member("AAAAAAAA"), TEST_DATASET_URN_2, member("AAAAAAAA")));
     // Execute
     List<RollbackResult> results =
         versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN_3);
@@ -718,6 +722,144 @@ public class EntityVersioningServiceTest {
             anyMap(),
             eq(true),
             eq(true));
+  }
+
+  /** A stored member of the test set with this sortId. */
+  private static VersionProperties member(String sortId) {
+    return new VersionProperties()
+        .setVersionSet(TEST_VERSION_SET_URN)
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setVersion(new VersionTag().setVersionTag(sortId))
+        .setSortId(sortId)
+        .setIsLatest(false);
+  }
+
+  /** The primary store's versionProperties of the other members, as a batched read returns them. */
+  private void stubMembers(Map<Urn, VersionProperties> members) {
+    when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final java.util.Set<Urn> urns = invocation.getArgument(1);
+              final Map<Urn, Map<String, com.linkedin.entity.Aspect>> result =
+                  new java.util.HashMap<>();
+              for (Urn urn : urns) {
+                if (members.containsKey(urn)) {
+                  result.put(
+                      urn,
+                      Map.of(
+                          VERSION_PROPERTIES_ASPECT_NAME,
+                          new com.linkedin.entity.Aspect(members.get(urn).data())));
+                }
+              }
+              return result;
+            });
+  }
+
+  /**
+   * Unlinking the latest moves the pointer first, to the rule's pick, then removes the version. The
+   * background repair that the removal triggers then finds a valid pointer and writes nothing, so
+   * it can't make unlink's own write fail its precondition.
+   */
+  @Test
+  public void testUnlinkLatest_movesPointerBeforeDeletingVersionProperties() throws Exception {
+    VersionProperties linked = member("AAAAAAAC").setIsLatest(true);
+    SystemAspect linkedAspect = mock(SystemAspect.class);
+    when(linkedAspect.getRecordTemplate()).thenReturn(linked);
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(OperationFingerprint.class),
+            eq(TEST_DATASET_URN_3),
+            eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(linkedAspect);
+    VersionSetProperties setProps =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setLatest(TEST_DATASET_URN_3);
+    SystemAspect setAspect = mock(SystemAspect.class);
+    when(setAspect.getRecordTemplate()).thenReturn(setProps);
+    when(setAspect.getSystemMetadataVersion()).thenReturn(Optional.of(7L));
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(OperationFingerprint.class),
+            eq(TEST_VERSION_SET_URN),
+            eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(setAspect);
+    SearchEntityArray indexed = new SearchEntityArray();
+    indexed.add(new SearchEntity().setEntity(TEST_DATASET_URN_3));
+    indexed.add(new SearchEntity().setEntity(TEST_DATASET_URN_2));
+    indexed.add(new SearchEntity().setEntity(TEST_DATASET_URN));
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
+        .thenReturn(
+            new ScrollResult().setEntities(indexed).setMetadata(new SearchResultMetadata()));
+    stubMembers(
+        Map.of(
+            TEST_DATASET_URN_3, linked,
+            TEST_DATASET_URN_2, member("AAAAAAAB"),
+            TEST_DATASET_URN, member("AAAAAAAA")));
+    when(mockEntityService.deleteAspect(
+            eq(mockOpContext),
+            anyString(),
+            eq(VERSION_PROPERTIES_ASPECT_NAME),
+            anyMap(),
+            eq(true),
+            eq(true)))
+        .thenReturn(Optional.empty());
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN_3);
+
+    ArgumentCaptor<AspectsBatch> batchCaptor = ArgumentCaptor.forClass(AspectsBatch.class);
+    org.mockito.InOrder inOrder = inOrder(mockEntityService);
+    inOrder
+        .verify(mockEntityService)
+        .ingestProposal(eq(mockOpContext), batchCaptor.capture(), eq(false));
+    inOrder
+        .verify(mockEntityService)
+        .deleteAspect(
+            eq(mockOpContext),
+            eq(TEST_DATASET_URN_3.toString()),
+            eq(VERSION_PROPERTIES_ASPECT_NAME),
+            anyMap(),
+            eq(true),
+            eq(true));
+    com.linkedin.metadata.aspect.batch.MCPItem setWrite =
+        batchCaptor.getValue().getMCPItems().get(0);
+    assertEquals(setWrite.getAspect(VersionSetProperties.class).getLatest(), TEST_DATASET_URN_2);
+    assertEquals(
+        setWrite
+            .getHeader(
+                com.linkedin.metadata.aspect.validation.ConditionalWriteValidator
+                    .HTTP_HEADER_IF_VERSION_MATCH)
+            .orElse(null),
+        "7");
+    verify(mockEntityService, never())
+        .deleteAspect(
+            eq(mockOpContext),
+            eq(TEST_VERSION_SET_URN.toString()),
+            eq(VERSION_SET_KEY_ASPECT_NAME),
+            anyMap(),
+            eq(true),
+            eq(true));
+
+    // The repair run on the resulting delete finds the pointer valid and writes nothing.
+    final Urn set = TEST_VERSION_SET_URN;
+    final com.linkedin.metadata.entity.versioning.sideeffects.VersionSetFixture fixture =
+        new com.linkedin.metadata.entity.versioning.sideeffects.VersionSetFixture()
+            .stored(
+                set,
+                new VersionSetProperties()
+                    .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+                    .setLatest(TEST_DATASET_URN_2))
+            .stored(TEST_DATASET_URN_2, member("AAAAAAAB").setIsLatest(true))
+            .stored(TEST_DATASET_URN, member("AAAAAAAA"))
+            .indexed(set, TEST_DATASET_URN_3, TEST_DATASET_URN_2, TEST_DATASET_URN);
+    assertTrue(
+        fixture
+            .postCommit(
+                List.of(
+                    com.linkedin.metadata.entity.versioning.sideeffects.VersionSetFixture.deleteLog(
+                        TEST_DATASET_URN_3,
+                        VERSION_PROPERTIES_ASPECT_NAME,
+                        linked,
+                        new com.linkedin.mxe.SystemMetadata())))
+            .isEmpty());
   }
 
   @Test
