@@ -1630,7 +1630,7 @@
         },
         {
           "capability": "LINEAGE_COARSE",
-          "description": "Enabled by default via Copy and InvokePipeline activities, and notebook activities from the Fabric OneLake source's notebook lineage",
+          "description": "Enabled by default via Copy and InvokePipeline activities",
           "subtype_modifier": null,
           "supported": true
         }

@@ -36,9 +36,7 @@ class FabricDataFactorySourceReport(StaleEntityRemovalSourceReport):
     lineage_failed_details: LossyList[str] = field(default_factory=LossyList)
     unmapped_connection_types: LossyDict[str, int] = field(default_factory=LossyDict)
     notebook_activities_linked: int = 0
-    notebook_activities_without_lineage: LossyList[str] = field(
-        default_factory=LossyList
-    )
+    notebook_activities_not_linked: LossyList[str] = field(default_factory=LossyList)
 
     # Client report
     client_report: Optional[FabricDataFactoryClientReport] = None
@@ -78,5 +76,6 @@ class FabricDataFactorySourceReport(StaleEntityRemovalSourceReport):
     def report_notebook_activity_linked(self) -> None:
         self.notebook_activities_linked += 1
 
-    def report_notebook_activity_without_lineage(self, activity_key: str) -> None:
-        self.notebook_activities_without_lineage.append(activity_key)
+    def report_notebook_activity_not_linked(self, activity_key: str) -> None:
+        # The notebook is chosen by a pipeline expression, so it is unknown.
+        self.notebook_activities_not_linked.append(activity_key)
