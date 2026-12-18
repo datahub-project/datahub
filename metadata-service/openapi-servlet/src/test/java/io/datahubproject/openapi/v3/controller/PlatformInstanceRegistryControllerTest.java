@@ -529,6 +529,41 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testAListCountNeverRunsIntoTheNextName() {
+    // "1" + "111:<name>" and "11" + "11:<name>"... spell the same text when a count has no end.
+    String first = "a".repeat(11);
+    List<String> eleven = new java.util.ArrayList<>(List.of(first));
+    StringBuilder rest = new StringBuilder();
+    for (int i = 0; i < 10; i++) {
+      eleven.add("b".repeat(8));
+      rest.append("8:").append("b".repeat(8));
+    }
+    String one = first + rest;
+    assertEquals(one.length(), 111);
+    ConflictedEntry single =
+        ConflictedEntry.builder()
+            .platform("postgres")
+            .key("k")
+            .instance("a")
+            .claimedBy(List.of(one))
+            .conflicts(List.of())
+            .build();
+    ConflictedEntry many =
+        ConflictedEntry.builder()
+            .platform("postgres")
+            .key("k")
+            .instance("a")
+            .claimedBy(eleven)
+            .conflicts(List.of())
+            .build();
+    assertNotEquals(
+        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(single), true)
+            .getVersion(),
+        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(many), true)
+            .getVersion());
+  }
+
+  @Test
   public void testClaimedByListsOnlyThatPipelinesConnections() {
     List<Claim> claims =
         List.of(
