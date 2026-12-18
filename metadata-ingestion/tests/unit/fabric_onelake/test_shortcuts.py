@@ -8,8 +8,10 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
 from datahub.ingestion.source.fabric.onelake.models import FabricColumn, FabricTable
 from datahub.ingestion.source.fabric.onelake.shortcuts import (
+    LakehouseShortcuts,
     LakehouseTableShortcut,
     matching_column_pairs,
+    parse_schema_shortcut,
     parse_table_shortcut,
 )
 from datahub.ingestion.source.fabric.onelake.source import (
@@ -87,11 +89,14 @@ def test_disabled_shortcut_detection_is_not_an_empty_result() -> None:
     src.client.list_shortcuts.assert_not_called()
 
 
-def test_lakehouse_with_no_table_shortcuts_returns_an_empty_dict() -> None:
+def test_lakehouse_with_no_shortcuts_returns_an_empty_result() -> None:
     src = MagicMock()
     src.config.shortcuts.enabled = True
     src.client.list_shortcuts.return_value = []
-    assert FabricOneLakeSource._load_lakehouse_shortcuts(src, "ws-1", "lh-1") == {}
+    assert (
+        FabricOneLakeSource._load_lakehouse_shortcuts(src, "ws-1", "lh-1")
+        == LakehouseShortcuts()
+    )
 
 
 def test_file_shortcut_is_ignored() -> None:
@@ -388,5 +393,100 @@ def test_shortcut_parse_failure_warns_instead_of_raising() -> None:
 
     _client(src).list_shortcuts.side_effect = list_shortcuts
 
-    assert src._load_lakehouse_shortcuts("ws-1", "lh-1") == {}
+    assert src._load_lakehouse_shortcuts("ws-1", "lh-1") == LakehouseShortcuts()
     assert [w.title for w in src.report.warnings] == ["Failed to List Shortcuts"]
+
+
+# A shortcut directly under `Tables` of a schemas-enabled lakehouse: the local
+# schema `shared_silver` is the `silver` schema of another lakehouse.
+SCHEMA_SHORTCUT = {
+    "path": "/Tables",
+    "name": "shared_silver",
+    "target": {
+        "type": "OneLake",
+        "oneLake": {"workspaceId": "ws-1", "itemId": "lh-3", "path": "Tables/silver"},
+    },
+}
+
+
+def test_schema_shortcut_maps_each_table_to_the_target_schema() -> None:
+    shortcuts = LakehouseShortcuts()
+    shortcuts.add(SCHEMA_SHORTCUT)
+
+    shortcut = shortcuts.lookup("Shared_Silver", "orders")
+
+    assert shortcut is not None
+    assert (shortcut.schema_name, shortcut.table_name) == ("shared_silver", "orders")
+    assert shortcut.origin_name == "orders"
+    assert shortcut.origin_path == "Tables/silver/orders"
+    assert (
+        shortcut.upstream_workspace_id,
+        shortcut.upstream_item_id,
+        shortcut.upstream_schema_name,
+        shortcut.upstream_table_name,
+    ) == ("ws-1", "lh-3", "silver", "orders")
+    # Tables of other schemas are not shortcuts.
+    assert shortcuts.lookup("gold", "orders") is None
+
+
+def test_table_shortcut_wins_over_schema_reading_of_the_same_payload() -> None:
+    # Schemas-disabled lakehouse: the same payload shape is a dbo table shortcut.
+    shortcuts = LakehouseShortcuts()
+    shortcuts.add({**SCHEMA_SHORTCUT, "path": "Tables", "name": "orders"})
+
+    shortcut = shortcuts.lookup("dbo", "orders")
+
+    assert shortcut is not None
+    assert shortcut.upstream_table_name == "silver"
+
+
+def test_only_shortcuts_directly_under_tables_are_schema_shortcuts() -> None:
+    assert parse_schema_shortcut(ONELAKE_SHORTCUT) is None
+    assert parse_schema_shortcut({**SCHEMA_SHORTCUT, "path": "Files"}) is None
+
+
+def test_schema_shortcut_to_a_table_or_deeper_path_has_no_upstream() -> None:
+    deeper = parse_schema_shortcut(
+        {
+            **SCHEMA_SHORTCUT,
+            "target": {
+                "type": "OneLake",
+                "oneLake": {
+                    "workspaceId": "ws-1",
+                    "itemId": "lh-3",
+                    "path": "Tables/silver/orders",
+                },
+            },
+        }
+    )
+    assert deeper is not None
+    assert deeper.table_shortcut("orders").upstream_table_name is None
+
+
+def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
+    src = _source()
+    _table_dataset(
+        src,
+        item_id="lh-3",
+        schema_name="silver",
+        table_name="orders",
+        columns=[_column("OrderId")],
+    )
+    shortcuts = LakehouseShortcuts()
+    shortcuts.add(SCHEMA_SHORTCUT)
+    _table_dataset(
+        src,
+        item_id="lh-1",
+        schema_name="shared_silver",
+        table_name="orders",
+        columns=[_column("orderid")],
+        shortcut=shortcuts.lookup("shared_silver", "orders"),
+    )
+
+    [dataset] = list(src._emit_deferred_shortcut_datasets())
+
+    assert dataset.upstreams is not None
+    assert [u.dataset for u in dataset.upstreams.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,ws-1.lh-3.silver.orders,PROD)"
+    ]
+    assert src.report.shortcut_upstreams_not_ingested == []

@@ -17,6 +17,7 @@ from datahub.ingestion.source.fabric.common.models import (
 from datahub.ingestion.source.fabric.onelake.client import IncompleteCatalogListing
 from datahub.ingestion.source.fabric.onelake.models import FabricTable
 from datahub.ingestion.source.fabric.onelake.profiling import FabricProfileTarget
+from datahub.ingestion.source.fabric.onelake.shortcuts import LakehouseShortcuts
 from datahub.ingestion.source.fabric.onelake.source import (
     PLATFORM,
     FabricOneLakeSource,
@@ -190,7 +191,7 @@ def test_failed_table_listing_warns_without_failing_the_run() -> None:
             schema_map={},
             emitted_schemas=set(),
             profile_targets=[],
-            shortcuts={},
+            shortcuts=LakehouseShortcuts(),
         )
     )
 

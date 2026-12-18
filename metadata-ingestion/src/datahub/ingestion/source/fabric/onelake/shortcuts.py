@@ -3,8 +3,9 @@
 Reference: https://learn.microsoft.com/en-us/rest/api/fabric/core/onelake-shortcuts/list-shortcuts
 """
 
+import dataclasses
 from dataclasses import dataclass
-from typing import Optional
+from typing import Dict, Optional, Tuple
 
 from datahub.ingestion.source.fabric.onelake.constants import FABRIC_SQL_DEFAULT_SCHEMA
 
@@ -44,6 +45,64 @@ class LakehouseTableShortcut:
 
     def lookup_key(self) -> tuple[str, str]:
         return (self.schema_name.lower(), self.table_name.lower())
+
+
+@dataclass
+class LakehouseSchemaShortcut:
+    """A schema of a schemas-enabled lakehouse that is a shortcut.
+
+    Every table under the local schema `schema_name` is the table of the same
+    name under the shortcut target. `origin_path` is the target location. The
+    `upstream_*` fields are set only when the target is a OneLake schema folder.
+    """
+
+    schema_name: str
+    origin_path: str
+    upstream_workspace_id: Optional[str] = None
+    upstream_item_id: Optional[str] = None
+    upstream_schema_name: Optional[str] = None
+
+    def table_shortcut(self, table_name: str) -> LakehouseTableShortcut:
+        has_upstream = self.upstream_schema_name is not None
+        return LakehouseTableShortcut(
+            schema_name=self.schema_name,
+            table_name=table_name,
+            origin_name=table_name,
+            origin_path=_join_path(self.origin_path, table_name),
+            upstream_workspace_id=self.upstream_workspace_id,
+            upstream_item_id=self.upstream_item_id,
+            upstream_schema_name=self.upstream_schema_name,
+            upstream_table_name=table_name if has_upstream else None,
+        )
+
+
+@dataclass
+class LakehouseShortcuts:
+    """The table and schema shortcuts of one lakehouse."""
+
+    tables: Dict[Tuple[str, str], LakehouseTableShortcut] = dataclasses.field(
+        default_factory=dict
+    )
+    schemas: Dict[str, LakehouseSchemaShortcut] = dataclasses.field(
+        default_factory=dict
+    )
+
+    def add(self, raw: dict) -> None:
+        table = parse_table_shortcut(raw)
+        if table is not None:
+            self.tables[table.lookup_key()] = table
+        schema = parse_schema_shortcut(raw)
+        if schema is not None:
+            self.schemas[schema.schema_name.lower()] = schema
+
+    def lookup(
+        self, schema_name: str, table_name: str
+    ) -> Optional[LakehouseTableShortcut]:
+        table = self.tables.get((schema_name.lower(), table_name.lower()))
+        if table is not None:
+            return table
+        schema = self.schemas.get(schema_name.lower())
+        return schema.table_shortcut(table_name) if schema is not None else None
 
 
 @dataclass
@@ -93,6 +152,46 @@ def parse_table_shortcut(raw: dict) -> Optional[LakehouseTableShortcut]:
         upstream_schema_name=origin.schema_name,
         upstream_table_name=origin.table_name,
     )
+
+
+def parse_schema_shortcut(raw: dict) -> Optional[LakehouseSchemaShortcut]:
+    """Return a schema shortcut, or None when the shortcut cannot be one.
+
+    In a schemas-enabled lakehouse every table lives in `Tables/<schema>`, so a
+    shortcut directly under `Tables` is a schema: its `name` is the local schema
+    and its OneLake target is `Tables/<schema>` of another lakehouse. The API
+    payload looks the same as a schemas-disabled table shortcut, and is parsed
+    both ways: a schemas-disabled lakehouse has no tables in a schema of that
+    name, so the schema reading never matches there.
+    """
+    name = str(raw.get("name") or "").strip()
+    parts = _segments(str(raw.get("path") or ""))
+    if not name or len(parts) != 1 or parts[0].lower() != _TABLES_ROOT:
+        return None
+    target = raw.get("target")
+    if not isinstance(target, dict):
+        return None
+    origin = _parse_origin(target)
+    if not origin.path:
+        return None
+    upstream_schema = _onelake_target_schema(origin)
+    return LakehouseSchemaShortcut(
+        schema_name=name,
+        origin_path=origin.path,
+        upstream_workspace_id=origin.workspace_id if upstream_schema else None,
+        upstream_item_id=origin.item_id if upstream_schema else None,
+        upstream_schema_name=upstream_schema,
+    )
+
+
+def _onelake_target_schema(origin: _Origin) -> Optional[str]:
+    """The schema of a OneLake `Tables/<schema>` target, or None."""
+    if not origin.workspace_id or not origin.item_id:
+        return None
+    parts = _segments(origin.path)
+    if len(parts) != 2 or parts[0].lower() != _TABLES_ROOT:
+        return None
+    return parts[1]
 
 
 def _local_table(path: str, name: str) -> Optional[tuple[str, str]]:
