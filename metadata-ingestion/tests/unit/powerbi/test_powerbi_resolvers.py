@@ -29,6 +29,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
     is_permission_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import (
+    AdminScanDeniedError,
     PowerBiAPI,
     form_full_table_name,
 )
@@ -315,17 +316,20 @@ def test_profile_dataset_honours_the_profile_pattern(
 # --- PowerBiAPI ------------------------------------------------------------
 
 
-def test_scan_result_is_none_when_the_scan_job_cannot_be_created(
+def test_scan_result_raises_denied_when_admin_access_is_refused(
     msal_stub: MsalStub,
 ) -> None:
     api = make_api()
-    with mock.patch.object(
-        admin_resolver(api),
-        "create_scan_job",
-        autospec=True,
-        side_effect=http_error(403),
+    with (
+        mock.patch.object(
+            admin_resolver(api),
+            "create_scan_job",
+            autospec=True,
+            side_effect=http_error(403),
+        ),
+        pytest.raises(AdminScanDeniedError),
     ):
-        assert api._get_scan_result(["ws-1"]) is None
+        api._get_scan_result(["ws-1"])
 
 
 def test_scan_result_raises_when_the_scan_never_completes(
