@@ -24,6 +24,8 @@ import org.testng.annotations.Test;
  *
  * <p>PDL enums can deserialize newer values as {@code $UNKNOWN}, but GraphQL-generated Java enums
  * do not include that sentinel. New mapper code should use {@link PdlEnumMapper#map} instead.
+ *
+ * <p>The same call written as {@code Enum.valueOf(Foo.class, ...)} is detected too.
  */
 public class UnsafeEnumValueOfLintTest {
 
@@ -36,6 +38,16 @@ public class UnsafeEnumValueOfLintTest {
       Pattern.compile(
           "com\\.linkedin\\.datahub\\.graphql\\.generated\\.(\\w+)"
               + "\\.valueOf\\([^;]*?\\.(?:toString|name)\\(\\)\\)",
+          Pattern.DOTALL);
+
+  /**
+   * Matches {@code Enum.valueOf(Foo.class, <expr>.toString())} or {@code .name())}, where the enum
+   * is the class argument. Group 1 captures the qualifier before the enum name, if any, and group 2
+   * the simple enum name.
+   */
+  private static final Pattern ENUM_CLASS_VALUEOF_PATTERN =
+      Pattern.compile(
+          "\\bEnum\\.valueOf\\(\\s*((?:\\w+\\.)*)(\\w+)\\.class\\s*,[^;]*?\\.(?:toString|name)\\(\\)\\)",
           Pattern.DOTALL);
 
   private static final Pattern WHITESPACE_PATTERN = Pattern.compile("\\s+");
@@ -62,218 +74,8 @@ public class UnsafeEnumValueOfLintTest {
           Map.entry(
               violation(
                   "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "AssertionActionType",
-                  "AssertionActionType.valueOf(gmsAssertionAction.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "AssertionSourceType",
-                  "AssertionSourceType.valueOf(gmsSource.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "AssertionStdAggregation",
-                  "AssertionStdAggregation.valueOf(gmsDatasetAssertion.getAggregation().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsDatasetAssertion.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
                   "AssertionStdParameterType",
                   "AssertionStdParameterType.valueOf(param.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "AssertionType",
-                  "AssertionType.valueOf(gmsAssertionInfo.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "DatasetAssertionScope",
-                  "DatasetAssertionScope.valueOf(gmsDatasetAssertion.getScope().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "DateInterval",
-                  "DateInterval.valueOf(gmsFixedIntervalSchedule.getUnit().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/AssertionMapper.java",
-                  "SchemaAssertionCompatibility",
-                  "SchemaAssertionCompatibility.valueOf(gmsSchemaAssertionInfo.getCompatibility().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FieldAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsFieldMetricAssertion.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FieldAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsFieldValuesAssertion.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FieldAssertionMapper.java",
-                  "FieldAssertionType",
-                  "FieldAssertionType.valueOf(gmsFieldAssertionInfo.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FieldAssertionMapper.java",
-                  "FieldMetricType",
-                  "FieldMetricType.valueOf(gmsFieldMetricAssertion.getMetric().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FieldAssertionMapper.java",
-                  "FieldTransformType",
-                  "FieldTransformType.valueOf(gmsFieldTransform.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FieldAssertionMapper.java",
-                  "FieldValuesFailThresholdType",
-                  "FieldValuesFailThresholdType.valueOf(gmsFieldValuesFailThreshold.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FreshnessAssertionMapper.java",
-                  "FreshnessAssertionScheduleType",
-                  "FreshnessAssertionScheduleType.valueOf(gmsFreshnessAssertionSchedule.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/FreshnessAssertionMapper.java",
-                  "FreshnessAssertionType",
-                  "FreshnessAssertionType.valueOf(gmsFreshnessAssertionInfo.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/SqlAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsSqlAssertionInfo.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/SqlAssertionMapper.java",
-                  "AssertionValueChangeType",
-                  "AssertionValueChangeType.valueOf(gmsSqlAssertionInfo.getChangeType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/SqlAssertionMapper.java",
-                  "SqlAssertionType",
-                  "SqlAssertionType.valueOf(gmsSqlAssertionInfo.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsIncrementingSegmentRowCountChange.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsIncrementingSegmentRowCountTotal.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsRowCountChange.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "AssertionStdOperator",
-                  "AssertionStdOperator.valueOf(gmsRowCountTotal.getOperator().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "AssertionValueChangeType",
-                  "AssertionValueChangeType.valueOf(gmsIncrementingSegmentRowCountChange.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "AssertionValueChangeType",
-                  "AssertionValueChangeType.valueOf(gmsRowCountChange.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "IncrementingSegmentFieldTransformerType",
-                  "IncrementingSegmentFieldTransformerType.valueOf(gmsTransformer.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/assertion/VolumeAssertionMapper.java",
-                  "VolumeAssertionType",
-                  "VolumeAssertionType.valueOf(gmsVolumeAssertionInfo.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/chart/mappers/ChartMapper.java",
-                  "AccessLevel",
-                  "AccessLevel.valueOf(info.getAccess().toString())"),
-              2),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/chart/mappers/ChartMapper.java",
-                  "ChartQueryType",
-                  "ChartQueryType.valueOf(query.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/chart/mappers/ChartMapper.java",
-                  "ChartType",
-                  "ChartType.valueOf(info.getType().toString())"),
-              2),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/common/mappers/CostMapper.java",
-                  "CostType",
-                  "CostType.valueOf(cost.getCostType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/common/mappers/DataTransformLogicMapper.java",
-                  "QueryLanguage",
-                  "QueryLanguage.valueOf(input.getQueryStatement().getLanguage().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/common/mappers/DisplayPropertiesMapper.java",
-                  "IconLibrary",
-                  "IconLibrary.valueOf(iconPropertiesInput.getIconLibrary().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/common/mappers/OperationMapper.java",
-                  "OperationSourceType",
-                  "OperationSourceType.valueOf(gmsProfile.getSourceType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/common/mappers/OperationMapper.java",
-                  "OperationType",
-                  "OperationType.valueOf(OperationType.class, gmsProfile.getOperationType().toString())"),
               1),
           Map.entry(
               violation(
@@ -289,72 +91,6 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/dashboard/mappers/DashboardMapper.java",
-                  "AccessLevel",
-                  "AccessLevel.valueOf(info.getAccess().toString())"),
-              2),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/datacontract/DataContractMapper.java",
-                  "DataContractState",
-                  "DataContractState.valueOf(status.getState().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataplatform/mappers/DataPlatformInfoMapper.java",
-                  "PlatformType",
-                  "PlatformType.valueOf(input.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataplatform/mappers/DataPlatformPropertiesMapper.java",
-                  "PlatformType",
-                  "PlatformType.valueOf(input.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataprocessinst/mappers/DataProcessInstanceRunEventMapper.java",
-                  "DataProcessRunStatus",
-                  "com.linkedin.datahub.graphql.generated.DataProcessRunStatus.valueOf( runEvent.getStatus().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataprocessinst/mappers/DataProcessInstanceRunResultMapper.java",
-                  "DataProcessInstanceRunResultType",
-                  "DataProcessInstanceRunResultType.valueOf(input.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/AssertionRunEventMapper.java",
-                  "AssertionResultSeverity",
-                  "AssertionResultSeverity.valueOf(gmsResult.getSeverity().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/AssertionRunEventMapper.java",
-                  "AssertionResultType",
-                  "AssertionResultType.valueOf(gmsResult.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/AssertionRunEventMapper.java",
-                  "AssertionRunStatus",
-                  "AssertionRunStatus.valueOf(gmsAssertionRunEvent.getStatus().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/AssertionRunEventMapper.java",
-                  "PartitionType",
-                  "PartitionType.valueOf(gmsPartitionSpec.getType().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/DatasetFilterMapper.java",
-                  "DatasetFilterType",
-                  "DatasetFilterType.valueOf(input.getType().name())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/dataset/mappers/DatasetMapper.java",
                   "FabricType",
                   "FabricType.valueOf(gmsKey.getOrigin().toString())"),
@@ -367,21 +103,9 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/ermodelrelationship/mappers/ERModelRelationMapper.java",
-                  "ERModelRelationshipCardinality",
-                  "ERModelRelationshipCardinality.valueOf( ermodelrelationProperties.getCardinality().name())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/file/DataHubFileMapper.java",
                   "UploadDownloadScenario",
                   "com.linkedin.datahub.graphql.generated.UploadDownloadScenario.valueOf( gmsFileInfo.getScenario().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/form/FormMapper.java",
-                  "FormPromptType",
-                  "FormPromptType.valueOf(gmsFormPrompt.getType().toString())"),
               1),
           Map.entry(
               violation(
@@ -415,12 +139,6 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/ingestion/IngestionSourceMapper.java",
-                  "IngestionSourceSourceType",
-                  "IngestionSourceSourceType.valueOf(source.getType().name())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/knowledge/DocumentMapper.java",
                   "DocumentSourceType",
                   "com.linkedin.datahub.graphql.generated.DocumentSourceType.valueOf( source.getSourceType().name())"),
@@ -439,24 +157,6 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/IntendedUseMapper.java",
-                  "IntendedUserType",
-                  "IntendedUserType.valueOf(v.toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLFeatureMapper.java",
-                  "MLFeatureDataType",
-                  "MLFeatureDataType.valueOf(featureProperties.getDataType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLFeaturePropertiesMapper.java",
-                  "MLFeatureDataType",
-                  "MLFeatureDataType.valueOf(mlFeatureProperties.getDataType().toString())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLModelGroupMapper.java",
                   "FabricType",
                   "FabricType.valueOf(mlModelGroupKey.getOrigin().toString())"),
@@ -469,39 +169,9 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLPrimaryKeyMapper.java",
-                  "MLFeatureDataType",
-                  "MLFeatureDataType.valueOf(primaryKeyProperties.getDataType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLPrimaryKeyPropertiesMapper.java",
-                  "MLFeatureDataType",
-                  "MLFeatureDataType.valueOf(mlPrimaryKeyProperties.getDataType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/SourceCodeUrlMapper.java",
-                  "SourceCodeUrlType",
-                  "SourceCodeUrlType.valueOf(input.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/module/PageModuleTypeMapper.java",
                   "DataHubPageModuleType",
                   "com.linkedin.datahub.graphql.generated.DataHubPageModuleType.valueOf(type.toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/module/PageModuleVisibilityMapper.java",
-                  "PageModuleScope",
-                  "PageModuleScope.valueOf(visibility.getScope().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/notebook/mappers/NotebookMapper.java",
-                  "NotebookCellType",
-                  "NotebookCellType.valueOf(pegasusCell.getType().toString())"),
               1),
           Map.entry(
               violation(
@@ -517,45 +187,9 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/post/PostMapper.java",
-                  "MediaType",
-                  "MediaType.valueOf(postMedia.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/post/PostMapper.java",
-                  "PostContentType",
-                  "PostContentType.valueOf(postContent.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/post/PostMapper.java",
-                  "PostType",
-                  "PostType.valueOf(postInfo.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/structuredproperty/StructuredPropertyMapper.java",
                   "PropertyCardinality",
                   "PropertyCardinality.valueOf(gmsDefinition.getCardinality().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/template/PageTemplateMapper.java",
-                  "SummaryElementType",
-                  "SummaryElementType.valueOf(el.getElementType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/template/PageTemplateSurfaceMapper.java",
-                  "PageTemplateSurfaceType",
-                  "PageTemplateSurfaceType.valueOf(surface.getSurfaceType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/template/PageTemplateVisibilityMapper.java",
-                  "PageTemplateScope",
-                  "PageTemplateScope.valueOf(visibility.getScope().toString())"),
               1),
           Map.entry(
               violation(
@@ -577,15 +211,9 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/view/DataHubViewMapper.java",
-                  "DataHubViewType",
-                  "DataHubViewType.valueOf(viewInfo.getType().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/view/DataHubViewMapper.java",
-                  "FilterOperator",
-                  "FilterOperator.valueOf(andFilter.getCondition().toString())"),
+                  "java/com/linkedin/datahub/graphql/types/template/PageTemplateMapper.java",
+                  "SummaryElementType",
+                  "SummaryElementType.valueOf(el.getElementType().toString())"),
               1));
 
   @Test
@@ -643,6 +271,28 @@ public class UnsafeEnumValueOfLintTest {
                     relativePath,
                     qualifiedMatcher.group(1),
                     qualifiedMatcher.group(0));
+              }
+            }
+
+            // Foo in Enum.valueOf(Foo.class, ...) is a GraphQL enum if it is imported from the
+            // generated package or qualified with it.
+            Matcher enumClassMatcher = ENUM_CLASS_VALUEOF_PATTERN.matcher(content);
+            while (enumClassMatcher.find()) {
+              String qualifier = enumClassMatcher.group(1);
+              String enumName = enumClassMatcher.group(2);
+              boolean generated =
+                  qualifier.isEmpty()
+                      ? generatedEnumImports.contains(enumName)
+                      : qualifier.equals(GENERATED_PKG);
+              if (generated) {
+                addViolation(
+                    violations,
+                    observedCounts,
+                    content,
+                    enumClassMatcher.start(),
+                    relativePath,
+                    enumName,
+                    enumClassMatcher.group(0));
               }
             }
 

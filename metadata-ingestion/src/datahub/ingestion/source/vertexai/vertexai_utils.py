@@ -1,40 +1,47 @@
 import functools
-import inspect
 import logging
-from contextlib import AbstractContextManager, contextmanager
+import time
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
-    Iterator,
     List,
+    NamedTuple,
     Optional,
-    Protocol,
+    Sequence,
     Type,
     TypeVar,
     Union,
 )
 
+import requests
 from google.api_core import retry as api_retry
 from google.api_core.exceptions import (
-    DeadlineExceeded,
-    GoogleAPICallError,
-    NotFound,
-    PermissionDenied,
-    ResourceExhausted,
+    BadGateway,
+    GatewayTimeout,
+    InternalServerError,
+    RetryError,
     ServiceUnavailable,
-    Unauthenticated,
+    TooManyRequests,
+    Unknown,
 )
+from google.auth.credentials import Credentials
+from google.auth.exceptions import TransportError
 from google.cloud.aiplatform import initializer as vertex_initializer
+from google.cloud.aiplatform.models import Model, VersionInfo
+from google.cloud.aiplatform_v1.types import ListModelVersionsRequest
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp_builder import ContainerKey, ProjectIdKey, gen_containers
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     PROGRESS_LOG_INTERVAL,
-    SDK_CLASSES_TO_PATCH_FOR_RETRY,
-    MLMetadataDefaults,
+    QUOTA_RETRY_WAIT_SECS,
+    VERTEX_CALL_TIMEOUT_SECS,
     ResourceCategoryType,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -42,102 +49,183 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     VertexAIResourceCategoryKey,
 )
 from datahub.metadata.schema_classes import BrowsePathEntryClass, BrowsePathsV2Class
+from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
-T_co = TypeVar("T_co", covariant=True)
 
 
-def create_vertex_retry_without_429() -> api_retry.Retry:
-    """Retry policy that fails fast on 429s instead of retrying for 120s."""
+RateLimiterLike = Union[RateLimiter, AbstractContextManager[None]]
 
-    def should_retry(exception):
-        if isinstance(exception, ResourceExhausted):
-            return False
-        return api_retry.if_transient_error(exception)
-
-    return api_retry.Retry(
-        predicate=should_retry,
-        initial=MLMetadataDefaults.RETRY_INITIAL_WAIT_SECS,
-        maximum=MLMetadataDefaults.RETRY_MAXIMUM_WAIT_SECS,
-        multiplier=MLMetadataDefaults.RETRY_MULTIPLIER,
-        deadline=MLMetadataDefaults.RETRY_DEADLINE_SECS,
-    )
+_sleep: Callable[[float], None] = time.sleep
 
 
-def patch_vertex_sdk_retry(custom_retry: api_retry.Retry) -> None:
-    """Patch SDK list() methods to use a retry policy that fails fast on 429s."""
-    for cls in SDK_CLASSES_TO_PATCH_FOR_RETRY:
+class QuotaKey(NamedTuple):
+    kind: str
+    project_id: str
+    # "" for ListLocations, which has no region.
+    region: str
+
+
+# The keys granted their one 429 wait in the run, whether or not the retry
+# worked, so a quota that stays exhausted costs one minute, not one per call.
+QuotaRetryBudget = GuardedSet[QuotaKey]
+
+
+@dataclass(frozen=True)
+class VertexCaller:
+    """What every Vertex AI call of a run shares: the rate limiter, the 429
+    budget, the quota key of the scope the call is made in, and where retries
+    after a temporary error are counted."""
+
+    rate_limiter: RateLimiterLike
+    budget: QuotaRetryBudget
+    quota_key: Callable[[str], QuotaKey]
+    on_retry: Callable[[QuotaKey, int], None]
+
+
+# 429 errors are left out: a 429 gets the single quota-minute retry in
+# call_vertex, not the exponential backoff. GatewayTimeout covers
+# DeadlineExceeded, its subclass. Unknown is gRPC's form of an HTTP 500. The last
+# three are a dropped connection and a failed token refresh, which
+# api_retry.if_transient_error also retries.
+# Read at call time, so tests can swap it.
+DEFAULT_VERTEX_RETRY = api_retry.Retry(
+    predicate=api_retry.if_exception_type(
+        InternalServerError,
+        BadGateway,
+        ServiceUnavailable,
+        GatewayTimeout,
+        Unknown,
+        requests.exceptions.ConnectionError,
+        requests.exceptions.ChunkedEncodingError,
+        TransportError,
+    ),
+    initial=1.0,
+    maximum=60.0,
+    multiplier=2.0,
+    # `deadline`, not `timeout`: older google-api-core versions the extra
+    # allows only know `deadline`, and newer ones take it as an alias.
+    deadline=120.0,
+)
+
+
+# Every Vertex AI request goes through call_vertex. SDK properties, getters and
+# constructors that fetch a resource send their own request, without the limiter
+# or the per-attempt timeout, so the connector reads listed messages instead.
+def call_vertex(
+    fn: Callable[..., T],
+    caller: VertexCaller,
+    *,
+    kind: str,
+    quota: Optional[QuotaKey] = None,
+    **kwargs: Any,
+) -> T:
+    """`quota` names the key when it is not the current scope's."""
+    key = quota or caller.quota_key(kind)
+    # retry and timeout are set here, over the caller's, so no attempt can retry
+    # inside the GAPIC method or run without the deadline.
+    call_kwargs = {**kwargs, "retry": None, "timeout": VERTEX_CALL_TIMEOUT_SECS}
+
+    def attempt() -> T:
+        with caller.rate_limiter:
+            return fn(**call_kwargs)
+
+    errors = 0
+
+    def count(_: Exception) -> None:
+        nonlocal errors
+        errors += 1
+
+    # Retry wraps the whole attempt, limiter included, so a retry takes a new
+    # token. Slot waits count toward the 120 s, so at worst a retry starts near
+    # the end, waits for a slot, then runs 60 s; a quota wait starts a new 120 s.
+    run = DEFAULT_VERTEX_RETRY(attempt, on_error=count)
+    try:
         try:
-            if not hasattr(cls, "list"):
-                continue
-
-            original_list = (
-                cls.list.__func__ if hasattr(cls.list, "__func__") else cls.list
-            )
-
-            try:
-                sig = inspect.signature(original_list)
-                supports_retry = "retry" in sig.parameters
-            except (ValueError, TypeError):
-                supports_retry = False
-
-            if supports_retry:
-
-                @functools.wraps(original_list)
-                def patched_list(
-                    *args, _orig=original_list, _retry=custom_retry, **kwargs
-                ):
-                    if "retry" not in kwargs:
-                        kwargs["retry"] = _retry
-                    return _orig(*args, **kwargs)
-
-                cls.list = classmethod(patched_list)
-        except (AttributeError, TypeError):
-            pass
-
-
-class _GapicPagedFn(Protocol[T_co]):
-    def __call__(self, *, request: object) -> Iterable[T_co]:
-        pass
+            return run()
+        except TooManyRequests:
+            if not caller.budget.check_and_add(key):
+                raise
+        _sleep(QUOTA_RETRY_WAIT_SECS)
+        return run()
+    except RetryError:
+        # on_error also fires for the error that ended the retries.
+        errors -= 1
+        raise
+    finally:
+        if errors > 0:
+            caller.on_retry(key, errors)
 
 
 def rate_limited_paged_call(
-    gapic_fn: _GapicPagedFn[T],
+    gapic_fn: Callable[..., Iterable[T]],
     request: object,
-    rate_limiter: Union[RateLimiter, AbstractContextManager[None]],
+    caller: VertexCaller,
+    *,
+    kind: str,
 ) -> Iterable[T]:
-    with rate_limiter:
-        pager = gapic_fn(request=request)
-    if hasattr(pager, "_method"):
-        _orig = pager._method
+    quota = caller.quota_key(kind)
+    pager = call_vertex(gapic_fn, caller, kind=kind, quota=quota, request=request)
+    # Later pages are fetched through `_method`; without it they would skip the
+    # limiter, the timeout, the retry and the 429 wait.
+    if not hasattr(pager, "_method"):
+        raise RuntimeError(
+            f"{type(pager).__name__} has no _method, so its later pages cannot be rate limited"
+        )
+    _orig = pager._method
 
-        def _rate_limited_next(*args: Any, _orig: Any = _orig, **kwargs: Any) -> Any:
-            with rate_limiter:
-                return _orig(*args, **kwargs)
+    def _next_page(*args: Any, **kwargs: Any) -> Any:
+        return call_vertex(
+            functools.partial(_orig, *args), caller, kind=kind, quota=quota, **kwargs
+        )
 
-        pager._method = _rate_limited_next
+    pager._method = _next_page
     return pager
 
 
-def rate_limited_gapic_list(
-    cls: Type[T],
-    rate_limiter: Union[RateLimiter, AbstractContextManager[None]],
+@dataclass(frozen=True)
+class ListedMessages:
+    """What one list request returned, before any SDK class is built from it."""
+
+    protos: List[Any]
+    credentials: Optional[Credentials]
+
+
+def list_messages(
+    cls: Type[Any],
+    caller: VertexCaller,
+    *,
+    kind: str,
     order_by: Optional[str] = None,
     filter_str: Optional[str] = None,
     parent: Optional[str] = None,
-) -> List[T]:
-    """List SDK resources via GAPIC with one rate-limit token per page fetch."""
+) -> ListedMessages:
+    """One list request through `cls`'s list method, with one rate-limit token
+    per page fetch."""
     # sdk_cls typed as Any to access SDK private class attributes (_empty_constructor,
-    # _list_method, _construct_sdk_resource_from_gapic) that are not in the public type.
+    # _list_method) that are not in the public type.
     sdk_cls: Any = cls
+    resource = sdk_cls._empty_constructor()
+    gapic_fn = getattr(resource.api_client, sdk_cls._list_method)
+    request = GapicListRequest(
+        parent=parent or vertex_initializer.global_config.common_location_path(),
+        filter=filter_str,
+        order_by=order_by,
+    )
+    pager = rate_limited_paged_call(
+        gapic_fn, request.model_dump(exclude_none=True), caller, kind=kind
+    )
+    return ListedMessages(protos=list(pager), credentials=resource.credentials)
 
-    if not hasattr(sdk_cls, "_list_method"):
-        with rate_limiter:
-            return sdk_cls.list(order_by=order_by) if order_by else sdk_cls.list()
 
+def build_listed(cls: Type[T], listed: ListedMessages) -> List[T]:
+    """The SDK objects of `cls`, built from the listed messages of its schema."""
+    # sdk_cls typed as Any to access SDK private class attributes
+    # (_construct_sdk_resource_from_gapic) that are not in the public type.
+    sdk_cls: Any = cls
     supported_schemas = getattr(sdk_cls, "_supported_training_schemas", None)
     supported_uris = getattr(sdk_cls, "_supported_metadata_schema_uris", None)
 
@@ -148,42 +236,65 @@ def rate_limited_gapic_list(
             return p.metadata_schema_uri in supported_uris
         return True
 
-    try:
-        resource = sdk_cls._empty_constructor()
-        creds = resource.credentials
-        gapic_fn = getattr(resource.api_client, sdk_cls._list_method)
+    return [
+        sdk_cls._construct_sdk_resource_from_gapic(
+            proto, credentials=listed.credentials
+        )
+        for proto in listed.protos
+        if proto_filter(proto)
+    ]
 
-        request = GapicListRequest(
-            parent=parent or vertex_initializer.global_config.common_location_path(),
-            filter=filter_str,
+
+def rate_limited_gapic_list(
+    cls: Type[T],
+    caller: VertexCaller,
+    *,
+    kind: str,
+    order_by: Optional[str] = None,
+    filter_str: Optional[str] = None,
+    parent: Optional[str] = None,
+) -> List[T]:
+    """List SDK resources via GAPIC with one rate-limit token per page fetch."""
+    return build_listed(
+        cls,
+        list_messages(
+            cls,
+            caller,
+            kind=kind,
             order_by=order_by,
-        )
+            filter_str=filter_str,
+            parent=parent,
+        ),
+    )
 
-        try:
-            pager = rate_limited_paged_call(
-                gapic_fn, request.model_dump(exclude_none=True), rate_limiter
-            )
-        except ValueError:
-            # list_training_pipelines and similar don't support order_by via gRPC
-            pager = rate_limited_paged_call(
-                gapic_fn,
-                request.model_copy(update={"order_by": None}).model_dump(
-                    exclude_none=True
-                ),
-                rate_limiter,
-            )
 
-        return [
-            sdk_cls._construct_sdk_resource_from_gapic(proto, credentials=creds)
-            for proto in pager
-            if proto_filter(proto)
-        ]
-    except (AttributeError, TypeError):
-        logger.debug(
-            f"Per-page rate limiting unavailable for {cls.__name__}, falling back"
+def list_model_versions(
+    model: Model, caller: VertexCaller, *, kind: str
+) -> List[VersionInfo]:
+    registry = model.versioning_registry
+    pager = rate_limited_paged_call(
+        registry.client.list_model_versions,
+        ListModelVersionsRequest(name=registry.model_resource_name),
+        caller,
+        kind=kind,
+    )
+    return [
+        VersionInfo(
+            version_id=m.version_id,
+            version_create_time=m.version_create_time,
+            version_update_time=m.version_update_time,
+            model_display_name=m.display_name,
+            model_resource_name=model.resource_name,
+            version_aliases=m.version_aliases,
+            version_description=m.version_description,
         )
-        with rate_limiter:
-            return sdk_cls.list(order_by=order_by) if order_by else sdk_cls.list()
+        for m in pager
+    ]
+
+
+def merge_links(stored: Optional[Sequence[str]], new: Sequence[str]) -> List[str]:
+    """The stored links in their order, then this run's links not stored yet."""
+    return list(dict.fromkeys([*(stored or ()), *new]))
 
 
 def log_progress(
@@ -278,59 +389,6 @@ def gen_browse_path_from_container(container_key: ContainerKey) -> BrowsePathsV2
         browse_path.insert(0, BrowsePathEntryClass(id=container_urn, urn=container_urn))
         current_container = current_container.parent_key()
     return BrowsePathsV2Class(path=browse_path)
-
-
-def format_api_error_message(
-    error: Exception,
-    operation: str,
-    resource_type: Optional[str] = None,
-    resource_name: Optional[str] = None,
-    *,
-    custom_message: Optional[str] = None,
-) -> str:
-    """Format a Google API error message; custom_message overrides the default."""
-    error_type = type(error).__name__
-
-    if custom_message:
-        msg = custom_message
-    elif isinstance(error, (PermissionDenied, Unauthenticated)):
-        msg = f"Permission denied while {operation}"
-    elif isinstance(error, ResourceExhausted):
-        msg = f"API quota exceeded while {operation}"
-    elif isinstance(error, (DeadlineExceeded, ServiceUnavailable)):
-        msg = f"Timeout or service unavailable while {operation}"
-    elif isinstance(error, NotFound):
-        msg = f"{operation} not found"
-    else:
-        msg = f"Error while {operation}"
-
-    if resource_type and resource_name:
-        msg += f" | resource_type={resource_type} | resource_name={resource_name}"
-    msg += f" | cause={error_type}: {error}"
-
-    return msg
-
-
-@contextmanager
-def handle_google_api_errors(
-    operation: str,
-    resource_type: Optional[str] = None,
-    resource_name: Optional[str] = None,
-    log_level: str = "warning",
-) -> Iterator[None]:
-    """Suppress Google API exceptions and log them."""
-    try:
-        yield
-    except NotFound as e:
-        logger.debug(
-            format_api_error_message(e, operation, resource_type, resource_name)
-        )
-    except GoogleAPICallError as e:
-        msg = format_api_error_message(e, operation, resource_type, resource_name)
-        if log_level == "debug":
-            logger.debug(msg)
-        else:
-            logger.warning(msg)
 
 
 def log_checkpoint_time(checkpoint_millis: int, resource_type: str) -> None:

@@ -38,6 +38,7 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.recommendation.RecommendationsService;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.SemanticSearchService;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
 import com.linkedin.metadata.service.ApplicationService;
 import com.linkedin.metadata.service.AssertionService;
 import com.linkedin.metadata.service.BusinessAttributeService;
@@ -51,6 +52,7 @@ import com.linkedin.metadata.service.OwnershipTypeService;
 import com.linkedin.metadata.service.PageModuleService;
 import com.linkedin.metadata.service.PageTemplateService;
 import com.linkedin.metadata.service.QueryService;
+import com.linkedin.metadata.service.SearchTemplateService;
 import com.linkedin.metadata.service.SettingsService;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.service.docimport.DocumentImportService;
@@ -173,6 +175,10 @@ public class GraphQLEngineFactory {
   @Autowired
   @Qualifier("viewService")
   private ViewService viewService;
+
+  @Autowired
+  @Qualifier("searchTemplateService")
+  private SearchTemplateService searchTemplateService;
 
   @Autowired
   @Qualifier("ownerShipTypeService")
@@ -306,6 +312,7 @@ public class GraphQLEngineFactory {
     args.setInviteTokenService(inviteTokenService);
     args.setPostService(postService);
     args.setViewService(viewService);
+    args.setSearchTemplateService(searchTemplateService);
     args.setOwnershipTypeService(ownershipTypeService);
     args.setSettingsService(settingsService);
     args.setLineageService(lineageService);
@@ -335,6 +342,9 @@ public class GraphQLEngineFactory {
     args.setEntityIndexV3Enabled(
         configProvider.getElasticSearch().getEntityIndex().getV3() != null
             && configProvider.getElasticSearch().getEntityIndex().getV3().isEnabled());
+    args.setEntityIndexConfiguration(configProvider.getElasticSearch().getEntityIndex());
+    args.setSearchTemplatesEnabled(
+        SearchTemplateCoordinator.active(configProvider.getElasticSearch()));
 
     // Create the GmsGraphQLEngine and build the GraphQL schema
     GmsGraphQLEngine gmsGraphQLEngine = new GmsGraphQLEngine(args);

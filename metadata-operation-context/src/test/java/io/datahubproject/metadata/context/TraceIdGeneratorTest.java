@@ -6,6 +6,10 @@ import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import org.testng.annotations.Test;
@@ -110,5 +114,39 @@ public class TraceIdGeneratorTest {
     Long extracted = TraceIdGenerator.getTimestampMillis(traceId);
     assertNotNull(extracted);
     assertEquals(extracted.longValue(), original);
+  }
+
+  /** Shared with the web UI and Python tests, so all three agree on which IDs carry a timestamp. */
+  @Test
+  public void testSharedVectors() throws IOException {
+    JsonNode vectors;
+    try (InputStream in = getClass().getResourceAsStream("/trace-id-vectors.json")) {
+      assertNotNull(in, "trace-id-vectors.json is missing");
+      vectors = new ObjectMapper().readTree(in);
+    }
+
+    for (JsonNode fixed : vectors.get("fixed")) {
+      Long expected = fixed.get("epochMillis").isNull() ? null : fixed.get("epochMillis").asLong();
+      assertEquals(
+          TraceIdGenerator.getTimestampMillis(fixed.get("traceId").asText()),
+          expected,
+          fixed.get("name").asText());
+    }
+
+    for (JsonNode create : vectors.get("create")) {
+      String traceId = GENERATOR.generateTraceId(create.get("epochMillis").asLong());
+      assertTrue(traceId.matches("[0-9a-f]{32}"), create.get("name").asText());
+      assertEquals(
+          traceId.substring(0, 16), create.get("prefix").asText(), create.get("name").asText());
+    }
+
+    for (JsonNode relative : vectors.get("relative")) {
+      long epochMillis = Instant.now().toEpochMilli() + relative.get("offsetMillis").asLong();
+      Long extracted = TraceIdGenerator.getTimestampMillis(GENERATOR.generateTraceId(epochMillis));
+      assertEquals(
+          extracted != null,
+          relative.get("carriesTimestamp").asBoolean(),
+          relative.get("name").asText());
+    }
   }
 }

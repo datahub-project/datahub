@@ -10,7 +10,10 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.CreateFormInput;
 import com.linkedin.datahub.graphql.generated.Form;
 import com.linkedin.datahub.graphql.generated.FormType;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
+import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.form.FormInfo;
@@ -43,6 +46,7 @@ public class CreateFormResolverTest {
     Form form = resolver.get(mockEnv).get();
 
     assertEquals(form.getUrn(), TEST_FORM_URN);
+    assertEquals(form.getInfo().getName(), "test name");
 
     // Validate that we called create on the service
     Mockito.verify(mockFormService, Mockito.times(1))
@@ -87,6 +91,32 @@ public class CreateFormResolverTest {
         .createForm(any(), any(FormInfo.class), Mockito.eq(null));
   }
 
+  private static EnvelopedAspect formInfoAspect() {
+    FormInfo info =
+        new FormInfo().setName("test name").setType(com.linkedin.form.FormType.VERIFICATION);
+    return new EnvelopedAspect()
+        .setName(Constants.FORM_INFO_ASPECT_NAME)
+        .setValue(new Aspect(info.data()));
+  }
+
+  @Test
+  public void testCommittedCreateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    FormService mockFormService = initMockFormService(true);
+    EntityClient mockEntityClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockEntityClient.getV2(
+                any(), Mockito.eq(Constants.FORM_ENTITY_NAME), any(), Mockito.eq(null)))
+        .thenReturn(null);
+    CreateFormResolver resolver = new CreateFormResolver(mockEntityClient, mockFormService);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
+  }
+
   private FormService initMockFormService(final boolean shouldSucceed) throws Exception {
     FormService service = Mockito.mock(FormService.class);
 
@@ -107,6 +137,7 @@ public class CreateFormResolverTest {
     response.setEntityName(Constants.FORM_ENTITY_NAME);
     response.setUrn(UrnUtils.getUrn(TEST_FORM_URN));
     response.setAspects(new EnvelopedAspectMap());
+    response.getAspects().put(Constants.FORM_INFO_ASPECT_NAME, formInfoAspect());
     Mockito.when(
             client.getV2(any(), Mockito.eq(Constants.FORM_ENTITY_NAME), any(), Mockito.eq(null)))
         .thenReturn(response);

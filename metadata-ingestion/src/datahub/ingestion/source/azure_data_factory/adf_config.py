@@ -1,10 +1,16 @@
 """Configuration classes for Azure Data Factory connector."""
 
-from typing import Annotated, Optional, Sequence, Set
+import warnings
+from typing import Annotated, Any, Dict, Optional, Sequence, Set
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
-from datahub.configuration.common import AllowDenyPattern, ConfigModel, Filters
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigModel,
+    ConfigurationWarning,
+    Filters,
+)
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
@@ -30,24 +36,10 @@ ADF_ACTIVITY_KIND = "Activity"
 
 class DatabricksCatalogMapping(ConfigModel):
     """Unity Catalog identity for one Databricks linked service, since
-    ADF's own API exposes neither a metastore nor a catalog name for
-    Databricks datasets or linked services."""
+    ADF's own API exposes no catalog name for Databricks datasets or
+    linked services."""
 
     catalog: str = Field(description="Unity Catalog catalog name for this workspace.")
-    metastore: Optional[str] = Field(
-        default=None,
-        description=(
-            "Unity Catalog metastore name for this workspace. Only set "
-            "this if the DataHub Unity Catalog source for this same "
-            "workspace was ingested with include_metastore enabled "
-            "(which folds the metastore name into the dataset name "
-            "ahead of catalog.schema.table) - otherwise leave unset to "
-            "emit catalog.schema.table. Setting it also uses the workspace "
-            "ID from the linked service's workspace URL (e.g. "
-            "'adb-1234567890123456') as the platform_instance, as that "
-            "source does; override it with platform_instance_map."
-        ),
-    )
 
 
 class AzureDataFactoryConfig(
@@ -157,14 +149,36 @@ class AzureDataFactoryConfig(
         default_factory=dict,
         description=(
             "Map a Databricks linked service name to its Unity Catalog "
-            "catalog (and optionally metastore) name, for tenants with "
+            "catalog name, for tenants with "
             "multiple Databricks workspaces that don't all share the same "
             "catalog. Example: {'MyDatabricksLS': {'catalog': "
-            "'prod_catalog', 'metastore': 'my_metastore'}}. Takes "
+            "'prod_catalog'}}. Takes "
             "precedence over databricks_default_catalog for linked "
             "services present in this map."
         ),
     )
+
+    @field_validator("databricks_catalog_map", mode="before")
+    @classmethod
+    def _drop_removed_metastore(cls, value: Any) -> Any:
+        # `metastore` used to prefix the catalog to match Unity Catalog recipes
+        # with include_metastore, which was removed; old recipes warn and the
+        # value is ignored. Named per linked service, as factories have many.
+        if not isinstance(value, dict):
+            return value
+        cleaned: Dict[Any, Any] = {}
+        for linked_service, mapping in value.items():
+            if isinstance(mapping, dict) and "metastore" in mapping:
+                warnings.warn(
+                    f"databricks_catalog_map[{linked_service!r}]: `metastore` was "
+                    "removed on December 2026 and is ignored, please remove it "
+                    "from your recipe.",
+                    ConfigurationWarning,
+                    stacklevel=2,
+                )
+                mapping = {k: v for k, v in mapping.items() if k != "metastore"}
+            cleaned[linked_service] = mapping
+        return cleaned
 
     execution_history_days: int = Field(
         default=7,
@@ -175,6 +189,20 @@ class AzureDataFactoryConfig(
         ),
         ge=1,
         le=90,
+    )
+
+    max_dynamic_lineage_pairs_per_activity: int = Field(
+        default=50,
+        description=(
+            "When execution history shows an activity (e.g. a Copy activity "
+            "inside a ForEach) reading several distinct tables and writing "
+            "several distinct tables, each source/sink pair gets its own "
+            "DataJob, up to this many per activity. Pairs are taken in URN "
+            "order; lineage for pairs over the cap is not emitted and a "
+            "warning is reported."
+        ),
+        ge=1,
+        le=500,
     )
 
     # Platform Mapping

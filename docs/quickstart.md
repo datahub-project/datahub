@@ -89,7 +89,7 @@ Starting up DataHub...
  ✔ Network datahub_network                         Created                                                                                              0.0s
  ✔ Volume "datahub_broker"                         Created                                                                                              0.0s
  ✔ Volume "datahub_mysqldata"                      Created                                                                                              0.0s
- ✔ Volume "datahub_osdata"                         Created                                                                                              0.0s
+ ✔ Volume "datahub_os3data"                        Created                                                                                              0.0s
  ✔ Container datahub-mysql-1                       Healthy                                                                                             11.6s
  ✔ Container datahub-opensearch-1                  Healthy                                                                                             11.6s
  ✔ Container datahub-kafka-broker-1               Healthy                                                                                              6.0s
@@ -103,6 +103,25 @@ Load sample data: run `datahub init` then `datahub datapack load showcase-ecomme
 or head to http://localhost:9002 (username: datahub, password: datahub) to play around with the frontend.
 Need support? Get in touch on Slack: https://datahub.com/slack/
 ```
+
+A quickstart with no `--version` uses the master compose with the v1.10.0 images. The master compose runs OpenSearch 3.7 on the `os3data` volume. OpenSearch 3.x cannot read data written by OpenSearch 2.x, so the CLI keeps an existing install on the `osdata` volume (quickstart v1.5.0 to v1.9.0) on OpenSearch 2.x, the same way it does for `--version head` and `--version quickstart` (see below).
+
+To stay on OpenSearch 2.x yourself, set these variables before you run quickstart. The CLI leaves them alone when they are set:
+
+```shell
+export DATAHUB_SEARCH_TAG=2.19.3
+export DATAHUB_SEARCH_VOLUME=osdata
+export ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED=false
+datahub docker quickstart
+```
+
+`export` lasts only for the current terminal session. Set the variables each time you run quickstart, or add them to your shell profile (for example `~/.zshrc` or `~/.bashrc`). To move to OpenSearch 3.x instead, back up, run `datahub docker nuke`, start quickstart, and restore.
+
+The no-version default, `--version head`, `--version quickstart`, and `--version v1.10.0` all use the master compose, which runs OpenSearch 3.7 on the `os3data` volume. The CLI keeps that install on OpenSearch 2.x only when a DataHub search container is still on an OpenSearch 2 image and `datahub_os3data` is not confirmed to contain a `nodes` directory, or when `datahub_osdata` contains a `nodes` directory and `datahub_os3data` is confirmed missing or has no `nodes` directory. A failed volume listing does not count as empty and does not pin, unless a DataHub search container is already on an OpenSearch 2 image, in which case the pin stays. These runs create `datahub_os3data`. The pin also requires `DATAHUB_SEARCH_TAG`, `DATAHUB_SEARCH_VOLUME`, and `ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED` to be unset. It then prints the steps to move to 3.x: back up, `datahub docker nuke`, start quickstart again with the same `--version`, and restore. Setting any one of those three variables disables the override.
+
+When the pin does not apply, the OpenSearch 3.7 index starts empty, and the 2.x `osdata` volume is not migrated. The same happens when you start an unversioned Docker Compose profile directly and `datahub_os3data` is absent or empty. To stay on OpenSearch 2.x on purpose, use `./gradlew quickstartOS2` or the `quickstart-opensearch2` profile.
+
+Pinned versions such as `--version v1.7.0` keep their own compose file and do not get this pin.
 
 ### Sign In
 
@@ -180,7 +199,7 @@ From version 1.2 onwards, the `datahub docker quickstart` command uses a docker-
 
 ⚠️ Without a backup, all existing data will be lost.
 
-For the full list of breaking changes across versions, see [Updating DataHub](how/updating-datahub.md).
+For the full list of breaking changes across versions, see [Breaking Changes](how/breaking-changes.md).
 
 :::
 
@@ -323,6 +342,25 @@ design choice to make development easier and is not best practice for a producti
 
 DataHub's services, and it's backend data stores use the docker default behavior of binding to all interface addresses.
 This makes it useful for development but is not recommended in a production environment.
+
+### MCP Server
+
+Starting with v1.10.0, Quickstart enables the [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage)
+by default at `http://localhost:9002/mcp`. Quickstart runs with
+[Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off. Requests
+allowed by the MCP host and origin checks run without a token as DataHub's system user, with write tools enabled.
+Start Quickstart with `MCP_SERVER_ENABLED=false datahub docker quickstart` to disable MCP.
+
+- Keep quickstart's MCP server on your own machine: don't expose port 9002, even through a tunnel or port forward.
+  Turning on authentication alone isn't enough, since quickstart also keeps its
+  [default credentials](#default-credentials) and shared secrets.
+- To give other people or remote agents MCP access, [deploy DataHub for production](./deploy/kubernetes.md) with
+  [Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) on (on both GMS
+  and the frontend) and the [default credentials changed](./authentication/changing-default-credentials.md). Each MCP
+  client then sends its own [personal access token](./authentication/personal-access-tokens.md).
+- Text in your catalog can carry instructions to an agent (prompt injection). Give agents the least privilege they
+  need, and turn the write tools off where they don't need them, on the
+  [MCP settings page](./features/feature-guides/mcp.md#mcp-settings-page) or with `TOOLS_IS_MUTATION_ENABLED=false`.
 
 ### Performance & Management
 

@@ -5,6 +5,9 @@ fragment globalTagsFields on GlobalTags {
             type
             name
             description
+            status {
+                removed
+            }
             properties {
                 name
                 colorHex
@@ -137,34 +140,8 @@ fragment glossaryNode on GlossaryNode {
         termsCount
         nodesCount
     }
-    children: relationships(input: { types: ["IsPartOf"], direction: INCOMING, start: 0, count: 1000 }) {
+    children: relationships(input: { types: ["IsPartOf"], direction: INCOMING, start: 0, count: 0 }) {
         total
-        relationships {
-            type
-            entity {
-                ... on GlossaryTerm {
-                    urn
-                    name
-                    type
-                    hierarchicalName
-                    properties {
-                        name
-                        description
-                    }
-                }
-                ... on GlossaryNode {
-                    urn
-                    type
-                    properties {
-                        name
-                        description
-                    }
-                    displayProperties {
-                        ...displayPropertiesFields
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -173,6 +150,9 @@ fragment glossaryTerm on GlossaryTerm {
     name
     type
     hierarchicalName
+    status {
+        removed
+    }
     properties {
         name
         description
@@ -442,6 +422,7 @@ fragment nonRecursiveDatasetFields on Dataset {
     name
     type
     origin
+    env
     uri
     lastIngested
     platform {
@@ -787,6 +768,7 @@ fragment nonRecursiveMLFeature on MLFeature {
             name
             type
             origin
+            env
             description
             uri
             platform {
@@ -873,6 +855,7 @@ fragment nonRecursiveMLPrimaryKey on MLPrimaryKey {
             name
             type
             origin
+            env
             description
             uri
             platform {
@@ -1087,6 +1070,7 @@ fragment schemaMetadataFields on SchemaMetadata {
             name
             type
             origin
+            env
             uri
             properties {
                 description
@@ -1116,6 +1100,7 @@ fragment nonRecursiveMLModel on MLModel {
     name
     description
     origin
+    env
     platform {
         ...platformFields
     }
@@ -1217,6 +1202,7 @@ fragment nonRecursiveMLModelGroupFields on MLModelGroup {
     name
     description
     origin
+    env
     platform {
         ...platformFields
     }
@@ -1510,8 +1496,16 @@ fragment browsePathV2Fields on BrowsePathV2 {
 fragment entityDisplayNameFields on Entity {
     urn
     type
-    ... on Dataset {
+    ... on HasName {
         name
+    }
+    ... on CustomFabricType {
+        id
+        properties {
+            displayName
+        }
+    }
+    ... on Dataset {
         properties {
             name
             qualifiedName
@@ -1542,7 +1536,6 @@ fragment entityDisplayNameFields on Entity {
         }
     }
     ... on CorpGroup {
-        name
         info {
             displayName
         }
@@ -1593,21 +1586,6 @@ fragment entityDisplayNameFields on Entity {
             name
         }
     }
-    ... on MLFeatureTable {
-        name
-    }
-    ... on MLFeature {
-        name
-    }
-    ... on MLPrimaryKey {
-        name
-    }
-    ... on MLModel {
-        name
-    }
-    ... on MLModelGroup {
-        name
-    }
     ... on Tag {
         name
         properties {
@@ -1628,9 +1606,46 @@ fragment entityDisplayNameFields on Entity {
             name
         }
     }
+    ... on Repository {
+        properties {
+            name
+        }
+    }
     ... on Api {
         properties {
             name
+        }
+    }
+    ... on Role {
+        properties {
+            name
+        }
+    }
+    ... on BusinessAttribute {
+        properties {
+            name
+        }
+    }
+    ... on Metric {
+        id
+        info {
+            name
+        }
+    }
+    ... on SemanticModel {
+        id
+        info {
+            name
+        }
+    }
+    ... on MLModel {
+        properties {
+            propertiesName: name
+        }
+    }
+    ... on MLModelGroup {
+        properties {
+            propertiesName: name
         }
     }
     ... on DataPlatformInstance {
@@ -1934,6 +1949,7 @@ fragment entityPrivileges on EntityPrivileges {
     canEditLineage
     canEditDomains
     canEditDataProducts
+    canManageDataProducts
     canEditTags
     canEditGlossaryTerms
     canEditDescription
@@ -1946,6 +1962,7 @@ fragment entityPrivileges on EntityPrivileges {
     canEditSchemaFieldTags
     canEditSchemaFieldGlossaryTerms
     canEditSchemaFieldDescription
+    canEditSchemaFieldProperties
     canViewQueries
     canEditQueries
     canEditEmbed
@@ -1957,6 +1974,7 @@ fragment entityPrivileges on EntityPrivileges {
     canViewDatasetProfile
     canViewDatasetOperations
     canManageAssetSummary
+    canEditLifecycleStage
 }
 
 fragment businessAttribute on BusinessAttributeAssociation {
@@ -1980,6 +1998,9 @@ fragment businessAttribute on BusinessAttributeAssociation {
                 tags {
                     tag {
                         urn
+                        status {
+                            removed
+                        }
                         name
                         properties {
                             name
@@ -1992,6 +2013,9 @@ fragment businessAttribute on BusinessAttributeAssociation {
                 terms {
                     term {
                         urn
+                        status {
+                            removed
+                        }
                         type
                         properties {
                             name

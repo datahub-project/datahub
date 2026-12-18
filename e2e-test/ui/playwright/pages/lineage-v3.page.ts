@@ -18,6 +18,7 @@ import { Page, Locator, BrowserContext, expect } from '@playwright/test';
 import { LineageBasePage } from './lineage-base.page';
 import type { DataHubLogger } from '../utils/logger';
 import { TIMEOUTS, LOAD_STATES } from '../utils/constants';
+import { GraphQLHelper } from '../helpers/graphql-helper';
 
 export class LineageV3Page extends LineageBasePage {
   readonly advSearchAddFilterButton: Locator;
@@ -109,9 +110,13 @@ export class LineageV3Page extends LineageBasePage {
     await this.clickAddFilter();
     await this.clickFilterByDescription();
     await this.typeFilterText(text);
+    // Callers assert on the filtered results, and the unfiltered ones are still on screen until
+    // the filtered lineage search returns.
+    const filtered = new GraphQLHelper(this.page).waitForGraphQLResponse('searchAcrossLineage', (variables) =>
+      JSON.stringify(variables).includes(text),
+    );
     await this.confirmFilterText();
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await this.page.waitForTimeout(TIMEOUTS.SHORT);
+    await filtered;
   }
 
   // ── Time-Range Filtering ────────────────────────────────────────────────────
@@ -241,7 +246,8 @@ export class LineageV3Page extends LineageBasePage {
    */
   async clickLineageTab(): Promise<void> {
     await this.lineageTab.click();
-    await this.page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+    await this.page.waitForLoadState(LOAD_STATES.DOMCONTENTLOADED);
+    await this.waitForViewportToSettle();
   }
 
   /**
@@ -266,12 +272,17 @@ export class LineageV3Page extends LineageBasePage {
   }
 
   /**
-   * Navigate to dataset and open lineage tab.
+   * Open a dataset's Lineage tab by deep link.
+   *
+   * Deliberately not "bare /dataset/<urn> then click the tab": a bare URL lands on the Summary
+   * tab (datasetSummaryPageV1), whose Lineage module mounts its own LineageExplorer, and antd
+   * keeps inactive tab panes mounted. Clicking into Lineage then leaves a second, hidden graph
+   * in the DOM, so every rf__node-/rf__edge- locator matches two elements (the hidden one first).
    */
   async navigateToDatasetLineage(urn: string): Promise<void> {
-    await this.navigate(`/dataset/${urn}`);
-    await this.page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
-    await this.clickLineageTab();
+    await this.navigate(`/dataset/${urn}/Lineage`);
+    await this.page.waitForLoadState(LOAD_STATES.DOMCONTENTLOADED);
+    await this.waitForViewportToSettle();
   }
 
   /**
@@ -367,6 +378,28 @@ export class LineageV3Page extends LineageBasePage {
   async contractControlShowMore(nodeUrn: string, direction: 'up' | 'down'): Promise<void> {
     await this.openContractControlPanel(nodeUrn, direction);
     await this.getContractControl(nodeUrn, direction).getByTestId('show-more').click();
+  }
+
+  /**
+   * Click show-more until the count reaches `expected`. A click is only re-sent while the count still reads `from`
+   * after a long wait, so a click that registered but rendered late is not sent twice and can't double-advance.
+   */
+  async contractControlShowMoreUntil(
+    nodeUrn: string,
+    direction: 'up' | 'down',
+    from: string,
+    expected: string,
+  ): Promise<void> {
+    const count = this.getContractControl(nodeUrn, direction).getByTestId(
+      `children-shown-${nodeUrn}-${LineageV3Page.directionEnum(direction)}`,
+    );
+    await expect(async () => {
+      if ((await count.textContent())?.trim() === from) {
+        await this.openContractControlPanel(nodeUrn, direction);
+        await this.getContractControl(nodeUrn, direction).getByTestId('show-more').click({ timeout: 2_000 });
+      }
+      await expect(count).toHaveText(expected, { timeout: TIMEOUTS.MEDIUM });
+    }).toPass({ timeout: TIMEOUTS.LONG * 2 });
   }
 
   // show-less and show-all are revealed only while the show-more button is hovered.

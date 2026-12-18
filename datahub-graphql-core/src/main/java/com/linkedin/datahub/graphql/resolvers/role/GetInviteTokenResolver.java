@@ -4,6 +4,7 @@ import static com.linkedin.datahub.graphql.authorization.AuthorizationUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
 import com.datahub.authentication.Authentication;
+import com.datahub.authentication.invite.InviteTokenAuthorizationException;
 import com.datahub.authentication.invite.InviteTokenService;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
@@ -38,9 +39,15 @@ public class GetInviteTokenResolver implements DataFetcher<CompletableFuture<Inv
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
           try {
-            return new InviteToken(
-                _inviteTokenService.getInviteToken(
-                    context.getOperationContext(), roleUrnStr, false));
+            final InviteTokenService.IssuedInviteToken issued =
+                _inviteTokenService.issueInviteToken(
+                    context.getOperationContext(), roleUrnStr, false);
+            final InviteToken inviteToken = new InviteToken();
+            inviteToken.setInviteToken(issued.token());
+            inviteToken.setExpiresAt(issued.expiresAt());
+            return inviteToken;
+          } catch (InviteTokenAuthorizationException e) {
+            throw new AuthorizationException(e.getMessage(), e);
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format("Failed to get invite token for role %s", roleUrnStr), e);

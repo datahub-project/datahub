@@ -74,8 +74,7 @@ public class BatchUpdateDeprecationResolver implements DataFetcher<CompletableFu
       ResourceRefInput resource, QueryContext context, Set<Urn> existingResourceUrns) {
     final Urn resourceUrn = UrnUtils.getUrn(resource.getResourceUrn());
     if (!DeprecationUtils.isAuthorizedToUpdateDeprecationForEntity(context, resourceUrn)) {
-      throw new AuthorizationException(
-          "Unauthorized to perform this action. Please contact your DataHub administrator.");
+      throw new AuthorizationException(DeprecationUtils.unauthorizedMessage(resourceUrn));
     }
     LabelUtils.validateResource(
         context.getOperationContext(),

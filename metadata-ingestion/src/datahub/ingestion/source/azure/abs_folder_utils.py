@@ -1,11 +1,15 @@
 import logging
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Union
 
-from azure.storage.blob import BlobProperties
+from azure.storage.blob import BlobProperties, ContainerProperties
 
 from datahub.emitter.mce_builder import make_tag_urn
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.source.azure.azure_common import AzureConnectionConfig
+from datahub.ingestion.source.azure.azure_common import (
+    AzureConnectionConfig,
+    is_skippable_azure_listing_error,
+)
+from datahub.ingestion.source.data_lake_common.path_listing import FolderLister
 from datahub.metadata.schema_classes import GlobalTagsClass, TagAssociationClass
 
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -98,7 +102,7 @@ def add_property(
 
 
 def create_properties(
-    data: BlobProperties,
+    data: Union[BlobProperties, ContainerProperties],
     prefix: str,
     custom_properties: Dict[str, str],
     resource_name: str,
@@ -150,10 +154,9 @@ def get_abs_tags(
     tags_to_add: List[str] = []
     blob_service_client = azure_config.get_blob_service_client()
     container_client = blob_service_client.get_container_client(container_name)
-    blob_client = container_client.get_blob_client(blob=key_name)
 
     if use_abs_blob_tags and key_name is not None:
-        tag_set = blob_client.get_blob_tags()
+        tag_set = container_client.get_blob_client(blob=key_name).get_blob_tags()
         if tag_set:
             tags_to_add.extend(
                 make_tag_urn(f"""{key}:{value}""") for key, value in tag_set.items()
@@ -187,7 +190,10 @@ def get_abs_tags(
 
 
 def list_folders(
-    container_name: str, prefix: str, azure_config: Optional[AzureConnectionConfig]
+    container_name: str,
+    prefix: str,
+    azure_config: Optional[AzureConnectionConfig],
+    name_startswith: str = "",
 ) -> Iterable[str]:
     if azure_config is None:
         raise ValueError(
@@ -203,7 +209,7 @@ def list_folders(
     # walk_blobs with a delimiter yields one BlobPrefix (name ends with "/") per
     # immediate sub-folder; blobs at this level are skipped.
     for item in container_client.walk_blobs(
-        name_starts_with=prefix_with_separator, delimiter="/"
+        name_starts_with=prefix_with_separator + name_startswith, delimiter="/"
     ):
         name = item.name
         if not name.endswith("/"):
@@ -211,3 +217,20 @@ def list_folders(
         folder_name = name.strip("/")
         if folder_name:
             yield folder_name
+
+
+# Paths are relative to the container.
+class ABSFolderLister(FolderLister):
+    def __init__(
+        self, container_name: str, azure_config: Optional[AzureConnectionConfig]
+    ) -> None:
+        self.container_name = container_name
+        self.azure_config = azure_config
+
+    def list_folders(self, dirname: str, startswith: str) -> Iterable[str]:
+        return list_folders(
+            self.container_name, dirname, self.azure_config, name_startswith=startswith
+        )
+
+    def is_listing_error(self, exc: Exception) -> bool:
+        return is_skippable_azure_listing_error(exc)

@@ -4,8 +4,6 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, Dict, Iterable, List, Optional
 
-import jpype
-import jpype.imports
 import requests
 from requests.adapters import HTTPAdapter
 from typing_extensions import LiteralString
@@ -42,15 +40,16 @@ from datahub.ingestion.source.confluent.models import (
     non_colliding_business_metadata,
 )
 from datahub.ingestion.source.kafka_connect.common import (
-    CLOUD_JDBC_SOURCE_CLASSES,
     CONNECTOR_CLASS,
     KAFKA,
+    MANAGED_JDBC_SOURCE_CLASSES,
     SINK,
     SOURCE,
     ConnectorManifest,
     KafkaConnectLineage,
     KafkaConnectSourceConfig,
     KafkaConnectSourceReport,
+    get_connector_external_url,
     get_platform_instance,
     transform_connector_config,
 )
@@ -64,6 +63,10 @@ from datahub.ingestion.source.kafka_connect.confluent_catalog_constants import (
 )
 from datahub.ingestion.source.kafka_connect.consumer_group_analyzer import (
     ConsumerGroupAnalyzer,
+)
+from datahub.ingestion.source.kafka_connect.java_regex import (
+    java_pattern_class,
+    load_java_pattern_class,
 )
 from datahub.ingestion.source.kafka_connect.topic_cache import (
     ConfluentCloudTopicRetriever,
@@ -104,6 +107,15 @@ class CatalogLineageOutcome(Enum):
 class CatalogLineageResult:
     outcome: CatalogLineageOutcome
     lineages: List[KafkaConnectLineage] = field(default_factory=list)
+
+
+def start_jvm_for_java_regex() -> None:
+    """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
+    lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
+    it at import time, so callers that evaluate those regexes must call this first.
+    Without a usable JVM it logs one warning; each caller then handles the
+    JavaRegexUnavailableError (an ImportError) that java_pattern_class() raises."""
+    load_java_pattern_class()
 
 
 @platform_name("Kafka Connect")
@@ -189,8 +201,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
 
         self._catalog = self._create_catalog()
 
-        if not jpype.isJVMStarted():
-            jpype.startJVM()
+        start_jvm_for_java_regex()
 
     def _create_catalog(self) -> Optional[ConnectorCatalog]:
         if not self.config.confluent_catalog.enabled:
@@ -1022,7 +1033,8 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
         connector_type = connector.type
         connector_class = connector.config.get(CONNECTOR_CLASS)
         flow_property_bag = connector.flow_property_bag
-        # connector_url = connector.url  # NOTE: this will expose connector credential when used
+        # Not connector.url: it derives from connect_uri, which may embed credentials.
+        external_url = get_connector_external_url(self.config, connector)
         flow_urn = builder.make_data_flow_urn(
             self.platform,
             connector_name,
@@ -1036,7 +1048,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
                 name=connector_name,
                 description=f"{connector_type.capitalize()} connector using `{connector_class}` plugin.",
                 customProperties=flow_property_bag,
-                # externalUrl=connector_url, # NOTE: this will expose connector credential when used
+                externalUrl=external_url,
             ),
         ).as_workunit()
 
@@ -1122,7 +1134,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
             and (
                 "JdbcSourceConnector" in connector_class
                 or connector_class.startswith("io.debezium.connector")
-                or connector_class in CLOUD_JDBC_SOURCE_CLASSES
+                or connector_class in MANAGED_JDBC_SOURCE_CLASSES
             )
             and lineage.source_dataset
             and config.connect_to_platform_map
@@ -1307,9 +1319,7 @@ class SinkTopicFilter:
         self, processed_topics: List[str], regex_pattern: str
     ) -> List[str]:
         """Filter topics based on regex pattern from config."""
-        from java.util.regex import Pattern
-
-        regex_matcher = Pattern.compile(regex_pattern)
+        regex_matcher = java_pattern_class().compile(regex_pattern)
 
         return [
             topic

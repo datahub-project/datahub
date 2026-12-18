@@ -20,7 +20,7 @@ implement them. Prefer narrow, source-facing methods over leaking the
 underlying access mechanism.
 """
 
-from typing import Dict, List, Optional, Protocol, runtime_checkable
+from typing import Dict, List, Mapping, Optional, Protocol, runtime_checkable
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.fivetran.data_classes import (
@@ -92,10 +92,11 @@ class FivetranLineageReader(Protocol):
     """
 
     def fetch_lineage_for_connectors(
-        self, connector_ids: List[str]
+        self, connector_ids: List[str], connector_names: Mapping[str, str]
     ) -> Dict[str, List[TableLineage]]:
         """Return a mapping of connector_id → table+column lineage
         entries. Connectors with no lineage in this backend may be
         absent from the dict; callers should default to `[]`.
+        `connector_names` (by connector id) labels what the backend reports.
         """
         ...

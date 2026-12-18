@@ -187,9 +187,11 @@ public class PolicyEngine {
       final PolicyEvaluationContext context,
       final List<ResolvedEntitySpec> subResources) {
 
-    // If policy is inactive, simply return DENY.
-    if (PoliciesConfig.INACTIVE_POLICY_STATE.equals(policy.getState())) {
-      return new PolicyEvaluationResult(policy.getDisplayName(), false, "Inactive Policy");
+    // Only an active policy applies, as authorization only evaluates active ones: any other state
+    // (INACTIVE, DRAFT, or one only a newer version defines) denies, so getGrantedPrivileges
+    // doesn't report what authorization refuses.
+    if (!PoliciesConfig.ACTIVE_POLICY_STATE.equals(policy.getState())) {
+      return new PolicyEvaluationResult(policy.getDisplayName(), false, "Policy is not active");
     }
 
     final DataHubActorFilter actorFilter = policy.getActors();
@@ -331,20 +333,33 @@ public class PolicyEngine {
       log.debug("No resource defined on the policy.");
       return true;
     }
+    // A list filters the sub-resources the action names. An action that names none is not filtered.
     if (subResources.isEmpty()) {
       log.debug("No subresources to evaluate.");
       return true;
     }
-    if (policyResourceFilter.getPrivilegeConstraints() != null) {
-      PolicyMatchFilter filter = policyResourceFilter.getPrivilegeConstraints();
-      return subResources.stream()
-          .allMatch(
-              subResource ->
-                  WILDCARD_URN.toString().equals(subResource.getSpec().getEntity())
-                      || checkFilter(filter, subResource));
+    if (!hasPrivilegeConstraints(policyResourceFilter)) {
+      log.debug("No modification constraints specified.");
+      return true;
     }
-    log.debug("No modification constraints specified.");
-    return true;
+    // A wildcard sub-resource is the coarse check used by the ingest gate and privilege flags;
+    // the validator then evaluates the real URNs.
+    PolicyMatchFilter filter = policyResourceFilter.getPrivilegeConstraints();
+    return subResources.stream()
+        .allMatch(
+            subResource ->
+                WILDCARD_URN.toString().equals(subResource.getSpec().getEntity())
+                    || checkFilter(filter, subResource));
+  }
+
+  private static boolean hasPrivilegeConstraints(
+      @Nonnull final DataHubResourceFilter policyResourceFilter) {
+    if (!policyResourceFilter.hasPrivilegeConstraints()
+        || policyResourceFilter.getPrivilegeConstraints() == null) {
+      return false;
+    }
+    PolicyMatchFilter filter = policyResourceFilter.getPrivilegeConstraints();
+    return filter.hasCriteria() && !filter.getCriteria().isEmpty();
   }
 
   /**

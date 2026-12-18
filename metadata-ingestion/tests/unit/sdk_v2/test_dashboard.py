@@ -1,12 +1,19 @@
 import pathlib
 import re
 from datetime import datetime
+from typing import Callable, List
 from unittest import mock
 
 import pytest
 
 from datahub.emitter import mce_builder
 from datahub.errors import ItemNotFoundError
+from datahub.metadata.schema_classes import (
+    AuditStampClass,
+    ChangeAuditStampsClass,
+    DashboardInfoClass,
+    EdgeClass,
+)
 from datahub.metadata.urns import (
     ChartUrn,
     CorpUserUrn,
@@ -15,9 +22,11 @@ from datahub.metadata.urns import (
     DomainUrn,
     GlossaryTermUrn,
     TagUrn,
+    Urn,
 )
 from datahub.sdk.dashboard import Dashboard
 from datahub.testing.sdk_v2_helpers import assert_entity_golden
+from datahub.utilities.urns.error import InvalidUrnError
 
 _GOLDEN_DIR = pathlib.Path(__file__).parent / "dashboard_golden"
 
@@ -438,3 +447,200 @@ def test_dashboard_audit_stamps_golden() -> None:
         _GOLDEN_DIR / "test_dashboard_audit_stamps_golden.json",
         ["lastRefreshed"],  # Exclude timestamp fields that might vary between test runs
     )
+
+
+_DS_OLD = DatasetUrn("snowflake", "db.sch.old")
+_DS_KEPT = DatasetUrn("snowflake", "db.sch.kept")
+_DS_NEW = DatasetUrn("snowflake", "db.sch.new")
+
+
+@pytest.mark.parametrize(
+    "kwarg, edges_field, old, kept, new",
+    [
+        pytest.param(
+            "input_datasets",
+            "datasetEdges",
+            _DS_OLD,
+            _DS_KEPT,
+            _DS_NEW,
+            id="set_input_datasets",
+        ),
+        pytest.param(
+            "charts",
+            "chartEdges",
+            ChartUrn("looker", "old_chart"),
+            ChartUrn("looker", "kept_chart"),
+            ChartUrn("looker", "new_chart"),
+            id="set_charts",
+        ),
+        pytest.param(
+            "dashboards",
+            "dashboards",
+            DashboardUrn("looker", "old"),
+            DashboardUrn("looker", "kept"),
+            DashboardUrn("looker", "new"),
+            id="set_dashboards",
+        ),
+    ],
+)
+def test_dashboard_list_setter_replaces_and_keeps_edge_metadata(
+    kwarg: str, edges_field: str, old: Urn, kept: Urn, new: Urn
+) -> None:
+    dashboard = Dashboard(platform="looker", name="d")
+    setter = getattr(dashboard, f"set_{kwarg}")
+    setter([old, kept])
+    seeded = getattr(dashboard._ensure_dashboard_props(), edges_field)
+    assert seeded is not None
+    stamp = AuditStampClass(time=1_700_000_000_000, actor="urn:li:corpuser:alice")
+    seeded[1].created = stamp
+    seeded[1].properties = {"k": "v"}
+
+    setter([new, kept, new])
+
+    assert getattr(dashboard, kwarg) == [new, kept]
+    # The edge for an entry that stays keeps its metadata.
+    edges = getattr(dashboard._ensure_dashboard_props(), edges_field)
+    assert edges[1].created == stamp
+    assert edges[1].properties == {"k": "v"}
+
+
+def test_dashboard_set_charts_rejects_bad_input_atomically() -> None:
+    chart = ChartUrn("looker", "chart")
+    dashboard = Dashboard(platform="looker", name="d", charts=[chart])
+    with pytest.raises(InvalidUrnError):
+        dashboard.set_charts([ChartUrn("looker", "other"), "not-an-urn"])
+    assert dashboard.charts == [chart]
+
+
+def test_dashboard_upstream_metrics_golden() -> None:
+    d = Dashboard(
+        platform="looker",
+        name="revenue_dashboard",
+        charts=["urn:li:chart:(looker,revenue_chart)"],
+        upstream_metrics=[
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        ],
+    )
+    d.add_upstream_metric(
+        "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,order_count)"
+    )
+
+    assert_entity_golden(d, _GOLDEN_DIR / "test_dashboard_upstream_metrics_golden.json")
+
+
+_D_A = DatasetUrn(platform="snowflake", name="a")
+_D_B = DatasetUrn(platform="snowflake", name="b")
+_C_A = ChartUrn("looker", "a")
+_C_B = ChartUrn("looker", "b")
+
+# (property, edges field, deprecated field, remove method, urn a, urn b)
+_EDGE_LISTS = [
+    pytest.param(
+        "input_datasets",
+        "datasetEdges",
+        "datasets",
+        Dashboard.remove_input_dataset,
+        _D_A,
+        _D_B,
+        id="datasets",
+    ),
+    pytest.param(
+        "charts",
+        "chartEdges",
+        "charts",
+        Dashboard.remove_chart,
+        _C_A,
+        _C_B,
+        id="charts",
+    ),
+]
+
+
+def _dashboard_from_info(
+    edges_field: str, legacy_field: str, edges: List[Urn], legacy: List[Urn]
+) -> Dashboard:
+    info = DashboardInfoClass(
+        title="t", description="", lastModified=ChangeAuditStampsClass()
+    )
+    setattr(info, edges_field, [EdgeClass(destinationUrn=str(u)) for u in edges])
+    setattr(info, legacy_field, [str(u) for u in legacy])
+    return Dashboard._new_from_graph(
+        DashboardUrn("looker", "graph_dashboard"), {"dashboardInfo": info}
+    )
+
+
+def _edge_urns(dashboard: Dashboard, edges_field: str) -> List[str]:
+    edges = getattr(dashboard._ensure_dashboard_props(), edges_field) or []
+    return [e.destinationUrn for e in edges]
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_read_merges_legacy_field_and_edges(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[b], legacy=[a, b])
+    assert getattr(d, prop) == [b, a]
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_remove_item_stored_only_in_legacy_field(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[], legacy=[a, b])
+    remove(d, a)
+    assert getattr(d._ensure_dashboard_props(), legacy_field) == []
+    assert _edge_urns(d, edges_field) == [str(b)]
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_set_empty_clears_both_fields(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[b], legacy=[a])
+    getattr(d, f"set_{prop}")([])
+    assert getattr(d._ensure_dashboard_props(), legacy_field) == []
+    assert _edge_urns(d, edges_field) == []
+    assert getattr(d, prop) == []
+
+
+@pytest.mark.parametrize("prop, edges_field, legacy_field, remove, a, b", _EDGE_LISTS)
+def test_dashboard_add_migrates_legacy_field_and_keeps_stamps(
+    prop: str,
+    edges_field: str,
+    legacy_field: str,
+    remove: Callable,
+    a: Urn,
+    b: Urn,
+) -> None:
+    d = _dashboard_from_info(edges_field, legacy_field, edges=[b], legacy=[a])
+    stamp = AuditStampClass(time=1_700_000_000_000, actor="urn:li:corpuser:alice")
+    getattr(d._ensure_dashboard_props(), edges_field)[0].created = stamp
+    add = d.add_input_dataset if prop == "input_datasets" else d.add_chart
+    add(str(a))
+    assert getattr(d._ensure_dashboard_props(), legacy_field) == []
+    assert _edge_urns(d, edges_field) == [str(b), str(a)]
+    assert getattr(d._ensure_dashboard_props(), edges_field)[0].created == stamp
+
+
+def test_dashboard_input_datasets_skip_non_dataset_legacy_urns() -> None:
+    # `datasets` is typed array[Urn], so it can hold other entity types.
+    d = _dashboard_from_info("datasetEdges", "datasets", edges=[], legacy=[_C_A])
+    assert d.input_datasets == []
+    d.add_input_dataset(_D_A)
+    assert _edge_urns(d, "datasetEdges") == [str(_D_A)]
+    assert d._ensure_dashboard_props().datasets == []
