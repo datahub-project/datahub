@@ -703,9 +703,11 @@ class AthenaSource(SQLAlchemySource):
                 ),
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
-                s3_tables_catalog=_is_s3_tables_catalog(
-                    self._claim_catalog(connection)
-                ),
+                # Either catalog rules a claim out: the recipe's S3 Tables catalog has
+                # already made itself the default platform_instance, even when
+                # connect_args points the queries at another catalog.
+                s3_tables_catalog=_is_s3_tables_catalog(self.config.catalog_name)
+                or _is_s3_tables_catalog(self._claim_catalog(connection)),
                 report=self.report.platform_instance_claims,
             )
 
