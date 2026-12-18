@@ -35,7 +35,8 @@ _BASE: Dict[str, object] = {
 
 @pytest.fixture
 def catalog() -> Iterator[None]:
-    """sales: a table, a *_tmp table, a view and a table-level resource link;
+    """sales: a table, a *_tmp table, a view, a table-level resource link and
+    a table with an empty TargetTable (not a link);
     ops and scratch: one table each; shared_link: a database-level resource
     link with one table. Two jobs whose scripts are missing, so ingestion
     emits each as a DataFlow with one DataJob (moto has no
@@ -87,6 +88,14 @@ def catalog() -> Iterator[None]:
                     "DatabaseName": "owner_db",
                     "Name": "orders",
                 },
+            },
+        )
+        glue.create_table(
+            DatabaseName="sales",
+            TableInput={
+                "Name": "empty_target",
+                "StorageDescriptor": columns,
+                "TargetTable": {},
             },
         )
         for job in ("nightly_load", "hourly_sync"):

@@ -46,6 +46,7 @@ from datahub.ingestion.source.aws.glue import (
     GlueSource,
     GlueSourceConfig,
     GlueSourceReport,
+    _is_resource_link,
     glue_catalog_kwargs,
 )
 from datahub.ingestion.source.aws.glue_selection import (
@@ -220,8 +221,9 @@ def _table_record(
         "subtype": str(DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE),
         "table_type": table_type,
         CATALOG_ID_FACT: table.get("CatalogId") or "",
-        # Membership, as get_tables_from_database tests it.
-        RESOURCE_LINK_FACT: "TargetTable" in table,
+        # As get_tables_from_database tests it: a missing, null or empty
+        # TargetTable is not a link.
+        RESOURCE_LINK_FACT: _is_resource_link(table),
         "column_count": len(descriptor.get("Columns") or [])
         + len(table.get("PartitionKeys") or []),
         # The database's facts, carried on each table: `probe filter` judges a
@@ -517,7 +519,8 @@ class GlueMetadataProbe(ProbeProviderBase):
                 f"tables --database {database}` lists them"
             )
         qualified = f"{database}.{table}"
-        if "TargetTable" in found:
+        is_link = _is_resource_link(found)
+        if is_link:
             self._warn(
                 f"'{qualified}' is a Lake Formation resource link and has no "
                 f"columns of its own; with resolve_resource_link_schema on, "
@@ -525,7 +528,7 @@ class GlueMetadataProbe(ProbeProviderBase):
             )
         descriptor = found.get("StorageDescriptor") or {}
         if not descriptor:
-            if "TargetTable" not in found:
+            if not is_link:
                 self._warn(
                     f"'{qualified}' has no storage descriptor, so ingestion "
                     f"emits no schema for it"
