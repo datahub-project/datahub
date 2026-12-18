@@ -12,7 +12,7 @@ from datahub.metadata.urns import DatasetUrn, VersionSetUrn
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
-pytestmark = pytest.mark.domain(Domain.CATALOG)
+pytestmark = [pytest.mark.domain(Domain.CATALOG), pytest.mark.classic_versioning]
 
 OLD_LATEST_URN = DatasetUrn("v", "versioning_old_latest")
 ENTITY_URN = DatasetUrn("v", "versioning_entity")

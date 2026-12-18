@@ -352,6 +352,18 @@ tests:
       technical-layer: [graphql]
       entity-scope: [dataset]
 
+  - path: "tests/e2e/entity_versioning/test_version_set_latest_invariant.py"
+    tags:
+      feature-dev: [entity-versioning]
+      technical-layer: [graphql, openapi, restli]
+      entity-scope: [dataset, ml-entities]
+
+  - path: "tests/e2e/entity_versioning/snapshots/test_snapshot_latest_regression.py"
+    tags:
+      feature-dev: [entity-versioning]
+      technical-layer: [openapi]
+      entity-scope: [dataset]
+
   # ── forms/ ──────────────────────────────────────────────────
 
   - path: "tests/e2e/forms/*.py"
