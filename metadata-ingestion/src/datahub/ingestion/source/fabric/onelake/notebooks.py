@@ -128,7 +128,15 @@ def decode_notebook_definition(
 
 
 def _clean_cell_block(block: str) -> str:
-    text = _MAGIC_PREFIX_RE.sub("", block)
+    # Fabric prefixes every line of a magic cell (for example %%sql in a Python
+    # notebook) with MAGIC. A cell where only some lines start with it holds
+    # user comments, which are kept as written. Split on \n only, the same line
+    # end the MULTILINE pattern uses; CRLF is normalised before this.
+    lines = [line for line in block.split("\n") if line.strip()]
+    if lines and all(_MAGIC_PREFIX_RE.match(line) for line in lines):
+        text = _MAGIC_PREFIX_RE.sub("", block)
+    else:
+        text = block
     # Drop the language-selector magic line so a %%sql cell is the SQL itself
     # and a %md cell is the markdown itself.
     text = _LEADING_MAGIC_RE.sub("", text, count=1)
@@ -167,8 +175,11 @@ def parse_notebook_cells(content: Optional[str]) -> List[ParsedCell]:
     return cells
 
 
+_COMMENT_PREFIX_BY_LANGUAGE = {"sql": "--", "scala": "//"}
+
+
 def _comment_prefix(language: Optional[str]) -> str:
-    return "--" if (language or "").lower() == "sql" else "#"
+    return _COMMENT_PREFIX_BY_LANGUAGE.get((language or "").lower(), "#")
 
 
 def notebook_view_logic(

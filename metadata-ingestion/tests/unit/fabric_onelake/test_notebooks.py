@@ -331,6 +331,48 @@ x = 42
     assert "# MAGICAL numbers below" in logic
 
 
+def test_scala_notebook_labels_use_scala_comments() -> None:
+    source = """// CELL ********************
+
+val a = 1
+
+// CELL ********************
+
+val b = 2
+"""
+    logic = notebook_view_logic(source, "scala")
+    assert logic is not None
+    assert "// \u2500\u2500 Cell 1 \u2500\u2500" in logic
+    assert "# \u2500\u2500" not in logic
+
+
+def test_magic_comment_in_a_regular_cell_is_kept() -> None:
+    source = """# CELL ********************
+
+# MAGIC spell below
+x = 42
+
+# CELL ********************
+
+y = 1
+"""
+    logic = notebook_view_logic(source, "python")
+    assert logic is not None
+    assert "# MAGIC spell below" in logic
+
+
+def test_magic_cell_with_a_form_feed_is_still_stripped() -> None:
+    source = """# CELL ********************
+
+# MAGIC %%sql
+# MAGIC SELECT 1 -- page\x0cbreak
+"""
+    logic = notebook_view_logic(source, "python")
+    assert logic is not None
+    assert "MAGIC" not in logic
+    assert "%%sql" not in logic
+
+
 def test_notebook_view_logic_empty_is_none() -> None:
     assert notebook_view_logic(None, "python") is None
     assert notebook_view_logic("   ", "python") is None
