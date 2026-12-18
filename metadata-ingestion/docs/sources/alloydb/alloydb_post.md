@@ -4,25 +4,25 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 ### Lineage from other tools
 
-Other DataHub sources link to these datasets only when they build their URNs on the `alloydb` platform. Most see AlloyDB as a plain Postgres connection and use `postgres` unless told otherwise. Set the platform to `alloydb`, and the same `platform_instance` and `env` as this recipe, in the option below.
+Other DataHub sources link to these datasets only when they build their URNs on the `alloydb` platform. Most see AlloyDB as a plain Postgres connection and use `postgres` unless told otherwise. Set the platform to `alloydb` in the option below. Where the option also takes `platform_instance` and `env`, use the same values as this recipe. AlloyDB tables are named `database.schema.table`, so also set the option's database field (for example `default_database` for Power BI, `default_db` for Looker) when the tool's SQL does not name the database; otherwise the URN misses the database part and matches no AlloyDB table.
 
-| Source                                                | Option                                                                                                                         |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [Hex](hex.md)                                         | Automatic for Hex's AlloyDB connection type. For a connection Hex reports as Postgres, `connection_platform_map.<id>.platform` |
-| [Power BI](powerbi.md)                                | `bigquery_external_query_connection_to_platform.<connection>.platform`, for BigQuery `EXTERNAL_QUERY` federation               |
-| [Azure Analysis Services](azure-analysis-services.md) | `bigquery_external_query_connection_to_platform.<connection>.platform`                                                         |
-| [Looker](looker.md) (LookML)                          | `connection_to_platform_map.<connection>.platform`                                                                             |
-| [dbt](dbt.md)                                         | `target_platform`                                                                                                              |
-| [SQLMesh](sqlmesh.md)                                 | `target_platform` on the gateway                                                                                               |
-| [Fivetran](fivetran.md)                               | `sources_to_platform_instance.<connector id>.platform`, or `destination_to_platform_instance.<group id>.platform`              |
-| [Airbyte](airbyte.md)                                 | `sources_to_platform_instance.<source id>.platform`                                                                            |
-| [Hightouch](hightouch.md)                             | `sources_to_platform_instance.<source id>.platform`                                                                            |
-| [Grafana](grafana.md)                                 | `connection_to_platform_map.<datasource>.platform`                                                                             |
-| [Qlik Sense](qlik-sense.md)                           | `data_connection_to_platform_instance.<connection>.platform`                                                                   |
-| [ODCS](odcs.md)                                       | `server_overrides` entry with `platform: alloydb`                                                                              |
-| [Metabase](metabase.md)                               | `engine_platform_map: {postgres: alloydb}`. This maps every Postgres database in Metabase, so use it only when all are AlloyDB |
+| Source                                                | Option                                                                                                                                               |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Hex](hex.md)                                         | Automatic for Hex's AlloyDB connection type. For a connection Hex reports as Postgres, `connection_platform_map.<id>.platform`                       |
+| [Power BI](powerbi.md)                                | `bigquery_external_query_connection_to_platform.<connection>.platform`. Only BigQuery `EXTERNAL_QUERY` federation, not direct PostgreSQL connections |
+| [Azure Analysis Services](azure-analysis-services.md) | `bigquery_external_query_connection_to_platform.<connection>.platform`                                                                               |
+| [Looker](looker.md) (LookML)                          | `connection_to_platform_map.<connection>.platform`                                                                                                   |
+| [dbt](dbt.md)                                         | `target_platform`                                                                                                                                    |
+| [SQLMesh](sqlmesh.md)                                 | `target_platform`, or `gateway_overrides.<gateway>.target_platform` per gateway                                                                      |
+| [Fivetran](fivetran.md)                               | `sources_to_platform_instance.<connector id>.platform`, or `destination_to_platform_instance.<destination id>.platform`                              |
+| [Airbyte](airbyte.md)                                 | `sources_to_platform_instance.<source id>.platform`, or `destinations_to_platform_instance.<destination id>.platform`                                |
+| [Hightouch](hightouch.md)                             | `sources_to_platform_instance.<source id>.platform`, or `destination_to_platform_instance.<destination id>.platform`                                 |
+| [Grafana](grafana.md)                                 | `connection_to_platform_map.<datasource>.platform`                                                                                                   |
+| [Qlik Sense](qlik-sense.md)                           | `data_connection_to_platform_instance.<connection>.platform`                                                                                         |
+| [ODCS](odcs.md)                                       | `server_overrides` entry with `platform: alloydb`                                                                                                    |
+| [Metabase](metabase.md)                               | `engine_platform_map: {postgres: alloydb}`. This maps every Postgres database in Metabase, so use it only when all are AlloyDB                       |
 
-Sources not listed have no per-connection platform option; their AlloyDB lineage stays on `postgres` URNs.
+Other sources with a platform mapping option, such as Tableau (`lineage_overrides.platform_override_map`) or Monte Carlo (`connection_to_platform_map`), accept `alloydb` the same way; see that source's page. A source with no such option reports AlloyDB lineage on `postgres` URNs.
 
 ### Limitations
 
