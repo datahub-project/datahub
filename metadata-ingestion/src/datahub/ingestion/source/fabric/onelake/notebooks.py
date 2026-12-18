@@ -38,6 +38,8 @@ _LEADING_MAGIC_RE = re.compile(
     r"[ \t]*(?:\r?\n|(?=\S)|\Z)",
     re.IGNORECASE,
 )
+# The comment marker a cell delimiter line starts with.
+_DELIMITER_PREFIX_RE = re.compile(r"#|--|//")
 
 
 class _CellKind(Enum):
@@ -127,7 +129,7 @@ def decode_notebook_definition(
     return None, None
 
 
-def _clean_cell_block(block: str) -> str:
+def _clean_cell_block(block: str, markdown_prefix: Optional[str] = None) -> str:
     # Fabric prefixes every line of a magic cell (for example %%sql in a Python
     # notebook) with MAGIC. A cell where only some lines start with it holds
     # user comments, which are kept as written. Split on \n only, the same line
@@ -135,6 +137,15 @@ def _clean_cell_block(block: str) -> str:
     lines = [line for line in block.split("\n") if line.strip()]
     if lines and all(_MAGIC_PREFIX_RE.match(line) for line in lines):
         text = _MAGIC_PREFIX_RE.sub("", block)
+    elif markdown_prefix is not None:
+        # Fabric stores a markdown cell with each line commented out using the
+        # file's comment marker ("# # Title"). Uncomment it once so the view
+        # definition does not show that encoding commented a second time.
+        comment_re = re.compile(rf"^{re.escape(markdown_prefix)} ?", re.MULTILINE)
+        if lines and all(comment_re.match(line) for line in lines):
+            text = comment_re.sub("", block)
+        else:
+            text = block
     else:
         text = block
     # Drop the language-selector magic line so a %%sql cell is the SQL itself
@@ -169,7 +180,11 @@ def parse_notebook_cells(content: Optional[str]) -> List[ParsedCell]:
         start = match.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(content)
         kind = _CellKind.MARKDOWN if keyword == "MARKDOWN" else _CellKind.CODE
-        source = _clean_cell_block(content[start:end])
+        markdown_prefix = None
+        if kind is _CellKind.MARKDOWN:
+            marker = _DELIMITER_PREFIX_RE.match(match.group(0))
+            markdown_prefix = marker.group(0) if marker else None
+        source = _clean_cell_block(content[start:end], markdown_prefix)
         if source:
             cells.append(ParsedCell(kind, source))
     return cells

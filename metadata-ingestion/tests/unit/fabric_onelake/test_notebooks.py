@@ -602,3 +602,34 @@ def test_incremental_lineage_drops_empty_io_aspect() -> None:
         ),
     )
     assert list(convert([wu])) == []
+
+
+def test_commented_markdown_cell_is_commented_once_in_the_view() -> None:
+    source = """# MARKDOWN ********************
+
+# # Daily load
+# Reads the raw orders.
+
+# CELL ********************
+
+df = spark.read.table("orders")
+"""
+    logic = notebook_view_logic(source, "python")
+    assert logic is not None
+    assert "# # Daily load\n# Reads the raw orders." in logic
+    assert "# # # Daily load" not in logic
+
+
+def test_commented_markdown_cell_in_a_sql_notebook_is_commented_once() -> None:
+    source = """-- MARKDOWN ********************
+
+-- # Daily load
+
+-- CELL ********************
+
+SELECT 1
+"""
+    logic = notebook_view_logic(source, "sql")
+    assert logic is not None
+    assert "-- # Daily load" in logic
+    assert "-- -- # Daily load" not in logic
