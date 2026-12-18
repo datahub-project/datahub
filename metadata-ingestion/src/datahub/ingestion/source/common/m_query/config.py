@@ -201,7 +201,7 @@ class BigQueryExternalQueryPlatformDetail(PlatformDetail):
     """Maps a BigQuery ``EXTERNAL_QUERY`` connection to the external source it federates to.
 
     BigQuery federation (``EXTERNAL_QUERY(connection, sql)``) runs the inner SQL on an
-    external engine such as Cloud SQL or AlloyDB (which expose MySQL/PostgreSQL). The
+    external engine such as Cloud SQL (MySQL/PostgreSQL) or AlloyDB. The
     connection id (``project.region.connection``) does not reveal the external platform,
     so this mapping supplies it, letting M-Query lineage point at the real upstream table
     on that platform instead of failing to resolve a URN. ``platform`` must be a

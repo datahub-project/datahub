@@ -141,7 +141,9 @@ for _item in SupportedDataPlatform:
     _DATAHUB_PLATFORM_TO_PAIR.setdefault(
         _item.value.datahub_data_platform_name, _item.value
     )
-_DATAHUB_PLATFORM_TO_PAIR.update(EXTERNAL_QUERY_ONLY_PLATFORMS)
+# A SupportedDataPlatform entry wins if one is ever added for the same platform.
+for _name, _pair in EXTERNAL_QUERY_ONLY_PLATFORMS.items():
+    _DATAHUB_PLATFORM_TO_PAIR.setdefault(_name, _pair)
 
 
 @dataclass
