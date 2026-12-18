@@ -161,6 +161,33 @@ def test_a_disputed_claim_that_still_resolves_says_so() -> None:
     assert "finance uses finance_prod" in reported
 
 
+def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                }
+            ],
+        },
+        registry_overrides_config=True,
+    )
+
+    res = resolver.resolve(
+        "postgres", "pg.internal:5432", "old_name", label="orders view"
+    )
+
+    assert res.instance == "billing_prod"
+    assert resolver.report.resolved_disputed == 1
+
+
 def test_a_withdrawn_claim_resolves_like_no_claim() -> None:
     # The recipe that claimed it dropped its platform_instance: the claim is retired
     # with no instance, and must not drift against or replace a consumer's instance.

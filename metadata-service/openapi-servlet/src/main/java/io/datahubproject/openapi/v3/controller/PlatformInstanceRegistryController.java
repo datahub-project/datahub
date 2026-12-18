@@ -382,32 +382,18 @@ public class PlatformInstanceRegistryController {
           .append('|')
           .append(e.getNormalizerVersion() == null ? "" : e.getNormalizerVersion());
       if (e.getConflicts() != null) {
-        for (PlatformInstanceRegistryCache.Conflict other : e.getConflicts()) {
-          canonical
-              .append("|~")
-              .append(other.getPipeline())
-              .append('=')
-              .append(other.getInstance() == null ? "" : other.getInstance());
-        }
+        canonical.append("|~");
+        appendConflicts(canonical, e.getConflicts());
       }
     }
     for (ConflictedEntry c : conflicted) {
-      canonical
-          .append("\n!")
-          .append(c.getPlatform())
-          .append('|')
-          .append(c.getKey())
-          .append('|')
-          .append(c.getInstance() == null ? "" : c.getInstance())
-          .append('|')
-          .append(String.join(",", c.getClaimedBy()));
-      for (PlatformInstanceRegistryCache.Conflict other : c.getConflicts()) {
-        canonical
-            .append('|')
-            .append(other.getPipeline())
-            .append('=')
-            .append(other.getInstance() == null ? "" : other.getInstance());
+      canonical.append("\n!").append(c.getPlatform()).append('|').append(c.getKey()).append('|');
+      appendField(canonical, c.getInstance());
+      canonical.append(c.getClaimedBy().size());
+      for (String pipeline : c.getClaimedBy()) {
+        appendField(canonical, pipeline);
       }
+      appendConflicts(canonical, c.getConflicts());
     }
     return Snapshot.builder()
         .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
@@ -416,6 +402,28 @@ public class PlatformInstanceRegistryController {
         .conflicted(conflicted)
         .complete(complete)
         .build();
+  }
+
+  /**
+   * Pipeline names and instances are free text, so each is written with its length: two different
+   * lists of pipelines can then never hash alike, as ["a,b"] and ["a", "b"] would when joined.
+   */
+  private static void appendField(@Nonnull StringBuilder canonical, @Nullable String value) {
+    if (value == null) {
+      canonical.append('-');
+    } else {
+      canonical.append(value.length()).append(':').append(value);
+    }
+  }
+
+  private static void appendConflicts(
+      @Nonnull StringBuilder canonical,
+      @Nonnull List<PlatformInstanceRegistryCache.Conflict> conflicts) {
+    canonical.append(conflicts.size());
+    for (PlatformInstanceRegistryCache.Conflict other : conflicts) {
+      appendField(canonical, other.getPipeline());
+      appendField(canonical, other.getInstance());
+    }
   }
 
   @Value

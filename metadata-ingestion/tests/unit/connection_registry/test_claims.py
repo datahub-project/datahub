@@ -453,6 +453,35 @@ def test_a_holder_moving_its_instance_keeps_a_disputed_claim_resolving() -> None
     assert is_disputed(stored) and not is_conflicted(stored)
 
 
+def test_a_withdrawn_holder_claiming_a_new_instance_starts_over() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim("prod_b"), pipeline="other")
+    _run(graph, _claim(None), pipeline="sf-prod")  # withdraws: retired, no instance
+
+    _run(graph, _claim("prod_c"), pipeline="sf-prod")
+
+    # prod_c never resolved while "other" disagreed, so it is not the incumbent.
+    stored = graph.store[_claim("prod_c").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_c)")
+    assert is_conflicted(stored)
+
+
+def test_a_recipe_without_an_instance_does_not_inherit_a_withdrawn_claim() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"), pipeline="sf-prod")
+    _run(graph, _claim(None), pipeline="adhoc")  # listed as using no instance
+    _run(graph, _claim("prod_b"), pipeline="other")
+    _run(graph, _claim(None), pipeline="sf-prod")  # withdraws; adhoc joins the claim
+
+    _run(graph, _claim("prod_x"), pipeline="adhoc")
+
+    # adhoc was a newcomer that disagreed; joining the withdrawn claim must not make
+    # it the holder of an established claim.
+    stored = graph.store[_claim("prod_x").key.urn][0]
+    assert not stored.established
+
+
 def test_a_different_server_behind_the_same_address_switches_the_claim_off() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
