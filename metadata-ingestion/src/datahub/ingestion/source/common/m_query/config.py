@@ -124,6 +124,18 @@ class SupportedDataPlatform(Enum):
     )
 
 
+# Platforms Power BI reaches only through a BigQuery EXTERNAL_QUERY federation,
+# with no Power BI connector of their own. Each borrows the Power BI datasource
+# type of the engine it speaks, so dataset_type_mapping filtering still applies,
+# while its lineage lands on the platform its own DataHub source emits on.
+EXTERNAL_QUERY_ONLY_PLATFORMS: Dict[str, DataPlatformPair] = {
+    "alloydb": DataPlatformPair(
+        datahub_data_platform_name="alloydb",
+        powerbi_data_platform_name=SupportedDataPlatform.POSTGRES_SQL.value.powerbi_data_platform_name,
+    ),
+}
+
+
 def _strip_and_reject_blank(value: Optional[str]) -> Optional[str]:
     if value is None:
         return None
@@ -193,13 +205,14 @@ class BigQueryExternalQueryPlatformDetail(PlatformDetail):
     connection id (``project.region.connection``) does not reveal the external platform,
     so this mapping supplies it, letting M-Query lineage point at the real upstream table
     on that platform instead of failing to resolve a URN. ``platform`` must be a
-    recognized DataHub platform (see ``SupportedDataPlatform``).
+    recognized DataHub platform (see ``SupportedDataPlatform`` and
+    ``EXTERNAL_QUERY_ONLY_PLATFORMS``).
     """
 
     platform: str = pydantic.Field(
         min_length=1,
         description="Target DataHub platform of the external source the EXTERNAL_QUERY "
-        "federates to (e.g. 'postgres', 'mysql', 'snowflake').",
+        "federates to (e.g. 'postgres', 'alloydb', 'mysql', 'snowflake').",
     )
     default_database: Optional[str] = pydantic.Field(
         default=None,
@@ -219,7 +232,7 @@ class BigQueryExternalQueryPlatformDetail(PlatformDetail):
     def _validate_known_platform(cls, value: str) -> str:
         known_platforms = {
             item.value.datahub_data_platform_name for item in SupportedDataPlatform
-        }
+        } | set(EXTERNAL_QUERY_ONLY_PLATFORMS)
         if value not in known_platforms:
             raise ValueError(
                 f"platform '{value}' is not a recognized DataHub platform. "
