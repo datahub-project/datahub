@@ -1,4 +1,5 @@
 import contextlib
+import json
 import logging
 import pathlib
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from typing import (
     Tuple,
 )
 
+from requests.models import HTTPError
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
@@ -82,8 +84,7 @@ class SchemaResolverReport(Report):
 
     # Counted once per table as the SQL spells it, from its first lookup in a
     # resolver; a resolver rebuilt for the same tables counts them again.
-    # A table under a key whose search failed is left out until a later search
-    # for it succeeds (after `evict_failed_lookups`). Samples read
+    # A table under a key whose search failed is left out. Samples read
     # "v1_urn -> v2_urn (rule)".
     # Shadow only: where v2's answer differs from v1's.
     num_v2_found_v1_missed: int = 0
@@ -169,8 +170,6 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
         if self._version != "v1":
             self.report.resolver_version = self._version
-        # v1 URNs whose batch fetch raised, cached as None meanwhile.
-        self._failed_urns: Set[str] = set()
         self._aliases = _AliasLookup(self) if self._version != "v1" else None
 
     @property
@@ -338,7 +337,17 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
                         self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
 
-                except _GMS_LOOKUP_ERRORS as e:
+                except (
+                    TimeoutError,
+                    ConnectionError,
+                    OSError,
+                    HTTPError,
+                    json.JSONDecodeError,
+                    ValueError,
+                    KeyError,
+                    GraphError,
+                    AssertionError,
+                ) as e:
                     logger.warning(
                         f"Batch schema fetch failed ({type(e).__name__}): {e}. "
                         f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
@@ -346,7 +355,6 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     )
                     for fetch_urn in urns_to_fetch:
                         self._save_to_cache(fetch_urn, None)
-                        self._failed_urns.add(fetch_urn)
 
             for candidate_urn in urns_to_try:
                 schema_info = self._schema_cache.get(candidate_urn)
@@ -361,19 +369,6 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self._track_cache_miss()
 
         return self.get_urn_for_unresolved_table(table), None
-
-    def evict_failed_lookups(self) -> List[str]:
-        """URNs answered without a schema because a DataHub lookup failed since the
-        last call. They are forgotten, so the next lookup asks DataHub again."""
-        # v2's failed keys are searched again in shadow too, but v1 answered there,
-        # so its failures are the ones to report.
-        v2_failed = self._aliases.evict_failed_lookups() if self._aliases else []
-        v1_failed = sorted(self._failed_urns)
-        self._failed_urns.clear()
-        for urn in v1_failed:
-            with contextlib.suppress(KeyError):
-                del self._schema_cache[urn]
-        return v2_failed if self._version == "v2" else v1_failed
 
     def register_urn(self, urn: str) -> None:
         """Record `urn` as stored in DataHub, with or without a schema: one of the
@@ -517,7 +512,7 @@ class _TableCasings(TypedDict):
     # first, without duplicates.
     urns: List[str]
     # GMS was asked for this table's casings. A failed search counts too, so it is
-    # not repeated until `evict_failed_lookups`.
+    # not repeated in the run.
     searched: bool
     # Spellings, as the SQL writes them, already counted in the per-table report
     # counters.
@@ -536,8 +531,8 @@ class _AliasLookup:
             tablename="table_casings",
             cache_max_size=_CASINGS_CACHE_SIZE,
         )
-        # {key whose search failed: URNs answered under it without a schema}
-        self._failed: Dict[str, Set[str]] = {}
+        # Keys whose search failed; their tables stay out of the per-table counters.
+        self._failed_keys: Set[str] = set()
         # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
         # and fetches as it would with v2 off.
         self._shadow_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
@@ -577,13 +572,12 @@ class _AliasLookup:
         urn, schema, rule, passed_over_schema = self._pick(table, key, exact)
         report = self._store.report
         report.v2_rule_counts[rule] += 1
-        failed = self._failed.get(key)
-        if failed is not None and schema is None:
-            failed.add(urn)
         # After a failed search v2 decides on this run's registrations only, so the
-        # table waits to be counted until a search for its key succeeds.
+        # table is left out of the per-table counters.
         casings = self._table_casings.get(key)
-        if failed is None and (casings is None or exact not in casings["counted"]):
+        if key not in self._failed_keys and (
+            casings is None or exact not in casings["counted"]
+        ):
             self._add_casings(key, counted=[exact])
             if passed_over_schema:
                 report.num_v2_picked_schemaless_over_schema += 1
@@ -610,16 +604,6 @@ class _AliasLookup:
         elif urn != v1_urn:
             report.num_v2_picked_other_dataset += 1
             report.v2_picked_other_dataset.append(sample)
-
-    def evict_failed_lookups(self) -> List[str]:
-        failed, self._failed = self._failed, {}
-        for key in failed:
-            casings = self._table_casings.get(key)
-            if casings is not None:
-                self._table_casings[key] = _TableCasings(
-                    urns=casings["urns"], searched=False, counted=casings["counted"]
-                )
-        return sorted({urn for urns in failed.values() for urn in urns})
 
     def _pick(
         self, table: _TableName, key: str, exact: str
@@ -692,7 +676,7 @@ class _AliasLookup:
             )
             store.report.num_v2_search_failures += 1
             self._add_casings(key, [], searched=True)
-            self._failed.setdefault(key, set())
+            self._failed_keys.add(key)
             return
 
         for urn, schema_metadata in results:
