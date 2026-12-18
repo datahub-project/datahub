@@ -539,8 +539,8 @@ class PowerBiDashboardSourceReport(
     hidden_measures_skipped: int = 0
     semantic_entities_failed: int = 0
     semantic_model_relationships_failed: int = 0
-    # Join paths to a table the model does not hold (failed, or claimed by
-    # another model).
+    # Active relationships from or to a table the model does not hold
+    # (failed, or claimed by another model).
     semantic_model_relationships_dropped: int = 0
     semantic_model_inactive_relationships_skipped: int = 0
 

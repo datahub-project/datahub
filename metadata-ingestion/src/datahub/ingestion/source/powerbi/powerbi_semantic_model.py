@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import Dict, Hashable, List, Optional, Protocol, Set
+from typing import Dict, Hashable, List, Optional, Protocol, Set, Tuple
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
@@ -38,6 +38,21 @@ logger = logging.getLogger(__name__)
 # of the Dialect enum values, so the expression is carried under OTHER rather
 # than mislabeled as SQL/MDX.
 _DAX_DIALECT = DialectClass.OTHER
+
+
+def _relationship_key(
+    dataset: data_classes.PowerBIDataset, relationship: data_classes.Relationship
+) -> Tuple[str, ...]:
+    return (
+        "relationship",
+        dataset.id,
+        relationship.name,
+        relationship.from_table.casefold(),
+        relationship.from_column.casefold(),
+        relationship.to_table.casefold(),
+        relationship.to_column.casefold(),
+    )
+
 
 # Column dataType values (case-insensitive) that make a dimension a time
 # dimension. Power BI reports the TOM data type name here.
@@ -162,6 +177,14 @@ class PowerBiSemanticModelMapper:
                         context=urn,
                         exc=e,
                     )
+                continue
+            # Counted here, not when queued, so a failed entity is not also
+            # reported as emitted.
+            if self._first_seen(("emitted", urn)):
+                if isinstance(entity, SemanticModel):
+                    self._report.semantic_models_emitted += 1
+                elif isinstance(entity, Metric):
+                    self._report.metrics_emitted += 1
         self._pending.clear()
         return workunits
 
@@ -172,7 +195,7 @@ class PowerBiSemanticModelMapper:
         workspace_container_key: Optional[ContainerKey],
     ) -> List[MetadataChangeProposalWrapper]:
         """The table MCPs of a dataset. The model and metric entities are
-        queued for take_entities: only table URNs feed chart inputs and
+        queued for take_workunits: only table URNs feed chart inputs and
         report lineage."""
         try:
             model = self._semantic_model(dataset, workspace_container_key)
@@ -191,8 +214,6 @@ class PowerBiSemanticModelMapper:
             return []
         model_urn = str(model.urn)
         self._queue(model)
-        if self._first_seen(model_urn):
-            self._report.semantic_models_emitted += 1
 
         mcps: List[MetadataChangeProposalWrapper] = []
         # Dataset URN -> alias of the table the model holds there. Names that
@@ -266,10 +287,27 @@ class PowerBiSemanticModelMapper:
         # The SDK refuses to emit a model whose join path names an alias it
         # does not hold, such as a table that failed or another model claimed.
         held_ids = {id(table) for table in held}
+        held_names = {table.name.casefold() for table in held}
+        known = {table.name.casefold() for table in dataset.tables}
+        not_held = known - held_names
+        # Not resolved, so a table the model does not hold raises no
+        # unresolved-relationship warning; one to a table outside the dataset is
+        # ignored, as the classic foreign keys ignore it.
+        for raw in dataset.relationships:
+            if (
+                raw.from_table.casefold() not in not_held
+                or raw.to_table.casefold() not in known
+                or not self._first_seen(_relationship_key(dataset, raw))
+            ):
+                continue
+            if raw.is_active:
+                self._report.semantic_model_relationships_dropped += 1
+            else:
+                self._report.semantic_model_inactive_relationships_skipped += 1
         relationships: List[SemanticModelRelationshipInput] = []
         for table in held:
             for rel in self._tables.model_relationships(table):
-                key = ("relationship", dataset.id, rel.name)
+                key = _relationship_key(dataset, rel.relationship)
                 if id(rel.to_table) not in held_ids:
                     if self._first_seen(key):
                         self._report.semantic_model_relationships_dropped += 1
@@ -457,8 +495,6 @@ class PowerBiSemanticModelMapper:
                 )
             return
         self._queue(metric)
-        if self._first_seen(str(metric.urn)):
-            self._report.metrics_emitted += 1
 
     def _build_metric(
         self,

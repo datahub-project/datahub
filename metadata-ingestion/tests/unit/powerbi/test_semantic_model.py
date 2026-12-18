@@ -494,6 +494,28 @@ def test_a_metric_that_fails_does_not_stop_its_table(
     assert setup.report.failures
 
 
+def test_a_model_that_fails_emits_nothing_for_its_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = _setup()
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(setup.mapper, "dataset_owners", fail)
+
+    mcps = setup.emit(_dataset())
+    setup.emit(_dataset())
+
+    assert not _urns_with(mcps, SemanticModelPropertiesClass)
+    assert not _aspects_of(mcps, SemanticModelInfoClass)
+    assert not _aspects_of(mcps, MetricInfoClass)
+    assert setup.report.semantic_model_datasets_failed == len(_dataset().tables)
+    (failure,) = setup.report.failures
+    assert failure.title == "Semantic Model Not Built"
+    assert len(failure.context) == 1
+
+
 def test_profiling_emitted_for_logical_dataset() -> None:
     dataset = _dataset()
     dataset.tables[0].row_count = 42
@@ -747,15 +769,26 @@ def test_relationship_to_a_table_of_another_model_is_dropped() -> None:
     setup.emit(_dataset())
     twin = _dataset_with_relationship()
     twin.id = "ds-456"
-    twin.relationships.append(
-        Relationship("r3", "zones", "zone_id", "green_tripdata_2017", "zone_id")
-    )
+    twin.relationships += [
+        Relationship("r3", "zones", "zone_id", "green_tripdata_2017", "zone_id"),
+        Relationship(
+            "r4",
+            "green_tripdata_2017",
+            "zone_id",
+            "zones",
+            "zone_id",
+            is_active=False,
+        ),
+    ]
 
     # green_tripdata_2017 stays with the first model.
     mcps = setup.emit(twin)
     (model_info,) = _aspects_of(mcps, SemanticModelInfoClass)
     assert not model_info.relationships
-    assert setup.report.semantic_model_relationships_dropped == 1
+    # r1 starts at the other model's table and r3 ends there; r2's target is
+    # not in the dataset, and r4 is inactive.
+    assert setup.report.semantic_model_relationships_dropped == 2
+    assert setup.report.semantic_model_inactive_relationships_skipped == 1
     # The other model's table is not resolved here, so r2 raises no warning.
     assert setup.report.relationships_unresolved == 0
 
@@ -792,7 +825,9 @@ def test_relationships_that_fail_leave_the_tables_and_model(
     def fail(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(setup.mapper._semantic_mapper, "_relationships", fail)
+    monkeypatch.setattr(
+        powerbi_semantic_model_module.SemanticModel, "set_relationships", fail
+    )
 
     mcps = setup.emit(_dataset_with_relationship())
 
@@ -820,6 +855,8 @@ def test_an_entity_that_fails_validation_does_not_stop_the_others(
     assert not _aspects_of(mcps, SemanticModelInfoClass)
     assert _aspects_of(mcps, MetricInfoClass)
     assert setup.report.semantic_entities_failed == 1
+    assert setup.report.semantic_models_emitted == 0
+    assert setup.report.metrics_emitted == 1
     assert [f.title for f in setup.report.failures] == ["Semantic Entity Not Emitted"]
 
 
