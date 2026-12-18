@@ -1,7 +1,7 @@
 source:
   type: sql-queries
   config:
-    query_file: ./input/schema-resolver-v2.jsonl
+    query_file: ./input/schema-resolver-lookup-v2.jsonl
     platform: snowflake
     use_schema_resolver: true
 
