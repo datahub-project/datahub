@@ -1,82 +1,82 @@
 {
   "enabled": false,
-  "id": "v2.3",
-  "releaseMonth": "2026-10",
+  "id": "v2.5",
+  "releaseMonth": "2026-12",
   "requiredVersion": null,
   "header": null,
-  "title": "DataHub Cloud October Updates",
-  "description": "Context, Evals, and Metrics that work in production",
-  "image": "https://raw.githubusercontent.com/datahub-project/datahub/master/datahub-web-react/src/images/in-product-release-oct2026.png",
-  "ctaText": "Explore DataHub Cloud 2.3",
-  "ctaLink": "https://datahub.com/blog/datahub-cloud-2-3",
+  "title": "DataHub Cloud December Updates",
+  "description": "DataHub Cloud Release V2.5",
+  "image": "https://raw.githubusercontent.com/datahub-project/datahub/master/datahub-web-react/src/images/in-product-release-dec2026.png",
+  "ctaText": "Explore DataHub Cloud 2.5",
+  "ctaLink": "https://datahub.com/blog/datahub-cloud-v2-5",
   "secondaryCtaText": null,
   "secondaryCtaLink": null,
   "features": [],
   "i18n": {
     "de": {
-      "title": "DataHub Cloud Oktober-Updates",
-      "description": "Context, Evals und Metrics, die in der Produktion funktionieren",
-      "ctaText": "DataHub Cloud 2.3 entdecken"
+      "title": "DataHub Cloud Dezember-Updates",
+      "description": "DataHub Cloud Release V2.5",
+      "ctaText": "DataHub Cloud 2.5 entdecken"
     },
     "es": {
-      "title": "Actualizaciones de octubre de DataHub Cloud",
-      "description": "Context, Evals y Metrics que funcionan en producción",
-      "ctaText": "Explorar DataHub Cloud 2.3"
+      "title": "Actualizaciones de diciembre de DataHub Cloud",
+      "description": "DataHub Cloud versión V2.5",
+      "ctaText": "Explorar DataHub Cloud 2.5"
     },
     "fi": {
-      "title": "DataHub Cloudin lokakuun päivitykset",
-      "description": "Context, Evals ja Metrics, jotka toimivat tuotannossa",
-      "ctaText": "Tutustu DataHub Cloud 2.3:een"
+      "title": "DataHub Cloudin joulukuun päivitykset",
+      "description": "DataHub Cloud -julkaisu V2.5",
+      "ctaText": "Tutustu DataHub Cloud 2.5:een"
     },
     "fr": {
-      "title": "Mises à jour DataHub Cloud d'octobre",
-      "description": "Context, Evals et Metrics qui fonctionnent en production",
-      "ctaText": "Découvrir DataHub Cloud 2.3"
+      "title": "Mises à jour DataHub Cloud de décembre",
+      "description": "DataHub Cloud version V2.5",
+      "ctaText": "Découvrir DataHub Cloud 2.5"
     },
     "hu": {
-      "title": "DataHub Cloud októberi frissítések",
-      "description": "Context, Evals és Metrics, amelyek élesben működnek",
-      "ctaText": "A DataHub Cloud 2.3 felfedezése"
+      "title": "DataHub Cloud decemberi frissítések",
+      "description": "DataHub Cloud V2.5 kiadás",
+      "ctaText": "A DataHub Cloud 2.5 felfedezése"
     },
     "it": {
-      "title": "Aggiornamenti di ottobre di DataHub Cloud",
-      "description": "Context, Evals e Metrics che funzionano in produzione",
-      "ctaText": "Scopri DataHub Cloud 2.3"
+      "title": "Aggiornamenti di dicembre di DataHub Cloud",
+      "description": "DataHub Cloud versione V2.5",
+      "ctaText": "Scopri DataHub Cloud 2.5"
     },
     "ja": {
-      "title": "DataHub Cloud 10月のアップデート",
-      "description": "本番で使える Context、Evals、Metrics",
-      "ctaText": "DataHub Cloud 2.3 を見る"
+      "title": "DataHub Cloud 12月のアップデート",
+      "description": "DataHub Cloud リリース V2.5",
+      "ctaText": "DataHub Cloud 2.5 を見る"
     },
     "nb": {
-      "title": "DataHub Cloud oktober-oppdateringer",
-      "description": "Context, Evals og Metrics som fungerer i produksjon",
-      "ctaText": "Utforsk DataHub Cloud 2.3"
+      "title": "DataHub Cloud desember-oppdateringer",
+      "description": "DataHub Cloud-versjon V2.5",
+      "ctaText": "Utforsk DataHub Cloud 2.5"
     },
     "pt-BR": {
-      "title": "Atualizações de outubro do DataHub Cloud",
-      "description": "Context, Evals e Metrics que funcionam em produção",
-      "ctaText": "Conheça o DataHub Cloud 2.3"
+      "title": "Atualizações de dezembro do DataHub Cloud",
+      "description": "DataHub Cloud versão V2.5",
+      "ctaText": "Conheça o DataHub Cloud 2.5"
     },
     "ru": {
-      "title": "Октябрьские обновления DataHub Cloud",
-      "description": "Context, Evals и Metrics, которые работают в продакшене",
-      "ctaText": "Изучите DataHub Cloud 2.3"
+      "title": "Декабрьские обновления DataHub Cloud",
+      "description": "Релиз DataHub Cloud V2.5",
+      "ctaText": "Изучите DataHub Cloud 2.5"
     },
     "sv": {
-      "title": "DataHub Cloud oktoberuppdateringar",
-      "description": "Context, Evals och Metrics som fungerar i produktion",
-      "ctaText": "Utforska DataHub Cloud 2.3"
+      "title": "DataHub Cloud decemberuppdateringar",
+      "description": "DataHub Cloud-version V2.5",
+      "ctaText": "Utforska DataHub Cloud 2.5"
     },
     "zh-CN": {
-      "title": "DataHub Cloud 十月更新",
-      "description": "可在生产环境中使用的 Context、Evals 和 Metrics",
-      "ctaText": "探索 DataHub Cloud 2.3"
+      "title": "DataHub Cloud 十二月更新",
+      "description": "DataHub Cloud V2.5 版本发布",
+      "ctaText": "探索 DataHub Cloud 2.5"
     },
     "zh-TW": {
-      "title": "DataHub Cloud 十月更新",
-      "description": "可在正式環境中使用的 Context、Evals 與 Metrics",
-      "ctaText": "探索 DataHub Cloud 2.3"
+      "title": "DataHub Cloud 十二月更新",
+      "description": "DataHub Cloud V2.5 版本發布",
+      "ctaText": "探索 DataHub Cloud 2.5"
     }
   }
 }

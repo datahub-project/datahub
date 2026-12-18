@@ -1,16 +1,20 @@
 import logging
 from dataclasses import dataclass, field as dataclass_field
-from typing import Dict, Optional
+from typing import Annotated, Dict, Optional
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
 from datahub.configuration._config_enum import ConfigEnum
-from datahub.configuration.common import AllowDenyPattern
-from datahub.configuration.source_common import DatasetSourceConfigMixin
+from datahub.configuration.common import AllowDenyPattern, ConfigModel, Enables
+from datahub.configuration.source_common import (
+    DatasetSourceConfigMixin,
+    validate_env,
+)
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
+from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.cube.constants import (
     DEFAULT_REQUEST_TIMEOUT_SEC,
     MAX_REQUEST_TIMEOUT_WARNING_THRESHOLD,
@@ -24,6 +28,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.mapping import Constants
+from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +36,41 @@ logger = logging.getLogger(__name__)
 class CubeDeploymentType(ConfigEnum):
     CORE = "CORE"
     CLOUD = "CLOUD"
+
+
+class CubeDataSourceWarehouseConfig(ConfigModel):
+    platform: Optional[str] = Field(
+        default=None,
+        description=(
+            "DataHub platform of this data source's warehouse. Defaults to the "
+            "platform mapped from the data source type reported by Cube Cloud."
+        ),
+    )
+    platform_instance: Optional[str] = Field(
+        default=None,
+        description="Platform instance of this data source's warehouse.",
+    )
+    env: Optional[str] = Field(
+        default=None,
+        description="Environment of this data source's warehouse datasets. Defaults to `warehouse_env`.",
+    )
+    database: Optional[str] = Field(
+        default=None,
+        description=(
+            "Database to prepend to this data source's table references. "
+            "Defaults to the database Cube Cloud reports for the data source."
+        ),
+    )
+    convert_lineage_urns_to_lowercase: Optional[bool] = Field(
+        default=None,
+        description="Defaults to the top-level `convert_lineage_urns_to_lowercase`.",
+    )
+
+    @field_validator("env")
+    @classmethod
+    def _validate_env(cls, v: Optional[str]) -> Optional[str]:
+        # None inherits `warehouse_env`; anything else is normalized like it.
+        return validate_env(v) if v is not None else None
 
 
 class CubeSourceConfig(
@@ -64,6 +104,20 @@ class CubeSourceConfig(
             "lineage, which is merged with the structural metadata from "
             "`/v1/meta`. When disabled, only the `/v1/meta` endpoint is used. "
             "Has no effect for Cube Core deployments."
+        ),
+    )
+    include_private: bool = Field(
+        default=False,
+        description=(
+            "Cube Cloud only. Request private (`public: false`) cubes, views, and "
+            "members from the Metadata API, so lineage from public views through "
+            "private cubes reaches warehouse tables. Requires `include_hidden: "
+            "true` and `use_metadata_api: true`. The token needs the "
+            "`meta-private` scope, which Cube Cloud grants only to admins or "
+            "users who can read the data model: a minted token requests it "
+            "automatically, a pre-supplied `api_token` must already carry it. If "
+            "the Metadata API fails or refuses private entities, the run reports "
+            "a failure."
         ),
     )
 
@@ -111,11 +165,17 @@ class CubeSourceConfig(
         description="Per-request timeout, in seconds.",
     )
 
-    include_cubes: bool = Field(
+    include_cubes: Annotated[bool, Enables(DatasetSubTypes.CUBE)] = Field(
         default=True,
         description="Whether to ingest base cubes as datasets.",
     )
-    include_views: bool = Field(
+    # A view is emitted with subtype Semantic Model, and view_pattern
+    # resolves to kind View, so include_views switches off both kinds.
+    include_views: Annotated[
+        bool,
+        Enables(DatasetSubTypes.VIEW),
+        Enables(DatasetSubTypes.SEMANTIC_MODEL),
+    ] = Field(
         default=True,
         description=(
             "Whether to ingest views. By default each view is a dataset with "
@@ -124,6 +184,7 @@ class CubeSourceConfig(
             "instead of a view dataset."
         ),
     )
+
     include_reports: bool = Field(
         default=True,
         description=(
@@ -167,7 +228,8 @@ class CubeSourceConfig(
     include_column_lineage: bool = Field(
         default=True,
         description=(
-            "Whether to emit column-level (fine-grained) lineage. Requires "
+            "Whether to emit column-level (fine-grained) lineage, including each "
+            "metric's column lineage to its logical dataset. Requires "
             "`include_lineage` to be enabled."
         ),
     )
@@ -202,8 +264,9 @@ class CubeSourceConfig(
         default=None,
         description=(
             "Database name to prepend to upstream warehouse table references that do "
-            "not already include one. If unset, it is taken from the Cube data source "
-            "definition when available."
+            "not already include one. If unset and `warehouse_platform` is "
+            "auto-detected, it is taken from the Cube data source definition when "
+            "available."
         ),
     )
     convert_lineage_urns_to_lowercase: bool = Field(
@@ -213,6 +276,33 @@ class CubeSourceConfig(
             "building lineage URNs. Must match the `convert_urns_to_lowercase` "
             "setting of the warehouse connector (e.g. Snowflake ingests lowercased "
             "URNs by default) so that the lineage edges resolve."
+        ),
+    )
+
+    resolve_data_sources: bool = Field(
+        default=True,
+        description=(
+            "Resolve the Cube data source of each cube, so lineage of cubes on a "
+            "non-default data source points at that data source's warehouse. "
+            "Cube Cloud's Metadata API reports the data source on each reference. "
+            "Otherwise, when Cube Cloud lists more than one data source or "
+            "`data_source_warehouses` names a non-default one, one `/v1/sql` "
+            "request per cube asks Cube which data source the cube uses. When "
+            "disabled, all warehouse lineage uses the top-level `warehouse_*` "
+            "settings."
+        ),
+    )
+    data_source_warehouses: Dict[str, CubeDataSourceWarehouseConfig] = Field(
+        default_factory=dict,
+        description=(
+            "Warehouse settings per Cube data source name, for deployments whose "
+            "cubes use several data sources. The `default` data source uses the "
+            "top-level `warehouse_*` settings, overridden by any entry here. "
+            "Another data source with no entry gets the platform and database "
+            "Cube Cloud reports for it. On the same platform as `default` it "
+            "keeps `default`'s platform instance, env and lowercasing and, if "
+            "Cube reports no database, its database; on a different platform it gets "
+            "`warehouse_env` and no platform instance or default database."
         ),
     )
 
@@ -364,6 +454,21 @@ class CubeSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_include_private(self) -> "CubeSourceConfig":
+        # Private entities come back with public: false, so without
+        # include_hidden they would be fetched and then dropped as hidden.
+        if self.include_private and not (
+            self.deployment_type == CubeDeploymentType.CLOUD
+            and self.use_metadata_api
+            and self.include_hidden
+        ):
+            raise ValueError(
+                "include_private requires deployment_type=CLOUD, "
+                "use_metadata_api: true, and include_hidden: true."
+            )
+        return self
+
     @field_validator("request_timeout_sec")
     @classmethod
     def validate_request_timeout_sec(cls, v: int) -> int:
@@ -396,11 +501,20 @@ class CubeSourceReport(StaleEntityRemovalSourceReport):
     api_calls_count: int = 0
     data_sources_scanned: int = 0
     sql_parsing_failures: int = 0
+    cubes_per_data_source: TopKDict[str, int] = dataclass_field(
+        default_factory=int_top_k_dict
+    )
+    data_source_resolution_failures: int = 0
+    data_source_lookups_skipped_private: int = 0
     filtered_cubes: LossyList[str] = dataclass_field(default_factory=LossyList)
     filtered_views: LossyList[str] = dataclass_field(default_factory=LossyList)
     semantic_models_emitted: int = 0
     semantic_model_datasets_emitted: int = 0
     metrics_emitted: int = 0
+    metadata_api_references_skipped: int = 0
+    metadata_api_entities_skipped: int = 0
+    # null items in the Metadata API entity list; they carry no entity to lose.
+    metadata_api_null_entities_skipped: int = 0
 
     def report_entity_scanned(self, name: str, is_view: bool) -> None:
         if is_view:

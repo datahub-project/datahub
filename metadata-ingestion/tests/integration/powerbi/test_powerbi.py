@@ -2,10 +2,9 @@ import datetime
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union, cast
+from typing import Any, Dict, List, Optional, cast
 from unittest import mock
 from unittest.mock import MagicMock
-from urllib.parse import urlparse
 
 import pytest
 import time_machine
@@ -26,132 +25,20 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Report,
     ReportType,
     Workspace,
+    WorkspaceKey,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
 from datahub.testing import mce_helpers
+from tests.integration.powerbi.powerbi_mocks import (
+    default_source_config,
+    mock_msal_cca,
+    read_mock_data,
+    register_mock_api,
+)
 from tests.test_helpers import test_connection_helpers
 
 pytestmark = pytest.mark.integration_batch_4
 FROZEN_TIME = "2022-02-03 07:00:00"
-
-
-def mock_msal_cca(*args, **kwargs):
-    class MsalClient:
-        def __init__(self):
-            self.call_num = 0
-            self.token: Dict[str, Any] = {
-                "access_token": "dummy",
-            }
-
-        def acquire_token_for_client(self, *args, **kwargs):
-            self.call_num += 1
-            return self.token
-
-        def reset(self):
-            self.call_num = 0
-
-    return MsalClient()
-
-
-def scan_init_response(request, context):
-    # Request mock is passing POST input in the form of workspaces=<workspace_id>
-    # If we scan 2 or more, it get messy like this. 'workspaces=64ED5CAD-7C10-4684-8180-826122881108&workspaces=64ED5CAD-7C22-4684-8180-826122881108'
-    workspace_id_list = request.text.replace("&", "").split("workspaces=")
-
-    workspace_id = "||".join(workspace_id_list[1:])
-
-    w_id_vs_response: Dict[str, Any] = {
-        "64ED5CAD-7C10-4684-8180-826122881108": {
-            "id": "4674efd1-603c-4129-8d82-03cf2be05aff"
-        },
-        "64ED5CAD-7C22-4684-8180-826122881108": {
-            "id": "a674efd1-603c-4129-8d82-03cf2be05aff"
-        },
-        "64ED5CAD-7C10-4684-8180-826122881108||64ED5CAD-7C22-4684-8180-826122881108": {
-            "id": "a674efd1-603c-4129-8d82-03cf2be05aff"
-        },
-        "A8D655A6-F521-477E-8C22-255018583BF4": {
-            "id": "62DAF926-0B18-4FF1-982C-2A3EB6B8F0E4"
-        },
-        "C5DA6EA8-625E-4AB1-90B6-CAEA0BF9F492": {
-            "id": "81B02907-E2A3-45C3-B505-3781839C8CAA",
-        },
-        "8F756DE6-26AD-45FF-A201-44276FF1F561": {
-            "id": "6147FCEB-7531-4449-8FB6-1F7A5431BF2D",
-        },
-    }
-
-    return w_id_vs_response[workspace_id]
-
-
-def read_mock_data(path: Union[Path, str]) -> dict:
-    with open(path) as p:
-        return json.load(p)
-
-
-def register_mock_api(
-    pytestconfig: pytest.Config,
-    request_mock: Any,
-    override_data: Optional[dict] = None,
-    *,
-    replace_hostname: Optional[str] = None,
-) -> None:
-    default_mock_data_path = (
-        pytestconfig.rootpath
-        / "tests/integration/powerbi/mock_data/default_mock_response.json"
-    )
-
-    api_vs_response = {
-        "https://api.powerbi.com/v1.0/myorg/admin/workspaces/getInfo": {
-            "method": "POST",
-            "status_code": 200,
-            "json": scan_init_response,
-        },
-    }
-
-    api_vs_response.update(read_mock_data(default_mock_data_path))
-
-    api_vs_response.update(override_data or {})
-
-    for url in api_vs_response:
-        if replace_hostname:
-            mock_url = urlparse(url)._replace(netloc=replace_hostname).geturl()
-        else:
-            mock_url = url
-
-        request_mock.register_uri(
-            api_vs_response[url]["method"],
-            mock_url,
-            json=api_vs_response[url].get("json"),
-            text=api_vs_response[url].get("text"),
-            status_code=api_vs_response[url]["status_code"],
-        )
-
-
-def default_source_config():
-    return {
-        "client_id": "foo",
-        "client_secret": "bar",
-        "tenant_id": "0B0C960B-FCDF-4D0F-8C45-2E03BB59DDEB",
-        "workspace_id": "64ED5CAD-7C10-4684-8180-826122881108",
-        "extract_lineage": False,
-        "extract_column_level_lineage": False,
-        "extract_reports": False,
-        "extract_ownership": True,
-        "convert_lineage_urns_to_lowercase": False,
-        "workspace_id_pattern": {"allow": ["64ED5CAD-7C10-4684-8180-826122881108"]},
-        "dataset_type_mapping": {
-            "PostgreSql": "postgres",
-            "Oracle": "oracle",
-        },
-        "env": "DEV",
-        "extract_workspaces_to_containers": False,
-        "enable_advance_lineage_sql_construct": False,
-        # Explicitly set to True to maintain backward compatibility with golden files
-        # The new default is False, but tests rely on existing golden files
-        "ownership": {
-            "create_corp_user": True,
-        },
-    }
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -200,12 +87,18 @@ def test_powerbi_ingest(
 @time_machine.travel(FROZEN_TIME, tick=False)
 @mock.patch("msal.ConfidentialClientApplication", side_effect=mock_msal_cca)
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    "report_edge_config",
+    [{}, {"emit_report_dataset_edges": False}],
+    ids=["default", "opt-out"],
+)
 def test_powerbi_paginated_report_rdl_lineage(
     mock_msal: MagicMock,
     pytestconfig: pytest.Config,
     tmp_path: str,
     mock_time: datetime.datetime,
     requests_mock: Any,
+    report_edge_config: dict[str, bool],
 ) -> None:
     """Paginated reports without a shared dataset_id must emit upstream
     lineage via the per-report /datasources endpoint."""
@@ -228,6 +121,7 @@ def test_powerbi_paginated_report_rdl_lineage(
                     **default_source_config(),
                     "extract_reports": True,
                     "extract_lineage": True,
+                    **report_edge_config,
                     # "Sql" must be in dataset_type_mapping for the embedded
                     # SQL datasource to produce lineage.
                     "dataset_type_mapping": {
@@ -1643,6 +1537,160 @@ def test_powerbi_cross_workspace_reference_info_message(
 
     assert is_entry_present, (
         'Info message "Missing Dataset Lineage For Tile" should be present in reporter'
+    )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@mock.patch("msal.ConfidentialClientApplication", side_effect=mock_msal_cca)
+@pytest.mark.integration
+@pytest.mark.parametrize("group_tables", [True, False])
+@pytest.mark.parametrize("workspace_id_as_urn_part", [False, True])
+@pytest.mark.parametrize(
+    "workspace_containers, extract_dashboards, owner_phase2_fails",
+    [
+        pytest.param(True, False, False, id="report"),
+        pytest.param(False, False, False, id="no-workspace-containers"),
+        pytest.param(True, True, False, id="tile"),
+        pytest.param(True, False, True, id="owner-phase2-failure"),
+    ],
+)
+def test_powerbi_cross_workspace_report_dataset_containers(
+    mock_msal: MagicMock,
+    pytestconfig: pytest.Config,
+    tmp_path: Path,
+    requests_mock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    group_tables: bool,
+    workspace_id_as_urn_part: bool,
+    workspace_containers: bool,
+    extract_dashboards: bool,
+    owner_phase2_fails: bool,
+) -> None:
+    sales_workspace_id = "A8D655A6-F521-477E-8C22-255018583BF4"
+    owner_workspace_id = "C5DA6EA8-625E-4AB1-90B6-CAEA0BF9F492"
+    if owner_phase2_fails:
+        fill_detail = PowerBiAPI.fill_regular_metadata_detail
+
+        def fail_owner_detail(api: PowerBiAPI, workspace: Workspace) -> None:
+            if workspace.id == owner_workspace_id:
+                raise RuntimeError("Owner workspace details unavailable")
+            fill_detail(api, workspace)
+
+        monkeypatch.setattr(
+            PowerBiAPI, "fill_regular_metadata_detail", fail_owner_detail
+        )
+
+    register_mock_api(
+        pytestconfig=pytestconfig,
+        request_mock=requests_mock,
+        override_data=read_mock_data(
+            pytestconfig.rootpath
+            / "tests/integration/powerbi/mock_data/cross_workspace_mock_response.json"
+        ),
+    )
+    config = default_source_config()
+    del config["workspace_id"]
+    config.update(
+        workspace_id_pattern={"allow": [sales_workspace_id, owner_workspace_id]},
+        workspace_id_as_urn_part=workspace_id_as_urn_part,
+        extract_workspaces_to_containers=workspace_containers,
+        extract_datasets_to_containers=group_tables,
+        extract_dashboards=extract_dashboards,
+        extract_reports=not extract_dashboards,
+        extract_independent_datasets=True,
+        emit_report_dataset_edges=True,
+        patch_metadata=False,
+    )
+    output = tmp_path / "powerbi_mces.json"
+    pipeline = Pipeline.create(
+        {
+            "source": {"type": "powerbi", "config": config},
+            "sink": {"type": "file", "config": {"filename": str(output)}},
+        }
+    )
+    pipeline.run()
+    pipeline.raise_from_status()
+    events = json.loads(output.read_text())
+
+    if owner_phase2_fails:
+        assert isinstance(pipeline.source, PowerBiDashboardSource)
+        assert any(
+            entry.title == "Failed to Fetch Workspace Metadata"
+            for entry in pipeline.source.reporter.warnings
+        )
+
+    container_urns = {
+        event["aspect"]["json"]["name"]: event["entityUrn"]
+        for event in events
+        if event.get("aspectName") == "containerProperties"
+    }
+
+    def aspects(urn: str, aspect_name: str) -> List[dict]:
+        return [
+            event["aspect"]["json"]
+            for event in events
+            if event.get("entityUrn") == urn and event.get("aspectName") == aspect_name
+        ]
+
+    owner_urn = WorkspaceKey(
+        platform="powerbi",
+        workspace=owner_workspace_id
+        if workspace_id_as_urn_part
+        else "Global Workspace",
+    ).as_urn()
+    if workspace_containers:
+        assert container_urns["Global Workspace"] == owner_urn
+        [owner_properties] = aspects(owner_urn, "containerProperties")
+        assert owner_properties["name"] == "Global Workspace"
+        if not owner_phase2_fails:
+            assert (
+                owner_properties["customProperties"]["workspace_id"]
+                == owner_workspace_id
+            )
+    else:
+        assert not aspects(owner_urn, "containerProperties")
+
+    if extract_dashboards:
+        consumer_urn = (
+            "urn:li:chart:(powerbi,charts.945C2C2A-4588-45DE-8385-F24F5E39A57C)"
+        )
+        [chart_info] = aspects(consumer_urn, "chartInfo")
+        [table_input] = chart_info["inputs"]
+        table_urn = table_input["string"]
+    else:
+        consumer_urn = (
+            "urn:li:dashboard:(powerbi,reports.983481db-b7dc-4cf2-a4b8-9b6f4678a0e0)"
+        )
+        [report_info] = aspects(consumer_urn, "dashboardInfo")
+        [table_edge] = report_info["datasetEdges"]
+        table_urn = table_edge["destinationUrn"]
+    assert aspects(consumer_urn, "container") == (
+        [{"container": container_urns["Sales"]}] if workspace_containers else []
+    )
+
+    dataset_container_urn = None
+    if group_tables:
+        dataset_container_urn = container_urns["base_records"]
+        assert {
+            aspect["container"]
+            for aspect in aspects(dataset_container_urn, "container")
+        } == ({owner_urn} if workspace_containers else set())
+
+    expected_table_container = dataset_container_urn or (
+        owner_urn if workspace_containers else None
+    )
+    assert {aspect["container"] for aspect in aspects(table_urn, "container")} == (
+        {expected_table_container} if expected_table_container else set()
+    )
+    expected_path = [
+        {"id": "Global Workspace", "urn": owner_urn},
+        {"id": "base_records"},
+    ]
+    if dataset_container_urn is not None:
+        expected_path[1]["urn"] = dataset_container_urn
+    table_paths = aspects(table_urn, "browsePathsV2")
+    assert table_paths and all(
+        aspect["path"] == expected_path for aspect in table_paths
     )
 
 

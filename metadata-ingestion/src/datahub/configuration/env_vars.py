@@ -270,6 +270,14 @@ def get_rest_emitter_batch_max_payload_length() -> int:
     return int(os.getenv("DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH", "200"))
 
 
+def get_rest_emitter_fail_on_rejected_proposals() -> bool:
+    """Raise, rather than warn, when GMS writes a Rest.li batch without some of its proposals."""
+    return (
+        os.getenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "").lower()
+        == "true"
+    )
+
+
 def get_emit_mode() -> Optional[str]:
     """Emission mode (SYNC_PRIMARY, SYNC_WAIT, ASYNC, ASYNC_WAIT)."""
     return os.getenv("DATAHUB_EMIT_MODE")
@@ -382,7 +390,7 @@ def get_test_mode() -> Optional[str]:
 
 def get_debug() -> bool:
     """Enable debug mode."""
-    return os.getenv("DATAHUB_DEBUG", "").lower() == "true"
+    return os.getenv("DATAHUB_DEBUG", "").lower() in ("true", "1")
 
 
 def get_disable_secret_masking() -> bool:
@@ -405,8 +413,11 @@ def get_disable_agent_probe_raw_access() -> bool:
 
     On most connectors the typed listings keep working, so recipe diagnosis
     still functions -- this said so unconditionally and was wrong about the
-    two that matter most. Snowflake and BigQuery expose `sql` as their ONLY
-    probe command, so setting this withholds their probe entirely. The
+    two that matter most. Snowflake exposes `sql` as its ONLY probe command, so
+    setting this withholds its probe entirely. BigQuery also declares
+    `projects`, which takes no caller-supplied query or path, so its probe is
+    narrowed rather than withheld: `projects` still authenticates and lists
+    what the recipe would consider. The
     refusal message names what is left for the connector in hand rather than
     promising something in general.
 
@@ -455,9 +466,40 @@ def get_probe_disabled() -> bool:
     return os.getenv("DATAHUB_PROBE_DISABLED", "").lower() in ("true", "1")
 
 
+def get_probe_verbose_logs() -> bool:
+    """The local-debugging switch for probes: reused code's logs as logged,
+    and the withheld text of its errors.
+
+    Off by default: during a probe, every log record the framework did not
+    write is scrubbed and loses its traceback, and a provider's silenced
+    loggers are dropped (see agent.log_guard); an error the framework does
+    not trust is named by class and code only (see agent.error_policy),
+    because both quote connection strings and request URLs. When on, logs
+    pass through and each withheld error text is appended to its label,
+    still scrubbed. For a person debugging a connector, not for an agent.
+    """
+    return os.getenv("DATAHUB_PROBE_VERBOSE_LOGS", "").lower() in ("true", "1")
+
+
 # ============================================================================
 # Data Processing Configuration
 # ============================================================================
+
+
+def get_disable_executor_task_secret_scope() -> bool:
+    """Turn off per-task secret scopes in the executor (on by default).
+
+    An operational rollback, not a tuning knob. With scopes off, every task's
+    secrets go to the one process-global registry, as they did before scopes
+    existed: masking then over-masks across tasks -- a later task's output
+    redacted against an earlier task's secret, with that task's variable
+    name in the marker -- but never under-masks. Read per task, so a
+    restart with the variable set is enough to switch.
+    """
+    return os.getenv("DATAHUB_DISABLE_EXECUTOR_TASK_SECRET_SCOPE", "").lower() in (
+        "true",
+        "1",
+    )
 
 
 def get_sql_agg_query_log() -> str:
@@ -468,6 +510,23 @@ def get_sql_agg_query_log() -> str:
 def get_sql_agg_skip_joins() -> bool:
     """Skip join processing in SQL aggregator (default: False)."""
     return os.getenv("DATAHUB_SQL_AGG_SKIP_JOINS", "").lower() == "true"
+
+
+def get_sql_agg_max_queries_per_downstream() -> int:
+    """Optional cap on the queries considered for one downstream table's lineage.
+
+    0 (the default) means no cap: every query is considered, most recent first.
+    Setting it keeps only the newest N parsed queries per downstream, which can drop
+    an upstream that only an older query references; use it as a safety valve for
+    runtime, not as the default.
+    """
+    var = "DATAHUB_SQL_AGG_MAX_QUERIES_PER_DOWNSTREAM"
+    limit = _get_int_env(var, 0)
+    if limit < 0:
+        raise ValueError(
+            f"Environment variable {var}={limit} must be 0 (no cap) or more."
+        )
+    return limit
 
 
 def get_sql_parse_cache_size() -> int:
@@ -485,6 +544,17 @@ def get_sql_lineage_timeout_seconds() -> int:
     return _get_int_env("SQL_LINEAGE_TIMEOUT_SECONDS", 10)
 
 
+def get_max_transform_operation_length() -> Optional[int]:
+    """Characters of transformOperation kept before "..." in fine-grained lineage; None when unset."""
+    var = "DATAHUB_MAX_TRANSFORM_OPERATION_LENGTH"
+    if not os.getenv(var, "").strip():
+        return None
+    length = _get_int_env(var, 1)
+    if length < 1:
+        raise ValueError(f"Environment variable {var}={length} must be at least 1.")
+    return length
+
+
 def get_dataset_urn_to_lower() -> str:
     """Convert dataset URNs to lowercase."""
     return os.getenv("DATAHUB_DATASET_URN_TO_LOWER", "false")
@@ -498,6 +568,15 @@ def get_dataset_urn_to_lower() -> str:
 def get_kafka_schema_registry_url() -> Optional[str]:
     """Kafka schema registry URL."""
     return os.getenv("KAFKA_SCHEMAREGISTRY_URL")
+
+
+def get_kafka_auto_register_schemas() -> bool:
+    """Auto-register MCE/MCP schemas with the Kafka Schema Registry (default: True).
+
+    Set to "false" when the ingestion user only has read access to the Schema
+    Registry; the schemas must then be pre-registered.
+    """
+    return os.getenv("DATAHUB_KAFKA_AUTO_REGISTER_SCHEMAS", "true").lower() == "true"
 
 
 def get_spark_version() -> Optional[str]:

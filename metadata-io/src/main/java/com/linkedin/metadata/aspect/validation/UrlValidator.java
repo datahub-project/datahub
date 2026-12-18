@@ -1,9 +1,14 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.Constants.INSTITUTIONAL_MEMORY_ASPECT_NAME;
+
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.Embed;
+import com.linkedin.common.InstitutionalMemory;
+import com.linkedin.common.InstitutionalMemoryMetadata;
 import com.linkedin.common.url.Url;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpGroupEditableInfo;
 import com.linkedin.identity.CorpUserEditableInfo;
@@ -12,20 +17,29 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.builder.InstitutionalMemoryLinkUrls;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import jakarta.json.JsonArray;
+import jakarta.json.JsonString;
+import jakarta.json.JsonValue;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -122,6 +136,21 @@ public class UrlValidator extends AspectPayloadValidator {
           Embed embed = item.getAspect(Embed.class);
           if (embed != null && embed.hasRenderUrl()) {
             validateEmbedRenderUrl(item, embed.getRenderUrl(), "renderUrl", exceptions);
+          }
+        }
+      } else if (INSTITUTIONAL_MEMORY_ASPECT_NAME.equals(aspectName)) {
+        // Generic patch, OpenAPI, Rest.li, and MCP writes do not go through
+        // InstitutionalMemoryPatchBuilder.addLink. The link has to be checked here.
+        if (ChangeType.PATCH.equals(item.getChangeType()) && item instanceof MCPItem) {
+          validateInstitutionalMemoryPatch((MCPItem) item, exceptions);
+        } else {
+          InstitutionalMemory memory = item.getAspect(InstitutionalMemory.class);
+          if (memory != null && memory.hasElements()) {
+            for (InstitutionalMemoryMetadata element : memory.getElements()) {
+              if (element.hasUrl()) {
+                validateInstitutionalMemoryUrl(item, element.getUrl().toString(), exceptions);
+              }
+            }
           }
         }
       }
@@ -236,6 +265,72 @@ public class UrlValidator extends AspectPayloadValidator {
                         }));
   }
 
+  private void validateInstitutionalMemoryPatch(
+      MCPItem item, ValidationExceptionCollection exceptions) {
+    PatchOperationUtils.addAndReplaceValues(item)
+        .forEach(
+            op -> validateInstitutionalMemoryJson(item, op.getSecond(), op.getFirst(), exceptions));
+  }
+
+  /**
+   * Add/replace values are a link object, a full aspect ({@code elements} array), the links of one
+   * URL keyed by description, or a string written to a {@code /url} path. Rather than guess which
+   * shape a value has from its keys, which a description named {@code url} or {@code elements}
+   * would fool, every string stored under a {@code url} key is checked wherever it sits.
+   */
+  private void validateInstitutionalMemoryJson(
+      BatchItem item, JsonValue value, String path, ValidationExceptionCollection exceptions) {
+    if (value == null || value.getValueType() == JsonValue.ValueType.NULL) {
+      return;
+    }
+    switch (value.getValueType()) {
+      case STRING:
+        if (path.endsWith("/url") || "/url".equals(path)) {
+          validateInstitutionalMemoryUrl(item, ((JsonString) value).getString(), exceptions);
+        }
+        return;
+      case OBJECT:
+        value
+            .asJsonObject()
+            .forEach(
+                (key, child) ->
+                    validateInstitutionalMemoryJson(item, child, path + "/" + key, exceptions));
+        return;
+      case ARRAY:
+        JsonArray array = value.asJsonArray();
+        for (int i = 0; i < array.size(); i++) {
+          validateInstitutionalMemoryJson(item, array.get(i), path + "/" + i, exceptions);
+        }
+        return;
+      default:
+        return;
+    }
+  }
+
+  private void validateInstitutionalMemoryUrl(
+      BatchItem item, String rawUrl, ValidationExceptionCollection exceptions) {
+    if (rawUrl == null || rawUrl.isBlank()) {
+      exceptions.addException(
+          AspectValidationException.forItem(item, "URL for 'url' must not be empty."));
+      return;
+    }
+    URI uri = parseUri(item, rawUrl, "url", exceptions);
+    if (uri == null) {
+      return;
+    }
+    String scheme = uri.getScheme();
+    if (scheme == null
+        || !InstitutionalMemoryLinkUrls.ALLOWED_SCHEMES.contains(scheme.toLowerCase(Locale.ROOT))) {
+      exceptions.addException(
+          AspectValidationException.forItem(
+              item,
+              String.format(
+                  "URL scheme '%s' is not allowed for 'url'. Only HTTP, HTTPS, FTP, or mailto"
+                      + " URLs are accepted.",
+                  scheme)));
+    }
+  }
+
   /**
    * Parses a raw URL string, recording a syntax-error violation and returning {@code null} if it is
    * malformed. Shared by the pictureLink and embed renderUrl checks so their parsing cannot
@@ -285,6 +380,67 @@ public class UrlValidator extends AspectPayloadValidator {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.empty();
+    // A PATCH carries no aspect at proposal time, so the picture links it sets are checked on the
+    // patched result. (embed is checked from the patch ops instead.) A stored link the patch left
+    // unchanged is not re-checked, so it cannot block other fields.
+    List<ChangeMCP> patchedPictures =
+        changeMCPs.stream()
+            .filter(PatchOperationUtils::isAppliedPatch)
+            .filter(
+                item ->
+                    "corpUserEditableInfo".equals(item.getAspectName())
+                        || "corpGroupEditableInfo".equals(item.getAspectName()))
+            .filter(
+                item ->
+                    !Objects.equals(
+                        pictureLink(item.getRecordTemplate()),
+                        pictureLink(item.getPreviousRecordTemplate())))
+            .collect(Collectors.toList());
+    Stream<AspectValidationException> pictures =
+        patchedPictures.isEmpty()
+            ? Stream.empty()
+            : validateProposedAspects(operationContext, patchedPictures, retrieverContext);
+
+    // The proposal-time check reads institutional memory links from the patch ops, but the
+    // template also takes a link's URL from a map key and applies move and copy ops, so the
+    // patched result is what decides. Only links the patch added are checked, as for pictures.
+    ValidationExceptionCollection memoryExceptions = ValidationExceptionCollection.newCollection();
+    changeMCPs.stream()
+        .filter(PatchOperationUtils::isAppliedPatch)
+        .filter(item -> INSTITUTIONAL_MEMORY_ASPECT_NAME.equals(item.getAspectName()))
+        .forEach(item -> validatePatchedInstitutionalMemory(item, memoryExceptions));
+    return Stream.concat(pictures, memoryExceptions.streamAllExceptions());
+  }
+
+  private void validatePatchedInstitutionalMemory(
+      ChangeMCP item, ValidationExceptionCollection exceptions) {
+    Set<String> before = institutionalMemoryUrls(item.getPreviousRecordTemplate());
+    for (String url : institutionalMemoryUrls(item.getRecordTemplate())) {
+      if (!before.contains(url)) {
+        validateInstitutionalMemoryUrl(item, url, exceptions);
+      }
+    }
+  }
+
+  private static Set<String> institutionalMemoryUrls(@Nullable RecordTemplate aspect) {
+    if (aspect == null) {
+      return Set.of();
+    }
+    InstitutionalMemory memory = new InstitutionalMemory(aspect.data());
+    if (!memory.hasElements()) {
+      return Set.of();
+    }
+    Set<String> urls = new LinkedHashSet<>();
+    for (InstitutionalMemoryMetadata element : memory.getElements()) {
+      if (element.hasUrl()) {
+        urls.add(element.getUrl().toString());
+      }
+    }
+    return urls;
+  }
+
+  @Nullable
+  private static Object pictureLink(@Nullable RecordTemplate aspect) {
+    return aspect == null ? null : aspect.data().get("pictureLink");
   }
 }

@@ -1,4 +1,5 @@
-import { CloseCircleFilled, SearchOutlined } from '@ant-design/icons';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
+import { XCircle } from '@phosphor-icons/react/dist/csr/XCircle';
 import { AutoComplete, Button, Input } from 'antd';
 import React, {
     EventHandler,
@@ -16,22 +17,22 @@ import styled from 'styled-components/macro';
 
 import analytics, { Event, EventType } from '@app/analytics';
 import { useUserContext } from '@app/context/useUserContext';
-import EntityRegistry from '@app/entity/EntityRegistry';
-import { getEntityPath } from '@app/entity/shared/containers/profile/utils';
-import { ViewSelect } from '@app/entity/view/select/ViewSelect';
-import { CommandK } from '@app/search/CommandK';
+import EntityRegistry from '@app/entityV2/EntityRegistry';
+import { getEntityPath } from '@app/entityV2/shared/containers/profile/entityData';
 import ViewAllSearchItem from '@app/search/ViewAllSearchItem';
 import AutoCompleteItem from '@app/search/autoComplete/AutoCompleteItem';
 import RecommendedOption from '@app/search/autoComplete/RecommendedOption';
-import SectionHeader, { EntityTypeLabel } from '@app/search/autoComplete/SectionHeader';
 import QuickFilters from '@app/search/autoComplete/quickFilters/QuickFilters';
-import { combineSiblingsInAutoComplete } from '@app/search/utils/combineSiblingsInAutoComplete';
 import { EXACT_SEARCH_PREFIX } from '@app/search/utils/constants';
 import filterSearchQuery from '@app/search/utils/filterSearchQuery';
 import { getFiltersWithQuickFilter } from '@app/search/utils/filterUtils';
 import { navigateToSearchUrl } from '@app/search/utils/navigateToSearchUrl';
-import usePrevious from '@app/shared/usePrevious';
+import { ViewSelect } from '@app/search/view/select/ViewSelect';
+import SectionHeader, { EntityTypeLabel } from '@app/searchV2/autoComplete/SectionHeader';
+import { combineSiblingsInAutoComplete } from '@app/searchV2/utils/combineSiblingsInAutoComplete';
+import usePrevious from '@app/sharedV2/usePrevious';
 import { useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
+import { getCommandKShortcutLabel } from '@app/utils/checkIfMac';
 import { useQuickFiltersContext } from '@providers/QuickFiltersContext';
 
 import { useListRecommendationsQuery } from '@graphql/recommendations.generated';
@@ -40,6 +41,12 @@ import { AutoCompleteResultForEntity, EntityType, FacetFilterInput, ScenarioType
 const StyledAutoComplete = styled(AutoComplete)`
     width: 100%;
     max-width: 650px;
+
+    // The input draws its own rounded focus border, so the select's focus ring would show as a second frame.
+    &&& .ant-select-selector {
+        border: none;
+        box-shadow: none;
+    }
 `;
 
 const AutoCompleteContainer = styled.div`
@@ -59,6 +66,11 @@ const StyledSearchBar = styled(Input)`
         &:focus-within {
             border: 2px solid ${(props) => props.theme.colors.borderBrandFocused};
         }
+
+        // antd 5 makes the input inherit the wrapper's color; the wrapper's tertiary color is meant for the prefix icons.
+        > .ant-input {
+            color: ${(props) => props.theme.colors.text};
+        }
     }
     > .ant-input::placeholder {
         color: ${(props) => props.theme.colors.text};
@@ -69,12 +81,7 @@ const StyledSearchBar = styled(Input)`
     }
 `;
 
-const ClearIcon = styled(CloseCircleFilled)`
-    svg {
-        height: 15px;
-        width: 15px;
-    }
-`;
+const ClearIcon = styled(XCircle).attrs({ weight: 'fill', size: 15 })``;
 
 const ViewSelectContainer = styled.div`
     &&& {
@@ -82,7 +89,7 @@ const ViewSelectContainer = styled.div`
     }
 `;
 
-const SearchIcon = styled(SearchOutlined)`
+const SearchIcon = styled(MagnifyingGlass)`
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
@@ -163,6 +170,12 @@ export const SearchBar = ({
     const [isFocused, setIsFocused] = useState(false);
     const isShowSeparateSiblingsEnabled = useIsShowSeparateSiblingsEnabled();
     const finalCombineSiblings = isShowSeparateSiblingsEnabled ? false : combineSiblings;
+    const resolvedPlaceholder = showCommandK
+        ? t('searchBar.placeholderWithShortcut', {
+              message: placeholderText,
+              shortcut: getCommandKShortcutLabel(),
+          })
+        : placeholderText;
 
     useEffect(() => setSelected(initialQuery), [initialQuery]);
 
@@ -404,7 +417,7 @@ export const SearchBar = ({
                 <StyledSearchBar
                     ref={searchInputRef}
                     bordered={false}
-                    placeholder={placeholderText}
+                    placeholder={resolvedPlaceholder}
                     onPressEnter={() => {
                         handleSearch(
                             filterSearchQuery(searchQuery || ''),
@@ -412,7 +425,7 @@ export const SearchBar = ({
                             getFiltersWithQuickFilter(selectedQuickFilter),
                         );
                     }}
-                    style={{ ...inputStyle, color: 'red' }}
+                    style={inputStyle}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     data-testid={dataTestId || 'search-input'}
@@ -451,7 +464,7 @@ export const SearchBar = ({
                             />
                         </>
                     }
-                    suffix={(showCommandK && !isFocused && <CommandK />) || null}
+                    suffix={null}
                 />
             </StyledAutoComplete>
         </AutoCompleteContainer>

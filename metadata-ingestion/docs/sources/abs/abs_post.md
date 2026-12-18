@@ -167,7 +167,7 @@ Above config has 3 path_specs and will ingest following datasets
 
 ```python
 https://storageaccountname.blob.core.windows.net/my-container/foo/tests/bar.avro # single file table
-https://storageaccountname.blob.core.windows.net/my-container/foo/tests/*.* # mulitple file level tables
+https://storageaccountname.blob.core.windows.net/my-container/foo/tests/*.* # multiple file level tables
 https://storageaccountname.blob.core.windows.net/my-container/foo/tests/{table}/*.avro #table without partition
 https://storageaccountname.blob.core.windows.net/my-container/foo/tests/{table}/*/*.avro #table where partitions are not specified
 https://storageaccountname.blob.core.windows.net/my-container/foo/tests/{table}/*.* # table where no partitions as well as data type specified
@@ -209,6 +209,26 @@ If you are ingesting datasets from AWS S3, we recommend running the ingestion on
 
 :::
 
+#### File type detection
+
+The format of a file is detected from its name. The connector first checks the apparent extension (everything after the last dot) and accepts it only if it matches one of the supported file types above. For files compressed with `.gz`, `.gzip`, or `.bz2` (when `enable_compression` is enabled on the path_spec, which is the default), the compression suffix is stripped and the inner extension is checked the same way (so `data.json.gz` is treated as JSON). Extension matching is case-insensitive.
+
+File names whose stem contains dots — for example `events.account.update-2026-05-27-<hash>.gz` — are **not** misinterpreted as having an extension of `.update-2026-05-27-<hash>`. When compression is enabled, such files fall back to `path_spec.default_extension` if it is set, and are skipped otherwise; when compression is disabled, compressed files are skipped. When `default_extension` is set, any other file whose format cannot be inferred from its name is parsed as that format, including stray files such as `.crc` checksums or `.txt` manifests; use the path_spec `exclude` patterns to filter those out.
+
+#### Compressed files
+
+When `path_spec.enable_compression` is `true` (the default), the connector transparently reads compressed files whose inner content is one of the supported file types. Supported compression formats are `.gz` (and its `.gzip` alias), `.bz2`, and `.zip`.
+
+For `.zip` archives:
+
+- Only the **first entry with a supported extension** is read. If an archive contains more than one supported entry, a warning is added to the ingestion report and only the first is processed.
+- The archive is selected by its name like any other compressed file, so name it with the inner format (`data.csv.zip`) or set `default_extension` for bare `archive.zip` files. The member that is read is the first one whose extension is in `file_types`, and its extension decides how it is parsed.
+- macOS `__MACOSX/` and `._*` metadata members are ignored.
+- Only the bytes needed (the central directory and the selected entry) are downloaded from Azure Blob Storage via range requests, so large archives are not fully downloaded for schema inference.
+- To guard against zip-bomb archives, an entry whose **uncompressed** size exceeds `path_spec.max_zip_entry_size` (default 512 MiB) is skipped with a warning. Increase this value if you need to read larger entries.
+
+Set `path_spec.enable_compression` to `false` to skip compressed files; they are not ingested.
+
 #### Compatibility
 
 Profiling is a pure-Python implementation (built on `pyarrow` and Apache DataSketches) and does not require Spark, Hadoop, PyDeequ, or any JVM. There is nothing extra to install beyond the `abs` extra. Distinct counts and quantiles/histograms are approximate (DataSketches), matching the precision the previous Spark/Deequ profiler provided.
@@ -220,3 +240,24 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 ### Troubleshooting
 
 If ingestion fails, validate credentials, permissions, connectivity, and scope filters first. Then review ingestion logs for source-specific errors and adjust configuration accordingly.
+
+#### When a folder cannot be listed
+
+For a path spec with a `{table}` placeholder and `sample_files` on (the default), if one folder or table cannot be listed, ingestion skips only that one and carries on with the rest.
+
+| What happened                                                                                                         | Result                                                                           | Stale-metadata removal                                                                 |
+| --------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| One folder or table could not be listed (a dropped connection or timeout, or a folder ACL that denies access)         | Warning `Failed to list Azure Blob Storage folder`. Everything else is ingested. | That folder's datasets from the last run are kept. All folder containers are kept too. |
+| The container does not exist in the storage account (renamed, mistyped or deleted)                                    | Failure `Missing container`.                                                     | Nothing is soft-deleted.                                                               |
+| No path spec ingested anything, and each one had a failed listing                                                     | Failure `Nothing ingested after failed listings`.                                | Nothing is soft-deleted.                                                               |
+| Credentials were rejected, a firewall, IP rule or SAS token blocks the account, or the account host cannot be reached | The run stops.                                                                   | Nothing is soft-deleted.                                                               |
+
+Datasets in a skipped folder were not seen in this run. They are kept so that stale-metadata removal does not soft-delete them. They are removed only after a later run lists that folder and no longer finds them. Stale-metadata removal only runs with `stateful_ingestion.remove_stale_metadata` enabled.
+
+When the listing that fails expands a wildcard inside a folder name, the folder kept is the one being listed, not the folders that match the name. For `data/sales_*/{table}/`, a failure keeps everything under `data/`, and at the container root it keeps the whole container for that run.
+
+Folder containers are named by a hash of their path, so a skipped one cannot be told apart from the rest. In a run with any skipped listing, no stale container is soft-deleted, even under folders that were read. They are cleaned up by the next run without a skipped listing.
+
+A path spec without a `{table}` placeholder, or with `sample_files: false`, lists the container in one pass, so any listing error ends the run. A missing container is reported as the failure above instead.
+
+A recipe reads one container, so a missing container means nothing was read at all, and the run fails rather than soft-deleting every dataset. If you deleted the container on purpose, remove it from the ingestion recipe.

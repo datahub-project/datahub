@@ -7,12 +7,14 @@ import com.datahub.authorization.DisjunctivePrivilegeGroup;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.application.ApplicationProperties;
 import com.linkedin.businessattribute.BusinessAttributeInfo;
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Documentation;
 import com.linkedin.common.DocumentationAssociation;
 import com.linkedin.common.DocumentationAssociationArray;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.container.EditableContainerProperties;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
@@ -20,6 +22,7 @@ import com.linkedin.datahub.graphql.generated.SubResourceType;
 import com.linkedin.dataproduct.DataProductProperties;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.domain.DomainProperties;
+import com.linkedin.entity.Aspect;
 import com.linkedin.glossary.GlossaryNodeInfo;
 import com.linkedin.glossary.GlossaryTermInfo;
 import com.linkedin.identity.CorpGroupEditableInfo;
@@ -33,11 +36,16 @@ import com.linkedin.ml.metadata.EditableMLModelGroupProperties;
 import com.linkedin.ml.metadata.EditableMLModelProperties;
 import com.linkedin.ml.metadata.EditableMLPrimaryKeyProperties;
 import com.linkedin.notebook.EditableNotebookProperties;
+import com.linkedin.query.QueryProperties;
+import com.linkedin.query.QuerySubject;
+import com.linkedin.query.QuerySubjects;
 import com.linkedin.schema.EditableSchemaFieldInfo;
 import com.linkedin.schema.EditableSchemaMetadata;
 import com.linkedin.tag.TagProperties;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -412,6 +420,56 @@ public class DescriptionUtils {
         context, targetUrn.getEntityType(), targetUrn.toString(), orPrivilegeGroups);
   }
 
+  /** Anyone who may update the Query through updateQuery may also edit its description. */
+  public static boolean isAuthorizedToUpdateQueryDescription(
+      @Nonnull QueryContext context, @Nonnull Urn queryUrn) {
+    if (isAuthorizedToUpdateDescription(context, queryUrn)) {
+      return true;
+    }
+    final OperationContext opContext = context.getOperationContext();
+    final Aspect subjectsAspect =
+        opContext
+            .getAspectRetriever()
+            .getLatestAspectObject(opContext, queryUrn, Constants.QUERY_SUBJECTS_ASPECT_NAME);
+    if (subjectsAspect == null) {
+      return false;
+    }
+    final List<Urn> subjectUrns =
+        new QuerySubjects(subjectsAspect.data())
+            .getSubjects().stream().map(QuerySubject::getEntity).toList();
+    return AuthorizationUtils.canUpdateQuery(queryUrn, subjectUrns, null, context);
+  }
+
+  public static void updateQueryDescription(
+      @Nonnull OperationContext opContext,
+      String newDescription,
+      Urn resourceUrn,
+      Urn actor,
+      EntityService<?> entityService) {
+    QueryProperties properties =
+        (QueryProperties)
+            EntityUtils.getAspectFromEntity(
+                opContext,
+                resourceUrn.toString(),
+                Constants.QUERY_PROPERTIES_ASPECT_NAME,
+                entityService,
+                null);
+    if (properties == null) {
+      throw new IllegalArgumentException(
+          String.format("Failed to update description. Query %s does not exist.", resourceUrn));
+    }
+    properties.setDescription(newDescription);
+    properties.setLastModified(
+        new AuditStamp().setTime(System.currentTimeMillis()).setActor(actor));
+    persistAspect(
+        opContext,
+        resourceUrn,
+        Constants.QUERY_PROPERTIES_ASPECT_NAME,
+        properties,
+        actor,
+        entityService);
+  }
+
   public static void updateMlModelDescription(
       @Nonnull OperationContext opContext,
       String newDescription,
@@ -592,6 +650,32 @@ public class DescriptionUtils {
         applicationProperties,
         actor,
         entityService);
+  }
+
+  /**
+   * Sets the description on a catalog entity whose description lives on its ingested properties
+   * aspect (there is no separate editable-properties aspect). The next ingestion run overwrites it.
+   */
+  public static <T extends RecordTemplate> void updateCatalogEntityDescription(
+      @Nonnull OperationContext opContext,
+      String newDescription,
+      Urn resourceUrn,
+      Urn actor,
+      EntityService<?> entityService,
+      @Nonnull String aspectName,
+      @Nonnull T emptyAspect,
+      @Nonnull BiConsumer<T, String> setDescription) {
+    @SuppressWarnings("unchecked")
+    T properties =
+        (T)
+            EntityUtils.getAspectFromEntity(
+                opContext, resourceUrn.toString(), aspectName, entityService, emptyAspect);
+    if (properties == null) {
+      log.warn("Failed to read {} for {}; skipping description update", aspectName, resourceUrn);
+      return;
+    }
+    setDescription.accept(properties, newDescription);
+    persistAspect(opContext, resourceUrn, aspectName, properties, actor, entityService);
   }
 
   public static void updateBusinessAttributeDescription(

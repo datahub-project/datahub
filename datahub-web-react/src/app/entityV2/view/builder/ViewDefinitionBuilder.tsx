@@ -26,13 +26,21 @@ import { LogicalPredicate } from '@app/sharedV2/queryBuilder/builder/types';
 
 import { LogicalOperator } from '@types';
 
+// The minimum height (with the bottom padding) fits the group header and one condition row, so the
+// modal body scrolls rather than squeezing them when the form above is tall. Squeezed, the row sits
+// below the scroll edge, and its selects, which render only once in view, have no size.
 const ScrollableFiltersWrapper = styled.div`
     max-height: 300px;
+    min-height: 130px;
     overflow-y: auto;
     padding-bottom: 20px;
 `;
 
 const ReadOnlyWrapper = styled.div`
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
     pointer-events: none;
     opacity: 0.75;
 `;
@@ -166,10 +174,10 @@ export const ViewDefinitionBuilder = ({ mode, state, updateState }: Props) => {
     if (isDisabled) {
         return (
             <ReadOnlyWrapper>
-                <ButtonTabs tabs={tabs} defaultKey={activeTab} onTabClick={handleTabChange} />
+                <ButtonTabs tabs={tabs} defaultKey={activeTab} onTabClick={handleTabChange} fillHeight />
             </ReadOnlyWrapper>
         );
     }
 
-    return <ButtonTabs tabs={tabs} defaultKey={activeTab} onTabClick={handleTabChange} />;
+    return <ButtonTabs tabs={tabs} defaultKey={activeTab} onTabClick={handleTabChange} fillHeight />;
 };

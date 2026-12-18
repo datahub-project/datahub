@@ -3,6 +3,8 @@ import i18next from 'i18next';
 import { EntityType } from '@types';
 
 export const FILTER_URL_PREFIX = 'filter_';
+/** Search results page URL parameter that names the search template, when the override is allowed. */
+export const SEARCH_TEMPLATE_PARAM = 'searchTemplate';
 export const SEARCH_FOR_ENTITY_PREFIX = 'SEARCH__';
 export const EXACT_SEARCH_PREFIX = 'EXACT__';
 
@@ -34,6 +36,7 @@ const EDITED_FIELD_DESCRIPTIONS_FILTER_NAME = 'editedFieldDescriptions';
 export const DESCRIPTION_FILTER_NAME = 'description';
 export const REMOVED_FILTER_NAME = 'removed';
 export const ORIGIN_FILTER_NAME = 'origin';
+export const ENV_FILTER_NAME = 'env';
 export const DEGREE_FILTER_NAME = 'degree';
 export const BROWSE_PATH_V2_FILTER_NAME = 'browsePathV2';
 export const HAS_ACTIVE_INCIDENTS_FILTER_NAME = 'hasActiveIncidents';

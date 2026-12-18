@@ -1,8 +1,9 @@
 """REST API client for Microsoft Fabric OneLake."""
 
 import logging
+import math
 import time
-from typing import Callable, Dict, Iterator, Optional, Tuple, TypeVar
+from typing import Callable, Dict, Iterator, Optional, Set, Tuple, TypeVar
 
 import requests
 
@@ -23,8 +24,27 @@ from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeClientRe
 
 logger = logging.getLogger(__name__)
 
+
+class IncompleteCatalogListing(Exception):
+    """The OneLake catalog listing did not finish.
+
+    A partial page or an empty response from a failed request is not the full
+    set of tables. Callers must surface this as a source failure so stale
+    entity removal does not soft-delete tables that were never listed.
+    """
+
+
 # OneLake Delta Table APIs base URL
 ONELAKE_TABLE_API_BASE_URL = "https://onelake.table.fabric.microsoft.com"
+
+# A schema shortcut's target can be unreadable (403) or deleted (404) while the
+# rest of the lakehouse is fine.
+_SCHEMA_SKIP_STATUS_CODES = frozenset({403, 404})
+
+# The HTTP errors this module logs carry their status and operation, not the
+# response body: an error body can echo request details. BaseFabricClient.get
+# still logs the body on the same path (a shared fix is pending), so the probe
+# silences that logger.
 
 # Page size requested from the Unity Catalog list endpoints (`max_results`).
 # The service may return fewer and caps large values; paging continues until
@@ -36,6 +56,9 @@ ONELAKE_CATALOG_PAGE_SIZE = 1000
 # the operation longer than a single HTTP timeout.
 _LRO_POLL_SLEEP_CAP_SEC = 15
 _LRO_MIN_DEADLINE_SEC = 120
+# Fabric spells the cancelled state "Cancelled" in docs and "Canceled" in some
+# responses; both are terminal, so polling them only waits out the deadline.
+_LRO_TERMINAL_FAILURE_STATES = frozenset({"Failed", "Canceled", "Cancelled"})
 
 
 class OneLakeClient(BaseFabricClient):
@@ -58,6 +81,7 @@ class OneLakeClient(BaseFabricClient):
             report: Optional OneLake client report
         """
         super().__init__(auth_helper, timeout, report)
+        self._schemas_enabled: Dict[Tuple[str, str], bool] = {}
 
     def get_base_endpoint(self) -> str:
         """Get the base API endpoint for OneLake client."""
@@ -161,6 +185,17 @@ class OneLakeClient(BaseFabricClient):
             factory=FabricWarehouse,
         )
 
+    def is_lakehouse_schemas_enabled(
+        self, workspace_id: str, lakehouse_id: str
+    ) -> bool:
+        # Cached: both table listing and shortcut parsing need it per lakehouse.
+        key = (workspace_id, lakehouse_id)
+        if key not in self._schemas_enabled:
+            self._schemas_enabled[key] = self._is_lakehouse_schemas_enabled(
+                workspace_id, lakehouse_id
+            )
+        return self._schemas_enabled[key]
+
     def list_notebooks(self, workspace_id: str) -> Iterator[FabricNotebook]:
         """List notebooks in a workspace.
 
@@ -233,9 +268,9 @@ class OneLakeClient(BaseFabricClient):
             if state == "Succeeded":
                 result = self.get(f"operations/{operation_id}/result")
                 return result.json()
-            if state == "Failed":
+            if state in _LRO_TERMINAL_FAILURE_STATES:
                 error = body.get("error") or body
-                raise RuntimeError(f"Notebook definition request failed: {error}")
+                raise RuntimeError(f"Notebook definition request {state}: {error}")
             if time.monotonic() >= deadline:
                 raise TimeoutError(
                     f"Timed out waiting for notebook definition operation {operation_id}"
@@ -247,6 +282,9 @@ class OneLakeClient(BaseFabricClient):
                 delay = float(retry_after) if retry_after else 2
             except ValueError:
                 delay = 2
+            # "0" would busy-poll, and a negative or NaN value makes sleep raise.
+            if not math.isfinite(delay) or delay < 1:
+                delay = 1
             time.sleep(min(delay, _LRO_POLL_SLEEP_CAP_SEC))
 
     def _is_lakehouse_schemas_enabled(
@@ -279,14 +317,17 @@ class OneLakeClient(BaseFabricClient):
     def _paginate_unity_catalog(
         self,
         url: str,
-        params: dict[str, str],
+        params: Dict[str, str],
         items_key: str,
         description: str,
-    ) -> Iterator[dict]:
+    ) -> Iterator[Dict]:
         """Yield every item from a paginated OneLake Unity Catalog list endpoint.
 
         The list endpoints return at most one page per call and carry the next
         page in `next_page_token`. The token is sent back as `page_token`.
+        Names are unique within one listing, so an item whose name was already
+        yielded is skipped: a server that ignores `page_token` and returns the
+        same page again would otherwise emit every table twice.
         Reference: https://learn.microsoft.com/en-us/fabric/onelake/table-apis/delta-table-apis-overview
 
         Args:
@@ -298,22 +339,27 @@ class OneLakeClient(BaseFabricClient):
         Yields:
             Item dictionaries from each page
         """
-        headers = {}
-        try:
-            # Use Storage audience for OneLake Table APIs
-            headers["Authorization"] = self.auth_helper.get_authorization_header(
-                scope=ONELAKE_STORAGE_SCOPE
-            )
-        except Exception as e:
-            logger.error(f"Failed to get authorization header: {e}")
-            raise
-
         request_params = dict(params)
         request_params["max_results"] = str(ONELAKE_CATALOG_PAGE_SIZE)
         page = 1
         total = 0
-        seen_tokens: set[str] = set()
+        seen_tokens: Set[str] = set()
+        seen_names: Set[str] = set()
         while True:
+            # A large catalog can outlive the token from the first page.
+            try:
+                headers = {
+                    "Authorization": self.auth_helper.get_authorization_header(
+                        scope=ONELAKE_STORAGE_SCOPE
+                    )
+                }
+            except Exception as e:
+                logger.error(f"Failed to get authorization header: {e}")
+                raise
+
+            # These requests go to the OneLake host, not through _request, so
+            # count them here. Callers count the failures.
+            self.report.report_request()
             response = self._session.get(
                 url, headers=headers, params=request_params, timeout=self.timeout
             )
@@ -321,20 +367,29 @@ class OneLakeClient(BaseFabricClient):
             data = response.json()
 
             items = data.get(items_key, []) or []
-            total += len(items)
             logger.debug(f"Page {page}: got {len(items)} item(s) for {description}")
-            yield from items
+            for item in items:
+                name = item.get("name")
+                if name in seen_names:
+                    logger.debug(
+                        f"Skipping repeated {name} while listing {description}"
+                    )
+                    continue
+                if name:
+                    seen_names.add(name)
+                total += 1
+                yield item
 
             next_token = data.get("next_page_token")
             if not next_token:
                 break
             if next_token in seen_tokens:
-                # Guard against an endpoint that keeps returning the same token.
-                logger.warning(
+                # A repeated token means the catalog is truncated. Returning the
+                # pages already seen would look like a complete listing.
+                raise IncompleteCatalogListing(
                     f"Repeated page token while listing {description}; stopping "
                     f"after {page} page(s)."
                 )
-                break
             seen_tokens.add(next_token)
             request_params["page_token"] = next_token
             page += 1
@@ -346,7 +401,7 @@ class OneLakeClient(BaseFabricClient):
         workspace_id: str,
         item_id: str,
         item_label: str = "lakehouse",
-        missing_ok: bool = False,
+        on_missing: Optional[Callable[[str], None]] = None,
     ) -> Iterator[str]:
         """List schemas in a lakehouse or warehouse using OneLake Delta Table APIs.
 
@@ -356,7 +411,8 @@ class OneLakeClient(BaseFabricClient):
             workspace_id: Workspace GUID
             item_id: Lakehouse or Warehouse GUID
             item_label: Used in log messages
-            missing_ok: When True, a 404 yields nothing instead of failing
+            on_missing: When set, a 404 (no OneLake catalog for the item)
+                yields nothing and this is told why, instead of failing
 
         Yields:
             Schema names
@@ -380,15 +436,21 @@ class OneLakeClient(BaseFabricClient):
                     yield schema_name
 
         except requests.exceptions.HTTPError as e:
-            if missing_ok and e.response is not None and e.response.status_code == 404:
-                logger.warning(
-                    f"{item_label.capitalize()} {item_id} has no OneLake schema catalog "
-                    "(404). Tables will not be listed for this item."
+            if e.response is None:
+                self.report.report_error()
+                logger.error(f"Failed to list schemas for {item_label} {item_id}: {e}")
+                raise
+            if on_missing is not None and e.response.status_code == 404:
+                # Status and operation only: the response body can echo
+                # request details.
+                on_missing(
+                    f"{item_label} {item_id} has no OneLake schema catalog "
+                    f"(HTTP 404), so no tables are listed for it"
                 )
                 return
             self.report.report_error()
             logger.error(
-                f"HTTP error {e.response.status_code} listing schemas for {item_label} {item_id}: {e.response.text}"
+                f"HTTP error {e.response.status_code} listing schemas for {item_label} {item_id}"
             )
             raise
         except Exception as e:
@@ -443,9 +505,15 @@ class OneLakeClient(BaseFabricClient):
                     )
 
         except requests.exceptions.HTTPError as e:
+            if e.response is None:
+                self.report.report_error()
+                logger.error(
+                    f"Failed to list tables in schema {schema_name} for {item_label} {item_id}: {e}"
+                )
+                raise
             self.report.report_error()
             logger.error(
-                f"HTTP error {e.response.status_code} listing tables in schema {schema_name} for {item_label} {item_id}: {e.response.text}"
+                f"HTTP error {e.response.status_code} listing tables in schema {schema_name} for {item_label} {item_id}"
             )
             raise
         except Exception as e:
@@ -455,8 +523,47 @@ class OneLakeClient(BaseFabricClient):
             )
             raise
 
+    def _list_tables_of_schemas_enabled_lakehouse(
+        self,
+        workspace_id: str,
+        lakehouse_id: str,
+        *,
+        on_schema_refused: Optional[Callable[[str, int], None]],
+    ) -> Iterator[FabricTable]:
+        # Aborting on one refused schema would drop every readable schema after it.
+        for schema_name in self._list_schemas_via_onelake_api(
+            workspace_id, lakehouse_id
+        ):
+            try:
+                # Materialised so a refusal raises before any table is yielded.
+                tables = list(
+                    self._list_tables_per_schema_via_onelake_api(
+                        workspace_id, lakehouse_id, schema_name
+                    )
+                )
+            except requests.exceptions.HTTPError as e:
+                # Auth, throttling and server errors are not confined to this schema.
+                if (
+                    e.response is None
+                    or e.response.status_code not in _SCHEMA_SKIP_STATUS_CODES
+                    or on_schema_refused is None
+                ):
+                    raise
+                logger.warning(
+                    f"Skipping schema {schema_name} of lakehouse {lakehouse_id}: "
+                    f"table listing failed (HTTP {e.response.status_code})"
+                )
+                on_schema_refused(schema_name, e.response.status_code)
+                continue
+            yield from tables
+
     def list_lakehouse_tables(
-        self, workspace_id: str, lakehouse_id: str
+        self,
+        workspace_id: str,
+        lakehouse_id: str,
+        *,
+        on_degraded: Optional[Callable[[str], None]] = None,
+        on_schema_refused: Optional[Callable[[str, int], None]] = None,
     ) -> Iterator[FabricTable]:
         """List all tables in a lakehouse.
 
@@ -471,6 +578,11 @@ class OneLakeClient(BaseFabricClient):
         Args:
             workspace_id: Workspace GUID
             lakehouse_id: Lakehouse GUID
+            on_degraded: Told when a refused listing is returned as empty, so
+                a caller that must not mistake that for "no tables" can say so.
+            on_schema_refused: Told the name and HTTP status of each schema whose
+                table listing failed with 403 or 404 and was skipped. Without it,
+                such a failure raises.
 
         Yields:
             FabricTable objects
@@ -478,32 +590,46 @@ class OneLakeClient(BaseFabricClient):
         logger.info(f"Listing tables for lakehouse {lakehouse_id}")
 
         # Check if schemas are enabled
-        schemas_enabled = self._is_lakehouse_schemas_enabled(workspace_id, lakehouse_id)
+        schemas_enabled = self.is_lakehouse_schemas_enabled(workspace_id, lakehouse_id)
 
         if schemas_enabled:
             logger.info(
                 f"Lakehouse {lakehouse_id} has schemas enabled, using OneLake Delta Table APIs"
             )
-            # List schemas, then tables per schema
             try:
-                for schema_name in self._list_schemas_via_onelake_api(
-                    workspace_id, lakehouse_id
-                ):
-                    yield from self._list_tables_per_schema_via_onelake_api(
-                        workspace_id, lakehouse_id, schema_name
-                    )
+                yield from self._list_tables_of_schemas_enabled_lakehouse(
+                    workspace_id,
+                    lakehouse_id,
+                    on_schema_refused=on_schema_refused,
+                )
             except requests.exceptions.HTTPError as e:
-                # If OneLake APIs fail with 401/403, it might be an authentication/permission issue
-                # Log warning and return empty (don't fail the entire ingestion)
-                if e.response.status_code in (401, 403):
+                # 401/403 is not an empty lakehouse. During ingestion,
+                # returning nothing would soft-delete every table previously
+                # ingested for this item, so raise instead. The probe passes
+                # on_degraded and reports the refusal itself.
+                if e.response is not None and e.response.status_code in (401, 403):
                     logger.warning(
                         f"OneLake Delta Table APIs require additional permissions or different authentication. "
-                        f"Unable to list tables for schemas-enabled lakehouse {lakehouse_id}. "
-                        f"Error: {e.response.text}. "
+                        f"Unable to list tables for schemas-enabled lakehouse {lakehouse_id} "
+                        f"(HTTP {e.response.status_code}). "
                         f"Please ensure your identity has 'Lakehouse.Read.All' or 'Lakehouse.ReadWrite.All' permissions."
                     )
-                    # Return empty iterator instead of raising
-                    return
+                    if on_degraded is not None:
+                        # Status and operation only: the response body can
+                        # echo request details.
+                        on_degraded(
+                            f"OneLake table API returned HTTP "
+                            f"{e.response.status_code} for schemas-enabled lakehouse "
+                            f"{lakehouse_id}, so its table list may be partial or "
+                            f"empty. The identity needs Lakehouse.Read.All (or "
+                            f"ReadWrite.All)."
+                        )
+                        return
+                    raise IncompleteCatalogListing(
+                        f"OneLake Delta Table APIs denied listing tables for "
+                        f"schemas-enabled lakehouse {lakehouse_id} "
+                        f"(HTTP {e.response.status_code})."
+                    ) from e
                 else:
                     logger.error(
                         f"Failed to list tables for schemas-enabled lakehouse {lakehouse_id}: {e}"
@@ -565,14 +691,17 @@ class OneLakeClient(BaseFabricClient):
                         f"Lakehouse {lakehouse_id} appears to have schemas enabled (detection failed), "
                         "falling back to OneLake Delta Table APIs"
                     )
+                    # The source reads this cache after the listing to match
+                    # shortcuts; it must see what the listing found, not the
+                    # failed detection.
+                    self._schemas_enabled[(workspace_id, lakehouse_id)] = True
                     # Fallback to schema-based approach
                     try:
-                        for schema_name in self._list_schemas_via_onelake_api(
-                            workspace_id, lakehouse_id
-                        ):
-                            yield from self._list_tables_per_schema_via_onelake_api(
-                                workspace_id, lakehouse_id, schema_name
-                            )
+                        yield from self._list_tables_of_schemas_enabled_lakehouse(
+                            workspace_id,
+                            lakehouse_id,
+                            on_schema_refused=on_schema_refused,
+                        )
                     except Exception as fallback_error:
                         logger.error(
                             f"Failed to list tables using fallback method for lakehouse {lakehouse_id}: {fallback_error}"
@@ -581,7 +710,7 @@ class OneLakeClient(BaseFabricClient):
                 else:
                     self.report.report_error()
                     logger.error(
-                        f"HTTP error {e.response.status_code} listing tables for lakehouse {lakehouse_id}: {e.response.text}"
+                        f"HTTP error {e.response.status_code} listing tables for lakehouse {lakehouse_id}"
                     )
                     raise
             except Exception as e:
@@ -642,7 +771,11 @@ class OneLakeClient(BaseFabricClient):
         return data.get("displayName") or None
 
     def list_warehouse_tables(
-        self, workspace_id: str, warehouse_id: str
+        self,
+        workspace_id: str,
+        warehouse_id: str,
+        *,
+        on_degraded: Optional[Callable[[str], None]] = None,
     ) -> Iterator[FabricTable]:
         """List all tables in a warehouse via the OneLake Delta Table APIs.
 
@@ -653,25 +786,35 @@ class OneLakeClient(BaseFabricClient):
 
         System schemas (`sys`, `INFORMATION_SCHEMA`, `queryinsights`) are
         skipped. A 404 means the item has no OneLake catalog (for example a
-        staging warehouse) and yields nothing.
+        staging warehouse): it is logged and the warehouse yields no tables.
 
         Reference: https://learn.microsoft.com/en-us/fabric/onelake/table-apis/delta-table-apis-overview
 
         Args:
             workspace_id: Workspace GUID
             warehouse_id: Warehouse GUID
+            on_degraded: Told when a 404 is returned as empty, so a caller
+                that must not mistake that for "no tables" can say so.
 
         Yields:
             FabricTable objects
         """
         logger.info(f"Listing tables for warehouse {warehouse_id}")
         system_schemas = {name.lower() for name in FABRIC_SYSTEM_SCHEMAS}
+
+        # Ingestion passes no on_degraded and still gets an empty result for a
+        # warehouse without a catalog; the probe passes one so it can say so.
+        def warehouse_missing(message: str) -> None:
+            logger.warning(f"{message[0].upper()}{message[1:]}.")
+            if on_degraded is not None:
+                on_degraded(message)
+
         try:
             for schema_name in self._list_schemas_via_onelake_api(
                 workspace_id,
                 warehouse_id,
                 item_label="warehouse",
-                missing_ok=True,
+                on_missing=warehouse_missing,
             ):
                 if schema_name.lower() in system_schemas:
                     logger.debug(
@@ -685,5 +828,7 @@ class OneLakeClient(BaseFabricClient):
                     item_label="warehouse",
                 )
         except Exception as e:
-            logger.error(f"Failed to list tables for warehouse {warehouse_id}: {e}")
+            logger.error(
+                f"Failed to list tables for warehouse {warehouse_id} ({type(e).__name__})"
+            )
             raise

@@ -1,8 +1,10 @@
 package com.linkedin.metadata.event;
 
+import com.datahub.authentication.Authentication;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.entity.ebean.batch.AttributedActorHeaders;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.usage.instrumentation.UsageMetadataChangeProposalEnricher;
@@ -94,6 +96,18 @@ public abstract class EventProducer {
       @Nonnull final Urn urn,
       @Nonnull MetadataChangeProposal metadataChangeProposal) {
     UsageMetadataChangeProposalEnricher.enrich(opContext, metadataChangeProposal);
+    // The MCE consumer writes queued proposals with system credentials; this is the last point
+    // where the authenticated caller is known. Overwrites any client-supplied value. A non-system
+    // caller with no session actor must not keep a client-supplied header. System auth keeps an
+    // existing header so the original caller survives the queue.
+    Authentication session = opContext.getSessionAuthentication();
+    if (!opContext.isSystemAuth()) {
+      if (session != null && session.getActor() != null) {
+        AttributedActorHeaders.stamp(metadataChangeProposal, session.getActor().toUrnStr());
+      } else {
+        AttributedActorHeaders.strip(metadataChangeProposal);
+      }
+    }
     return doProduceMetadataChangeProposal(opContext, urn, metadataChangeProposal);
   }
 
@@ -139,6 +153,16 @@ public abstract class EventProducer {
       @Nonnull OperationContext opContext,
       @Nonnull MetadataChangeProposal mcp,
       @Nonnull Set<Throwable> throwables);
+
+  /**
+   * The record key of a failed proposal: its urn, or its entity type when it has none. A proposal
+   * may carry only an entityKeyAspect, and validation fills in its urn only for an entity type this
+   * version knows, so one that failed before that still reaches the failure topic.
+   */
+  @Nonnull
+  protected static String failedProposalKey(@Nonnull MetadataChangeProposal mcp) {
+    return mcp.getEntityUrn() != null ? mcp.getEntityUrn().toString() : mcp.getEntityType();
+  }
 
   /**
    * Produces a generic platform "event".

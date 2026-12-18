@@ -7,6 +7,7 @@ from unittest import mock
 
 import google.auth.exceptions
 import pytest
+from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
 from datahub.ingestion.api.common import PipelineContext
@@ -19,6 +20,8 @@ from datahub.ingestion.source.gcs.gcs_source import (
     GCSSource,
     GCSSourceConfig,
     _register_gcs_oauth_before_send,
+    build_gcs_aws_connection_config,
+    equivalent_s3_path_specs,
 )
 
 
@@ -211,6 +214,30 @@ def test_gcs_path_spec_pattern_matching():
     # Convert the path spec pattern to glob format (similar to what PathSpec.glob_include does)
     glob_pattern = re.sub(r"\{[^}]+\}", "*", s3_path_spec.include)
     assert pathlib.PurePath(normalized_uri).match(glob_pattern)
+
+
+def test_gcs_propagates_compression_path_spec_fields():
+    """GCS→S3 path-spec translation must carry compression settings, including the
+    zip-bomb guard, so a .zip recipe behaves the same on GCS as on S3."""
+    ctx = PipelineContext(run_id="test-gcs")
+    # enable_compression defaults to True, so set it to a non-default value to
+    # prove the field is actually copied during translation (not just defaulted).
+    source = {
+        "path_specs": [
+            {
+                "include": "gs://test-bucket/data/{table}/*.csv.zip",
+                "enable_compression": False,
+                "max_zip_entry_size": 1234,
+            }
+        ],
+        "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+    }
+
+    gcs_source = GCSSource.create(source, ctx)
+    s3_path_spec = gcs_source.s3_source.source_config.path_specs[0]
+
+    assert s3_path_spec.enable_compression is False
+    assert s3_path_spec.max_zip_entry_size == 1234
 
 
 def test_gcs_source_preserves_gs_uris():
@@ -747,3 +774,138 @@ def test_gcs_oauth_aws_config_raises_without_creds():
 
         with pytest.raises(RuntimeError, match="_gcs_oauth_credentials must be set"):
             config.get_s3_client()
+
+
+def test_client_config_is_built_from_the_config_alone() -> None:
+    config = GCSSourceConfig.model_validate(
+        {
+            "path_specs": [{"include": "gs://my-bucket/data/{table}/*.parquet"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        }
+    )
+    aws_config = build_gcs_aws_connection_config(config)
+    assert aws_config.aws_endpoint_url == "https://storage.googleapis.com"
+    assert aws_config.aws_access_key_id == "id"
+
+
+@mock.patch("google.auth.default")
+def test_adc_client_config_carries_the_oauth_credentials(
+    mock_default: mock.MagicMock,
+) -> None:
+    creds = mock.MagicMock()
+    mock_default.return_value = (creds, "my-project")
+    aws_config = build_gcs_aws_connection_config(
+        GCSSourceConfig.model_validate(_VALID_ADC_CONFIG)
+    )
+    assert getattr(aws_config, "_gcs_oauth_credentials", None) is creds
+    assert getattr(aws_config, "_gcs_oauth_project_id", None) == "my-project"
+
+
+def test_equivalent_specs_match_what_the_source_ingests_with() -> None:
+    ctx = PipelineContext(run_id="test-gcs")
+    source = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://my-bucket/data/{table}"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "s"},
+        },
+        ctx,
+    )
+    probe_specs = equivalent_s3_path_specs(source.config.path_specs)
+    assert [s.include for s in probe_specs] == [
+        s.include for s in source.s3_source.source_config.path_specs
+    ]
+    source.close()
+
+
+def test_gcs_enable_schema_inference_defaults_to_true():
+    config = GCSSourceConfig.model_validate(
+        {
+            "path_specs": [{"include": "gs://bucket/{table}/*.parquet"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        }
+    )
+    assert config.enable_schema_inference is True
+
+
+def test_gcs_enable_schema_inference_forwarded_to_s3_config():
+    """enable_schema_inference=False must be forwarded to the underlying S3 config."""
+    graph = mock.MagicMock(spec=DataHubGraph)
+    ctx = PipelineContext(run_id="test-gcs", graph=graph, pipeline_name="test-gcs")
+
+    source = {
+        "path_specs": [{"include": "gs://bucket/{table}/*.parquet"}],
+        "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        "enable_schema_inference": False,
+    }
+    gcs_source = GCSSource.create(source, ctx)
+    assert gcs_source.s3_source.source_config.enable_schema_inference is False
+
+
+def test_gcs_reports_what_its_s3_source_skipped():
+    # Stale-entity removal reads GCSSource's report, so a bucket the inner S3Source
+    # skipped must be kept there too or it would be soft-deleted.
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    def skip_a_bucket():
+        gcs.s3_source._report_listing_error(
+            "s3://bucket-a/data/",
+            ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"),
+        )
+        gcs.s3_source.report.failure(
+            title="Nothing ingested after failed listings",
+            message="Every listing failed",
+        )
+        yield from ()
+
+    with mock.patch.object(
+        gcs.s3_source, "get_workunits_internal", side_effect=skip_a_bucket
+    ):
+        assert list(gcs.get_workunits_internal()) == []
+
+    report = gcs.get_report()
+    assert [w.title for w in report.warnings] == ["Failed to list S3 path"]
+    assert [f.title for f in report.failures] == [
+        "Nothing ingested after failed listings"
+    ]
+    assert report.paths_skipped_on_listing_error == 1
+    assert report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
+    )
+    assert not report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-b/data/t1,PROD)"
+    )
+
+
+def test_gcs_reports_what_its_s3_source_skipped_before_it_raised():
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    def skip_then_raise():
+        gcs.s3_source.report.warning(
+            title="Failed to list S3 path",
+            message="Listing this path failed",
+            context="s3://bucket-a/data/",
+        )
+        raise RuntimeError("stop")
+        yield
+
+    with (
+        mock.patch.object(
+            gcs.s3_source, "get_workunits_internal", side_effect=skip_then_raise
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        list(gcs.get_workunits_internal())
+
+    assert [w.title for w in gcs.get_report().warnings] == ["Failed to list S3 path"]

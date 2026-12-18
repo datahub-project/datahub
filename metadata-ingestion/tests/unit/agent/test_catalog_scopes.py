@@ -1,26 +1,39 @@
 """Each dialect's catalog surface, as its own connector declares it.
 
-The gate used to hold this centrally and got it wrong: Oracle and Teradata have no
-`information_schema` at all, so both advertised a `sql` command whose every
-legitimate query was refused. The cases below are drawn from what our own ingestion
+Declared per connector, not held centrally by the gate: Oracle and Teradata have no
+`information_schema` at all, so a central default refuses every legitimate query
+their `sql` command could take. The cases below are drawn from what our own ingestion
 code reads -- DBC.TablesV, DBA_TABLES, sys.tables -- and from the query-text
 surfaces sitting beside them in the same schemas.
 """
 
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Tuple, Type
 
 import pytest
+import sqlglot
 
 from datahub.ingestion.agent.filter_check import check_filters
-from datahub.ingestion.agent.probe_methods import _provider_class, config_class_for
+from datahub.ingestion.agent.probe_methods import (
+    _provider_class,
+    config_class_for,
+    run_probe_method,
+)
 from datahub.ingestion.agent.sql_gate import (
     INFORMATION_SCHEMA,
+    SESSION_TEXT_RELATIONS,
     CatalogScope,
     SqlScopeError,
     check_query_scope,
 )
 from datahub.ingestion.source.source_registry import source_registry
-from datahub.ingestion.source.sql.sqlalchemy_probe import sqlglot_dialect_for
+from datahub.ingestion.source.sql import sqlalchemy_probe
+from datahub.ingestion.source.sql.mysql import MySQLConfig
+from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
+from datahub.ingestion.source.sql.sql_generic import SQLAlchemyGenericConfig
+from datahub.ingestion.source.sql.sqlalchemy_probe import (
+    SqlAlchemyMetadataProbe,
+    sqlglot_dialect_for,
+)
 
 # (source_type, sqlglot platform, query, should the gate permit it)
 PERMITTED: List[Tuple[str, str, str]] = [
@@ -38,6 +51,43 @@ PERMITTED: List[Tuple[str, str, str]] = [
     ("mysql", "mysql", "SELECT table_name FROM information_schema.tables"),
     ("snowflake", "snowflake", "SELECT table_name FROM information_schema.tables"),
     ("snowflake", "snowflake", "SELECT * FROM snowflake.account_usage.tables"),
+    # The tags on one object, read in real time: ACCOUNT_USAGE.TAG_REFERENCES lags
+    # by up to two hours, which is too late to confirm a tag that was just applied.
+    (
+        "snowflake",
+        "snowflake",
+        "SELECT tag_name, tag_value FROM TABLE("
+        "my_db.information_schema.tag_references('my_db.my_schema.events', 'table'))",
+    ),
+    (
+        "snowflake",
+        "snowflake",
+        "SELECT tag_name, column_name FROM TABLE("
+        "information_schema.tag_references_all_columns('my_db.my_schema.events', 'table'))",
+    ),
+    # One column's tags, and a mixed-case database, which can only be written
+    # quoted: the quoted database is still in front of the system schema. Names
+    # inside the string argument are quoted as Snowflake expects them there.
+    (
+        "snowflake",
+        "snowflake",
+        "SELECT tag_name, tag_value FROM TABLE(my_db.information_schema.tag_references("
+        "'my_db.my_schema.events.col_a', 'column'))",
+    ),
+    (
+        "snowflake",
+        "snowflake",
+        'SELECT tag_name, column_name FROM TABLE("My_Db".information_schema.'
+        'tag_references_all_columns(\'"My_Db"."My_Schema"."Events"\', \'table\'))',
+    ),
+    # Joined beside a catalog relation, the function call parses inside a Lateral.
+    (
+        "snowflake",
+        "snowflake",
+        "SELECT t.table_name, r.tag_name FROM information_schema.tables AS t "
+        "JOIN LATERAL TABLE(information_schema.tag_references("
+        "'my_db.my_schema.events', 'table')) AS r",
+    ),
     # Emptiness here is how an agent tells Standard edition from Enterprise:
     # the view is never populated on Standard, so lineage and usage come back
     # silently empty while every privilege is present. Verified against both
@@ -267,6 +317,12 @@ REFUSED_USER_DATA: List[Tuple[str, str, str]] = [
 ]
 
 
+def _sql_config_class(source_type: str) -> Type[SQLCommonConfig]:
+    config_cls = config_class_for(source_type)
+    assert config_cls is not None and issubclass(config_cls, SQLCommonConfig)
+    return config_cls
+
+
 def _scope(source_type: str) -> CatalogScope:
     """Resolve the scope the way _enforce_gates does, which is off the provider.
 
@@ -283,7 +339,7 @@ def _scope(source_type: str) -> CatalogScope:
     declared = provider.__dict__.get("catalog_scope") if provider else None
     if isinstance(declared, CatalogScope):
         return declared
-    return config_class_for(source_type).probe_catalog_scope()
+    return _sql_config_class(source_type).probe_catalog_scope()
 
 
 @pytest.mark.parametrize("source_type,platform,query", PERMITTED)
@@ -325,6 +381,42 @@ def test_dialects_the_gate_cannot_resolve(platform: str) -> None:
         check_query_scope("SELECT tabname FROM syscat.tables", platform=platform)
 
 
+@pytest.mark.parametrize("platform", ["hana", "informix", "salesforce"])
+def test_a_platform_parsed_with_another_engines_grammar_is_refused(
+    platform: str,
+) -> None:
+    # sqlglot has no grammar for these, so DataHub parses them as a near-enough
+    # engine for lineage (HANA as Postgres). The gate would then fold names the
+    # way that engine does, not the way the platform does, and would trust an
+    # information_schema the platform may not reserve.
+    with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
+        check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
+
+
+@pytest.mark.parametrize("platform", ["timescaledb", "mariadb", "tidb", "mssql"])
+def test_a_platform_that_speaks_its_parse_dialect_still_resolves(
+    platform: str,
+) -> None:
+    # These map to another sqlglot name because they speak that language, not
+    # because sqlglot lacks one: TimescaleDB is Postgres, MariaDB and TiDB are
+    # MySQL, and "mssql" is sqlglot's "tsql".
+    check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
+
+
+def test_a_dialect_registered_outside_sqlglot_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Db2Source registers its own dialect under "db2" in sqlglot's process-wide
+    # registry when it is constructed. That must not make the gate start
+    # parsing DB2 queries against a scope written for another catalog.
+    from datahub.ingestion.source.sql.db2 import CustomDb2SqlGlotDialect
+
+    monkeypatch.setitem(sqlglot.Dialect.classes, "db2", CustomDb2SqlGlotDialect)
+
+    with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
+        check_query_scope("SELECT * FROM information_schema.tables", platform="db2")
+
+
 def test_cockroachdb_is_parsed_as_postgres_because_that_is_what_it_speaks():
     # Not a near-enough guess: CockroachDB implements the Postgres wire protocol and
     # dialect. Before the mapping its sql command failed closed on every query.
@@ -337,8 +429,10 @@ def test_cockroachdb_is_parsed_as_postgres_because_that_is_what_it_speaks():
     )
 
 
-# Sources reviewed as safe on the bare default scope -- a schema-level allow of
-# information_schema and nothing else. Safe here means: this dialect's
+# Sources reviewed as safe on a default scope -- a schema-level allow of
+# information_schema: the framework's bare CatalogScope(), or the SQL family's
+# (SQLCommonConfig.probe_catalog_scope); both withhold the MySQL protocol's
+# processlist and innodb_trx. Safe here means: this dialect's
 # information_schema holds schema shape only, with no view carrying the text of
 # user queries.
 #
@@ -357,6 +451,9 @@ _DEFAULT_SCOPE_REVIEWED = frozenset(
         "db2",
         "doris",
         "druid",
+        # The gate refuses HANA's dialect (sqlglot has none; DataHub parses it
+        # as Postgres), so this scope is never consulted. HANA's catalog is SYS,
+        # and its INFORMATION_SCHEMA is not reserved.
         "hana",
         "hive",
         "hive-metastore",
@@ -369,6 +466,10 @@ _DEFAULT_SCOPE_REVIEWED = frozenset(
         "starrocks",
         "tidb",
         "trino",
+        # Databricks: information_schema is reserved per catalog (users cannot
+        # create a lookalike), and holds object shape, tags and DDL only. Query
+        # text lives in system.query.history and identity in system.access.*,
+        # both outside this scope.
         "unity-catalog",
         "vertica",
     }
@@ -397,7 +498,7 @@ def _declared_scopes() -> Iterator[Tuple[str, CatalogScope]]:
         scope = provider.__dict__.get("catalog_scope")
         if not isinstance(scope, CatalogScope):
             try:
-                scope = config_class_for(source_type).probe_catalog_scope()
+                scope = _sql_config_class(source_type).probe_catalog_scope()
             except Exception:
                 continue
         if isinstance(scope, CatalogScope):
@@ -405,7 +506,7 @@ def _declared_scopes() -> Iterator[Tuple[str, CatalogScope]]:
 
 
 def test_a_source_on_the_default_scope_has_been_reviewed_for_it():
-    """Force a decision when a connector inherits the bare default.
+    """Force a decision when a connector inherits a default scope.
 
     Follows the pattern this repo already uses for sensitive config properties:
     rather than guess, require the classification to be explicit, and fail with
@@ -414,16 +515,24 @@ def test_a_source_on_the_default_scope_has_been_reviewed_for_it():
     A named-relation allowlist is safe by construction -- nothing arrives
     permitted. A schema-level allow is a denylist, so somebody has to have looked
     at that dialect's information_schema and confirmed it carries no query text.
+    Both defaults are that denylist: a SQL config inherits the family's, and a
+    provider of its own may declare the framework's bare one.
     """
-    default = CatalogScope()
+    defaults = {CatalogScope(), SQLCommonConfig.probe_catalog_scope()}
     unreviewed: List[str] = []
+    on_a_default: List[str] = []
     scanned = 0
     for source_type, scope in _declared_scopes():
         scanned += 1
-        if scope == default and source_type not in _DEFAULT_SCOPE_REVIEWED:
-            unreviewed.append(source_type)
+        if scope in defaults:
+            on_a_default.append(source_type)
+            if source_type not in _DEFAULT_SCOPE_REVIEWED:
+                unreviewed.append(source_type)
 
     assert scanned, "scanned no scopes at all, so this proved nothing"
+    # mysql inherits the SQL family's default: were it not found on a default,
+    # the comparison would match nothing and wave every source through.
+    assert "mysql" in on_a_default, "compared against no source's real default"
     assert "mysql" in _DEFAULT_SCOPE_REVIEWED, "the sanity anchor went missing"
     assert not unreviewed, (
         "these sources inherit the bare information_schema default without having "
@@ -490,7 +599,7 @@ def test_every_declared_relation_does_work():
 def test_the_postgres_declaration_is_inherited_by_its_derivatives():
     # One declaration covers three connectors; CockroachDB and TimescaleDB extend
     # PostgresConfig rather than restating it. Asserted on the named relations
-    # and on what they withhold, since pg_catalog is no longer allowed at schema
+    # and on what they withhold, since pg_catalog is not allowed at schema
     # level -- the derivatives must inherit the narrowing, not just the allowing.
     for source_type in ("postgres", "cockroachdb", "timescaledb"):
         scope = _scope(source_type)
@@ -501,11 +610,118 @@ def test_the_postgres_declaration_is_inherited_by_its_derivatives():
 
 
 def test_the_default_is_information_schema_and_nothing_else():
-    # What a connector that declares nothing gets: safe everywhere, and enough for a
-    # standard dialect.
+    # What a connector that declares nothing gets: enough for a standard
+    # dialect, minus the MySQL protocol's session-text views, so a provider
+    # outside the SQL family on a MySQL-protocol server cannot read them.
     scope = CatalogScope()
     assert scope.schemas == frozenset({INFORMATION_SCHEMA})
     assert scope.relations == frozenset()
+    assert scope.excluded_relations == SESSION_TEXT_RELATIONS
+    assert not scope.permits_path([INFORMATION_SCHEMA, "processlist"])
+    assert not scope.permits_path([INFORMATION_SCHEMA, "INNODB_TRX"])
+    assert scope.permits_path([INFORMATION_SCHEMA, "tables"])
+    assert not scope.split_dotted_identifiers
+
+
+# Reviewed to split a dotted identifier slot into path parts: the dialect's
+# parser leaves a path's dots inside one slot, and its identifiers cannot
+# contain a dot. Anywhere else the split turns a quoted user table named
+# "information_schema.tables" into a permitted path.
+_SPLITS_DOTTED_IDENTIFIERS_REVIEWED = frozenset({"bigquery"})
+
+
+def test_only_a_reviewed_source_splits_dotted_identifiers():
+    splitting = {
+        source_type
+        for source_type, scope in _declared_scopes()
+        if scope.split_dotted_identifiers
+    }
+    assert "bigquery" in splitting, "BigQuery's catalog queries would be refused"
+    assert splitting <= _SPLITS_DOTTED_IDENTIFIERS_REVIEWED, (
+        "these sources split dotted identifiers without review. Declare "
+        "split_dotted_identifiers only where the dialect's identifiers cannot "
+        "contain a dot, then add the source to "
+        f"_SPLITS_DOTTED_IDENTIFIERS_REVIEWED: "
+        f"{sorted(splitting - _SPLITS_DOTTED_IDENTIFIERS_REVIEWED)}"
+    )
+
+
+_SESSION_TEXT_QUERIES = [
+    "SELECT info FROM information_schema.processlist",
+    "SELECT trx_query FROM information_schema.INNODB_TRX",
+]
+
+
+def test_every_config_on_the_sql_familys_default_withholds_session_text():
+    """The MySQL protocol keeps other sessions' SQL text in processlist and
+    innodb_trx. The SQL family's default withholds them, so every config
+    inheriting it does, whichever dialect its URL names. A provider declaring
+    its own scope (Snowflake, BigQuery) is not on it, whatever its config
+    inherits."""
+    inheriting: List[str] = []
+    for source_type, scope in _declared_scopes():
+        if scope != SQLCommonConfig.probe_catalog_scope():
+            continue
+        inheriting.append(source_type)
+        for query in _SESSION_TEXT_QUERIES:
+            with pytest.raises(SqlScopeError, match="outside the catalog metadata"):
+                check_query_scope(query, platform="mysql", scope=scope)
+    assert {"mysql", "mariadb", "sqlalchemy"} <= set(inheriting)
+
+
+@pytest.mark.parametrize(
+    "source_type, config_cls, config",
+    [
+        (
+            "mysql",
+            MySQLConfig,
+            {"host_port": "localhost:3306", "username": "u", "password": "p"},
+        ),
+        (
+            "sqlalchemy",
+            SQLAlchemyGenericConfig,
+            {"platform": "mysql", "connect_uri": "mysql+pymysql://u:p@localhost/db"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("query", _SESSION_TEXT_QUERIES)
+def test_a_mysql_protocol_probe_refuses_session_text(
+    monkeypatch: pytest.MonkeyPatch,
+    source_type: str,
+    config_cls: Type[SQLCommonConfig],
+    config: Dict[str, Any],
+    query: str,
+) -> None:
+    """Through the provider the probe builds (for_config), the generic
+    source on a mysql:// URL included."""
+    # The Inspector connects as it is built; the gate refuses before any query.
+    monkeypatch.setattr(sqlalchemy_probe, "inspect", lambda target: object())
+    probe = SqlAlchemyMetadataProbe.for_config(config_cls.model_validate(config))
+    assert probe.sql_dialect == "mysql"
+    with pytest.raises(SqlScopeError, match="outside the catalog metadata"):
+        run_probe_method(source_type, config, "sql", {"query": query})
+
+
+# Not redshift: its provider dials host_port through redshift_connector, as
+# ingestion does, and never the sqlalchemy_uri.
+@pytest.mark.parametrize("source_type", ["postgres", "mssql", "clickhouse"])
+def test_a_config_declaring_its_own_scope_withholds_session_text_on_a_mysql_url(
+    monkeypatch: pytest.MonkeyPatch, source_type: str
+) -> None:
+    """These configs declare their own scope, with information_schema whole,
+    and their own dialects keep no session text there. But a config's URL can
+    name a MySQL-protocol server whatever its type, so the SQL family withholds
+    the session-text relations from every scope it builds the provider with."""
+    monkeypatch.setattr(sqlalchemy_probe, "inspect", lambda target: object())
+    config: Dict[str, object] = {
+        "host_port": "probe-test.invalid:3306",
+        "username": "u",
+        "password": "p",
+        "sqlalchemy_uri": "mysql+pymysql://u:p@probe-test.invalid/db",
+    }
+    for query in _SESSION_TEXT_QUERIES:
+        with pytest.raises(SqlScopeError, match="outside the catalog metadata"):
+            run_probe_method(source_type, config, "sql", {"query": query})
 
 
 def test_a_relation_outside_a_permitted_schema_needs_naming_individually():
@@ -569,11 +785,11 @@ def test_declared_scopes_carry_no_user_schema():
 def test_a_redshift_schema_verdict_reports_the_string_that_decided_it():
     """`target` must be what the pattern was matched against, or it misleads.
 
-    Redshift matches "database.schema" once match_fully_qualified_names is on, and
-    the probe used to report the bare name regardless. A caller then saw
-    target='analytics' excluded by a pattern of '^analytics$' -- a verdict that
-    contradicts its own explanation -- and would "fix" the pattern in the wrong
-    direction. `target` is the one field probe filter exists to get right.
+    Redshift matches "database.schema" once match_fully_qualified_names is on.
+    Reported as the bare name, target='analytics' excluded by '^analytics$'
+    contradicts its own explanation, and a caller would "fix" the pattern in
+    the wrong direction. `target` is the one field probe filter exists to get
+    right.
     """
 
     base: Dict[str, Any] = {
@@ -624,3 +840,306 @@ def test_without_the_flag_redshift_matches_the_bare_schema_name():
     ).results[0]
     assert result.target == "analytics"
     assert result.included
+
+
+# Where a dialect folds unquoted identifiers to one case, a quoted identifier is
+# case-sensitive: quoted in any other case it names a different object from the
+# catalog one, which a user can create. Matching ignores case, so such a name has
+# to be kept from matching a scope entry at all.
+REFUSED_QUOTED_OTHER_CASE: List[Tuple[str, str, str]] = [
+    ("snowflake", "snowflake", 'SELECT * FROM my_db."information_schema".t'),
+    ("snowflake", "snowflake", 'SELECT * FROM "information_schema".t'),
+    ("snowflake", "snowflake", 'SELECT * FROM snowflake."account_usage".tables'),
+    ("snowflake", "snowflake", 'SELECT * FROM "snowflake".account_usage.tables'),
+    ("postgres", "postgres", 'SELECT * FROM "INFORMATION_SCHEMA".t'),
+    ("postgres", "postgres", 'SELECT relname FROM "PG_CATALOG".pg_class'),
+    # The relation side too, under a schema admitted whole.
+    ("postgres", "postgres", 'SELECT * FROM information_schema."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM information_schema."tables"'),
+    ("redshift", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    # The generic source declares no folding, but the dialect it resolves to
+    # still decides how a quoted name resolves.
+    ("sqlalchemy", "postgres", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    (
+        "sqlalchemy",
+        "postgres",
+        'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    (
+        "sqlalchemy",
+        "redshift",
+        'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "snowflake", 'SELECT * FROM "information_schema".tables'),
+    (
+        "sqlalchemy",
+        "snowflake",
+        'WITH "events" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "oracle", 'SELECT * FROM "information_schema".tables'),
+    (
+        "sqlalchemy",
+        "oracle",
+        'WITH "events" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("oracle", "oracle", 'SELECT * FROM "all_tables"'),
+    # Python's case mapping is not ASCII-only: the Kelvin sign is its own upper
+    # case, but lower-cases to an ASCII "k", so it must not pass as folded.
+    ("snowflake", "snowflake", 'SELECT * FROM "SNOWFLA\u212aE".account_usage.tables'),
+]
+
+# The same names quoted in the folded case are the catalog's own, and a quoted
+# user database in front of a catalog schema is still that database's catalog.
+PERMITTED_QUOTED_FOLDED_CASE: List[Tuple[str, str, str]] = [
+    ("snowflake", "snowflake", 'SELECT * FROM my_db."INFORMATION_SCHEMA"."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM "SNOWFLAKE"."ACCOUNT_USAGE"."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM "my_db".information_schema.tables'),
+    ("postgres", "postgres", 'SELECT relname FROM "pg_catalog"."pg_class"'),
+    ("redshift", "redshift", 'SELECT * FROM "information_schema"."tables"'),
+    ("oracle", "oracle", 'SELECT * FROM "ALL_TABLES"'),
+]
+
+
+@pytest.mark.parametrize("source_type,platform,query", REFUSED_QUOTED_OTHER_CASE)
+def test_a_quoted_name_in_another_case_is_not_the_catalog(
+    source_type: str, platform: str, query: str
+) -> None:
+    with pytest.raises(SqlScopeError):
+        check_query_scope(query, platform=platform, scope=_scope(source_type))
+
+
+@pytest.mark.parametrize("source_type,platform,query", PERMITTED_QUOTED_FOLDED_CASE)
+def test_a_quoted_name_in_the_folded_case_is_the_catalog(
+    source_type: str, platform: str, query: str
+) -> None:
+    check_query_scope(query, platform=platform, scope=_scope(source_type))
+
+
+@pytest.mark.parametrize(
+    "source_type,platform,query",
+    [
+        # A lookalike of an excluded relation: Python lower-cases the dotted
+        # capital I to "i" plus a combining dot, so the exclusion list misses it.
+        ("mysql", "mysql", "SELECT * FROM information_schema.`PROCESSL\u0130ST`"),
+        ("mssql", "mssql", "SELECT name FROM sys.[\u212aEY_CONSTRAINTS]"),
+    ],
+)
+def test_a_non_ascii_name_never_matches_the_catalog(
+    source_type: str, platform: str, query: str
+) -> None:
+    # Every catalog name these dialects expose is ASCII; Python's case mapping
+    # is wider than SQL's, so a non-ASCII name is kept from matching at all.
+    with pytest.raises(SqlScopeError):
+        check_query_scope(query, platform=platform, scope=_scope(source_type))
+
+
+# A CTE name resolves like any identifier: where quoting makes `"T"` and `"t"`
+# different objects, a reference in the other case is the physical table, and
+# the catalog read inside the CTE must not vouch for it.
+_CATALOG_CTE_BODY = "SELECT table_name FROM information_schema.tables"
+
+
+@pytest.mark.parametrize(
+    "source_type,cte,reference",
+    [
+        ("snowflake", '"T"', '"t"'),
+        ("snowflake", '"t"', '"T"'),
+        ("snowflake", '"t"', "t"),
+        ("postgres", '"t"', '"T"'),
+        ("postgres", '"T"', '"t"'),
+        ("postgres", '"T"', "t"),
+        # Postgres folds only ASCII letters in an unquoted name, so a non-ASCII
+        # name in another case is a different object, and is compared as written.
+        ("postgres", "\u00c4", "\u00e4"),
+    ],
+)
+def test_a_cte_name_in_another_quoted_case_is_a_physical_table(
+    source_type: str, cte: str, reference: str
+) -> None:
+    with pytest.raises(SqlScopeError):
+        check_query_scope(
+            f"WITH {cte} AS ({_CATALOG_CTE_BODY}) SELECT * FROM {reference}",
+            platform=source_type,
+            scope=_scope(source_type),
+        )
+
+
+@pytest.mark.parametrize(
+    "source_type,cte,reference",
+    [
+        ("snowflake", '"t"', '"t"'),
+        ("snowflake", '"T"', "t"),
+        ("snowflake", "t", '"T"'),
+        ("snowflake", "t", "T"),
+        ("postgres", '"T"', '"T"'),
+        ("postgres", '"t"', "T"),
+        ("postgres", "T", '"t"'),
+        ("postgres", "t", "T"),
+        ("postgres", "\u00e4", "\u00e4"),
+        ("mysql", "\u00c4", "\u00c4"),
+    ],
+)
+def test_a_cte_name_resolving_to_the_cte_is_the_cte(
+    source_type: str, cte: str, reference: str
+) -> None:
+    check_query_scope(
+        f"WITH {cte} AS ({_CATALOG_CTE_BODY}) SELECT * FROM {reference}",
+        platform=source_type,
+        scope=_scope(source_type),
+    )
+
+
+def test_a_dialect_that_does_not_fold_matches_quoted_names_as_before() -> None:
+    # MySQL and MSSQL resolve these names case-insensitively, quoted or not.
+    check_query_scope(
+        "SELECT table_name FROM `INFORMATION_SCHEMA`.`TABLES`",
+        platform="mysql",
+        scope=_scope("mysql"),
+    )
+
+
+# A listed table function is admitted in one shape only. Each case below is a way
+# the same name could run something other than Snowflake's own catalog function,
+# or read something other than the object it was given.
+REFUSED_TABLE_FUNCTION_SHAPE: List[Tuple[str, str]] = [
+    # Unqualified, the name resolves through the session's search path, where a
+    # user function of the same name in the current schema comes first.
+    ("unqualified", "SELECT * FROM TABLE(tag_references('t', 'table'))"),
+    # Qualified with a user schema: a user function, whatever its name.
+    (
+        "user schema",
+        "SELECT * FROM TABLE(my_db.my_schema.tag_references('t', 'table'))",
+    ),
+    # A quoted qualifier keeps its case on Snowflake, so "information_schema"
+    # names a schema other than the system one.
+    (
+        "quoted qualifier",
+        "SELECT * FROM TABLE(my_db.\"information_schema\".tag_references('t', 'table'))",
+    ),
+    # A quoted function name is case-sensitive too.
+    (
+        "quoted function name",
+        "SELECT * FROM TABLE(my_db.information_schema.\"tag_references\"('t', 'table'))",
+    ),
+    # Arguments must be literals: a column or a subquery feeds it what another
+    # relation holds.
+    (
+        "column argument",
+        "SELECT r.tag_name FROM information_schema.tables AS t, "
+        "TABLE(information_schema.tag_references(t.table_name, 'table')) AS r",
+    ),
+    (
+        "lateral column argument",
+        "SELECT r.tag_name FROM information_schema.tables AS t JOIN LATERAL "
+        "TABLE(information_schema.tag_references(t.table_name, 'table')) AS r",
+    ),
+    (
+        "subquery argument",
+        "SELECT * FROM TABLE(information_schema.tag_references("
+        "(SELECT MAX(table_name) FROM information_schema.tables), 'table'))",
+    ),
+    # String literals only: a number is not an object name or domain.
+    (
+        "number argument",
+        "SELECT * FROM TABLE(information_schema.tag_references(1, 'table'))",
+    ),
+    (
+        "named arguments",
+        "SELECT * FROM TABLE(information_schema.tag_references("
+        "object_name => 't', object_domain => 'table'))",
+    ),
+    # Outside TABLE(...) in FROM it is not a table-function read.
+    (
+        "select list",
+        "SELECT information_schema.tag_references('t', 'table') "
+        "FROM information_schema.tables",
+    ),
+    (
+        "without TABLE()",
+        "SELECT * FROM information_schema.tag_references('t', 'table')",
+    ),
+    (
+        "TABLE() in the select list",
+        "SELECT TABLE(information_schema.tag_references('t', 'table')) "
+        "FROM information_schema.tables",
+    ),
+    # A database given by a session variable can name any database's schema.
+    (
+        "variable database",
+        "SELECT * FROM TABLE($db.information_schema.tag_references('t', 'table'))",
+    ),
+    # Listed by name: the schema's other table functions stay refused.
+    ("unlisted function", "SELECT * FROM TABLE(information_schema.query_history())"),
+    (
+        "unlisted function in a lateral join",
+        "SELECT * FROM information_schema.tables AS t "
+        "JOIN LATERAL TABLE(information_schema.query_history()) AS r",
+    ),
+    (
+        "unlisted function with arguments",
+        "SELECT * FROM TABLE(my_db.information_schema.query_history_by_user('u'))",
+    ),
+    (
+        "unlisted function joined to a listed one",
+        "SELECT * FROM TABLE(my_db.information_schema.tag_references('t', 'table')) "
+        "AS a JOIN TABLE(my_db.information_schema.query_history()) AS b ON TRUE",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [query for _, query in REFUSED_TABLE_FUNCTION_SHAPE],
+    ids=[case for case, _ in REFUSED_TABLE_FUNCTION_SHAPE],
+)
+def test_a_table_function_is_admitted_in_one_shape_only(query: str) -> None:
+    with pytest.raises(SqlScopeError):
+        check_query_scope(query, platform="snowflake", scope=_scope("snowflake"))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM TABLE(tag_references('t', 'table'))",
+        "SELECT * FROM TABLE('my_db.my_schema.events') "
+        "JOIN information_schema.tables ON true",
+    ],
+    ids=["listed function", "table literal"],
+)
+def test_a_refusal_suggests_a_database_qualified_call(query: str) -> None:
+    # A probe session may have no current database, where Snowflake rejects
+    # information_schema.<function> unqualified, so the suggested shape names one.
+    with pytest.raises(
+        SqlScopeError, match=r"(?i)TABLE\(<database>\.information_schema\."
+    ):
+        check_query_scope(query, platform="snowflake", scope=_scope("snowflake"))
+
+
+def test_no_dialect_admits_a_table_function_it_does_not_list() -> None:
+    scope = CatalogScope()
+    assert not scope.permits_table_function([INFORMATION_SCHEMA, "tag_references"])
+    listed = CatalogScope(
+        table_functions=frozenset({"information_schema.tag_references"})
+    )
+    assert listed.permits_table_function(
+        ["my_db", "INFORMATION_SCHEMA", "TAG_REFERENCES"]
+    )
+    # A bare entry could never be shown to be the system function.
+    assert not CatalogScope(
+        table_functions=frozenset({"tag_references"})
+    ).permits_table_function(["my_schema", "tag_references"])
+
+
+def test_a_non_ascii_name_never_matches_a_listed_function() -> None:
+    # Python's case mapping is wider than SQL's: the Kelvin sign lower-cases to
+    # an ASCII "k", so it would match an entry spelled with one.
+    scope = CatalogScope(table_functions=frozenset({"information_schema.key_fn"}))
+    assert scope.permits_table_function([INFORMATION_SCHEMA, "key_fn"])
+    assert not scope.permits_table_function([INFORMATION_SCHEMA, "\u212aey_fn"])
+    # A non-ASCII database in front of the listed suffix is not matched itself.
+    assert scope.permits_table_function(["caf\u00e9", INFORMATION_SCHEMA, "key_fn"])

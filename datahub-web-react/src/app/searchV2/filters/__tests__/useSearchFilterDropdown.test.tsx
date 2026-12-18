@@ -1,20 +1,36 @@
-import { act, renderHook } from '@testing-library/react-hooks';
+import { act } from '@testing-library/react';
+import { beforeEach } from 'vitest';
 
 import useSearchFilterDropdown from '@app/searchV2/filters/useSearchFilterDropdown';
 import { STRUCTURED_PROPERTIES_FILTER_NAME } from '@app/searchV2/utils/constants';
-import { STRING_TYPE_URN } from '@src/app/shared/constants';
+import { STRING_TYPE_URN } from '@src/app/sharedV2/constants';
+import { renderHook } from '@utils/test-utils/renderHook';
 
 import { FacetMetadata, FilterOperator } from '@types';
 
 // The hook pulls its search context and the aggregation lazy-query from other hooks; stub both so we
-// can exercise updateFilters in isolation. updateFilters does not run the aggregation query, so the
-// lazy-query mock only needs to satisfy the [trigger, state] tuple shape.
-vi.mock('@app/searchV2/useGetSearchQueryInputs', () => ({
-    default: () => ({ entityFilters: [], query: '*', orFilters: [], viewUrn: undefined }),
+// can exercise updateFilters in isolation, and record the lazy-query's calls for the active-facet count.
+const mocks = vi.hoisted(() => ({
+    inputs: {
+        entityFilters: [],
+        query: '*',
+        orFilters: [],
+        viewUrn: undefined,
+        searchTemplate: undefined as string | undefined,
+        searchTemplateReady: true,
+    },
+    aggregate: vi.fn(),
 }));
 
-vi.mock('@src/graphql/search.generated', () => ({
-    useAggregateAcrossEntitiesLazyQuery: () => [vi.fn(), { data: undefined, loading: false }],
+vi.mock('@app/searchV2/useGetSearchQueryInputs', () => ({
+    default: () => mocks.inputs,
+}));
+
+// Partial mock: the filter utils transitively import other generated documents that embed
+// fragments from this module, so the real exports must stay available.
+vi.mock('@src/graphql/search.generated', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@src/graphql/search.generated')>()),
+    useAggregateAcrossEntitiesLazyQuery: () => [mocks.aggregate, { data: undefined, loading: false }],
 }));
 
 const businessNameField = `${STRUCTURED_PROPERTIES_FILTER_NAME}.datasetBusinessName`;
@@ -56,5 +72,45 @@ describe('useSearchFilterDropdown - updateFilters', () => {
                 condition: FilterOperator.Contain,
             }),
         ]);
+    });
+});
+
+describe('useSearchFilterDropdown - active facet counts', () => {
+    const TEMPLATE = 'urn:li:searchTemplate:override';
+    const platformFacet = { field: 'platform', aggregations: [] } as unknown as FacetMetadata;
+    const activePlatform = [{ field: 'platform', values: ['urn:li:dataPlatform:hive'] }];
+
+    beforeEach(() => {
+        mocks.aggregate.mockClear();
+        mocks.inputs.searchTemplate = undefined;
+        mocks.inputs.searchTemplateReady = true;
+    });
+
+    const renderDropdown = () =>
+        renderHook(() =>
+            useSearchFilterDropdown({ filter: platformFacet, activeFilters: activePlatform, onChangeFilters: vi.fn() }),
+        );
+
+    it('counts with the override, as the results do', () => {
+        mocks.inputs.searchTemplate = TEMPLATE;
+        renderDropdown();
+
+        expect(mocks.aggregate).toHaveBeenCalledWith({
+            variables: { input: expect.objectContaining({ searchFlags: { searchTemplate: TEMPLATE } }) },
+        });
+    });
+
+    it('sends no search flags without an override', () => {
+        renderDropdown();
+
+        expect(mocks.aggregate).toHaveBeenCalledTimes(1);
+        expect(mocks.aggregate.mock.calls[0][0].variables.input.searchFlags).toBeUndefined();
+    });
+
+    it('waits while app config, which decides the override, has not loaded', () => {
+        mocks.inputs.searchTemplateReady = false;
+        renderDropdown();
+
+        expect(mocks.aggregate).not.toHaveBeenCalled();
     });
 });
