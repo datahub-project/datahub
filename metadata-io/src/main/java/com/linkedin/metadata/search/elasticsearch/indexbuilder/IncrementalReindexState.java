@@ -87,6 +87,24 @@ public final class IncrementalReindexState {
   public static final String CATCH_UP_LAST_URN = "lastUrn";
 
   /**
+   * Resume cursor aspect property. Keys are {@code index.lastAspect} and {@code
+   * index.entity.lastAspect}.
+   */
+  public static final String CATCH_UP_LAST_ASPECT = "lastAspect";
+
+  /**
+   * Resume cursor timestamp property (ISO-8601 instant). Keys are {@code index.lastCreatedOn} and
+   * {@code index.entity.lastCreatedOn}.
+   */
+  public static final String CATCH_UP_LAST_CREATED_ON = "lastCreatedOn";
+
+  private static final List<String> CATCH_UP_CURSOR_SUFFIXES =
+      List.of(
+          SEPARATOR + CATCH_UP_LAST_URN,
+          SEPARATOR + CATCH_UP_LAST_ASPECT,
+          SEPARATOR + CATCH_UP_LAST_CREATED_ON);
+
+  /**
    * Entity index generation of this row. Absent on rows written before generations were tracked,
    * which were all V2 because Phase 1 refused V3 indices.
    */
@@ -261,27 +279,37 @@ public final class IncrementalReindexState {
     // A cursor whose index no longer has a catch-up status was cleared from the in-memory map.
     // Drop it here too, so the previous result cannot copy it back. A cursor for an index whose
     // status is still carried stays, even when this map does not repeat the key.
-    String cursorSuffix = SEPARATOR + CATCH_UP_LAST_URN;
     merged
         .keySet()
         .removeIf(
-            key ->
-                key.endsWith(cursorSuffix)
-                    && !updated.containsKey(key)
-                    && !updated.containsKey(
-                        key(indexOwningResumeCursor(key, updated), CATCH_UP_STATUS)));
+            key -> {
+              String suffix = matchingCursorSuffix(key);
+              return suffix != null
+                  && !updated.containsKey(key)
+                  && !updated.containsKey(
+                      key(indexOwningResumeCursor(key, suffix, updated), CATCH_UP_STATUS));
+            });
     return merged;
   }
 
+  @Nullable
+  private static String matchingCursorSuffix(@Nonnull String key) {
+    for (String suffix : CATCH_UP_CURSOR_SUFFIXES) {
+      if (key.endsWith(suffix)) {
+        return suffix;
+      }
+    }
+    return null;
+  }
+
   /**
-   * Index that owns a resume cursor key. The key is {@code index.lastUrn} or {@code
-   * index.entity.lastUrn}. An index name may itself contain the separator, so a status still
+   * Index that owns a resume cursor key. Keys are {@code index.<cursor>} or {@code
+   * index.entity.<cursor>}. An index name may itself contain the separator, so a status still
    * carried for the longer name wins.
    */
   private static String indexOwningResumeCursor(
-      @Nonnull String cursorKey, @Nonnull Map<String, String> updated) {
-    String body =
-        cursorKey.substring(0, cursorKey.length() - (SEPARATOR + CATCH_UP_LAST_URN).length());
+      @Nonnull String cursorKey, @Nonnull String suffix, @Nonnull Map<String, String> updated) {
+    String body = cursorKey.substring(0, cursorKey.length() - suffix.length());
     int dot = body.lastIndexOf(SEPARATOR);
     if (dot < 0 || updated.containsKey(key(body, CATCH_UP_STATUS))) {
       return body;
@@ -289,12 +317,14 @@ public final class IncrementalReindexState {
     return body.substring(0, dot);
   }
 
-  /** Resume cursors for one index: {@code index.lastUrn} and {@code index.<entity>.lastUrn}. */
+  /**
+   * Resume cursors for one index: {@code index.<cursor>} and {@code index.<entity>.<cursor>} for
+   * each catch-up cursor property.
+   */
   private static void removeResumeCursors(
       @Nonnull Map<String, String> state, @Nonnull String indexName) {
     String prefix = indexName + SEPARATOR;
-    String cursorSuffix = SEPARATOR + CATCH_UP_LAST_URN;
-    state.keySet().removeIf(key -> key.startsWith(prefix) && key.endsWith(cursorSuffix));
+    state.keySet().removeIf(key -> key.startsWith(prefix) && matchingCursorSuffix(key) != null);
   }
 
   /** Read the entity index generation for an index; rows predating tracking are V2. */
