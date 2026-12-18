@@ -4,6 +4,8 @@ import static com.linkedin.metadata.Constants.GRAPH_SERVICE_INDEX;
 import static com.linkedin.metadata.aspect.models.graph.Edge.*;
 import static com.linkedin.metadata.graph.elastic.utils.GraphFilterUtils.getUrnStatusFieldName;
 import static com.linkedin.metadata.graph.elastic.utils.GraphFilterUtils.getUrnStatusQuery;
+import static com.linkedin.metadata.search.utils.QueryUtils.newFilter;
+import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -300,6 +302,29 @@ public class ElasticSearchGraphService implements GraphService, MigratableIndexe
 
     // Delete all edges where this entity is a lifecycle owner
     graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, urn.toString());
+  }
+
+  @Override
+  public void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, lifecycleOwner.toString());
+  }
+
+  @Override
+  public void removeOutgoingEdgesBySource(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final String edgeSource,
+      @Nonnull final Collection<Edge> kept) {
+    graphWriteDAO.deleteByQueryExcept(
+        opContext,
+        GraphFilters.from(
+            createUrnFilter(urn),
+            Set.of(),
+            newRelationshipFilter(
+                newFilter(EDGE_FIELD_PROPERTIES + ".source", edgeSource),
+                RelationshipDirection.OUTGOING)),
+        kept.stream().map(edge -> edge.toDocId(idHashAlgo)).collect(Collectors.toSet()));
   }
 
   @Override

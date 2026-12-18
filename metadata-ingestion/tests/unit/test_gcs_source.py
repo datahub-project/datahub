@@ -7,6 +7,7 @@ from unittest import mock
 
 import google.auth.exceptions
 import pytest
+from botocore.exceptions import ClientError
 from pydantic import ValidationError
 
 from datahub.ingestion.api.common import PipelineContext
@@ -838,3 +839,73 @@ def test_gcs_enable_schema_inference_forwarded_to_s3_config():
     }
     gcs_source = GCSSource.create(source, ctx)
     assert gcs_source.s3_source.source_config.enable_schema_inference is False
+
+
+def test_gcs_reports_what_its_s3_source_skipped():
+    # Stale-entity removal reads GCSSource's report, so a bucket the inner S3Source
+    # skipped must be kept there too or it would be soft-deleted.
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    def skip_a_bucket():
+        gcs.s3_source._report_listing_error(
+            "s3://bucket-a/data/",
+            ClientError({"Error": {"Code": "AccessDenied"}}, "ListObjectsV2"),
+        )
+        gcs.s3_source.report.failure(
+            title="Nothing ingested after failed listings",
+            message="Every listing failed",
+        )
+        yield from ()
+
+    with mock.patch.object(
+        gcs.s3_source, "get_workunits_internal", side_effect=skip_a_bucket
+    ):
+        assert list(gcs.get_workunits_internal()) == []
+
+    report = gcs.get_report()
+    assert [w.title for w in report.warnings] == ["Failed to list S3 path"]
+    assert [f.title for f in report.failures] == [
+        "Nothing ingested after failed listings"
+    ]
+    assert report.paths_skipped_on_listing_error == 1
+    assert report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
+    )
+    assert not report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-b/data/t1,PROD)"
+    )
+
+
+def test_gcs_reports_what_its_s3_source_skipped_before_it_raised():
+    gcs = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    def skip_then_raise():
+        gcs.s3_source.report.warning(
+            title="Failed to list S3 path",
+            message="Listing this path failed",
+            context="s3://bucket-a/data/",
+        )
+        raise RuntimeError("stop")
+        yield
+
+    with (
+        mock.patch.object(
+            gcs.s3_source, "get_workunits_internal", side_effect=skip_then_raise
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        list(gcs.get_workunits_internal())
+
+    assert [w.title for w in gcs.get_report().warnings] == ["Failed to list S3 path"]

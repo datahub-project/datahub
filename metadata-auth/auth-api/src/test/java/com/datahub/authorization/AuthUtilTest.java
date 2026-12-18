@@ -38,6 +38,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.TestPropertySource;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 @SpringBootTest
@@ -403,6 +404,91 @@ public class AuthUtilTest {
             READ,
             List.of(TEST_GLOBAL_SETTINGS_URN)),
         "MANAGE_GLOBAL_SETTINGS should authorize globalSettings read as an alternative");
+  }
+
+  @DataProvider(name = "systemEntityPrivileges")
+  public Object[][] systemEntityPrivileges() {
+    return new Object[][] {
+      {
+        UrnUtils.getUrn("urn:li:dataHubConnection:test-connection"),
+        PoliciesConfig.MANAGE_CONNECTIONS_PRIVILEGE
+      },
+      {
+        UrnUtils.getUrn("urn:li:dataHubRetention:test-retention"),
+        PoliciesConfig.MANAGE_SYSTEM_OPERATIONS_PRIVILEGE
+      },
+      {
+        UrnUtils.getUrn("urn:li:dataHubUpgrade:test-upgrade"),
+        PoliciesConfig.MANAGE_SYSTEM_OPERATIONS_PRIVILEGE
+      },
+    };
+  }
+
+  @Test(dataProvider = "systemEntityPrivileges")
+  public void testSystemEntityRestApiAuthorization(
+      Urn entityUrn, PoliciesConfig.Privilege requiredPrivilege) {
+    final String entityType = entityUrn.getEntityType();
+    final String actorView = "urn:li:corpuser:" + entityType + "View";
+    final String actorEdit = "urn:li:corpuser:" + entityType + "Edit";
+    final String actorManage = "urn:li:corpuser:" + entityType + "Manage";
+
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                actorView,
+                Map.of(
+                    "VIEW_ENTITY_PAGE", Set.of(entityUrn),
+                    "GET_ENTITY_PRIVILEGE", Set.of(entityUrn)),
+                actorEdit,
+                Map.of(
+                    "EDIT_ENTITY", Set.of(entityUrn),
+                    "CREATE_ENTITY", Set.of(entityUrn),
+                    "DELETE_ENTITY", Set.of(entityUrn)),
+                actorManage,
+                Map.of(requiredPrivilege.getType(), Set.of(entityUrn))));
+
+    Authentication authView =
+        new Authentication(new Actor(ActorType.USER, entityType + "View"), "");
+    Authentication authEdit =
+        new Authentication(new Actor(ActorType.USER, entityType + "Edit"), "");
+    Authentication authManage =
+        new Authentication(new Actor(ActorType.USER, entityType + "Manage"), "");
+
+    final List<Pair<ChangeType, Urn>> mutations =
+        List.of(
+            Pair.of(ChangeType.UPSERT, entityUrn),
+            Pair.of(ChangeType.CREATE_ENTITY, entityUrn),
+            Pair.of(ChangeType.DELETE, entityUrn));
+
+    assertFalse(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authView, mockAuthorizer), READ, List.of(entityUrn)),
+        "Standard entity read privileges must not authorize " + entityType + " read");
+    assertFalse(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authEdit, mockAuthorizer), READ, List.of(entityUrn)),
+        "EDIT_ENTITY must not authorize " + entityType + " read");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authEdit, mockAuthorizer), ENTITY, mutations),
+        Map.of(
+            Pair.of(ChangeType.UPSERT, entityUrn), 403,
+            Pair.of(ChangeType.CREATE_ENTITY, entityUrn), 403,
+            Pair.of(ChangeType.DELETE, entityUrn), 403),
+        "Standard entity write privileges must not authorize " + entityType + " mutation");
+
+    assertTrue(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), READ, List.of(entityUrn)),
+        requiredPrivilege.getType() + " should authorize " + entityType + " read");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), ENTITY, mutations),
+        Map.of(
+            Pair.of(ChangeType.UPSERT, entityUrn), 200,
+            Pair.of(ChangeType.CREATE_ENTITY, entityUrn), 200,
+            Pair.of(ChangeType.DELETE, entityUrn), 200),
+        requiredPrivilege.getType() + " should authorize " + entityType + " mutations");
   }
 
   @Test

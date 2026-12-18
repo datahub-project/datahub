@@ -2692,6 +2692,7 @@ def odcs_to_schema_assertion_mcps(
     compatibility: SchemaAssertionCompatibility,
     column_paths: Optional[Mapping[str, str]] = None,
     classification_terms: Optional[Mapping[str, str]] = None,
+    tag_prefix: Optional[str] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
 
@@ -2701,8 +2702,12 @@ def odcs_to_schema_assertion_mcps(
     implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
+    # tag_prefix covers every tag the source emits; without it here the
+    # assertion's field tags name different tag entities than the dataset's.
     schema_result = build_schema_metadata(
-        _without_measures(schema_entry), classification_terms=classification_terms
+        _without_measures(schema_entry),
+        tag_prefix=tag_prefix,
+        classification_terms=classification_terms,
     )
     if schema_result.schema_metadata is None:
         return None, []
