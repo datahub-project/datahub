@@ -56,7 +56,7 @@ import com.linkedin.common.Urn
 @Aspect = {
   "name": "searchTemplateProperties",
   "aspectJson": true,
-  "schemaVersion": 7
+  "schemaVersion": 8
 }
 record SearchTemplateProperties {
   /**
