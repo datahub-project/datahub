@@ -101,13 +101,9 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
     assert every_dataset.called is ready
     assert with_schema.called is not ready
     assert resolver.graph is None
-    if ready:
-        assert resolver.resolve_table(_table("db.s.Orders")) == (
-            _urn("db.s.ORDERS"),
-            None,
-        )
-    else:
-        assert resolver.registered_urns(_urn("db.s.orders")) == []
+    # v1 never saw the schemaless ORDERS, so it answers with the miss URN.
+    expected = _urn("db.s.ORDERS") if ready else _urn("db.s.orders")
+    assert resolver.resolve_table(_table("db.s.Orders")) == (expected, None)
 
 
 def test_aggregator_report_carries_the_resolver_report() -> None:
