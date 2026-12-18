@@ -168,7 +168,7 @@ class SchemaResolverProvider:
             # schema cache.
             fetch = (
                 self._graph._bulk_fetch_dataset_schemas
-                if resolver.version != "v1"
+                if resolver.lookup_version != "v1"
                 else self._graph._bulk_fetch_schema_info_by_filter
             )
             for urn, schema_info in fetch(

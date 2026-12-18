@@ -21,7 +21,7 @@ from datahub.sql_parsing.schema_resolver_provider import (
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.sql_parsing.sqlglot_lineage import create_schema_resolver
 
-_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
+_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ def test_schema_unaware_resolver_follows_the_marker(
             platform="snowflake", env="PROD", graph=graph, schema_aware=False
         )
     assert resolver.graph is None
-    assert resolver.report.resolver_version == "v1"
+    assert resolver.report.lookup_version == "v1"
 
 
 @pytest.fixture
@@ -115,7 +115,7 @@ def test_aggregator_report_carries_the_resolver_report() -> None:
         generate_operations=False,
     )
     assert aggregator.report.schema_resolver is aggregator._schema_resolver.report
-    assert aggregator.report.as_obj()["schema_resolver"]["resolver_version"] == "v1"
+    assert aggregator.report.as_obj()["schema_resolver"]["lookup_version"] == "v1"
     aggregator.close()
 
 
@@ -128,7 +128,7 @@ def test_provider_fails_when_the_marker_is_unreadable(
     with (
         patch.object(graph, "get_aspect", side_effect=_http_error(500)),
         patch.object(graph, "_bulk_fetch_schema_info_by_filter") as bulk_fetch,
-        pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_V2"),
+        pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"),
     ):
         SchemaResolverProvider(graph=graph).get(
             platform="snowflake", platform_instance=None, env="PROD"
@@ -152,4 +152,4 @@ def test_provider_in_shadow_loads_v1_when_the_marker_is_unreadable(
             platform="snowflake", platform_instance=None, env="PROD"
         )
     bulk_fetch.assert_called_once()
-    assert resolver.report.resolver_version == "v1"
+    assert resolver.report.lookup_version == "v1"
