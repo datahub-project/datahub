@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
@@ -24,6 +25,7 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetFixture;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
@@ -259,19 +261,25 @@ public class VersionSetPropertiesValidatorTest {
     return item;
   }
 
-  /** The plain set's latest is V1; V2's stored versionProperties are given. */
+  private static BatchItem versionProposal(Urn urn, VersionProperties properties) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(urn);
+    when(item.getAspectName()).thenReturn(VERSION_PROPERTIES_ASPECT_NAME);
+    when(item.getAspect(VersionProperties.class)).thenReturn(properties);
+    return item;
+  }
+
+  /**
+   * The plain set's latest is V1, which no longer exists (so the latest rule, not a visible stored
+   * latest, decides); V2's stored versionProperties are given, and V2 is indexed in the set.
+   */
   private static RetrieverContext plainSetWithStoredV2(VersionProperties storedV2) {
-    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
-    when(aspectRetriever.getLatestAspectObject(
-            any(), eq(PLAIN_SET), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
-        .thenReturn(new Aspect(set().setLatest(V1).data()));
+    VersionSetFixture fixture =
+        new VersionSetFixture().stored(PLAIN_SET, set().setLatest(V1)).indexed(PLAIN_SET, V2);
     if (storedV2 != null) {
-      when(aspectRetriever.getLatestAspectObject(any(), eq(V2), eq(VERSION_PROPERTIES_ASPECT_NAME)))
-          .thenReturn(new Aspect(storedV2.data()));
+      fixture.stored(V2, storedV2);
     }
-    RetrieverContext retrieverContext = mock(RetrieverContext.class);
-    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
-    return retrieverContext;
+    return fixture.context();
   }
 
   private static boolean rejected(
@@ -298,6 +306,166 @@ public class VersionSetPropertiesValidatorTest {
   public void testUnchangedLatestIsNotChecked() {
     Assert.assertFalse(
         rejected(OperationFingerprint.EMPTY, plainSetWithStoredV2(null), setProposal(V1)));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Classic sets (no HEAD): latest is the newest visible version, never a pin
+  // ---------------------------------------------------------------------------
+
+  private static final Urn CLASSIC = VersionSetFixture.versionSet("classic");
+  private static final Urn C1 = VersionSetFixture.dataset("c1");
+  private static final Urn C2 = VersionSetFixture.dataset("c2");
+  private static final Urn C3 = VersionSetFixture.dataset("c3");
+
+  private static BatchItem classicSetWrite(Urn latest) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(CLASSIC);
+    when(item.getAspectName()).thenReturn(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    when(item.getChangeType()).thenReturn(ChangeType.UPSERT);
+    when(item.getAspect(VersionSetProperties.class))
+        .thenReturn(VersionSetFixture.classicSet(latest));
+    return item;
+  }
+
+  /** CLASSIC stores {@code latest} as its pointer; every member given is indexed, highest first. */
+  private static VersionSetFixture classic(Urn latest, Urn... indexedHighestFirst) {
+    return new VersionSetFixture()
+        .stored(CLASSIC, VersionSetFixture.classicSet(latest))
+        .indexed(CLASSIC, indexedHighestFirst);
+  }
+
+  private static List<AspectValidationException> problems(
+      VersionSetFixture fixture, BatchItem... items) {
+    return VersionSetPropertiesValidator.validateLatestProposals(
+            OperationFingerprint.EMPTY, List.of(items), fixture.context())
+        .toList();
+  }
+
+  /**
+   * v1 and v2 visible, v2 latest: writing latest=v1 would pin an older version and hide v2 from
+   * default search. Refused from the stored pointer alone, without a search.
+   */
+  @Test
+  public void testClassicSetRefusesLatestBelowAVisibleLatest() {
+    VersionSetFixture fixture =
+        classic(C2, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", true));
+
+    List<AspectValidationException> problems = problems(fixture, classicSetWrite(C1));
+
+    Assert.assertEquals(problems.size(), 1);
+    Assert.assertTrue(
+        problems.get(0).getMsg().contains("latest is decided by DataHub"),
+        problems.get(0).getMsg());
+    Assert.assertEquals(fixture.scrolls(), 0);
+  }
+
+  /** v2 soft-deleted: v1 is the newest visible version, so naming it is accepted. */
+  @Test
+  public void testClassicSetAcceptsTheRulesPickOffASoftDeletedLatest() {
+    VersionSetFixture fixture =
+        classic(C2, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(
+                C2, VersionSetFixture.version(CLASSIC, "2", true), new Status().setRemoved(true));
+
+    Assert.assertTrue(problems(fixture, classicSetWrite(C1)).isEmpty());
+  }
+
+  /** v2 in a stage hidden from search: v1 is the newest visible version. */
+  @Test
+  public void testClassicSetAcceptsTheRulesPickOffALatestInAHiddenStage() {
+    VersionSetFixture fixture =
+        classic(C2, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", true), VersionSetFixture.hidden());
+
+    Assert.assertTrue(problems(fixture, classicSetWrite(C1)).isEmpty());
+  }
+
+  /** v3 latest but hidden, v2 and v1 visible: only v2 (the newest visible) may replace it. */
+  @Test
+  public void testClassicSetOffAHiddenLatestTakesOnlyTheNewestVisible() {
+    VersionSetFixture fixture =
+        classic(C3, C3, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", false))
+            .stored(
+                C3, VersionSetFixture.version(CLASSIC, "3", true), new Status().setRemoved(true));
+
+    Assert.assertEquals(problems(fixture, classicSetWrite(C1)).size(), 1);
+    Assert.assertTrue(problems(fixture, classicSetWrite(C2)).isEmpty());
+  }
+
+  /** The stored latest was hard-deleted (no versionProperties left): only the rule's pick. */
+  @Test
+  public void testClassicSetOffAHardDeletedLatestTakesOnlyTheRulesPick() {
+    VersionSetFixture fixture =
+        classic(C3, C3, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", false));
+
+    Assert.assertTrue(problems(fixture, classicSetWrite(C2)).isEmpty());
+    Assert.assertEquals(problems(fixture, classicSetWrite(C1)).size(), 1);
+  }
+
+  /**
+   * An inconsistent stored state (latest v1 while v2 is newer and visible) may be repaired upward
+   * to the rule's pick; a newer visible member that is not the newest still is not accepted.
+   */
+  @Test
+  public void testClassicSetMayMoveUpToTheRulesPick() {
+    VersionSetFixture twoVisible =
+        classic(C1, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", true))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", false));
+    Assert.assertTrue(problems(twoVisible, classicSetWrite(C2)).isEmpty());
+
+    VersionSetFixture threeVisible =
+        classic(C1, C3, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", true))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", false))
+            .stored(C3, VersionSetFixture.version(CLASSIC, "3", false));
+    Assert.assertEquals(problems(threeVisible, classicSetWrite(C2)).size(), 1);
+    Assert.assertTrue(problems(threeVisible, classicSetWrite(C3)).isEmpty());
+  }
+
+  /** A version linked in the same batch, above the visible latest, may be named latest. */
+  @Test
+  public void testClassicSetAcceptsANewerVersionLinkedInTheSameBatch() {
+    VersionSetFixture fixture =
+        classic(C2, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", true));
+
+    Assert.assertTrue(
+        problems(
+                fixture,
+                versionProposal(C3, VersionSetFixture.version(CLASSIC, "3")),
+                classicSetWrite(C3))
+            .isEmpty());
+    // Linked in the same batch but below the visible latest: still a pin.
+    Assert.assertEquals(
+        problems(
+                fixture,
+                versionProposal(C3, VersionSetFixture.version(CLASSIC, "0")),
+                classicSetWrite(C3))
+            .size(),
+        1);
+  }
+
+  /** A non-member is refused with the membership message, before any rule check. */
+  @Test
+  public void testClassicSetStillRefusesANonMember() {
+    VersionSetFixture fixture =
+        classic(C2, C2, C1)
+            .stored(C1, VersionSetFixture.version(CLASSIC, "1", false))
+            .stored(C2, VersionSetFixture.version(CLASSIC, "2", true));
+
+    List<AspectValidationException> problems = problems(fixture, classicSetWrite(C3));
+    Assert.assertEquals(problems.size(), 1);
+    Assert.assertTrue(problems.get(0).getMsg().contains("is not linked to it"));
   }
 
   private static BatchItem setPropertiesDelete(Urn versionSet) {
