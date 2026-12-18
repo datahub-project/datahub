@@ -482,7 +482,7 @@ def test_schema_shortcut_with_an_unknown_target_keeps_the_tag_without_lineage() 
     shortcut = shortcuts.lookup("shared_silver", "orders", schemas_enabled=True)
 
     assert shortcut is not None
-    assert shortcut.origin_path == ""
+    assert (shortcut.origin_name, shortcut.origin_path) == ("", "")
     assert shortcut.upstream_table_name is None
 
 

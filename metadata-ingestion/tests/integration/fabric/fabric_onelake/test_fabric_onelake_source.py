@@ -38,11 +38,12 @@ FROZEN_TIME = datetime(2024, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
-def _schemas_disabled_lakehouses() -> Iterator[None]:
-    # The tests stub list_lakehouse_tables, which would otherwise read this
-    # setting first; unstubbed it is a lakehouse GET with a token request.
-    with patch.object(
-        OneLakeClient, "is_lakehouse_schemas_enabled", return_value=False
+def _no_unstubbed_lakehouse_calls() -> Iterator[None]:
+    # The source reads these per lakehouse; unstubbed, each is a real token
+    # request and GET. Tests that need shortcuts patch list_shortcuts again.
+    with (
+        patch.object(OneLakeClient, "is_lakehouse_schemas_enabled", return_value=False),
+        patch.object(OneLakeClient, "list_shortcuts", return_value=[]),
     ):
         yield
 

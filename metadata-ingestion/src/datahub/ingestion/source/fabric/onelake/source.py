@@ -1057,7 +1057,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         nested_count, root_count = shortcuts.counts()
         logger.info(
             f"Found {root_count} shortcut(s) directly under Tables and "
-            f"{nested_count} under a schema folder in lakehouse {lakehouse_id}"
+            f"{nested_count} in a Tables subfolder in lakehouse {lakehouse_id}"
         )
         return shortcuts
 
