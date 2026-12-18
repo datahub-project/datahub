@@ -434,7 +434,15 @@ public class EntityVersioningServiceTest {
             eq(true),
             eq(true));
     ArgumentCaptor<AspectsBatch> batchCaptor = ArgumentCaptor.forClass(AspectsBatch.class);
-    verify(mockEntityService).ingestProposal(eq(mockOpContext), batchCaptor.capture(), eq(false));
+    // The unlink's own move of latest is a named server write, not held to the caller's rule.
+    verify(mockEntityService)
+        .ingestProposal(
+            org.mockito.ArgumentMatchers.argThat(
+                ctx ->
+                    com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters
+                        .isExempt(ctx)),
+            batchCaptor.capture(),
+            eq(false));
     // Only latest changes; custom properties and the server-managed fields survive.
     VersionSetProperties written =
         batchCaptor.getValue().getMCPItems().get(0).getAspect(VersionSetProperties.class);

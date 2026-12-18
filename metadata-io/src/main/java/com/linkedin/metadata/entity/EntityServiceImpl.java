@@ -1941,12 +1941,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                   // skipped
                                   // inside the persist loop via committedKeys.
                                   final AspectsBatch subBatch =
-                                      AspectsBatchImpl.builder()
-                                          .items(
-                                              filterItemsForRecompute(
-                                                  batchWithDefaults.getItems(), recomputeUrns))
-                                          .retrieverContext(batchWithDefaults.getRetrieverContext())
-                                          .build(opContext);
+                                      recomputeSubBatch(batchWithDefaults, recomputeUrns);
 
                                   ScopedComputeResult retry =
                                       computeAndPersistWithinTransaction(
@@ -4011,6 +4006,14 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     List<AspectRowSummary> removedAspects = new ArrayList<>();
     List<RollbackResult> removedAspectResults = new ArrayList<>();
     AtomicInteger rowsDeletedFromEntityDeletion = new AtomicInteger(0);
+    // A rollback runs its rows' post-commit side effects once, after every row is rolled back, so
+    // each sees the rollback's final rows. Run after each row, a side effect (a versioning re-send,
+    // applied by the consumer while the rollback goes on) could write a row this rollback hasn't
+    // removed yet, and the rollback would then skip it. Known gap: RollbackService rolls back a run
+    // a page of rows at a time, one call per page, so a page's side effects can still run before
+    // the next page's rows are rolled back.
+    final List<MetadataChangeLog> rollbackSideEffects =
+        deletePurpose == DeletePurpose.ROLLBACK ? new ArrayList<>() : null;
 
     List<Future<?>> futures =
         aspectRows.stream()
@@ -4037,7 +4040,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           aspectToRemove.getAspectName(),
                           conditions,
                           hardDelete,
-                          deletePurpose);
+                          deletePurpose,
+                          null,
+                          rollbackSideEffects);
                   if (result != null) {
                     // Strict handling keeps the original lookup, which logs and skips an unknown
                     // aspect below instead of throwing.
@@ -4086,6 +4091,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 })
             .filter(Objects::nonNull)
             .collect(Collectors.toList());
+
+    if (rollbackSideEffects != null && !rollbackSideEffects.isEmpty()) {
+      processPostCommitMCLSideEffects(opContext, rollbackSideEffects);
+    }
 
     futures.forEach(
         f -> {
@@ -4154,7 +4163,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             Collections.emptyMap(),
             true,
             DeletePurpose.ORDINARY,
-            ceiling);
+            ceiling,
+            null);
 
     if (result != null) {
       AspectRowSummary summary = new AspectRowSummary();
@@ -4469,7 +4479,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       boolean hardDelete,
       DeletePurpose deletePurpose) {
     return deleteAspectWithoutMCL(
-        opContext, urn, aspectName, conditions, hardDelete, deletePurpose, null);
+        opContext, urn, aspectName, conditions, hardDelete, deletePurpose, null, null);
   }
 
   /**
@@ -4505,6 +4515,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * @param ceiling with a key-aspect hard delete: the entity goes only when every latest row of it,
    *     read under lock in the delete transaction, is at or below its captured version and none is
    *     new since the capture; otherwise nothing is deleted
+   * @param deferredSideEffects null to run the row's post-commit side effects before returning;
+   *     otherwise their change logs are added to it, and the caller runs them
    */
   @Nullable
   private RollbackResult deleteAspectWithoutMCL(
@@ -4514,7 +4526,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull Map<String, String> conditions,
       boolean hardDelete,
       DeletePurpose deletePurpose,
-      @Nullable DeleteCeiling ceiling) {
+      @Nullable DeleteCeiling ceiling,
+      @Nullable List<MetadataChangeLog> deferredSideEffects) {
     // The caller's stamp, as on the delete changelog: the soft-delete status and the side-effect
     // changelogs name who removed it, and the system only when the system runs it.
     final AuditStamp auditStamp = opContext.getAuditStamp();
@@ -4961,7 +4974,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 dataProductPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
-      processPostCommitMCLSideEffects(opContext, mclsForSideEffects);
+      if (deferredSideEffects != null) {
+        deferredSideEffects.addAll(mclsForSideEffects);
+      } else {
+        processPostCommitMCLSideEffects(opContext, mclsForSideEffects);
+      }
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):
@@ -5785,6 +5802,22 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return items.stream()
         .filter(item -> recomputeUrns.contains(item.getUrn()))
         .collect(Collectors.toList());
+  }
+
+  /**
+   * The sub-batch a scoped retry recomputes: the original input items of {@code recomputeUrns}.
+   * They were validated when the input batch was built, so they are not validated again, as on the
+   * default retry ({@code DefaultAspectsUtil}). A side effect may have set server-computed fields
+   * on them in place (versionProperties' isLatest), which proposal validation rejects from a
+   * caller. Pre-commit validators still run on every pass. Package-private for unit testing.
+   */
+  @Nonnull
+  static AspectsBatch recomputeSubBatch(
+      @Nonnull AspectsBatch batchWithDefaults, @Nonnull Set<Urn> recomputeUrns) {
+    return AspectsBatchImpl.builder()
+        .items(filterItemsForRecompute(batchWithDefaults.getItems(), recomputeUrns))
+        .retrieverContext(batchWithDefaults.getRetrieverContext())
+        .buildWithoutValidation();
   }
 
   /**

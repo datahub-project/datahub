@@ -21,6 +21,8 @@ Covered scenarios:
     effective latest, not hidden absolute latest)
   - Returning version is NOT re-promoted when a newer visible version exists
   - All versions hidden → no effective latest (both isLatest=False)
+  - A direct versionSetProperties write that names an older version while a newer
+    one is visible is refused (latest is never a pin)
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from typing import List, Optional
 
 import pytest
 
+from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
@@ -555,3 +558,78 @@ class TestEffectiveLatestVersioning:
         logger.info(
             "PASS: v1 re-promoted after returning from DRAFT while v2 remains DRAFT"
         )
+
+    # ── Re-sending every version ──────────────────────────────────────────────
+
+    def test_resend_of_every_version_shows_only_the_latest(self):
+        """
+        v1, v2, v3 created; one batch re-sends all three unchanged (as a re-ingest does):
+        only v3 stays latest, and default search shows only v3.
+        """
+        self._create_v1()
+        self._create_v2()
+        self._create_v3()
+
+        self.graph_client.emit_mcps(
+            [
+                MetadataChangeProposalWrapper(
+                    entityUrn=urn,
+                    aspect=VersionPropertiesClass(
+                        versionSet=self.vs_urn,
+                        version=VersionTagClass(versionTag=tag),
+                        sortId=sort_id,
+                        versioningScheme=VersioningSchemeClass.ALPHANUMERIC_GENERATED_BY_DATAHUB,
+                    ),
+                )
+                for urn, sort_id, tag in [
+                    (self.v1_urn, "AAAAAAAA", "v1"),
+                    (self.v2_urn, "AAAAAAAB", "v2"),
+                    (self.v3_urn, "AAAAAAAC", "v3"),
+                ]
+            ]
+        )
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _only_v3_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v3_urn
+            assert _get_is_latest(self.graph_client, self.v3_urn) is True
+            assert _get_is_latest(self.graph_client, self.v1_urn) is False
+            assert _get_is_latest(self.graph_client, self.v2_urn) is False
+            assert self.v1_urn not in _search_default(self.graph_client, self.v1_name)
+            assert self.v2_urn not in _search_default(self.graph_client, self.v2_name)
+            assert self.v3_urn in _search_default(self.graph_client, self.v3_name)
+
+        _only_v3_latest()
+
+    # ── Direct writes of latest ───────────────────────────────────────────────
+
+    def test_direct_latest_write_below_visible_latest_is_refused(self):
+        """
+        v1 and v2 visible, v2 latest. A client writes the set's latest=v1: refused,
+        since latest is the newest visible version and never a pin. The set and the
+        flags are unchanged, and default search still shows v2.
+        """
+        self._create_v1()
+        self._create_v2()
+
+        @with_test_retry(max_attempts=12)
+        def _v2_latest():
+            assert _get_vsp_latest(self.graph_client, self.vs_urn) == self.v2_urn
+            assert _get_is_latest(self.graph_client, self.v2_urn) is True
+            assert _get_is_latest(self.graph_client, self.v1_urn) is False
+
+        _v2_latest()
+
+        vsp = self.graph_client.get_aspect(self.vs_urn, VersionSetPropertiesClass)
+        assert vsp is not None
+        vsp.latest = self.v1_urn
+        with pytest.raises(OperationalError, match="latest is decided by DataHub"):
+            self.graph_client.emit_mcp(
+                MetadataChangeProposalWrapper(entityUrn=self.vs_urn, aspect=vsp)
+            )
+        wait_for_writes_to_sync()
+
+        _v2_latest()
+        assert self.v2_urn in _search_default(self.graph_client, self.v2_name)
+        assert self.v1_urn not in _search_default(self.graph_client, self.v1_name)

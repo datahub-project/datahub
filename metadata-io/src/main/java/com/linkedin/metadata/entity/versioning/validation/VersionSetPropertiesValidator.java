@@ -1,11 +1,13 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
@@ -19,13 +21,18 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport.Member;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -118,7 +125,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
    * Checks a caller's change of {@code latest}. On a set with a HEAD it is refused: the snapshot
    * service manages it. On any other set the new latest must be a version of this set, either as
    * stored or as this batch leaves it (a link, a patch or an unlink); otherwise the side effects
-   * would mark a version of another set latest and leave this set with none. Checked on the
+   * would mark a version of another set latest and leave this set with none. It must also be the
+   * newest visible version ({@link #ruleLatestProblem}): latest is never a pin. Checked on the
    * proposal, not before commit: the versioning side effects move {@code latest} themselves under
    * the caller's context (for example when the latest snapshot is soft-deleted), and their writes
    * only exist from the pre-commit phase on. A patch (including a generic JSON patch) is applied to
@@ -211,7 +219,8 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
 
   /**
    * Why a write's change of {@code latest} is refused, or empty when it is allowed: on a set with a
-   * HEAD any change is refused, elsewhere the new latest must be a version of this set.
+   * HEAD any change is refused, elsewhere the new latest must be a version of this set and the
+   * latest rule's pick.
    */
   @Nonnull
   private static Optional<String> latestProblem(
@@ -254,12 +263,143 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
                 proposedLatest,
                 pendingMembers,
                 aspectRetriever);
-    return isMember
+    if (!isMember) {
+      return Optional.of(
+          String.format(
+              "latest must be a version of %s, but %s is not linked to it.",
+              item.getUrn(), proposedLatest));
+    }
+    return ruleLatestProblem(
+        operationFingerprint,
+        item.getUrn(),
+        stored,
+        proposedLatest,
+        pendingMembers,
+        retrieverContext);
+  }
+
+  /**
+   * Latest is never a pin: it is the newest visible version, and a caller may only name that. While
+   * the stored latest is still a visible member and ranks at least as high as the proposed one, the
+   * change is refused from those two reads alone, without a search. Otherwise (the stored latest is
+   * gone, left the set, is hidden or soft-deleted, or the proposed member ranks above it) the
+   * proposed value must be the rule's pick ({@link #ruleLatest}), what the side effects and the
+   * server's own repairs write. Members written in the same batch count as this batch leaves them.
+   */
+  @Nonnull
+  private static Optional<String> ruleLatestProblem(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nullable VersionSetProperties stored,
+      @Nonnull Urn proposedLatest,
+      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
+      @Nonnull RetrieverContext retrieverContext) {
+    final OperationFingerprint ctx =
+        operationFingerprint == null ? OperationFingerprint.EMPTY : operationFingerprint;
+    final Map<Urn, Boolean> stageCache = new HashMap<>();
+    final Urn storedLatest = latestOf(stored);
+    final Member current =
+        storedLatest == null
+            ? null
+            : memberAsBatchLeavesIt(
+                ctx, set, storedLatest, pendingMembers, retrieverContext, stageCache);
+    if (current != null && current.visible()) {
+      final Member candidate =
+          memberAsBatchLeavesIt(
+              ctx, set, proposedLatest, pendingMembers, retrieverContext, stageCache);
+      final boolean ranksAboveCurrent =
+          candidate != null
+              && VersioningSideEffectSupport.LATEST_FIRST.compare(candidate, current) < 0;
+      if (!ranksAboveCurrent) {
+        return Optional.of(
+            String.format(
+                "latest is decided by DataHub: %s is the newest visible version of %s; %s cannot"
+                    + " replace it.",
+                storedLatest, set, proposedLatest));
+      }
+    }
+    final Urn expected =
+        ruleLatest(
+            ctx,
+            set,
+            current,
+            proposedLatest.getEntityType(),
+            pendingMembers,
+            retrieverContext,
+            stageCache);
+    return proposedLatest.equals(expected)
         ? Optional.empty()
         : Optional.of(
             String.format(
-                "latest must be a version of %s, but %s is not linked to it.",
-                item.getUrn(), proposedLatest));
+                "latest is decided by DataHub: the newest visible version of %s is %s, not %s.",
+                set, expected, proposedLatest));
+  }
+
+  /**
+   * The member of a set without a HEAD that the latest rule ranks first ({@link
+   * VersioningSideEffectSupport#LATEST_FIRST}): the stored pointer's member, the members this batch
+   * writes into the set, and the best indexed member, each confirmed from the primary store. With
+   * nothing visible it is the highest member overall. Null when the set has no member.
+   */
+  @Nullable
+  private static Urn ruleLatest(
+      @Nonnull OperationFingerprint ctx,
+      @Nonnull Urn set,
+      @Nullable Member current,
+      @Nonnull String entityType,
+      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Map<Urn, Boolean> stageCache) {
+    final Map<Urn, Member> candidates = new LinkedHashMap<>();
+    pendingMembers.keySet().stream()
+        .map(
+            urn ->
+                memberAsBatchLeavesIt(ctx, set, urn, pendingMembers, retrieverContext, stageCache))
+        .filter(Objects::nonNull)
+        .forEach(m -> candidates.put(m.urn(), m));
+    if (current != null) {
+      candidates.putIfAbsent(current.urn(), current);
+    }
+    final Set<Urn> excluded = new HashSet<>(pendingMembers.keySet());
+    excluded.addAll(candidates.keySet());
+    VersioningSideEffectSupport.findLatest(
+            ctx, set, entityType, excluded, Map.of(), retrieverContext, stageCache, true)
+        .ifPresent(m -> candidates.putIfAbsent(m.urn(), m));
+    return candidates.values().stream()
+        .min(VersioningSideEffectSupport.LATEST_FIRST)
+        .map(Member::urn)
+        .orElse(null);
+  }
+
+  /**
+   * {@code urn} as a member of {@code set} once this batch is applied: its pending
+   * versionProperties if the batch writes them (null when it unlinks it or moves it elsewhere),
+   * else the stored ones (null when it is not a stored member). Visibility follows its stored
+   * status.
+   */
+  @Nullable
+  private static Member memberAsBatchLeavesIt(
+      @Nonnull OperationFingerprint ctx,
+      @Nonnull Urn set,
+      @Nonnull Urn urn,
+      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Map<Urn, Boolean> stageCache) {
+    if (!pendingMembers.containsKey(urn)) {
+      return VersioningSideEffectSupport.readMember(
+          ctx, set, urn, Map.of(), retrieverContext, stageCache);
+    }
+    final VersionProperties pending = pendingMembers.get(urn).orElse(null);
+    if (pending == null || !set.equals(pending.getVersionSet())) {
+      return null;
+    }
+    final Aspect status =
+        retrieverContext.getAspectRetriever().getLatestAspectObject(ctx, urn, STATUS_ASPECT_NAME);
+    return new Member(
+        urn,
+        pending,
+        VersioningSideEffectSupport.isVisible(
+            ctx, status == null ? null : new Status(status.data()), retrieverContext, stageCache));
   }
 
   @Nullable
