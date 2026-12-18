@@ -135,6 +135,11 @@ class FakeOneLakeClient:
             ]
         )
 
+    def is_lakehouse_schemas_enabled(
+        self, workspace_id: str, lakehouse_id: str
+    ) -> bool:
+        return False
+
     def list_shortcuts(self, workspace_id: str, item_id: str) -> Iterator[dict]:
         self.calls.append("shortcuts")
         return iter([])

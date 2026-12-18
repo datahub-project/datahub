@@ -1,7 +1,7 @@
 """REST API client for Microsoft Fabric OneLake."""
 
 import logging
-from typing import Callable, Dict, Iterator, Optional, Set, TypeVar
+from typing import Callable, Dict, Iterator, Optional, Set, Tuple, TypeVar
 
 import requests
 
@@ -65,6 +65,7 @@ class OneLakeClient(BaseFabricClient):
             report: Optional OneLake client report
         """
         super().__init__(auth_helper, timeout, report)
+        self._schemas_enabled: Dict[Tuple[str, str], bool] = {}
 
     def get_base_endpoint(self) -> str:
         """Get the base API endpoint for OneLake client."""
@@ -167,6 +168,17 @@ class OneLakeClient(BaseFabricClient):
             endpoint_suffix="warehouses",
             factory=FabricWarehouse,
         )
+
+    def is_lakehouse_schemas_enabled(
+        self, workspace_id: str, lakehouse_id: str
+    ) -> bool:
+        # Cached: both table listing and shortcut parsing need it per lakehouse.
+        key = (workspace_id, lakehouse_id)
+        if key not in self._schemas_enabled:
+            self._schemas_enabled[key] = self._is_lakehouse_schemas_enabled(
+                workspace_id, lakehouse_id
+            )
+        return self._schemas_enabled[key]
 
     def _is_lakehouse_schemas_enabled(
         self, workspace_id: str, lakehouse_id: str
@@ -433,7 +445,7 @@ class OneLakeClient(BaseFabricClient):
         logger.info(f"Listing tables for lakehouse {lakehouse_id}")
 
         # Check if schemas are enabled
-        schemas_enabled = self._is_lakehouse_schemas_enabled(workspace_id, lakehouse_id)
+        schemas_enabled = self.is_lakehouse_schemas_enabled(workspace_id, lakehouse_id)
 
         if schemas_enabled:
             logger.info(
@@ -536,6 +548,10 @@ class OneLakeClient(BaseFabricClient):
                         f"Lakehouse {lakehouse_id} appears to have schemas enabled (detection failed), "
                         "falling back to OneLake Delta Table APIs"
                     )
+                    # The source reads this cache after the listing to match
+                    # shortcuts; it must see what the listing found, not the
+                    # failed detection.
+                    self._schemas_enabled[(workspace_id, lakehouse_id)] = True
                     # Fallback to schema-based approach
                     try:
                         for schema_name in self._list_schemas_via_onelake_api(

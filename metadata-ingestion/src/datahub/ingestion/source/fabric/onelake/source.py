@@ -89,9 +89,9 @@ from datahub.ingestion.source.fabric.onelake.shortcuts import (
     ORIGIN_WORKSPACE_ID_PROPERTY,
     ORIGIN_WORKSPACE_NAME_PROPERTY,
     SHORTCUT_TAG,
+    LakehouseShortcuts,
     LakehouseTableShortcut,
     matching_column_pairs,
-    parse_table_shortcut,
 )
 from datahub.ingestion.source.fabric.onelake.usage import FabricUsageExtractor
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
@@ -709,7 +709,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         schema_map: dict[tuple[str, str], list[FabricColumn]],
         emitted_schemas: set[str],
         profile_targets: List[FabricProfileTarget],
-        shortcuts: Optional[Dict[Tuple[str, str], LakehouseTableShortcut]] = None,
+        shortcuts: Optional[LakehouseShortcuts] = None,
     ) -> Iterable[Union[Container, Dataset]]:
         """Process tables in a lakehouse or warehouse."""
         try:
@@ -756,6 +756,13 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 self.report.report_table_scanned()
                 tables_by_schema[normalized_schema].append(table)
 
+            # Read after the listing: a failed detection falls back to the
+            # schemas endpoint during listing and corrects this setting.
+            schemas_enabled = (
+                shortcuts is not None
+                and self.client.is_lakehouse_schemas_enabled(workspace.id, item_id)
+            )
+
             # Process each schema
             for schema_name, schema_tables in tables_by_schema.items():
                 # Schema name as it goes into URNs (lowercased when configured),
@@ -799,11 +806,13 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                             )
                         )
                     shortcut = None
-                    # None means shortcut detection was not run. {} means it ran
-                    # and this lakehouse has no table shortcuts.
+                    # None means shortcut detection was not run. An empty
+                    # LakehouseShortcuts means it ran and found none.
                     if shortcuts is not None:
-                        shortcut = shortcuts.get(
-                            (schema_name.lower(), table.name.lower())
+                        shortcut = shortcuts.lookup(
+                            schema_name,
+                            table.name,
+                            schemas_enabled=schemas_enabled,
                         )
                     # A shortcut with table-level lineage is not yielded here. It is
                     # stashed and emitted after every workspace has been scanned.
@@ -1015,12 +1024,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _load_lakehouse_shortcuts(
         self, workspace_id: str, lakehouse_id: str
-    ) -> Optional[dict[tuple[str, str], LakehouseTableShortcut]]:
-        """Map `(schema, table)` to shortcut metadata for one lakehouse.
+    ) -> Optional[LakehouseShortcuts]:
+        """Table and schema shortcut metadata for one lakehouse.
 
         Returns None when shortcut detection is disabled, so callers can tell
-        that apart from a lakehouse that was checked and has no table shortcuts
-        (an empty dict). A listing or parsing failure also returns an empty dict: tables
+        that apart from a lakehouse that was checked and has no shortcuts
+        (an empty result). A listing or parsing failure also returns an empty result: tables
         are ingested without shortcut tags.
         """
         if not self.config.shortcuts.enabled:
@@ -1028,13 +1037,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Parsing is inside the try too: a malformed payload must not escape
         # and skip the lakehouse, which would let stale removal soft-delete
         # its tables.
-        shortcuts: Dict[Tuple[str, str], LakehouseTableShortcut] = {}
         try:
+            shortcuts = LakehouseShortcuts()
             for payload in self.client.list_shortcuts(workspace_id, lakehouse_id):
-                parsed = parse_table_shortcut(payload)
-                if parsed is None:
-                    continue
-                shortcuts[parsed.lookup_key()] = parsed
+                shortcuts.add(payload)
         except Exception as e:
             self.report.warning(
                 title="Failed to List Shortcuts",
@@ -1046,10 +1052,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 exc=e,
                 log=False,
             )
-            return {}
+            return LakehouseShortcuts()
 
+        nested_count, root_count = shortcuts.counts()
         logger.info(
-            f"Found {len(shortcuts)} table shortcut(s) in lakehouse {lakehouse_id}"
+            f"Found {root_count} shortcut(s) directly under Tables and "
+            f"{nested_count} in a Tables subfolder in lakehouse {lakehouse_id}"
         )
         return shortcuts
 

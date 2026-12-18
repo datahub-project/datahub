@@ -37,6 +37,17 @@ from datahub.testing import mce_helpers
 FROZEN_TIME = datetime(2024, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _no_unstubbed_lakehouse_calls() -> Iterator[None]:
+    # The source reads these per lakehouse; unstubbed, each is a real token
+    # request and GET. Tests that need shortcuts patch list_shortcuts again.
+    with (
+        patch.object(OneLakeClient, "is_lakehouse_schemas_enabled", return_value=False),
+        patch.object(OneLakeClient, "list_shortcuts", return_value=[]),
+    ):
+        yield
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.integration
 def test_fabric_onelake_workspace_ingestion() -> None:

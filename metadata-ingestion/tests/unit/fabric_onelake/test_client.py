@@ -122,6 +122,8 @@ def test_unsupported_operation_400_falls_back_to_the_delta_api(
         patch.object(onelake_client._session, "get", side_effect=delta_pages),
     ):
         tables = list(onelake_client.list_lakehouse_tables("ws", "lh"))
+        # Shortcut matching asks again per table, so the fallback must win.
+        assert onelake_client.is_lakehouse_schemas_enabled("ws", "lh")
 
     assert [(t.schema_name, t.name) for t in tables] == [("sales", "facts")]
 
