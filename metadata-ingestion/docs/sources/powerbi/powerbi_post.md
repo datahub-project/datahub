@@ -76,7 +76,16 @@ When the fallback engages, the ingestion report includes a **Report Scan Fallbac
 | Paginated report to dataset binding    | `/reports/{id}/datasources`                         | The report's `.rdl` definition, falling back to `/reports/{id}/datasources`                          |
 | Endorsements, apps, `modified_since`   | Supported                                           | Not available; the options are rejected                                                              |
 
-Call volume replaces one scan per `scan_batch_size` workspaces with per-item requests: per workspace, the item and dataset listings, plus the report, dashboard and user listings when `extract_reports`, `extract_dashboards` and `extract_ownership` are on; per semantic model, one `getDefinition` (a long-running operation the connector polls for up to `scan_timeout` seconds) and its parameters, plus its refresh history and schedule with `extract_refresh_history`; per report, its pages and, with `extract_report_field_usage`, its definition; per dashboard, its tiles. Fabric throttles at 500 calls per minute per principal; throttled calls are retried.
+Call volume replaces one scan per `scan_batch_size` workspaces with per-item requests:
+
+- **Per workspace:** the item and dataset listings, plus the report, dashboard and user listings when `extract_reports`, `extract_dashboards` and `extract_ownership` are on.
+- **Per semantic model:** one `getDefinition` (a long-running operation, polled for up to `scan_timeout` seconds) and its parameters, plus its refresh history and schedule with `extract_refresh_history`.
+- **Per report:** its pages, plus its definition with `extract_report_field_usage`. A paginated report fetches its `.rdl` definition instead, and its data sources when that gives no binding.
+- **Per dashboard:** its tiles.
+- **Per Lakehouse:** one call to resolve its SQL analytics endpoint (with `extract_fabric_endpoint_lineage`, also a Warehouse call when no host is found).
+- **Per dataflow:** one `getDefinition`, with `extract_dataflows`.
+
+Fabric throttles at 500 calls per minute per principal; throttled calls are retried.
 
 Push and streaming semantic models have no definition: they are ingested without tables, schema or lineage, with a warning.
 
@@ -84,16 +93,16 @@ Push and streaming semantic models have no definition: they are ingested without
 
 These options are off by default. Unless noted, they need `metadata_api_mode: workspace_apis` or `enrich_from_item_definitions: true`.
 
-| Option                            | What it adds                                                                                                                                                                                                                                                                                                                          |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `extract_model_relationships`     | Semantic-model relationships as foreign-key constraints on the `from` table. Inactive relationships are marked `(inactive)`.                                                                                                                                                                                                          |
-| `extract_report_field_usage`      | On each report page chart, `inputFields` for the columns and measures its visuals and filters read, plus `visualCount` and `visualTypes`. Charts and tiles list only the tables they read as inputs.                                                                                                                                  |
-| `extract_report_filters`          | Report- and page-level filters as `filters` / `filterCount` properties (a truncated summary). Requires `extract_report_field_usage`.                                                                                                                                                                                                  |
-| `extract_report_visuals`          | Each visual on a report page as its own chart (subtype `PowerBI Visual`) with its own `inputFields`. Requires `extract_report_field_usage`.                                                                                                                                                                                           |
-| `extract_dax_reference_lineage`   | Lineage from DAX references: into calculated columns, and between measures. Requires `extract_column_level_lineage`.                                                                                                                                                                                                                  |
-| `extract_model_properties`        | Column and measure properties (key, nullable, hidden, format, display folder) and table properties (storage mode, partitions, incremental refresh, RLS roles, dataset parameters). Requires `extract_dataset_schema`.                                                                                                                 |
-| `extract_composite_model_lineage` | Lineage from a composite model's remote tables to the source semantic model's tables, when that model is ingested in the same run. Requires `extract_lineage`.                                                                                                                                                                        |
-| `extract_dataflows`               | Dataflow Gen2 items as containers, their load-enabled queries as datasets with lineage, and edges from semantic-model tables that read them. Dataflow datasets have no schema, so no column lineage, and mashup parameters are not resolved, so a source such as `Sql.Database(#"Server", ...)` gives no edge. `workspace_apis` only. |
+| Option                            | What it adds                                                                                                                                                                                                          |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extract_model_relationships`     | Semantic-model relationships as foreign-key constraints on the `from` table. Inactive relationships are marked `(inactive)`.                                                                                          |
+| `extract_report_field_usage`      | On each report page chart, `inputFields` for the columns and measures its visuals and filters read, plus `visualCount` and `visualTypes`. Charts and tiles list only the tables they read as inputs.                  |
+| `extract_report_filters`          | Report- and page-level filters as `filters` / `filterCount` properties (a truncated summary). Requires `extract_report_field_usage`.                                                                                  |
+| `extract_report_visuals`          | Each visual on a report page as its own chart (subtype `PowerBI Visual`) with its own `inputFields`. Requires `extract_report_field_usage`.                                                                           |
+| `extract_dax_reference_lineage`   | Lineage from DAX references: into calculated columns, and between measures. Requires `extract_column_level_lineage`.                                                                                                  |
+| `extract_model_properties`        | Column and measure properties (key, nullable, hidden, format, display folder) and table properties (storage mode, partitions, incremental refresh, RLS roles, dataset parameters). Requires `extract_dataset_schema`. |
+| `extract_composite_model_lineage` | Lineage from a composite model's remote tables to the source semantic model's tables, when that model is ingested in the same run. Requires `extract_lineage`.                                                        |
+| `extract_dataflows`               | Dataflow Gen2 items as containers, their load-enabled queries as datasets with lineage, and edges from semantic-model tables that read them. `workspace_apis` only.                                                   |
 
 Paginated reports get neither field usage, filters nor visuals.
 
@@ -107,7 +116,8 @@ Things to know before enabling them:
 
 - **`extract_report_visuals` adds one chart per visual**, keyed by the visual's name in the report definition. With `patch_metadata: true` a removed visual stays listed on its report; run once with `patch_metadata: false` to rewrite the list.
 - **`extract_dax_reference_lineage` writes `upstreamLineage` on tables that had none** (for example a measures-only table), replacing upstreams authored for them in the UI.
-- **Lineage is withheld, not wiped, on partial failures.** When a table's M source, composite-model source or upstream dataflow does not resolve in a run, the connector writes no `upstreamLineage` for it, so the lineage stored by earlier runs is kept. With `enrich_from_item_definitions`, the same applies when a model's definition fetch fails for a reason other than a 401/403; a 401/403 there keeps emitting the scan's lineage.
+- **`extract_dataflows` lineage is table-level only.** Dataflow datasets have no schema. Mashup parameters are not resolved, so a source that takes its server or database from a parameter gets no upstream edge, or one that skips `server_to_platform_instance`.
+- **Lineage is withheld, not wiped, on partial failures.** When a table's M source or composite-model source does not resolve in a run, or its upstream dataflow failed for a reason other than a 401/403, the connector writes no `upstreamLineage` for it, so the lineage stored by earlier runs is kept. With `enrich_from_item_definitions`, the same applies when a model's definition fetch fails for a reason other than a 401/403; a 401/403 there keeps emitting the scan's lineage.
 
 ##### Other options
 
@@ -128,14 +138,15 @@ An endpoint that is not among the ingested workspaces' items keeps the generic `
 
 ##### Failures
 
-In `workspace_apis` mode, anything that would leave entities missing from a run is a failure rather than a warning, because stale-entity removal would otherwise soft-delete them on a green run:
+In `workspace_apis` mode, anything that would leave entities missing from a run is a failure rather than a warning, because stale-entity removal would otherwise soft-delete them on a green run. The main cases:
 
 - A semantic model's or dataflow's `getDefinition` failing for any reason: refused (`Fabric API Permission Denied`), timed out or a server error (`Semantic Model Definition Not Fetched`, `Dataflow Definition Not Fetched`). Increase `scan_timeout` if the long-running operation times out.
-- A `401`/`403` from the dataset listing (`GET /groups/{id}/datasets`), which removes the tables and lineage of every semantic model in that workspace.
-- A report's pages that cannot be fetched (`Report Pages Not Fetched`), or, with `extract_report_visuals`, visual charts that cannot be built (`Report Visuals Not Emitted`).
+- A dataset listing that fails (`GET /groups/{id}/datasets`), refused or otherwise, which removes the tables and lineage of every semantic model in that workspace.
+- A report's pages that cannot be fetched (`Report Pages Not Fetched`), or, with `extract_report_visuals`, visual charts that cannot be built (`Report Visuals Not Emitted`), including when the report definition cannot be fetched.
+- A dataflow mashup member that cannot be split out of the mashup (`Dataflow Query Not Parsed`), since it may define a load-enabled entity. A query whose M expression does not parse is only a warning.
 - Every semantic-model definition in the run failing (`No Item Definitions Fetched`).
 
-Other problems, such as a report definition that cannot be fetched, a DAX reference or Fabric endpoint that does not resolve, or a dataflow outside `workspace_id_pattern`, are warnings in the ingestion report, each with a title naming the cause. With `enrich_from_item_definitions`, definition failures are warnings too, since the scan already provided the entities.
+Other problems, such as a report definition that cannot be fetched (outside the visuals case above), a DAX reference or Fabric endpoint that does not resolve, or a dataflow outside `workspace_id_pattern`, are warnings in the ingestion report, each with a title naming the cause. With `enrich_from_item_definitions`, definition failures are warnings too, since the scan already provided the entities; only the visuals case above stays a failure.
 
 #### Lineage
 
