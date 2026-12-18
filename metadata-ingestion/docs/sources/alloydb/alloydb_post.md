@@ -10,7 +10,7 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 ### Troubleshooting
 
-- **Hundreds of `google_*`, `pgsnap` or `g_columnar_*` datasets appear.** A pattern override dropped the AlloyDB deny entries; add them back.
+- **`google_ml`, `google_columnar_engine`, `pgsnap` or `g_columnar_*` datasets appear.** A pattern override dropped the AlloyDB deny entries; add them back. Other `google_*` schemas, such as `google_ads` from an ELT tool, are user data and are ingested on purpose.
 - **A schema of your own named `ai` is missing.** The default `schema_pattern` denies `ai` because AlloyDB's ML integration (`google_ml_integration`) creates a schema of that name. To ingest your own `ai` schema, set `schema_pattern` without the `^ai$` entry, keeping the others.
 - **A recipe that sets only `table_pattern` also filters views.** That is inherited Postgres behavior: `view_pattern` defaults to `table_pattern` when a recipe sets only the latter. Include the extension-view deny entry in `table_pattern`, or set `view_pattern` as well.
 - **Connection refused or timeouts.** Check that the Auth Proxy is running for this instance and that the recipe's `host_port` points at the proxy's local port.
