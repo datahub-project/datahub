@@ -894,12 +894,13 @@ def _drop_conflicting_structured_properties(
     for prop in src_aspect.properties:
         dst_vals = dst_values.get(prop.propertyUrn)
         if (
-            dst_vals is None
+            # An empty target value list holds nothing to protect.
+            not dst_vals
             or sorted(map(str, dst_vals)) == sorted(map(str, prop.values))
             or _resolve_conflict(
                 f"structured property '{prop.propertyUrn}'",
-                str(prop.values),
-                str(dst_vals),
+                _preview(str(prop.values)),
+                _preview(str(dst_vals)),
                 src_urn,
                 dst_urn,
                 on_conflict,

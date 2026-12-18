@@ -916,6 +916,38 @@ class TestMergeGenericEntity:
         assert "urn:li:structuredProperty:tier" not in body
 
     @patch("datahub.cli.migration_utils.cli_utils.get_aspects_for_entity")
+    def test_patch_fills_target_structured_property_with_empty_values(
+        self, mock_get_aspects: MagicMock
+    ) -> None:
+        """A target entry with no values is not a conflict: the source value lands."""
+        mock_get_aspects.return_value = {
+            "structuredProperties": StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn="urn:li:structuredProperty:tier", values=["gold"]
+                    )
+                ]
+            )
+        }
+        graph = MagicMock()
+        graph.get_aspect.return_value = StructuredPropertiesClass(
+            properties=[
+                StructuredPropertyValueAssignmentClass(
+                    propertyUrn="urn:li:structuredProperty:tier", values=[]
+                )
+            ]
+        )
+
+        result = merge_entity(
+            self.SF_SRC, self.SF_DST, ConflictStrategy.PATCH, graph, dry_run=False
+        )
+
+        assert result.skipped == 0
+        emitted = _emitted_patch_values(graph)
+        assert [name for name, _ in emitted] == ["structuredProperties"]
+        assert "urn:li:structuredProperty:tier" in emitted[0][1]
+
+    @patch("datahub.cli.migration_utils.cli_utils.get_aspects_for_entity")
     def test_patch_skips_structured_properties_when_all_conflict(
         self, mock_get_aspects: MagicMock
     ) -> None:
