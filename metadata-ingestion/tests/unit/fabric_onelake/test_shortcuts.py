@@ -475,6 +475,17 @@ def test_schema_shortcut_to_a_table_or_deeper_path_has_no_upstream() -> None:
     assert deeper.table_shortcut("orders").upstream_table_name is None
 
 
+def test_schema_shortcut_with_an_unknown_target_keeps_the_tag_without_lineage() -> None:
+    shortcuts = LakehouseShortcuts()
+    shortcuts.add({**SCHEMA_SHORTCUT, "target": {"type": "SomethingNew"}})
+
+    shortcut = shortcuts.lookup("shared_silver", "orders", schemas_enabled=True)
+
+    assert shortcut is not None
+    assert (shortcut.origin_name, shortcut.origin_path) == ("", "")
+    assert shortcut.upstream_table_name is None
+
+
 def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
     src = _source()
     _table_dataset(

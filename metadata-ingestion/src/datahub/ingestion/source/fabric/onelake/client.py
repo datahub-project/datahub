@@ -588,8 +588,9 @@ class OneLakeClient(BaseFabricClient):
                         f"Lakehouse {lakehouse_id} appears to have schemas enabled (detection failed), "
                         "falling back to OneLake Delta Table APIs"
                     )
-                    # Shortcut matching reads this cache per table; it must see
-                    # what the listing found, not the failed detection.
+                    # The source reads this cache after the listing to match
+                    # shortcuts; it must see what the listing found, not the
+                    # failed detection.
                     self._schemas_enabled[(workspace_id, lakehouse_id)] = True
                     # Fallback to schema-based approach
                     try:

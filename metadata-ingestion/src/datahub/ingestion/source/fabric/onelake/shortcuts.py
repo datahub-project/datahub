@@ -51,11 +51,13 @@ class LakehouseSchemaShortcut(BaseModel):
     upstream_schema_name: Optional[str] = None
 
     def table_shortcut(self, table_name: str) -> LakehouseTableShortcut:
+        # An unparsed target names no origin, as for a table shortcut.
+        target_path = self.origin_path.rstrip("/")
         return LakehouseTableShortcut(
             schema_name=self.schema_name,
             table_name=table_name,
-            origin_name=table_name,
-            origin_path=f"{self.origin_path.rstrip('/')}/{table_name}",
+            origin_name=table_name if target_path else "",
+            origin_path=f"{target_path}/{table_name}" if target_path else "",
             upstream_workspace_id=self.upstream_workspace_id,
             upstream_item_id=self.upstream_item_id,
             upstream_schema_name=self.upstream_schema_name,
@@ -99,7 +101,7 @@ class LakehouseShortcuts(BaseModel):
         return schema.table_shortcut(table_name) if schema is not None else None
 
     def counts(self) -> Tuple[int, int]:
-        return len(self.tables), len(self.schemas)
+        return len(self.tables), len(self.root_tables)
 
 
 def _add_table(into: Dict[Tuple[str, str], LakehouseTableShortcut], raw: dict) -> None:
@@ -139,9 +141,9 @@ def parse_schema_shortcut(raw: dict) -> Optional[LakehouseSchemaShortcut]:
     name = _shortcut_name(raw)
     if not name or not _is_tables_root(str(raw.get("path") or "")):
         return None
+    # An unparseable target still marks the schema as a shortcut, like a table
+    # shortcut with no origin: the tables keep the tag and skip lineage.
     origin = _target_origin(raw)
-    if not origin.path:
-        return None
     return LakehouseSchemaShortcut(
         schema_name=name,
         origin_path=origin.path,

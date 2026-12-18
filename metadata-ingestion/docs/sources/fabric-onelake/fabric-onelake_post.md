@@ -357,7 +357,7 @@ Shortcut detection is enabled by default (`shortcuts.enabled`). Each lakehouse i
 | `shortcut_origin_item_id`        | Target lakehouse/item GUID (OneLake targets only)                                       |
 | `shortcut_origin_item_name`      | Target item display name, resolved via `GET /workspaces/{id}/items/{id}`                |
 
-In a schemas-enabled lakehouse, a shortcut directly under `Tables` is a **schema shortcut**: every table under that local schema is the table of the same name under the target schema. Those tables get the same tag and properties, with `shortcut_origin_path` set to `Tables/<target schema>/<table>`.
+In a schemas-enabled lakehouse, a shortcut directly under `Tables` is a **schema shortcut**: every table under that local schema is the table of the same name under the target schema. Those tables get the same tag and properties, with `shortcut_origin_path` set to the target path followed by the table name.
 
 Display names are resolved once per workspace and item. If the caller cannot read the target workspace or item, the `_name` properties are omitted and the GUIDs remain.
 
