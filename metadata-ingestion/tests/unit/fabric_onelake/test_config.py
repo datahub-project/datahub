@@ -6,7 +6,6 @@ Tests configuration validation and default values.
 import pytest
 from pydantic import ValidationError
 
-from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.azure.azure_auth import (
     AzureAuthenticationMethod,
     AzureCredentialConfig,
@@ -214,19 +213,6 @@ class TestSqlEndpointDependencyValidator:
                 sql_endpoint=SqlEndpointConfig(enabled=False),
                 profiling=ProfilingConfig(enabled=True),
             )
-
-    def test_profile_pattern_is_passed_to_profiler(self) -> None:
-        pattern = AllowDenyPattern(allow=["dbo.orders"])
-        config = FabricOneLakeSourceConfig(
-            credential=AzureCredentialConfig(),
-            extract_views=False,
-            extract_schema=ExtractSchemaConfig(enabled=False),
-            usage=FabricUsageConfig(include_usage_statistics=False),
-            profile_pattern=pattern,
-            profiling=ProfilingConfig(enabled=True, include_field_null_count=True),
-        )
-        assert config.profiling._allow_deny_patterns.allow == ["dbo.orders"]
-        assert config.is_profiling_enabled()
 
     @pytest.mark.parametrize("profiling_enabled", [True, False])
     def test_profile_pattern_reaches_the_profiler(
