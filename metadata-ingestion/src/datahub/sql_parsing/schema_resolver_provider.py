@@ -171,7 +171,8 @@ class SchemaResolverProvider:
         logger.info(f"Fetching schemas for platform {platform}, env {env}{scope}")
         count = 0
         with PerfTimer() as timer:
-            # v2 also registers datasets without a schema, as casings.
+            # v2 also registers datasets without a schema, as casings, outside the
+            # schema cache.
             fetch = (
                 self._graph._bulk_fetch_dataset_schemas
                 if resolver.version != "v1"
@@ -185,7 +186,10 @@ class SchemaResolverProvider:
                 batch_size=self._batch_size,
             ):
                 try:
-                    resolver.add_graphql_schema_metadata(urn, schema_info)
+                    if schema_info is None:
+                        resolver.register_urn(urn)
+                    else:
+                        resolver.add_graphql_schema_metadata(urn, schema_info)
                     count += 1
                 except Exception:
                     logger.warning(

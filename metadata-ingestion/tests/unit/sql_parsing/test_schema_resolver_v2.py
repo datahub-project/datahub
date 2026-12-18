@@ -8,7 +8,6 @@ from requests import HTTPError, Response
 from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import DatahubClientConfig, DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilter
-from datahub.ingestion.source.microstrategy.lineage import _EvictingSchemaResolver
 from datahub.metadata.schema_classes import (
     DataHubUpgradeResultClass,
     DataHubUpgradeStateClass,
@@ -148,10 +147,12 @@ def _v2_resolver(
         platform=platform, platform_instance=platform_instance, version="v2"
     )
     for urn, column in gms.stored.items():
-        if urn not in gms.soft_deleted:
-            resolver.add_graphql_schema_metadata(
-                urn, _schema(column) if column else None
-            )
+        if urn in gms.soft_deleted:
+            continue
+        if column:
+            resolver.add_graphql_schema_metadata(urn, _schema(column))
+        else:
+            resolver.register_urn(urn)
     return resolver
 
 
@@ -387,7 +388,7 @@ def test_exact_spelling_without_a_schema_still_searches() -> None:
     # Rule 1 needs a schema; without one the search may find a casing that has it.
     gms = _gms_for({"ORDERS": "a"})
     resolver = _v2_resolver("lazy", gms)
-    resolver.add_graphql_schema_metadata(_urn("db.s.Orders"), None)
+    resolver.register_urn(_urn("db.s.Orders"))
 
     assert resolver.resolve_table(_table("db.s.Orders")) == (
         _urn("db.s.ORDERS"),
@@ -525,8 +526,12 @@ def test_concurrent_searches_for_one_key_both_answer_correctly() -> None:
 
     # The barrier fails a thread that did not search, so both searches overlapped.
     assert answers == [(_urn("db.s.ORDERS"), {"a": "INT"})] * 2
-    assert resolver._casings is not None
-    assert resolver._casings[_urn("db.s.orders")]["urns"] == [_urn("db.s.ORDERS")]
+    # A later lookup is answered from what the searches stored.
+    assert resolver.resolve_table(_table("db.s.orders")) == (
+        _urn("db.s.ORDERS"),
+        {"a": "INT"},
+    )
+    assert len(gms.searched_keys) == 2
 
 
 def test_temp_tables_are_answered_before_any_search() -> None:
@@ -565,12 +570,8 @@ def test_search_schema_replaces_a_none_left_by_a_failed_fetch() -> None:
 
     resolver.resolve_table(_table("db.s.Orders"))
 
-    # v2 answers with the search's schema; v1's cache keeps its None.
-    assert resolver._resolve_table_v2(_table("db.s.Orders")) == (
-        _urn("db.s.orders"),
-        {"a": "INT"},
-        "only_casing",
-    )
+    # v2 picks the searched casing; v1's cache keeps its None.
+    assert resolver.report.v2_rule_counts == {"only_casing": 1}
     assert resolver.resolve_urn(_urn("db.s.orders"))[1] is None
 
 
@@ -614,10 +615,8 @@ def test_shadow_search_does_not_change_later_v1_answers() -> None:
 
     assert [shadow.resolve_table(t) for t in tables] == v1_answers
     assert shadow_gms.fetched_urns == v1_gms.fetched_urns
-    assert shadow._resolve_table_v2(_table("db.s.ORDERS"))[:2] == (
-        _urn("db.s.ORDERS"),
-        {"a": "INT"},
-    )
+    # v2 still picks each exact spelling, with the schema the search kept.
+    assert shadow.report.v2_rule_counts == {"exact_casing_with_schema": 2}
 
 
 def test_shadow_returns_v1_answers_and_counts_gms_calls() -> None:
@@ -653,6 +652,71 @@ def test_shadow_returns_v1_answers_and_counts_gms_calls() -> None:
     assert (len(shadow_gms.fetched_urns), len(shadow_gms.searched_keys)) == calls
 
 
+# --- failed lookups ------------------------------------------------------------
+
+
+def test_v1_failed_fetch_is_evicted_and_fetched_again() -> None:
+    gms = _gms_for({"orders": "a"})
+    graph = gms.graph()
+    graph.get_entities.side_effect = TimeoutError("timed out")
+    resolver = SchemaResolver(platform="snowflake", graph=graph)
+
+    assert resolver.resolve_table(_table("db.s.Orders"))[1] is None
+    assert resolver.evict_failed_lookups() == sorted(
+        [_urn("db.s.Orders"), _urn("db.s.orders")]
+    )
+    graph.get_entities.side_effect = gms.get_entities
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.orders"),
+        {"a": "INT"},
+    )
+    assert resolver.evict_failed_lookups() == []
+
+
+def test_v2_failed_search_is_evicted_and_searched_again() -> None:
+    gms = _gms_for({"ORDERS": "a"})
+    gms.search_error = ConnectionError("GMS down")
+    resolver = _v2_resolver("lazy", gms)
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
+    assert resolver.evict_failed_lookups() == [_urn("db.s.orders")]
+    gms.search_error = None
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.ORDERS"),
+        {"a": "INT"},
+    )
+    assert gms.searched_keys == [_urn("db.s.orders")] * 2
+
+
+def test_v2_answer_with_a_schema_is_not_a_failed_lookup() -> None:
+    # The search fails, but this run registered the table with a schema.
+    gms = _gms_for({})
+    gms.search_error = ConnectionError("GMS down")
+    resolver = _v2_resolver("lazy", gms)
+    resolver.add_graphql_schema_metadata(_urn("db.s.orders"), _schema("a"))
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.orders"),
+        {"a": "INT"},
+    )
+    assert resolver.evict_failed_lookups() == []
+    assert resolver.resolve_urn(_urn("db.s.orders"))[1] == {"a": "INT"}
+
+
+def test_registering_without_a_schema_leaves_v1_unchanged() -> None:
+    gms = _gms_for({"orders": "a"})
+    resolver = SchemaResolver(platform="snowflake", graph=gms.graph())
+    resolver.register_urn(_urn("db.s.orders"))
+
+    assert resolver.registered_urns(_urn("db.s.orders")) == []
+    assert resolver.resolve_table(_table("db.s.orders")) == (
+        _urn("db.s.orders"),
+        {"a": "INT"},
+    )
+
+
 # --- wiring ----------------------------------------------------------------
 
 
@@ -680,7 +744,7 @@ def test_schema_unaware_resolver_follows_the_marker(
     assert resolver.report.resolver_version == "v1"
 
 
-# --- MicroStrategy ---------------------------------------------------------
+# --- failed lookups, as MicroStrategy retries them ---------------------------
 
 
 def test_microstrategy_retries_a_failed_key_search(
@@ -690,10 +754,8 @@ def test_microstrategy_retries_a_failed_key_search(
     monkeypatch.setenv(_ENV_VAR, "true")
     gms = _gms_for({"ORDERS": "a"})
     gms.search_error = ConnectionError("GMS down")
-    resolver = _EvictingSchemaResolver(
+    resolver = SchemaResolver(
         platform="snowflake",
-        platform_instance=None,
-        env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
         version="v2",
@@ -716,10 +778,8 @@ def test_microstrategy_shadow_search_failure_is_not_a_failed_lookup(
     monkeypatch.setenv(_ENV_VAR, "shadow")
     gms = _gms_for({"orders": "a"})
     gms.search_error = ConnectionError("GMS down")
-    resolver = _EvictingSchemaResolver(
+    resolver = SchemaResolver(
         platform="snowflake",
-        platform_instance=None,
-        env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
         version="shadow",
@@ -737,10 +797,8 @@ def test_microstrategy_does_not_retry_a_schemaless_search_result(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
     gms = _gms_for({"ORDERS": None})
-    resolver = _EvictingSchemaResolver(
+    resolver = SchemaResolver(
         platform="snowflake",
-        platform_instance=None,
-        env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
         version="v2",
@@ -797,7 +855,7 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
             None,
         )
     else:
-        assert resolver._casings is None
+        assert resolver.registered_urns(_urn("db.s.orders")) == []
 
 
 def test_aggregator_report_carries_the_resolver_report() -> None:

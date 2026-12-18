@@ -4,6 +4,7 @@ import pathlib
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
+    Callable,
     Dict,
     Iterable,
     List,
@@ -63,10 +64,14 @@ CasingRule = Literal[
 
 
 @dataclass(frozen=True)
-class _CasingChoice:
+class CasingAnswer:
+    """How `_KeyLookup` resolved a table."""
+
     urn: str
     schema: Optional[SchemaInfo]
     rule: CasingRule
+    # The key's search failed, so only this run's registrations were considered.
+    search_failed: bool
 
 
 @dataclass
@@ -77,7 +82,7 @@ class SchemaResolverReport(Report):
     num_schema_cache_misses: int = 0
 
     resolver_version: SchemaResolverVersion = "v1"
-    # How each v2 answer was decided, by rule name (see `_choose_casing`).
+    # How each v2 answer was decided, by rule name (see `_KeyLookup._pick`).
     v2_rule_counts: TopKDict[CasingRule, int] = field(
         default_factory=lambda: TopKDict(int)
     )
@@ -85,14 +90,6 @@ class SchemaResolverReport(Report):
     num_v2_search_failures: int = 0
     # Shadow mode only: v2 errors, which v1's answer survives.
     num_v2_errors: int = 0
-
-
-class CasingEntry(TypedDict):
-    """A table's casings, first-seen and without duplicates, and whether GMS was
-    already asked for them (successfully or not; it is not asked again)."""
-
-    urns: List[str]
-    searched: bool
 
 
 class GraphQLSchemaField(TypedDict):
@@ -166,23 +163,17 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
         if self._version != "v1":
             self.report.resolver_version = self._version
-        # {lowercased_urn: CasingEntry}; only exists when v2 runs.
-        self._casings: Optional[FileBackedDict[CasingEntry]] = (
+        # {lowercased_urn: URNs registered in this run}; only the key lookup reads it.
+        self._registered: Optional[FileBackedDict[List[str]]] = (
             FileBackedDict(
                 shared_connection=self._conn,
-                tablename="casings",
+                tablename="registered_casings",
                 cache_max_size=_CASINGS_CACHE_SIZE,
             )
             if self._version != "v1"
             else None
         )
-        # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
-        # and fetches as it would with v2 off.
-        self._shadow_schema_cache: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
-            FileBackedDict(shared_connection=self._conn, tablename="v2_schema_cache")
-            if self._version == "shadow"
-            else None
-        )
+        self._lookup: _TableLookup = _LOOKUPS[self._version](self)
 
     @property
     def platform(self) -> str:
@@ -271,262 +262,33 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         the table was not found in DataHub; in v2 it may also be a stored table
         without a schema.
         """
-        if self._version == "v1":
-            return self._resolve_table_v1(table)
-        if self._version == "shadow":
-            return self._resolve_table_shadow(table)
-        urn, schema_info, _ = self._resolve_table_v2(table)
-        if schema_info is not None:
-            self._track_cache_hit()
-        else:
-            self._track_cache_miss()
-        return urn, schema_info
+        return self._lookup.resolve_table(table)
 
-    def _resolve_table_shadow(
-        self, table: _TableName
-    ) -> Tuple[str, Optional[SchemaInfo]]:
-        """v1's answer; v2 runs alongside only to fill the report."""
-        v1_urn, v1_schema = self._resolve_table_v1(table)
-        # Broad on purpose: the SQL parser turns an exception here into a parse
-        # error, which would drop v1's lineage.
-        try:
-            self._resolve_table_v2(table)
-        except Exception as e:
-            logger.warning(
-                f"SchemaResolver v2 failed for {v1_urn} in shadow mode "
-                f"({type(e).__name__}): {e}. Keeping v1's answer.",
-                exc_info=True,
-            )
-            self.report.num_v2_errors += 1
-        return v1_urn, v1_schema
+    def evict_failed_lookups(self) -> List[str]:
+        """URNs answered without a schema because a DataHub lookup failed since the
+        last call. They are forgotten, so the next lookup asks DataHub again."""
+        return self._lookup.evict_failed_lookups()
 
-    def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
-        urn = self.get_urn_for_table(table)
-        urn_lower = self.get_urn_for_table(table, lower=True)
-        # Our treatment of platform instances when lowercasing urns
-        # is inconsistent. In some places (e.g. Snowflake), we lowercase
-        # the table names but not the platform instance. In other places
-        # (e.g. Databricks), we lowercase everything because it happens
-        # via the automatic lowercasing helper.
-        # See https://github.com/datahub-project/datahub/pull/8928.
-        # While we have this sort of inconsistency, we should also
-        # check the mixed case urn, as a last resort.
-        urn_mixed = self.get_urn_for_table(table, lower=True, mixed=True)
+    def register_urn(self, urn: str) -> None:
+        """Record `urn` as stored in DataHub without a schema."""
+        self._register(urn)
 
-        urns_to_try = [urn]
-        if urn_lower != urn:
-            urns_to_try.append(urn_lower)
-        if urn_mixed not in {urn, urn_lower}:
-            urns_to_try.append(urn_mixed)
+    def registered_urns(self, lowercased_key: str) -> List[str]:
+        """The URNs registered in this run whose lowercased form is `lowercased_key`,
+        first-seen first. Empty in v1, which does not keep them."""
+        if self._registered is None:
+            return []
+        return self._registered.get(lowercased_key, [])
 
-        for candidate_urn in urns_to_try:
-            if candidate_urn in self._schema_cache:
-                schema_info = self._schema_cache[candidate_urn]
-                if schema_info is not None:
-                    self._track_cache_hit()
-                    return candidate_urn, schema_info
-
-        if self.graph:
-            # Skip URNs already in cache (None entries included) to avoid repeated API calls.
-            urns_to_fetch = [u for u in urns_to_try if u not in self._schema_cache]
-
-            if urns_to_fetch:
-                try:
-                    entity_results = self.graph.get_entities(
-                        entity_name="dataset",
-                        urns=urns_to_fetch,
-                        aspects=[SchemaMetadataClass.ASPECT_NAME],
-                        with_system_metadata=False,
-                    )
-
-                    for fetch_urn in urns_to_fetch:
-                        schema_metadata: Optional[SchemaMetadataClass] = None
-
-                        if fetch_urn in entity_results:
-                            entity_aspects = entity_results[fetch_urn]
-                            if SchemaMetadataClass.ASPECT_NAME in entity_aspects:
-                                aspect_value, _ = entity_aspects[
-                                    SchemaMetadataClass.ASPECT_NAME
-                                ]
-                                if isinstance(aspect_value, SchemaMetadataClass):
-                                    schema_metadata = aspect_value
-
-                        self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
-
-                except _GMS_LOOKUP_ERRORS as e:
-                    logger.warning(
-                        f"Batch schema fetch failed ({type(e).__name__}): {e}. "
-                        f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
-                        exc_info=True,
-                    )
-                    for fetch_urn in urns_to_fetch:
-                        self._save_to_cache(fetch_urn, None)
-
-            for candidate_urn in urns_to_try:
-                schema_info = self._schema_cache.get(candidate_urn)
-                if schema_info is not None:
-                    self._track_cache_hit()
-                    return candidate_urn, schema_info
-
-        logger.debug(
-            f"Schema resolution failed for table {table}. Tried URNs: "
-            f"primary={urn}, lower={urn_lower}, mixed={urn_mixed}"
-        )
-        self._track_cache_miss()
-
-        return self.get_urn_for_unresolved_table(table), None
-
-    def _resolve_table_v2(
-        self, table: _TableName
-    ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
-        """(urn, schema, deciding rule) for `table`, chosen by `_choose_casing`."""
-        exact = self.get_urn_for_table(table)
-        key = lowercased_urn(exact)
-        assert key is not None, exact
-        if self.graph is not None and self._needs_search(key, exact):
-            self._search_key(key)
-        choice = self._choose_casing(table, key, exact)
-        self.report.v2_rule_counts[choice.rule] += 1
-        return choice.urn, choice.schema, choice.rule
-
-    def _needs_search(self, key: str, exact: str) -> bool:
-        """Whether to ask GMS for the casings of `key`: once per key, and not when
-        the exact spelling already has a schema, since rule 1 picks it anyway."""
-        assert self._casings is not None
-        entry = self._casings.get(key)
-        if entry is None:
-            return True
-        if entry["searched"]:
-            return False
-        return not (exact in entry["urns"] and self._v2_schema(exact) is not None)
-
-    def _choose_casing(self, table: _TableName, key: str, exact: str) -> _CasingChoice:
-        """Pick one of the stored casings of `table`: those registered in this run
-        and those GMS returned for `key`. The first rule that matches wins:
-
-        1. exact: the spelling in the SQL, if it has a schema.
-        2. only casing: the only stored casing, even without a schema. (*)
-        3. only casing with schema: the only stored casing that has a schema. (*)
-        4. lowercase: the lowercase spelling, one with a schema first. Without a
-           schema only where (*) applies, as v1 would return it.
-        5. none: the miss URN. A URN that points at nothing can be repaired later,
-           a wrong real table cannot.
-
-        (*) Not on platforms where another case is another table (BigQuery, DB2).
-        """
-        assert self._casings is not None
-        entry = self._casings.get(key)
-        stored = entry["urns"] if entry is not None else []
-        schemas = {urn: self._v2_schema(urn) for urn in stored}
-        with_schema = [urn for urn in stored if schemas[urn] is not None]
-        case_insensitive = self._prefers_urn_lower()
-
-        if schemas.get(exact) is not None:
-            return _CasingChoice(exact, schemas[exact], "exact_casing_with_schema")
-
-        if case_insensitive and len(stored) == 1:
-            return _CasingChoice(stored[0], schemas[stored[0]], "only_casing")
-        if case_insensitive and len(with_schema) == 1:
-            only = with_schema[0]
-            return _CasingChoice(only, schemas[only], "only_casing_with_schema")
-
-        lowercase = [urn for urn in self._lowercase_urns(table, key) if urn in schemas]
-        for urn in lowercase:
-            if schemas[urn] is not None:
-                return _CasingChoice(urn, schemas[urn], "lowercase_casing")
-        if case_insensitive and lowercase:
-            return _CasingChoice(lowercase[0], None, "lowercase_casing")
-
-        return _CasingChoice(
-            self.get_urn_for_unresolved_table(table), None, "no_casing_chosen"
-        )
-
-    def _lowercase_urns(self, table: _TableName, key: str) -> List[str]:
-        """The lowercase spellings of `table`, in the order rule 4 tries them: the
-        recipe's instance spelling first (unlike v1), then the lowercased instance,
-        then `key`. v1 escapes a comma as `%2C`, `key` as `%2c`."""
-        return list(
-            dict.fromkeys(
-                (
-                    self.get_urn_for_table(table, lower=True, mixed=True),
-                    self.get_urn_for_table(table, lower=True),
-                    key,
-                )
-            )
-        )
-
-    def _search_key(self, key: str) -> bool:
-        """Ask GMS once for every stored casing of `key`, with its schema. False if
-        the search failed."""
-        assert self.graph is not None and self._casings is not None
-        self.report.num_v2_searches += 1
-        try:
-            results = [
-                (
-                    urn,
-                    _graphql_schema_info_and_original_paths(schema_metadata, urn)
-                    if schema_metadata is not None
-                    else (None, None),
-                )
-                for urn, schema_metadata in self.graph._bulk_fetch_dataset_schemas(
-                    extra_or_filters=dataset_key_filters(key)
-                )
-            ]
-        except _GMS_LOOKUP_ERRORS as e:
-            logger.warning(
-                f"Casing search failed for {key} ({type(e).__name__}): {e}. "
-                "Deciding on the casings registered in this run.",
-                exc_info=True,
-            )
-            self.report.num_v2_search_failures += 1
-            self._merge_casings(key, [], searched=True)
-            return False
-
-        for urn, (schema_info, original_paths) in results:
-            self._store_searched_schema(urn, schema_info, original_paths)
-        self._merge_casings(key, [urn for urn, _ in results], searched=True)
-        return True
-
-    def _store_searched_schema(
-        self,
-        urn: str,
-        schema_info: Optional[SchemaInfo],
-        original_paths: Optional[Dict[str, str]],
-    ) -> None:
-        # A schema registered by this run, or fetched by URN, wins; a None
-        # cached by a failed or empty fetch does not.
-        if self._schema_cache.get(urn) is not None:
-            return
-        if self._shadow_schema_cache is not None:
-            self._shadow_schema_cache[urn] = schema_info
-        else:
-            self._save_to_cache(urn, schema_info, original_paths)
-
-    def _v2_schema(self, urn: str) -> Optional[SchemaInfo]:
-        schema_info = self._schema_cache.get(urn)
-        if schema_info is None and self._shadow_schema_cache is not None:
-            schema_info = self._shadow_schema_cache.get(urn)
-        return schema_info
-
-    def _merge_casings(self, key: str, urns: List[str], searched: bool) -> None:
-        assert self._casings is not None
-        entry = self._casings.get(key)
-        known = entry["urns"] if entry is not None else []
-        merged = CasingEntry(
-            urns=list(dict.fromkeys(known + urns)),
-            searched=searched or (entry is not None and entry["searched"]),
-        )
-        # Writing only on change keeps unchanged entries out of SQLite.
-        if merged != entry:
-            self._casings[key] = merged
-
-    def _add_casing(self, urn: str) -> None:
-        """Record a registered URN as a casing of its table."""
-        if self._casings is None:
+    def _register(self, urn: str) -> None:
+        if self._registered is None:
             return
         key = lowercased_urn(urn)
-        if key is not None:
-            self._merge_casings(key, [urn], searched=False)
+        if key is None:
+            return
+        urns = self._registered.get(key, [])
+        if urn not in urns:
+            self._registered[key] = [*urns, urn]
 
     def resolve_table_parts(
         self,
@@ -586,15 +348,17 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
     def add_schema_metadata(
         self, urn: str, schema_metadata: SchemaMetadataClass
     ) -> None:
-        self.add_schema_metadata_from_fetch(urn, schema_metadata)
-        self._add_casing(urn)
+        self._save_to_cache(
+            urn, *_schema_info_and_original_paths(schema_metadata.fields, urn)
+        )
+        self._register(urn)
 
     def add_schema_metadata_from_fetch(
         self, urn: str, schema_metadata: Optional[SchemaMetadataClass]
     ) -> None:
         # Always stores a result (including None) to prevent repeated API calls
-        # for schemas not found in DataHub. Not a casing: a fetch by URN also
-        # returns soft-deleted datasets.
+        # for schemas not found in DataHub. Not a registration: a fetch by URN
+        # also returns soft-deleted datasets.
         if schema_metadata is not None:
             self._save_to_cache(
                 urn, *_schema_info_and_original_paths(schema_metadata.fields, urn)
@@ -604,20 +368,15 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
     def add_raw_schema_info(self, urn: str, schema_info: SchemaInfo) -> None:
         self._save_to_cache(urn, schema_info)
-        self._add_casing(urn)
+        self._register(urn)
 
     def add_graphql_schema_metadata(
-        self, urn: str, schema_metadata: Optional[GraphQLSchemaMetadata]
+        self, urn: str, schema_metadata: GraphQLSchemaMetadata
     ) -> None:
-        """Register `urn`; a None schema means stored in DataHub without one."""
-        if schema_metadata is None:
-            self._save_to_cache(urn, None)
-        else:
-            self._save_to_cache(
-                urn,
-                *_graphql_schema_info_and_original_paths(schema_metadata, urn),
-            )
-        self._add_casing(urn)
+        self._save_to_cache(
+            urn, *_graphql_schema_info_and_original_paths(schema_metadata, urn)
+        )
+        self._register(urn)
 
     def with_temp_tables(
         self, temp_tables: Dict[str, Optional[List[SchemaFieldClass]]]
@@ -658,6 +417,313 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
     def close(self) -> None:
         # Closes (and flushes) both dicts; a temp-directory connection is removed.
         self._conn.close()
+
+
+class _TableLookup(Protocol):
+    def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]: ...
+
+    def evict_failed_lookups(self) -> List[str]: ...
+
+
+class _UrnLookup:
+    """v1: tries the URNs the SQL spelling gives (exact, lowercase, and lowercase
+    with the platform instance as configured) and fetches each by URN."""
+
+    def __init__(self, store: SchemaResolver) -> None:
+        self._store = store
+        # Fetched URNs whose batch fetch raised, cached as None meanwhile.
+        self._failed_urns: Set[str] = set()
+
+    def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+        store = self._store
+        urn = store.get_urn_for_table(table)
+        urn_lower = store.get_urn_for_table(table, lower=True)
+        # Our treatment of platform instances when lowercasing urns
+        # is inconsistent. In some places (e.g. Snowflake), we lowercase
+        # the table names but not the platform instance. In other places
+        # (e.g. Databricks), we lowercase everything because it happens
+        # via the automatic lowercasing helper.
+        # See https://github.com/datahub-project/datahub/pull/8928.
+        # While we have this sort of inconsistency, we should also
+        # check the mixed case urn, as a last resort.
+        urn_mixed = store.get_urn_for_table(table, lower=True, mixed=True)
+
+        urns_to_try = [urn]
+        if urn_lower != urn:
+            urns_to_try.append(urn_lower)
+        if urn_mixed not in {urn, urn_lower}:
+            urns_to_try.append(urn_mixed)
+
+        for candidate_urn in urns_to_try:
+            if candidate_urn in store._schema_cache:
+                schema_info = store._schema_cache[candidate_urn]
+                if schema_info is not None:
+                    store._track_cache_hit()
+                    return candidate_urn, schema_info
+
+        if store.graph:
+            # Skip URNs already in cache (None entries included) to avoid repeated API calls.
+            urns_to_fetch = [u for u in urns_to_try if u not in store._schema_cache]
+
+            if urns_to_fetch:
+                try:
+                    entity_results = store.graph.get_entities(
+                        entity_name="dataset",
+                        urns=urns_to_fetch,
+                        aspects=[SchemaMetadataClass.ASPECT_NAME],
+                        with_system_metadata=False,
+                    )
+
+                    for fetch_urn in urns_to_fetch:
+                        schema_metadata: Optional[SchemaMetadataClass] = None
+
+                        if fetch_urn in entity_results:
+                            entity_aspects = entity_results[fetch_urn]
+                            if SchemaMetadataClass.ASPECT_NAME in entity_aspects:
+                                aspect_value, _ = entity_aspects[
+                                    SchemaMetadataClass.ASPECT_NAME
+                                ]
+                                if isinstance(aspect_value, SchemaMetadataClass):
+                                    schema_metadata = aspect_value
+
+                        store.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
+
+                except _GMS_LOOKUP_ERRORS as e:
+                    logger.warning(
+                        f"Batch schema fetch failed ({type(e).__name__}): {e}. "
+                        f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
+                        exc_info=True,
+                    )
+                    for fetch_urn in urns_to_fetch:
+                        store._save_to_cache(fetch_urn, None)
+                        self._failed_urns.add(fetch_urn)
+
+            for candidate_urn in urns_to_try:
+                schema_info = store._schema_cache.get(candidate_urn)
+                if schema_info is not None:
+                    store._track_cache_hit()
+                    return candidate_urn, schema_info
+
+        logger.debug(
+            f"Schema resolution failed for table {table}. Tried URNs: "
+            f"primary={urn}, lower={urn_lower}, mixed={urn_mixed}"
+        )
+        store._track_cache_miss()
+
+        return store.get_urn_for_unresolved_table(table), None
+
+    def evict_failed_lookups(self) -> List[str]:
+        failed = sorted(self._failed_urns)
+        self._failed_urns.clear()
+        for urn in failed:
+            with contextlib.suppress(KeyError):
+                del self._store._schema_cache[urn]
+        return failed
+
+
+class _KeyLookup:
+    """v2: searches DataHub once for every dataset stored under a table's lowercased
+    key, then picks one of those casings, or one registered in this run, by the
+    casing rules (see `_pick`)."""
+
+    def __init__(self, store: SchemaResolver, keep_schemas_private: bool = False):
+        self._store = store
+        self._report = store.report
+        # {lowercased_urn: URNs GMS returned}; a failed search leaves an empty list,
+        # so the key is not searched again until evicted.
+        self._searched: FileBackedDict[List[str]] = FileBackedDict(
+            shared_connection=store._conn,
+            tablename="searched_casings",
+            cache_max_size=_CASINGS_CACHE_SIZE,
+        )
+        self._failed_keys: Set[str] = set()
+        # Answers without a schema under a failed key, for `evict_failed_lookups`.
+        self._failed_answers: Set[str] = set()
+        # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
+        # and fetches as it would with v2 off.
+        self._private_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
+            FileBackedDict(shared_connection=store._conn, tablename="v2_schema_cache")
+            if keep_schemas_private
+            else None
+        )
+
+    def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+        answer = self.choose(table)
+        return answer.urn, answer.schema
+
+    def choose(self, table: _TableName) -> CasingAnswer:
+        exact = self._store.get_urn_for_table(table)
+        key = lowercased_urn(exact)
+        assert key is not None, exact
+        if self._store.graph is not None and self._needs_search(key, exact):
+            self._search(key)
+        urn, schema, rule = self._pick(table, key, exact)
+        self._report.v2_rule_counts[rule] += 1
+        search_failed = key in self._failed_keys
+        if search_failed and schema is None:
+            self._failed_answers.add(urn)
+        return CasingAnswer(urn, schema, rule, search_failed)
+
+    def evict_failed_lookups(self) -> List[str]:
+        for key in self._failed_keys:
+            with contextlib.suppress(KeyError):
+                del self._searched[key]
+        self._failed_keys.clear()
+        failed = sorted(self._failed_answers)
+        self._failed_answers.clear()
+        return failed
+
+    def _needs_search(self, key: str, exact: str) -> bool:
+        """Once per key, and not when the exact spelling is registered with a
+        schema, since rule 1 picks it anyway."""
+        if key in self._searched:
+            return False
+        return not (
+            exact in self._store.registered_urns(key)
+            and self._schema(exact) is not None
+        )
+
+    def _pick(
+        self, table: _TableName, key: str, exact: str
+    ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
+        """Pick one of the stored casings of `table`: those registered in this run
+        and those GMS returned for `key`. The first rule that matches wins:
+
+        1. exact: the spelling in the SQL, if it has a schema.
+        2. only casing: the only stored casing, even without a schema. (*)
+        3. only casing with schema: the only stored casing that has a schema. (*)
+        4. lowercase: the lowercase spelling, one with a schema first. Without a
+           schema only where (*) applies, as v1 would return it.
+        5. none: the miss URN. A URN that points at nothing can be repaired later,
+           a wrong real table cannot.
+
+        (*) Not on platforms where another case is another table (BigQuery, DB2).
+        """
+        stored = list(
+            dict.fromkeys(
+                [*self._store.registered_urns(key), *self._searched.get(key, [])]
+            )
+        )
+        schemas = {urn: self._schema(urn) for urn in stored}
+        with_schema = [urn for urn in stored if schemas[urn] is not None]
+        case_insensitive = self._store._prefers_urn_lower()
+
+        if schemas.get(exact) is not None:
+            return exact, schemas[exact], "exact_casing_with_schema"
+
+        if case_insensitive and len(stored) == 1:
+            return stored[0], schemas[stored[0]], "only_casing"
+        if case_insensitive and len(with_schema) == 1:
+            only = with_schema[0]
+            return only, schemas[only], "only_casing_with_schema"
+
+        lowercase = [urn for urn in self._lowercase_urns(table, key) if urn in schemas]
+        for urn in lowercase:
+            if schemas[urn] is not None:
+                return urn, schemas[urn], "lowercase_casing"
+        if case_insensitive and lowercase:
+            return lowercase[0], None, "lowercase_casing"
+
+        return self._store.get_urn_for_unresolved_table(table), None, "no_casing_chosen"
+
+    def _lowercase_urns(self, table: _TableName, key: str) -> List[str]:
+        """The lowercase spellings of `table`, in the order rule 4 tries them: the
+        recipe's instance spelling first (unlike v1), then the lowercased instance,
+        then `key`. v1 escapes a comma as `%2C`, `key` as `%2c`."""
+        return list(
+            dict.fromkeys(
+                (
+                    self._store.get_urn_for_table(table, lower=True, mixed=True),
+                    self._store.get_urn_for_table(table, lower=True),
+                    key,
+                )
+            )
+        )
+
+    def _search(self, key: str) -> None:
+        """Ask GMS once for every stored casing of `key`, with its schema."""
+        graph = self._store.graph
+        assert graph is not None
+        self._report.num_v2_searches += 1
+        try:
+            results = list(
+                graph._bulk_fetch_dataset_schemas(
+                    extra_or_filters=dataset_key_filters(key)
+                )
+            )
+        except _GMS_LOOKUP_ERRORS as e:
+            logger.warning(
+                f"Casing search failed for {key} ({type(e).__name__}): {e}. "
+                "Deciding on the casings registered in this run.",
+                exc_info=True,
+            )
+            self._report.num_v2_search_failures += 1
+            self._searched[key] = []
+            self._failed_keys.add(key)
+            return
+
+        for urn, schema_metadata in results:
+            if schema_metadata is not None:
+                self._keep_schema(
+                    urn, *_graphql_schema_info_and_original_paths(schema_metadata, urn)
+                )
+        self._searched[key] = list(dict.fromkeys(urn for urn, _ in results))
+
+    def _keep_schema(
+        self, urn: str, schema_info: SchemaInfo, original_paths: Dict[str, str]
+    ) -> None:
+        # A schema registered by this run, or fetched by URN, wins; a None
+        # cached by a failed or empty fetch does not.
+        if self._store._schema_cache.get(urn) is not None:
+            return
+        if self._private_schemas is not None:
+            self._private_schemas[urn] = schema_info
+        else:
+            self._store._save_to_cache(urn, schema_info, original_paths)
+
+    def _schema(self, urn: str) -> Optional[SchemaInfo]:
+        schema_info = self._store._schema_cache.get(urn)
+        if schema_info is None and self._private_schemas is not None:
+            schema_info = self._private_schemas.get(urn)
+        return schema_info
+
+
+class _ShadowLookup:
+    """Answers with `_UrnLookup` and runs `_KeyLookup` alongside, only to fill the
+    report."""
+
+    def __init__(self, store: SchemaResolver) -> None:
+        self._report = store.report
+        self._urns = _UrnLookup(store)
+        self._keys = _KeyLookup(store, keep_schemas_private=True)
+
+    def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+        answer = self._urns.resolve_table(table)
+        # Broad on purpose: the SQL parser turns an exception here into a parse
+        # error, which would drop v1's lineage.
+        try:
+            self._keys.choose(table)
+        except Exception as e:
+            logger.warning(
+                f"SchemaResolver v2 failed for {answer[0]} in shadow mode "
+                f"({type(e).__name__}): {e}. Keeping v1's answer.",
+                exc_info=True,
+            )
+            self._report.num_v2_errors += 1
+        return answer
+
+    def evict_failed_lookups(self) -> List[str]:
+        # v1 answered, so its failures are the ones to report; v2's failed keys
+        # are searched again too.
+        self._keys.evict_failed_lookups()
+        return self._urns.evict_failed_lookups()
+
+
+_LOOKUPS: Dict[SchemaResolverVersion, Callable[[SchemaResolver], _TableLookup]] = {
+    "v1": _UrnLookup,
+    "v2": _KeyLookup,
+    "shadow": _ShadowLookup,
+}
 
 
 class _SchemaResolverWithExtras(SchemaResolverInterface):
