@@ -40,6 +40,7 @@ import { loggerFixture } from './logger.fixture';
 import { mockingFixture } from './mocking.fixture';
 import { domainFixture } from './domain.fixture';
 import { LoginPage } from '../pages/login.page';
+import { REDUCED_MOTION } from '../utils/constants';
 
 // ── Compose logger + mocking (no auth) ───────────────────────────────────────
 
@@ -58,6 +59,7 @@ export const test = composedTest.extend<LoginTestFixtures>({
     const ctx = await browser.newContext({
       storageState: undefined,
       baseURL: process.env.BASE_URL ?? 'http://localhost:9002',
+      reducedMotion: REDUCED_MOTION,
     });
     await use(ctx);
     await ctx.close();
