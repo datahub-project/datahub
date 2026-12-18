@@ -479,7 +479,7 @@ Personal workspaces are named after their owner. Unless `workspace_type_filter` 
 - Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
 - Lineage quality depends on available model metadata and supported query/source patterns.
 - PowerBI limits admin scans per tenant: 500 scans started and 500 results fetched an hour, with at most 100 workspaces per scan. The default `scan_batch_size` of 100 keeps a 10,000-workspace tenant at about 100 scans a run. Other tools that use the scanner API, such as Microsoft Purview, share the same hourly limit, so schedule ingestion away from them. Raise `scan_timeout` if large batches time out.
-- Without `admin_apis_only`, only workspaces the service principal is a member of are listed, and a service principal can be a member of at most 1,000 workspaces. Use `admin_apis_only` to ingest every workspace in a larger tenant.
+- Without `admin_apis_only`, only workspaces the service principal is a member of are listed, and a service principal can be a member of at most 1,000 workspaces. Use `admin_apis_only` to ingest every workspace in a larger tenant, with `enrich_member_workspaces` to keep report pages, paginated report lineage and profiling for the workspaces the service principal belongs to.
 
 ### Troubleshooting
 

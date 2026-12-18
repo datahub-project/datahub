@@ -355,6 +355,9 @@ class PowerBiAPI:
 
         self.__admin_api_resolver = make_resolver(config, AdminAPIResolver)
 
+        # enrich_member_workspaces: lower-cased ids, listed on first use.
+        self.__member_workspace_ids: Optional[Set[str]] = None
+
         self.__fabric_resolver: Optional[FabricDefinitionResolver] = None
         if config.item_definitions_available:
             self.__fabric_resolver = self._new_fabric_resolver(config, reporter)
@@ -561,6 +564,42 @@ class PowerBiAPI:
             return self.__admin_api_resolver
         return self.__regular_api_resolver
 
+    def _member_workspace_ids(self) -> Set[str]:
+        if self.__member_workspace_ids is None:
+            try:
+                groups = self.__regular_api_resolver.get_groups(filter_={})
+                self.__member_workspace_ids = {
+                    group[Constant.ID].lower()
+                    for group in groups
+                    if group.get(Constant.ID)
+                }
+            except Exception as e:
+                self.__member_workspace_ids = set()
+                self.reporter.failure(
+                    title="Member Workspaces Not Listed",
+                    message="The workspaces the service principal is a member of could "
+                    "not be listed, so no workspace is ingested this run. Ingesting "
+                    "them without pages would detach the charts of earlier runs.",
+                    exc=e,
+                )
+                raise
+            self.reporter.member_workspaces_found = len(self.__member_workspace_ids)
+        return self.__member_workspace_ids
+
+    def _uses_regular_apis(self, workspace_id: str) -> bool:
+        if not self.__config.admin_apis_only:
+            return True
+        return (
+            self.__config.enrich_member_workspaces
+            and workspace_id.lower() in self._member_workspace_ids()
+        )
+
+    def _workspace_resolver(self, workspace_id: str) -> DataResolverBase:
+        """Resolver for per-workspace calls that only the regular APIs answer."""
+        if self.__config.admin_apis_only and self._uses_regular_apis(workspace_id):
+            return self.__regular_api_resolver
+        return self._get_resolver()
+
     def _get_entity_users(
         self, workspace_id: str, entity_name: str, entity_id: str
     ) -> List[User]:
@@ -637,7 +676,7 @@ class PowerBiAPI:
                         context=f"{context}, dataset_id={bound_from_rdl}",
                     )
                 return
-        if self.__config.admin_apis_only:
+        if not self._uses_regular_apis(workspace.id):
             # /reports/{id}/datasources has no admin-API variant, so paginated
             # report lineage cannot be fetched in this mode.
             self.reporter.info(
@@ -645,16 +684,17 @@ class PowerBiAPI:
                 message=(
                     "Paginated report lineage requires the regular "
                     "/reports/{id}/datasources API, which is unavailable in "
-                    "admin_apis_only mode. Disable admin_apis_only or grant "
-                    "Report.Read.All to the service principal to enable it."
+                    "admin_apis_only mode. Disable admin_apis_only, or set "
+                    "enrich_member_workspaces and add the service principal to "
+                    "the workspace, to enable it."
                 ),
                 context=context,
             )
             return
         try:
-            report.datasources = self._get_resolver().get_report_datasources(
-                workspace=workspace, report_id=report.id
-            )
+            report.datasources = self._workspace_resolver(
+                workspace.id
+            ).get_report_datasources(workspace=workspace, report_id=report.id)
         except Exception:
             self.log_http_error(
                 message=(
@@ -807,7 +847,9 @@ class PowerBiAPI:
                     # Paginated reports have no pages; the endpoint rejects them.
                     report.pages = []
                 else:
-                    report.pages = self._get_resolver().get_pages_by_report(
+                    report.pages = self._workspace_resolver(
+                        workspace.id
+                    ).get_pages_by_report(
                         workspace=workspace,
                         report_id=report.id,
                         # Strict whenever empty pages would lose charts: an
@@ -875,6 +917,12 @@ class PowerBiAPI:
         return reports
 
     def get_workspaces(self) -> List[Workspace]:
+        if self.__config.admin_apis_only and self.__config.enrich_member_workspaces:
+            try:
+                self._member_workspace_ids()
+            except Exception:
+                return []
+
         modified_workspace_ids: List[str] = []
 
         if self.__config.modified_since:
@@ -1076,7 +1124,9 @@ class PowerBiAPI:
                 dataset_dict.get(Constant.EXPRESSIONS) or []
             )
             try:
-                api_parameters = self._get_resolver().get_dataset_parameters(
+                api_parameters = self._workspace_resolver(
+                    workspace.id
+                ).get_dataset_parameters(
                     workspace_id=workspace.id,
                     dataset_id=dataset_id,
                 )
@@ -1156,7 +1206,7 @@ class PowerBiAPI:
                     source_expression=source_expression,
                 )
                 if self.__config.profiling.enabled:
-                    self._get_resolver().profile_dataset(
+                    self._workspace_resolver(workspace.id).profile_dataset(
                         dataset_instance,
                         table,
                         workspace.name,
