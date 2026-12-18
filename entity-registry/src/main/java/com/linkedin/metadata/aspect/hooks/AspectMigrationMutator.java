@@ -23,10 +23,9 @@ import lombok.extern.slf4j.Slf4j;
  * Implementors only need to override {@link #getAspectName()}, {@link #getSourceVersion()}, {@link
  * #getTargetVersion()}, and {@link #transform(RecordTemplate, RetrieverContext)}.
  *
- * <p>Both the read and write paths call {@link #transform} so migration logic stays DRY, unless
- * {@link #transformsWrites()} is overridden to return {@code false}. The mutator is a no-op when
- * the aspect name does not match or the stored schema version does not equal {@link
- * #getSourceVersion()}.
+ * <p>Both the read and write paths call {@link #transform} so migration logic stays DRY. The
+ * mutator is a no-op when the aspect name does not match or the stored schema version does not
+ * equal {@link #getSourceVersion()}.
  *
  * <p>This class is intentionally <em>not</em> a {@link MutationHook}. It defines a single unit of
  * migration work; {@link AspectMigrationMutatorChain} is the {@link MutationHook} that owns
@@ -64,15 +63,6 @@ public abstract class AspectMigrationMutator {
   @Nullable
   protected abstract RecordTemplate transform(
       @Nonnull RecordTemplate sourceAspect, @Nonnull RetrieverContext context);
-
-  /**
-   * Whether the write path runs {@link #transform} on the incoming payload. Return {@code false}
-   * when another mutation hook already brings writes to the target shape, so the write path only
-   * stamps the target schema version.
-   */
-  protected boolean transformsWrites() {
-    return true;
-  }
 
   // ── Read path ──────────────────────────────────────────────────────────────
 
@@ -132,10 +122,6 @@ public abstract class AspectMigrationMutator {
               }
               if (!isSourceVersion(item.getSystemMetadata())) {
                 return Pair.of(item, false);
-              }
-              if (!transformsWrites()) {
-                setTargetVersion(item.getSystemMetadata());
-                return Pair.of(item, item.getSystemMetadata() != null);
               }
               RecordTemplate migrated = transform(current, retrieverContext);
               if (migrated == null) {
