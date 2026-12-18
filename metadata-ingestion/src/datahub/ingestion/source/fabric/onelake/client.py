@@ -23,8 +23,8 @@ logger = logging.getLogger(__name__)
 # OneLake Delta Table APIs base URL
 ONELAKE_TABLE_API_BASE_URL = "https://onelake.table.fabric.microsoft.com"
 
-# Per-schema table-listing failures that affect only that schema: typically a
-# schema shortcut whose target workspace is unreadable (403) or gone (404).
+# A schema shortcut's target can be unreadable (403) or deleted (404) while the
+# rest of the lakehouse is fine.
 _SCHEMA_SKIP_STATUS_CODES = frozenset({403, 404})
 
 # The HTTP errors this module logs carry their status and operation, not the
@@ -336,25 +336,19 @@ class OneLakeClient(BaseFabricClient):
         *,
         on_schema_refused: Optional[Callable[[str], None]],
     ) -> Iterator[FabricTable]:
-        # A schema shortcut to an item in a workspace the identity cannot read is
-        # listed with the lakehouse's schemas, but its table listing returns 403.
-        # Skip that schema only: aborting here would drop every schema listed after
-        # it, although those are readable.
+        # Aborting on one refused schema would drop every readable schema after it.
         for schema_name in self._list_schemas_via_onelake_api(
             workspace_id, lakehouse_id
         ):
             try:
-                # Materialised so a refusal is raised before any of this
-                # schema's tables are yielded.
+                # Materialised so a refusal raises before any table is yielded.
                 tables = list(
                     self._list_tables_per_schema_via_onelake_api(
                         workspace_id, lakehouse_id, schema_name
                     )
                 )
             except requests.exceptions.HTTPError as e:
-                # 403: the shortcut target's workspace is not readable. 404: the
-                # target was deleted. Both are confined to this schema; anything
-                # else (auth, throttling, server errors) is not, and still raises.
+                # Auth, throttling and server errors are not confined to this schema.
                 if (
                     e.response is None
                     or e.response.status_code not in _SCHEMA_SKIP_STATUS_CODES
