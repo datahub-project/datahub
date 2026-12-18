@@ -27,14 +27,16 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaResolverReport,
     SchemaResolverVersion,
     _SchemaResolverWithExtras,
-    schema_resolver_version,
 )
 from datahub.sql_parsing.schema_resolver_provider import (
     SchemaResolverProvider,
+    make_schema_resolver,
     provide_schema_resolver,
+    schema_resolver_version,
 )
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.sql_parsing.sqlglot_lineage import create_schema_resolver
+from datahub.utilities.urn_aliases.resolver import register_run_graph
 from datahub.utilities.urns.urn import lowercased_urn
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
@@ -70,7 +72,6 @@ class _FakeGms:
         graph._bulk_fetch_dataset_schemas.side_effect = self.search
         graph.get_entities.side_effect = self.get_entities
         graph.get_aspect.side_effect = self.get_aspect
-        graph.dataset_aliases_ready.return_value = True
         return graph
 
     def search(
@@ -779,7 +780,7 @@ def test_flag_off_never_reads_the_marker(
     monkeypatch.setenv(_ENV_VAR, mode)
     graph = _graph()
     with patch.object(graph, "get_aspect") as get_aspect:
-        resolver = SchemaResolver(platform="snowflake", graph=graph)
+        resolver = make_schema_resolver(platform="snowflake", graph=graph)
         assert schema_resolver_version(graph) == "v1"
     get_aspect.assert_not_called()
     assert resolver.report.resolver_version == "v1"
@@ -813,8 +814,10 @@ def test_readable_marker_states(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, mode)
     graph = _graph()
+    # A pipeline's graph: the marker is read once for the run, whatever it says.
+    register_run_graph(graph)
     with patch.object(graph, "get_aspect", return_value=marker) as get_aspect:
-        resolver = SchemaResolver(platform="snowflake", graph=graph)
+        resolver = make_schema_resolver(platform="snowflake", graph=graph)
         version = schema_resolver_version(graph)
     if expected == "v2" and mode == "shadow":
         expected = "shadow"
@@ -836,7 +839,7 @@ def test_unreadable_marker_fails_rather_than_falling_back(
     with patch.object(graph, "get_aspect", side_effect=error) as get_aspect:
         for _ in range(2):
             with pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_V2"):
-                SchemaResolver(platform="snowflake", graph=graph)
+                make_schema_resolver(platform="snowflake", graph=graph)
     # Every caller fails; none falls back to v1 on the cached answer of another.
     assert get_aspect.call_count == 2
 
@@ -852,21 +855,54 @@ def test_unreadable_marker_in_shadow_runs_v1(
     monkeypatch.setenv(_ENV_VAR, "shadow")
     graph = _graph()
     with patch.object(graph, "get_aspect", side_effect=error):
-        resolver = SchemaResolver(platform="snowflake", graph=graph)
+        resolver = make_schema_resolver(platform="snowflake", graph=graph)
         assert schema_resolver_version(graph) == "v1"
     assert resolver.report.resolver_version == "v1"
 
 
-def test_graph_less_resolver_follows_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    def version(version: Optional[SchemaResolverVersion] = None) -> str:
-        return SchemaResolver(
-            platform="snowflake", version=version
-        ).report.resolver_version
-
-    assert version() == "v1"
+def test_no_graph_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without a graph there is no marker to read and nothing to search.
     monkeypatch.setenv(_ENV_VAR, "true")
-    assert version() == "v2"
-    assert version("v1") == "v1"
+    resolver = make_schema_resolver(platform="snowflake", graph=None)
+    assert resolver.report.resolver_version == "v1"
+
+
+@pytest.mark.parametrize(
+    "marker, expected",
+    [
+        (
+            DataHubUpgradeResultClass(
+                timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+            ),
+            "v2",
+        ),
+        (None, "v1"),
+    ],
+    ids=["succeeded", "absent"],
+)
+def test_detached_resolver_follows_the_graph_without_calling_it(
+    monkeypatch: pytest.MonkeyPatch,
+    marker: Optional[DataHubUpgradeResultClass],
+    expected: str,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    graph = _graph()
+    with patch.object(graph, "get_aspect", return_value=marker):
+        resolver = make_schema_resolver(
+            platform="snowflake", graph=graph, attach_graph=False
+        )
+    assert resolver.report.resolver_version == expected
+    assert resolver.graph is None
+
+
+def test_direct_construction_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only the factory decides a version; a resolver built directly stays on v1.
+    monkeypatch.setenv(_ENV_VAR, "true")
+    graph = _graph()
+    with patch.object(graph, "get_aspect") as get_aspect:
+        resolver = SchemaResolver(platform="snowflake", graph=graph)
+    get_aspect.assert_not_called()
+    assert resolver.report.resolver_version == "v1"
 
 
 def test_schema_unaware_resolver_follows_the_marker(
@@ -874,7 +910,7 @@ def test_schema_unaware_resolver_follows_the_marker(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
     graph = _graph()
-    with patch.object(graph, "dataset_aliases_ready", return_value=False):
+    with patch.object(graph, "get_aspect", return_value=None):
         resolver = create_schema_resolver(
             platform="snowflake", env="PROD", graph=graph, schema_aware=False
         )
@@ -898,6 +934,7 @@ def test_microstrategy_retries_a_failed_key_search(
         env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
+        version="v2",
     )
     assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
     assert resolver.evict_failed_lookups() == [_urn("db.s.orders")]
@@ -923,6 +960,7 @@ def test_microstrategy_counts_a_table_once_its_retried_search_succeeds(
         env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
+        version="v2",
     )
     resolver.resolve_table(_table("db.s.Orders"))
     resolver.evict_failed_lookups()
@@ -945,6 +983,7 @@ def test_microstrategy_shadow_search_failure_is_not_a_failed_lookup(
         env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
+        version="shadow",
     )
     assert resolver.resolve_table(_table("db.s.Orders")) == (
         _urn("db.s.orders"),
@@ -965,6 +1004,7 @@ def test_microstrategy_does_not_retry_a_schemaless_search_result(
         env="PROD",
         graph=gms.graph(),
         report=SchemaResolverReport(),
+        version="v2",
     )
     assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.ORDERS"), None)
     assert resolver.evict_failed_lookups() == []
@@ -989,7 +1029,15 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
     graph = _graph()
     rows = [(_urn("db.s.ORDERS"), None)]
     with (
-        patch.object(graph, "dataset_aliases_ready", return_value=ready),
+        patch.object(
+            graph,
+            "get_aspect",
+            return_value=DataHubUpgradeResultClass(
+                timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+            )
+            if ready
+            else None,
+        ),
         patch.object(
             graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)
         ) as every_dataset,
@@ -1013,10 +1061,7 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
         assert resolver._casings is None
 
 
-def test_aggregator_report_carries_the_resolver_report(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(_ENV_VAR, "true")
+def test_aggregator_report_carries_the_resolver_report() -> None:
     aggregator = SqlParsingAggregator(
         platform="snowflake",
         generate_lineage=True,
@@ -1025,7 +1070,7 @@ def test_aggregator_report_carries_the_resolver_report(
         generate_operations=False,
     )
     assert aggregator.report.schema_resolver is aggregator._schema_resolver.report
-    assert aggregator.report.as_obj()["schema_resolver"]["resolver_version"] == "v2"
+    assert aggregator.report.as_obj()["schema_resolver"]["resolver_version"] == "v1"
     aggregator.close()
 
 

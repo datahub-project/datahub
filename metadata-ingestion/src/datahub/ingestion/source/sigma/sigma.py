@@ -133,6 +133,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import SchemaFieldUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.sql_parsing.sql_parsing_common import (
     PLATFORMS_WITH_CASE_SENSITIVE_TABLES,
@@ -766,6 +767,8 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         self._sql_aggregators: Dict[
             Tuple[str, str, Optional[str]], SqlParsingAggregator
         ] = {}
+        # The detached schema resolvers those aggregators use; closed with them.
+        self._sql_aggregator_resolvers: List[SchemaResolver] = []
         # Per-platform schema resolvers for DM customSQL parsing, same key.
         # Backed by the DataHub graph when the pipeline has one, so SELECT *
         # and unqualified columns resolve against the warehouse's ingested schemas.
@@ -1939,11 +1942,20 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         """
         cache_key = (platform, env, platform_instance)
         if cache_key not in self._sql_aggregators:
+            # Never calls DataHub, but follows the run's resolver version.
+            resolver = make_schema_resolver(
+                platform=platform,
+                platform_instance=platform_instance,
+                env=env,
+                graph=self.ctx.graph,
+                attach_graph=False,
+            )
+            self._sql_aggregator_resolvers.append(resolver)
             self._sql_aggregators[cache_key] = SqlParsingAggregator(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=env,
-                schema_resolver=None,
+                schema_resolver=resolver,
                 graph=None,
                 generate_lineage=True,
                 generate_queries=False,
@@ -2193,7 +2205,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 message="No DataHub graph is available (no datahub_api in the recipe and no datahub-rest sink), so warehouse table schemas cannot be looked up. Column lineage of multi-table or SELECT * custom SQL elements will be missing.",
             )
         if key not in self._customsql_schema_resolvers:
-            self._customsql_schema_resolvers[key] = SchemaResolver(
+            self._customsql_schema_resolvers[key] = make_schema_resolver(
                 platform=target.platform,
                 platform_instance=target.platform_instance,
                 env=target.env,
@@ -6565,6 +6577,9 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         for resolver in self._customsql_schema_resolvers.values():
             resolver.close()
         self._customsql_schema_resolvers.clear()
+        for resolver in self._sql_aggregator_resolvers:
+            resolver.close()
+        self._sql_aggregator_resolvers.clear()
 
     def close(self) -> None:
         # Also covers a run that fails before get_workunits_internal ends.
