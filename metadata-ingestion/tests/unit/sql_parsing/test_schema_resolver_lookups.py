@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from datahub.configuration.env_vars import SchemaResolverVersion
+from datahub.configuration.env_vars import LookupVersion
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilter
 from datahub.metadata.schema_classes import (
@@ -684,7 +684,9 @@ def test_shadow_counts_how_v2_differs_from_v1_once_per_table(
         {_urn(f"db.s.{table}"): column for table, column in stored.items()},
         soft_deleted={_urn(f"db.s.{table}") for table in soft_deleted},
     )
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="shadow")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
 
     for _ in range(2):
         resolver.resolve_table(_table("db.s.Orders"))
@@ -701,10 +703,12 @@ def test_shadow_counts_how_v2_differs_from_v1_once_per_table(
 
 @pytest.mark.parametrize("version", ["v2", "shadow"])
 def test_schemaless_casing_picked_over_one_with_a_schema_is_counted_once(
-    version: SchemaResolverVersion,
+    version: LookupVersion,
 ) -> None:
     gms = _gms_for({"ORDERS": "a", "OrDeRs": "b", "orders": None})
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version=version)
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version=version
+    )
 
     for _ in range(2):
         resolver.resolve_table(_table("db.s.Orders"))
@@ -719,7 +723,7 @@ def test_schemaless_lowercase_casing_without_a_schema_elsewhere_is_not_counted()
     resolver = SchemaResolver(
         platform="snowflake",
         graph=_gms_for({"ORDERS": None, "orders": None}).graph(),
-        version="v2",
+        lookup_version="v2",
     )
 
     resolver.resolve_table(_table("db.s.Orders"))
@@ -731,7 +735,9 @@ def test_shadow_does_not_count_a_table_whose_search_failed() -> None:
     # v1 finds `orders`; v2's search fails, so v2 misses only for lack of a search.
     gms = _gms_for({"orders": "a"})
     gms.search_error = TimeoutError("timed out")
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="shadow")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
 
     for _ in range(2):
         resolver.resolve_table(_table("db.s.Orders"))
@@ -743,7 +749,9 @@ def test_shadow_does_not_count_a_table_whose_search_failed() -> None:
 def test_shadow_counts_a_table_on_its_first_lookup_without_a_v2_error() -> None:
     gms = _gms_for({"ORDERS": "a"})
     gms.search_error = RuntimeError("bug")
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="shadow")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
     resolver.resolve_table(_table("db.s.Orders"))
     gms.search_error = None
     resolver.resolve_table(_table("db.s.Orders"))
