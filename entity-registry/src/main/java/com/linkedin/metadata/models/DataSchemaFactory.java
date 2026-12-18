@@ -18,6 +18,7 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.reflections.Reflections;
@@ -92,11 +93,13 @@ public class DataSchemaFactory {
       }
       List<URL> urls = new ArrayList<URL>();
       if (pluginDir.isDirectory()) {
-        List<Path> jarFiles =
-            Files.walk(pluginLocation)
-                .filter(Files::isRegularFile)
-                .filter(p -> p.toString().endsWith(".jar"))
-                .collect(Collectors.toList());
+        List<Path> jarFiles;
+        try (Stream<Path> walk = Files.walk(pluginLocation)) {
+          jarFiles =
+              walk.filter(Files::isRegularFile)
+                  .filter(p -> p.toString().endsWith(".jar"))
+                  .collect(Collectors.toList());
+        }
         for (Path f : jarFiles) {
           URL url = f.toUri().toURL();
           if (url != null) {
@@ -408,3 +411,4 @@ public class DataSchemaFactory {
     return INSTANCE;
   }
 }
+
