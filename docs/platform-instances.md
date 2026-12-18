@@ -198,6 +198,10 @@ the producing and consuming pipelines with the same CLI version to clear it.
   server's tables across several recipes for horizontal scaling works this way.
 - **Two recipes, same server, same instance, different env.** The claim drops its env, so each
   consumer keeps the env of its own recipe, and the runs report `Platform instance claim env differs`.
+- **Two recipes, two servers behind one address, same instance.** The claim resolves to that
+  instance, which both recipes' tables already use, and the joining recipe's run reports
+  `Two servers use the same platform instance`. Tables with the same name on the two servers
+  overwrite each other in DataHub; give each server its own `platform_instance`.
 - **Two recipes, same server, different instances.** A server should have one platform instance.
   The claim lists the second recipe as a conflict, and every run of either recipe reports
   `Platform instance differs between recipes`. Ingestion is not affected. A claim that has already

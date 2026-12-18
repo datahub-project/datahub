@@ -122,6 +122,10 @@ class ConnectionClaimReport(Report):
     # Claims for the right instance whose recipes disagree on env. The claim's env is
     # cleared, so consumers keep their own env instead of whichever recipe ran first.
     claims_env_conflicts: LossyList[str] = field(default_factory=LossyList)
+    # Claims this recipe joined for the same instance although its server fingerprints
+    # share none of the claim's: two servers behind one address use one platform
+    # instance, so their tables already collide under it.
+    claims_shared_instance: LossyList[str] = field(default_factory=LossyList)
     # Addresses this recipe reaches without a platform_instance. A connector never holds
     # a claim with no instance. A claim this pipeline alone held is withdrawn (retired, no
     # instance); on a claim other recipes make, the recipe is listed as a conflict.
@@ -641,6 +645,16 @@ def _claim_and_report(
             "keep their own.",
             context=str(list(claims_report.claims_env_conflicts)),
         )
+    if claims_report.claims_shared_instance:
+        report.warning(
+            title="Two servers use the same platform instance",
+            message="This connection's claim was made by a recipe whose server has a "
+            "different identity, for the same platform instance. Both servers' tables "
+            "share that instance, so tables with the same name overwrite each other. "
+            "Give each server its own platform_instance. See "
+            "https://docs.datahub.com/docs/platform-instances/",
+            context=str(list(claims_report.claims_shared_instance)),
+        )
     if claims_report.claims_deleted:
         report.warning(
             title="Platform instance claim deleted",
@@ -789,6 +803,24 @@ def _write_versioned(
     return _WriteResult()
 
 
+def _another_server_on_the_instance(
+    claim: ConnectionClaim,
+    existing: Optional[DataPlatformConnectionInfoClass],
+    desired: DataPlatformConnectionInfoClass,
+) -> List[str]:
+    """A report entry when this recipe joins a claim for the same instance from a
+    server whose fingerprints share none of the claim's; none otherwise."""
+    if (
+        existing is None
+        or existing.instance != desired.instance
+        or not claim.fingerprints
+        or not existing.fingerprints
+        or set(claim.fingerprints) & set(existing.fingerprints)
+    ):
+        return []
+    return [f"{claim.key.namespace}: {desired.instance or 'no instance'}"]
+
+
 def _claim_one(
     graph: ClaimsGraph,
     claim: ConnectionClaim,
@@ -809,6 +841,7 @@ def _claim_one(
     rejected: List[str] = []
     outranked: List[str] = []
     env_conflicts: List[str] = []
+    shared_instance: List[str] = []
     conflicted: List[str] = []
     unchanged = False
     # The write lists this pipeline as a conflict instead of claiming.
@@ -821,10 +854,16 @@ def _claim_one(
         rejected.clear()
         outranked.clear()
         env_conflicts.clear()
+        shared_instance.clear()
         conflicted.clear()
         unchanged = False
         as_conflict = False
         desired = _desired_claim(claim, existing, pipeline_name, origin)
+        # Resolving is unchanged: consumers get the instance both recipes emit. The
+        # recipes' own tables already collide under it, which only they can fix.
+        shared_instance.extend(
+            _another_server_on_the_instance(claim, existing, desired)
+        )
         if (
             existing is not None
             and existing.instance != desired.instance
@@ -900,6 +939,8 @@ def _claim_one(
         report.claims_outranked.append(entry)
     for entry in env_conflicts:
         report.claims_env_conflicts.append(entry)
+    for entry in shared_instance:
+        report.claims_shared_instance.append(entry)
     if result.error is None:
         for entry in conflicted:
             report.claims_conflicted.append(entry)

@@ -493,6 +493,31 @@ def test_a_different_server_behind_the_same_address_switches_the_claim_off() -> 
     assert is_conflicted(stored)
 
 
+def test_two_servers_that_end_up_on_one_instance_are_warned_about() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
+    _run(graph, _claim("prod_b", ("snowflake:account:two",)), pipeline="second")
+    # The holder moves to the other recipe's instance: the names now agree.
+    _run(graph, _claim("prod_b", ("snowflake:account:one",)), pipeline="first")
+
+    report = _run(
+        graph, _claim("prod_b", ("snowflake:account:two",)), pipeline="second"
+    )
+
+    # Both servers' tables already share prod_b, so it still resolves; the run says why
+    # that is wrong.
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_b)")
+    assert list(report.claims_shared_instance) == [
+        f"{_claim('prod_b').key.namespace}: {stored.instance}"
+    ]
+
+    same_server = _run(
+        graph, _claim("prod_b", ("snowflake:account:one",)), pipeline="third"
+    )
+    assert list(same_server.claims_shared_instance) == []
+
+
 def test_the_same_server_under_another_instance_keeps_the_claim() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
