@@ -14,7 +14,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import (
-    _aliases_backfilled,
+    _dataset_aliases_backfilled,
     make_schema_resolver,
     schema_resolver_version,
 )
@@ -26,7 +26,7 @@ _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
 def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(_ENV_VAR, raising=False)
     yield
-    _aliases_backfilled.cache_clear()
+    _dataset_aliases_backfilled.cache_clear()
 
 
 def _graph() -> DataHubGraph:
