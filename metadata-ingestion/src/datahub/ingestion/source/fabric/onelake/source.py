@@ -11,6 +11,7 @@ This connector extracts metadata from Microsoft Fabric OneLake including:
 
 import logging
 from collections import defaultdict
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Callable, Iterable, Literal, Optional, Union
 
 from typing_extensions import assert_never
@@ -571,8 +572,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     self.client.list_lakehouse_tables(
                         workspace.id,
                         item_id,
-                        on_schema_refused=lambda schema_name: self._skip_refused_schema(
-                            workspace.id, item_id, schema_name
+                        on_schema_refused=lambda schema_name, status_code: (
+                            self._skip_refused_schema(
+                                workspace.id, item_id, schema_name, status_code
+                            )
                         ),
                     )
                 )
@@ -648,22 +651,44 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             )
 
     def _skip_refused_schema(
-        self, workspace_id: str, lakehouse_id: str, schema_name: str
+        self,
+        workspace_id: str,
+        lakehouse_id: str,
+        schema_name: str,
+        status_code: int,
     ) -> None:
         # Its tables from earlier runs must stay eligible for stale-entity removal.
         if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
             return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
+        context = f"schema={scope}, status={status_code}"
+        if status_code == HTTPStatus.NOT_FOUND:
+            # A deleted shortcut target does not come back, so its tables are
+            # left to stale-entity removal instead of being kept every run.
+            self.report.schemas_not_found.append(scope)
+            self.report.warning(
+                title="Lakehouse Schema Not Found",
+                message=(
+                    "Listing the tables of this schema returned HTTP 404, so they "
+                    "were skipped. A schema shortcut whose target was deleted "
+                    "causes this: remove the shortcut, or deny the schema with "
+                    "schema_pattern."
+                ),
+                context=context,
+                log=False,
+            )
+            return
         self.report.schemas_not_accessible.append(scope)
         self.report.warning(
             title="Lakehouse Schema Not Accessible",
             message=(
-                "Listing the tables of this schema failed, so they were skipped "
-                "and kept from stale-entity removal. A schema shortcut to a workspace "
-                "the ingestion identity is not a member of causes this: add the "
-                "identity to that workspace, or deny the schema with schema_pattern."
+                "Listing the tables of this schema was refused, so they were "
+                "skipped and kept from stale-entity removal. A schema shortcut to "
+                "a workspace the ingestion identity is not a member of causes "
+                "this: add the identity to that workspace, or deny the schema "
+                "with schema_pattern."
             ),
-            context=f"schema={scope}",
+            context=context,
             log=False,
         )
         self.report.keep_from_stale_removal(

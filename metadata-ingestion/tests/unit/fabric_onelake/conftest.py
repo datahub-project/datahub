@@ -109,7 +109,7 @@ class FakeOneLakeClient:
         lakehouse_id: str,
         *,
         on_degraded: Optional[Callable[[str], None]] = None,
-        on_schema_refused: Optional[Callable[[str], None]] = None,
+        on_schema_refused: Optional[Callable[[str, int], None]] = None,
     ) -> Iterator[FabricTable]:
         self.calls.append("lakehouse_tables")
         if self.degrade_message and on_degraded is not None:

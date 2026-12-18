@@ -123,7 +123,7 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -
     # listing; the schemas listed after it must still be read.
     client = OneLakeClient(auth_helper=specced_auth_helper())
     degraded: List[str] = []
-    refused: List[str] = []
+    refused: List[Tuple[str, int]] = []
     responses = [
         fabric_response(
             200,
@@ -148,7 +148,7 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -
                 "ws",
                 "lh",
                 on_degraded=degraded.append,
-                on_schema_refused=refused.append,
+                on_schema_refused=lambda name, code: refused.append((name, code)),
             )
         )
 
@@ -156,6 +156,6 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -
         ("gold", "orders"),
         ("silver", "customers"),
     ]
-    assert refused == ["shortcut"]
+    assert refused == [("shortcut", status)]
     # The listing is not empty, so the whole-lakehouse degrade is not signalled.
     assert degraded == []

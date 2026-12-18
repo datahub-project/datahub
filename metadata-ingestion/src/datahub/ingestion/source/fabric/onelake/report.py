@@ -52,6 +52,7 @@ class FabricOneLakeSourceReport(StaleEntityRemovalSourceReport):
     filtered_warehouses: LossyList[str] = field(default_factory=LossyList)
     filtered_schemas: LossyList[str] = field(default_factory=LossyList)
     schemas_not_accessible: LossyList[str] = field(default_factory=LossyList)
+    schemas_not_found: LossyList[str] = field(default_factory=LossyList)
     filtered_tables: LossyList[str] = field(default_factory=LossyList)
     filtered_views: LossyList[str] = field(default_factory=LossyList)
 

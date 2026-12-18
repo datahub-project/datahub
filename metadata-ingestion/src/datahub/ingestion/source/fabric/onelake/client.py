@@ -334,7 +334,7 @@ class OneLakeClient(BaseFabricClient):
         workspace_id: str,
         lakehouse_id: str,
         *,
-        on_schema_refused: Optional[Callable[[str], None]],
+        on_schema_refused: Optional[Callable[[str, int], None]],
     ) -> Iterator[FabricTable]:
         # Aborting on one refused schema would drop every readable schema after it.
         for schema_name in self._list_schemas_via_onelake_api(
@@ -359,7 +359,7 @@ class OneLakeClient(BaseFabricClient):
                     f"Skipping schema {schema_name} of lakehouse {lakehouse_id}: "
                     f"table listing failed (HTTP {e.response.status_code})"
                 )
-                on_schema_refused(schema_name)
+                on_schema_refused(schema_name, e.response.status_code)
                 continue
             yield from tables
 
@@ -369,7 +369,7 @@ class OneLakeClient(BaseFabricClient):
         lakehouse_id: str,
         *,
         on_degraded: Optional[Callable[[str], None]] = None,
-        on_schema_refused: Optional[Callable[[str], None]] = None,
+        on_schema_refused: Optional[Callable[[str, int], None]] = None,
     ) -> Iterator[FabricTable]:
         """List all tables in a lakehouse.
 
@@ -386,10 +386,9 @@ class OneLakeClient(BaseFabricClient):
             lakehouse_id: Lakehouse GUID
             on_degraded: Told when a refused listing is returned as empty, so
                 a caller that must not mistake that for "no tables" can say so.
-            on_schema_refused: Told the name of each schema whose table listing
-                failed with 403 or 404 and was skipped, so the caller can keep that
-                schema's tables from stale-entity removal. Without it, such a
-                failure raises.
+            on_schema_refused: Told the name and HTTP status of each schema whose
+                table listing failed with 403 or 404 and was skipped. Without it,
+                such a failure raises.
 
         Yields:
             FabricTable objects
