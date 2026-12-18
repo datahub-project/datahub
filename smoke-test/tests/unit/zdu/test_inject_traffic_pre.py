@@ -6,39 +6,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.unit.zdu import traffic_helpers
+from tests.unit.zdu.traffic_helpers import _ctx_with_distinct_indices
 from tests.zdu.framework.context import IndexState, TestContext, UpgradeBlockingResult
 from tests.zdu.framework.mysql_client import EbeanAspectV2Row
 from tests.zdu.framework.phases.inject_traffic_pre import InjectTrafficPrePhase
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
-
-
-@pytest.fixture
-def datahub() -> MagicMock:
-    return MagicMock()
-
-
-@pytest.fixture
-def mysql() -> MagicMock:
-    m = MagicMock()
-    m.get_aspect_raw.return_value = EbeanAspectV2Row(
-        urn="placeholder",
-        aspect="embed",
-        version=0,
-        metadata="{}",
-        systemmetadata="{}",
-        createdon="2026-01-01 00:00:00",
-        createdby="urn:li:corpuser:datahub",
-    )
-    return m
-
-
-@pytest.fixture
-def es() -> MagicMock:
-    m = MagicMock()
-    m.get_doc.return_value = {"urn": "placeholder"}
-    return m
+datahub = traffic_helpers.traffic_datahub
+mysql = traffic_helpers.traffic_mysql
+es = traffic_helpers.traffic_es
 
 
 @pytest.fixture
@@ -49,22 +27,6 @@ def phase(datahub: MagicMock, mysql: MagicMock, es: MagicMock) -> InjectTrafficP
         es=es,
         n_gap_writes=3,
     )
-
-
-def _ctx_with_distinct_indices() -> TestContext:
-    ctx = TestContext()
-    ctx.upgrade_blocking = UpgradeBlockingResult(
-        indices=[
-            IndexState(
-                alias="dashboardindex_v2",
-                old_backing_index_name="dashboardindex_v2_old",
-                next_index_name="dashboardindex_v2_new",
-                source_doc_count=100,
-                status="COMPLETED",
-            )
-        ]
-    )
-    return ctx
 
 
 class TestInjectTrafficPrePhaseHappyPath:
