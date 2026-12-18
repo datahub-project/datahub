@@ -121,6 +121,8 @@ export type EntityTab = {
     properties?: any;
     id?: string;
     getCount?: (GenericEntityProperties, T, loading: boolean) => number | undefined;
+    // Use instead of getCount when the count needs a tooltip computed from the same data.
+    getCountWithTooltip?: (GenericEntityProperties, T, loading: boolean) => { count?: number; tooltip?: string };
     supportsFullsize?: boolean; // As per TabFullsizedContext
 };
 

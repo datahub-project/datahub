@@ -204,9 +204,7 @@ def _metric_view_table(
     type_json: Optional[str] = None,
     properties: Optional[Dict[str, str]] = None,
 ) -> Table:
-    catalog = Catalog(
-        id="c", name="c", metastore=None, comment=None, owner=None, type=None
-    )
+    catalog = Catalog(id="c", name="c", comment=None, owner=None, type=None)
     schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
     return Table(
         id="c.s.revenue",

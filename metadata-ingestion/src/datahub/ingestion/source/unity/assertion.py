@@ -146,7 +146,7 @@ class CheckRun(BaseModel):
 
 def _make_dataset_assertion_urn(dataset_urn: str, **identity: str) -> str:
     # Key off the dataset URN (not the qualified name), so the assertion inherits the
-    # platform instance, metastore, and env the dataset URN already encodes; otherwise
+    # platform instance and env the dataset URN already encodes; otherwise
     # assertions from different workspaces could collide. The identity excludes the
     # run time, so re-ingestion is idempotent.
     key = {"platform": DATABRICKS_PLATFORM, "dataset": dataset_urn, **identity}

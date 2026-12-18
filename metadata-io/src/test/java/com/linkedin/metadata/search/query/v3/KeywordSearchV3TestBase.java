@@ -303,7 +303,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     templates.setDefaults(
         Map.of(
             "fulltext", slot("urn:li:searchTemplate:search"),
-            "structured", slot("urn:li:searchTemplate:structured")));
+            "structured", slot("urn:li:searchTemplate:structured"),
+            "autocomplete", slot("urn:li:searchTemplate:autocomplete")));
     templates.setSurfaces(
         Map.of(
             SearchTemplateSurfaces.SEARCH_ENTITIES,

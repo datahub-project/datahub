@@ -22,19 +22,13 @@ UNITY_CONFIG: Dict[str, object] = {
     "extra, parent_path, pattern, target",
     [
         ({}, ["my cat"], r"^my_cat\.analytics$", "my_cat.analytics"),
-        (
-            {"include_metastore": True},
-            ["meta", "my cat"],
-            r"^meta\.my_cat\.analytics$",
-            "meta.my_cat.analytics",
-        ),
     ],
 )
 def test_unity_schemas_are_judged_on_the_id_ingestion_filters(
     extra: Dict[str, object], parent_path: List[str], pattern: str, target: str
 ) -> None:
     """process_schemas matches schema_pattern against Schema.id -- the escaped
-    `[metastore.]catalog.schema` -- so a correctly written recipe must not read
+    `catalog.schema` -- so a correctly written recipe must not read
     as excluded."""
     result = check_filters(
         source_type="unity-catalog",

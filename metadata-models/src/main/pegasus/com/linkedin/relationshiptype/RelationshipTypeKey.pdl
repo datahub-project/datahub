@@ -1,0 +1,27 @@
+namespace com.linkedin.relationshiptype
+
+@Aspect = {
+   "name": "relationshipTypeKey",
+   "schemaVersion": 2
+}
+record RelationshipTypeKey {
+  /**
+   * The id for a relationship type, e.g. "rdfs_subClassOf" or a native relationship name like
+   * "DownstreamOf". Forms the URN urn:li:relationshipType:<id>.
+   */
+  @Searchable = {
+    "fieldType": "KEYWORD",
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "id",
+      "boostScore": 2.0,
+      "lowercase": true,
+      "mappings": [
+        { "type": "KEYWORD" },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
+  id: string
+}
