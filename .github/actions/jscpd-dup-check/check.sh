@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Read the commit itself so shallow boundaries don't hide a merge parent.
-parents=$(git cat-file commit HEAD | sed -n '/^$/q;s/^parent //p')
+parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p')
 first=$(head -1 <<< "$parents")
 echo "PR base $PR_BASE, checkout first parent $first"
 BASE=$PR_BASE

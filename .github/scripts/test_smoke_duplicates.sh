@@ -22,12 +22,15 @@ cp smoke-test/a.py outside.py
 cp smoke-test/a.py smoke-test/ignored.txt
 git commit --allow-empty -qm topic
 bash check.sh > log
-grep -q '0 new pairs' log
+grep -q 'New pairs: 0' log
+if PR_BASE=1111111111111111111111111111111111111111 bash check.sh; then exit 1; fi
+if GITHUB_STEP_SUMMARY="$repo" bash check.sh; then exit 1; fi
+if python3 .github/scripts/report_smoke_duplicates.py /dev/null "$PR_BASE"; then exit 1; fi
 cp smoke-test/a.py 'smoke-test/b,c.py'
 bash check.sh > log
 test "$(grep -c '^::warning file=smoke-test/' log)" = 2
 grep -q 'b%2Cc.py,line=1' log
-grep -q '1 new pairs' summary
+grep -q 'New pairs: 1' summary
 git add 'smoke-test/b,c.py'
 git commit -qm copy
 git switch -q main
@@ -37,7 +40,7 @@ git merge -q --no-ff topic -m merge
 bash check.sh > log
 grep -q '^::warning::PR base differs' log
 grep -q "BASE=$parent " log
-BASE=HEAD bash .github/scripts/check_smoke_duplicates.sh | grep -q '0 new pairs'
+BASE=HEAD bash .github/scripts/check_smoke_duplicates.sh | grep -q 'New pairs: 0'
 sed -i '15s/transform/replace/' smoke-test/a.py
 bash .github/scripts/check_smoke_duplicates.sh > log
 grep -q '^::warning file=' log

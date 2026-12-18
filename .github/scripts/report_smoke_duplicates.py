@@ -12,7 +12,7 @@ def location(fragment):
     if path.is_absolute() or ".." in path.parts or path.suffix != ".py" or line < 1:
         raise ValueError("Invalid clone location")
     name = str(path).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    return name.replace(":", "%3A").replace(",", "%2C"), int(line)
+    return name, int(line)
 
 
 def main():
@@ -24,11 +24,12 @@ def main():
     for pair in pairs:
         a, b = location(pair["firstFile"]), location(pair["secondFile"])
         for (path, line), (other, start) in ((a, b), (b, a)):
+            path = path.replace(":", "%3A").replace(",", "%2C")
             print(f"::warning file={path},line={line}::New duplicate with {other}:{start}")
 
     summary = (
         "### Smoke test Python duplication\n\n"
-        f"{len(pairs)} new pairs among {totals['clones']} total pairs in "
+        f"New pairs: {len(pairs)} among {totals['clones']} total pairs in "
         f"{totals['sources']} files. {totals['duplicatedLines']} duplicated lines "
         f"({totals['percentage']:.2f}%).\n\n"
         f"`BASE={sys.argv[2]} bash .github/scripts/check_smoke_duplicates.sh`\n"
