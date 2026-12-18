@@ -23,14 +23,18 @@ class PipelineNotebookStep:
 def _is_literal_id(value: Any) -> bool:
     # A parameterised reference is an expression: an object, or a string
     # starting with "@".
-    return isinstance(value, str) and bool(value) and not value.startswith("@")
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and not value.lstrip().startswith("@")
+    )
 
 
 def resolve_notebook_target(
     type_properties: Optional[Mapping[str, Any]], pipeline_workspace_id: str
 ) -> Optional[Tuple[str, str]]:
     """Return (workspace id, notebook id) a notebook activity runs, if literal."""
-    props = type_properties or {}
+    props = type_properties if isinstance(type_properties, Mapping) else {}
     notebook_id = props.get("notebookId")
     workspace_id = props.get("workspaceId")
     if not isinstance(notebook_id, str) or not _is_literal_id(notebook_id):
@@ -39,7 +43,8 @@ def resolve_notebook_target(
         return None
     if not workspace_id or workspace_id == _EMPTY_WORKSPACE_ID:
         workspace_id = pipeline_workspace_id
-    return workspace_id, notebook_id
+    # The REST API returns lowercase GUIDs; a hand-edited definition may not.
+    return workspace_id.lower(), notebook_id.lower()
 
 
 def pipeline_notebook_steps(
@@ -57,7 +62,9 @@ def pipeline_notebook_steps(
         if not isinstance(activity, dict):
             continue
         name = activity.get("name")
-        if activity.get("type") != TRIDENT_NOTEBOOK_ACTIVITY_TYPE or not name:
+        if activity.get("type") != TRIDENT_NOTEBOOK_ACTIVITY_TYPE or not (
+            isinstance(name, str) and name
+        ):
             continue
         type_properties = activity.get("typeProperties")
         target = resolve_notebook_target(
