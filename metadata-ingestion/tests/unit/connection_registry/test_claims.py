@@ -512,10 +512,17 @@ def test_two_servers_that_end_up_on_one_instance_are_warned_about() -> None:
         f"{_claim('prod_b').key.namespace}: {stored.instance}"
     ]
 
-    same_server = _run(
-        graph, _claim("prod_b", ("snowflake:account:one",)), pipeline="third"
+    # A third recipe on the first server shares the instance with the second server's
+    # tables too.
+    third = _run(graph, _claim("prod_b", ("snowflake:account:one",)), pipeline="third")
+    assert len(third.claims_shared_instance) == 1
+
+    one_server = _FakeGraph()
+    _run(one_server, _claim("prod_b", ("snowflake:account:one",)), pipeline="first")
+    peer = _run(
+        one_server, _claim("prod_b", ("snowflake:account:one",)), pipeline="second"
     )
-    assert list(same_server.claims_shared_instance) == []
+    assert list(peer.claims_shared_instance) == []
 
 
 def _converged_on_two_servers() -> _FakeGraph:
@@ -605,6 +612,24 @@ def test_recipes_on_two_servers_that_agree_resolve_after_a_mismatch() -> None:
     assert sorted(stored.claimedBy) == ["first", "second"]
     assert sorted(stored.fingerprints) == ["aws:account:x", "aws:account:y"]
     assert not is_conflicted(stored)
+
+
+def test_two_recipes_on_each_of_two_servers_are_all_warned() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("marketing", ("aws:account:x",)), pipeline="a1")
+    _run(graph, _claim("marketing", ("aws:account:x",)), pipeline="a2")
+    _run(graph, _claim("marketing", ("aws:account:y",)), pipeline="b1")
+    _run(graph, _claim("marketing", ("aws:account:y",)), pipeline="b2")
+
+    warned = [
+        pipeline
+        for pipeline, server in [("a1", "x"), ("a2", "x"), ("b1", "y"), ("b2", "y")]
+        if _run(
+            graph, _claim("marketing", (f"aws:account:{server}",)), pipeline=pipeline
+        ).claims_shared_instance
+    ]
+
+    assert warned == ["a1", "a2", "b1", "b2"]
 
 
 def test_the_only_holder_pointing_at_a_new_server_is_not_warned() -> None:
