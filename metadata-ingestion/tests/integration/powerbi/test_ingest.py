@@ -34,9 +34,7 @@ def mock_msal_cca(*args, **kwargs):
 
 
 def scan_init_response(request, context):
-    workspace_id_list = request.text.replace("&", "").split("workspaces=")
-
-    workspace_id = "||".join(workspace_id_list[1:])
+    workspace_id = "||".join(request.json()["workspaces"])
 
     w_id_vs_response: Dict[str, Any] = {
         "64ed5cad-7c10-4684-8180-826122881108": {

@@ -10,8 +10,7 @@ FROZEN_TIME = "2022-02-23 07:00:00"
 
 
 def scan_init_response(request, context):
-    # Request mock is passing POST input in the form of workspaces=<workspace_id>
-    workspace_id = request.text.split("=")[1]
+    workspace_id = "||".join(request.json()["workspaces"])
 
     w_id_vs_response: Dict[str, Any] = {
         "64ED5CAD-7C10-4684-8180-826122881108": {

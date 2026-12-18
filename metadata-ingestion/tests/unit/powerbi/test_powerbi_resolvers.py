@@ -85,15 +85,6 @@ def test_create_scan_job_returns_scan_id(
     assert sent.qs["datasetschema"] == ["true"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "AdminAPIResolver.create_scan_job posts the workspace list with "
-        "`data=` (form-encoded `workspaces=ws-1&workspaces=ws-2`) instead of "
-        "`json=`, so the request body is not the JSON object the getInfo "
-        "endpoint documents."
-    ),
-)
 def test_create_scan_job_sends_workspace_ids_as_json(
     msal_stub: MsalStub, requests_mock: rm.Mocker
 ) -> None:

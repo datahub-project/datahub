@@ -27,11 +27,7 @@ def mock_msal_cca(*args, **kwargs):
 
 
 def scan_init_response(request, context):
-    # Request mock is passing POST input in the form of workspaces=<workspace_id>
-    # If we scan 2 or more, it get messy like this. 'workspaces=64ED5CAD-7C10-4684-8180-826122881108&workspaces=64ED5CAD-7C22-4684-8180-826122881108'
-    workspace_id_list = request.text.replace("&", "").split("workspaces=")
-
-    workspace_id = "||".join(workspace_id_list[1:])
+    workspace_id = "||".join(request.json()["workspaces"])
 
     w_id_vs_response: Dict[str, Any] = {
         "64ED5CAD-7C10-4684-8180-826122881108": {
@@ -107,6 +103,8 @@ def default_source_config():
         "client_secret": "bar",
         "tenant_id": "0B0C960B-FCDF-4D0F-8C45-2E03BB59DDEB",
         "workspace_id": "64ED5CAD-7C10-4684-8180-826122881108",
+        # The mocks return one scan result per workspace.
+        "scan_batch_size": 1,
         "extract_lineage": False,
         "extract_column_level_lineage": False,
         "extract_reports": False,
