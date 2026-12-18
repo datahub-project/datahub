@@ -412,10 +412,10 @@ SCHEMA_SHORTCUT = {
 
 
 def test_schema_shortcut_maps_each_table_to_the_target_schema() -> None:
-    shortcuts = LakehouseShortcuts(schemas_enabled=True)
+    shortcuts = LakehouseShortcuts()
     shortcuts.add(SCHEMA_SHORTCUT)
 
-    shortcut = shortcuts.lookup("Shared_Silver", "orders")
+    shortcut = shortcuts.lookup("Shared_Silver", "orders", schemas_enabled=True)
 
     assert shortcut is not None
     assert (shortcut.schema_name, shortcut.table_name) == ("shared_silver", "orders")
@@ -428,26 +428,26 @@ def test_schema_shortcut_maps_each_table_to_the_target_schema() -> None:
         shortcut.upstream_table_name,
     ) == ("ws-1", "lh-3", "silver", "orders")
     # Tables of other schemas are not shortcuts.
-    assert shortcuts.lookup("gold", "orders") is None
+    assert shortcuts.lookup("gold", "orders", schemas_enabled=True) is None
 
 
 def test_schemas_disabled_lakehouse_reads_the_payload_as_a_dbo_table() -> None:
-    shortcuts = LakehouseShortcuts(schemas_enabled=False)
+    shortcuts = LakehouseShortcuts()
     # Named `dbo` on purpose: every table of a schemas-disabled lakehouse is
     # looked up under `dbo`, so this must not become a schema shortcut.
     shortcuts.add({**SCHEMA_SHORTCUT, "name": "dbo"})
 
-    shortcut = shortcuts.lookup("dbo", "dbo")
+    shortcut = shortcuts.lookup("dbo", "dbo", schemas_enabled=False)
     assert shortcut is not None
     assert shortcut.upstream_table_name == "silver"
-    assert shortcuts.lookup("dbo", "orders") is None
+    assert shortcuts.lookup("dbo", "orders", schemas_enabled=False) is None
 
 
 def test_schemas_enabled_lakehouse_does_not_read_a_schema_shortcut_as_a_table() -> None:
-    shortcuts = LakehouseShortcuts(schemas_enabled=True)
+    shortcuts = LakehouseShortcuts()
     shortcuts.add(SCHEMA_SHORTCUT)
 
-    assert shortcuts.lookup("dbo", "shared_silver") is None
+    assert shortcuts.lookup("dbo", "shared_silver", schemas_enabled=True) is None
 
 
 def test_only_shortcuts_directly_under_tables_are_schema_shortcuts() -> None:
@@ -482,7 +482,7 @@ def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
         table_name="orders",
         columns=[_column("OrderId")],
     )
-    shortcuts = LakehouseShortcuts(schemas_enabled=True)
+    shortcuts = LakehouseShortcuts()
     shortcuts.add(SCHEMA_SHORTCUT)
     _table_dataset(
         src,
@@ -490,7 +490,7 @@ def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
         schema_name="shared_silver",
         table_name="orders",
         columns=[_column("orderid")],
-        shortcut=shortcuts.lookup("shared_silver", "orders"),
+        shortcut=shortcuts.lookup("shared_silver", "orders", schemas_enabled=True),
     )
 
     [dataset] = list(src._emit_deferred_shortcut_datasets())
@@ -502,15 +502,16 @@ def test_schema_shortcut_table_gets_copy_lineage_to_origin_table() -> None:
     assert src.report.shortcut_upstreams_not_ingested == []
 
 
-def test_load_reads_shortcuts_with_the_lakehouse_schemas_setting() -> None:
+def test_load_keeps_both_readings_until_lookup() -> None:
     src = _source()
-    _client(src).is_lakehouse_schemas_enabled.return_value = True
     _client(src).list_shortcuts.return_value = [SCHEMA_SHORTCUT]
 
     shortcuts = src._load_lakehouse_shortcuts("ws-1", "lh-1")
 
     assert shortcuts is not None
-    assert shortcuts.lookup("shared_silver", "orders") is not None
+    assert shortcuts.lookup("shared_silver", "orders", schemas_enabled=True)
+    assert not shortcuts.lookup("shared_silver", "orders", schemas_enabled=False)
+    assert shortcuts.lookup("dbo", "shared_silver", schemas_enabled=False)
     assert src.report.warnings == []
 
 

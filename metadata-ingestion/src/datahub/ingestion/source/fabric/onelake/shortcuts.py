@@ -64,24 +64,22 @@ class LakehouseSchemaShortcut(BaseModel):
 
 
 class LakehouseShortcuts(BaseModel):
-    schemas_enabled: bool = False
     tables: Dict[Tuple[str, str], LakehouseTableShortcut] = Field(default_factory=dict)
+    # A shortcut directly under `Tables` is a dbo table in a schemas-disabled
+    # lakehouse and a whole schema in a schemas-enabled one; the payloads look
+    # the same. Both readings are kept because the setting is only certain once
+    # the table listing has run (it can fall back after a failed detection).
+    root_tables: Dict[Tuple[str, str], LakehouseTableShortcut] = Field(
+        default_factory=dict
+    )
     schemas: Dict[str, LakehouseSchemaShortcut] = Field(default_factory=dict)
 
     def add(self, raw: dict) -> None:
-        # In a schemas-enabled lakehouse every table lives in `Tables/<schema>`,
-        # so a shortcut directly under `Tables` is a whole schema. The payload is
-        # the same shape as a schemas-disabled table shortcut, so only the
-        # lakehouse setting can tell them apart.
-        if self.schemas_enabled and _is_tables_root(str(raw.get("path") or "")):
+        if _is_tables_root(str(raw.get("path") or "")):
+            _add_table(self.root_tables, raw)
             self._add_schema(raw)
         else:
-            self._add_table(raw)
-
-    def _add_table(self, raw: dict) -> None:
-        table = parse_table_shortcut(raw)
-        if table is not None:
-            self.tables[table.lookup_key()] = table
+            _add_table(self.tables, raw)
 
     def _add_schema(self, raw: dict) -> None:
         schema = parse_schema_shortcut(raw)
@@ -89,13 +87,25 @@ class LakehouseShortcuts(BaseModel):
             self.schemas[schema.schema_name.lower()] = schema
 
     def lookup(
-        self, schema_name: str, table_name: str
+        self, schema_name: str, table_name: str, *, schemas_enabled: bool
     ) -> Optional[LakehouseTableShortcut]:
-        table = self.tables.get((schema_name.lower(), table_name.lower()))
+        key = (schema_name.lower(), table_name.lower())
+        table = self.tables.get(key)
         if table is not None:
             return table
+        if not schemas_enabled:
+            return self.root_tables.get(key)
         schema = self.schemas.get(schema_name.lower())
         return schema.table_shortcut(table_name) if schema is not None else None
+
+    def counts(self) -> Tuple[int, int]:
+        return len(self.tables) + len(self.root_tables), len(self.schemas)
+
+
+def _add_table(into: Dict[Tuple[str, str], LakehouseTableShortcut], raw: dict) -> None:
+    table = parse_table_shortcut(raw)
+    if table is not None:
+        into[table.lookup_key()] = table
 
 
 class _Origin(BaseModel):

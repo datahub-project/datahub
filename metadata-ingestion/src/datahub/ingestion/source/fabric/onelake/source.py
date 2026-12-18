@@ -802,7 +802,13 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     # None means shortcut detection was not run. An empty
                     # LakehouseShortcuts means it ran and found none.
                     if shortcuts is not None:
-                        shortcut = shortcuts.lookup(schema_name, table.name)
+                        shortcut = shortcuts.lookup(
+                            schema_name,
+                            table.name,
+                            schemas_enabled=self.client.is_lakehouse_schemas_enabled(
+                                workspace.id, item_id
+                            ),
+                        )
                     # A shortcut with table-level lineage is not yielded here. It is
                     # stashed and emitted after every workspace has been scanned.
                     yield from self._create_table_dataset(
@@ -1027,11 +1033,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # and skip the lakehouse, which would let stale removal soft-delete
         # its tables.
         try:
-            shortcuts = LakehouseShortcuts(
-                schemas_enabled=self.client.is_lakehouse_schemas_enabled(
-                    workspace_id, lakehouse_id
-                )
-            )
+            shortcuts = LakehouseShortcuts()
             for payload in self.client.list_shortcuts(workspace_id, lakehouse_id):
                 shortcuts.add(payload)
         except Exception as e:
@@ -1047,9 +1049,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             )
             return LakehouseShortcuts()
 
+        table_count, schema_count = shortcuts.counts()
         logger.info(
-            f"Found {len(shortcuts.tables)} table and {len(shortcuts.schemas)} "
-            f"schema shortcut(s) in lakehouse {lakehouse_id}"
+            f"Found {table_count} table and {schema_count} possible schema "
+            f"shortcut(s) in lakehouse {lakehouse_id}"
         )
         return shortcuts
 
