@@ -35,10 +35,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_tiles,
     new_powerbi_user,
 )
-from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import (
-    AdminScanDeniedError,
-    PowerBiAPI,
-)
+from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
 )
@@ -188,36 +185,21 @@ def test_fill_metadata_populates_fabric_artifacts_from_scan_response():
     assert ws_a.fabric_artifacts["lake-1"].artifact_type == "Lakehouse"
 
 
-@pytest.mark.parametrize(
-    "scan_patch,expect_failure",
-    [
-        pytest.param(
-            {"side_effect": AdminScanDeniedError()}, False, id="admin_api_denied_warns"
-        ),
-        # What AdminAPIResolver.get_scan_result returns for a scan with no workspaces.
-        pytest.param({"return_value": None}, True, id="empty_scan_fails"),
-    ],
-)
-def test_fill_metadata_reports_each_workspace_when_scan_has_no_result(
-    scan_patch: Dict[str, Any], expect_failure: bool
-) -> None:
-    """Denied admin access holds on every run, so it stays a warning. An empty
-    scan drops the datasets the scan provides, so it is a failure, or
-    stale-entity removal soft-deletes them."""
+def test_fill_metadata_warns_per_workspace_when_scan_has_no_result():
+    """Denied admin access, or a scan that succeeded without these workspaces,
+    can hold on every run, so it is a warning like a workspace left out of a
+    larger scan. Scan errors raise to the Phase 1 handler as failures."""
     api = _make_api()
     requested = [_make_workspace("WS-A"), _make_workspace("WS-B", name="Sales")]
-    with mock.patch.object(api, "_get_scan_result", **scan_patch):
+    with mock.patch.object(api, "_get_scan_result", return_value=None):
         excluded = api.fill_metadata_from_scan_result(workspaces=requested)
 
     assert excluded == set()
     title = "Incomplete Scan Metadata"
-    failed = [f for f in api.reporter.failures if f.title == title]
-    warned = [w for w in api.reporter.warnings if w.title == title]
-    reported, other = (failed, warned) if expect_failure else (warned, failed)
-    contexts = [c for entry in reported for c in entry.context]
+    contexts = [c for w in api.reporter.warnings if w.title == title for c in w.context]
     assert any("WS-A" in c for c in contexts), contexts
     assert any("WS-B" in c for c in contexts), contexts
-    assert other == []
+    assert not any(f.title == title for f in api.reporter.failures)
 
 
 def _http_error(status_code: int) -> requests.exceptions.HTTPError:
@@ -226,14 +208,11 @@ def _http_error(status_code: int) -> requests.exceptions.HTTPError:
     return requests.exceptions.HTTPError(response=response)
 
 
-def test_get_scan_result_tells_denied_admin_access_from_other_errors() -> None:
+def test_get_scan_result_raises_every_error_but_denied_admin_access() -> None:
     api = _make_api()
     resolver = api._PowerBiAPI__admin_api_resolver  # type: ignore[attr-defined]
-    with (
-        mock.patch.object(resolver, "create_scan_job", side_effect=_http_error(403)),
-        pytest.raises(AdminScanDeniedError),
-    ):
-        api._get_scan_result(["WS-A"])
+    with mock.patch.object(resolver, "create_scan_job", side_effect=_http_error(403)):
+        assert api._get_scan_result(["WS-A"]) is None
     with (
         mock.patch.object(resolver, "create_scan_job", side_effect=_http_error(500)),
         pytest.raises(requests.exceptions.HTTPError),
