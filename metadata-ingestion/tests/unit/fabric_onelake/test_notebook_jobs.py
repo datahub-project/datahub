@@ -26,6 +26,8 @@ from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceRe
 from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
     DataProcessInstanceRelationshipsClass,
+    GenericAspectClass,
+    MetadataChangeProposalClass,
 )
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
@@ -560,12 +562,15 @@ def test_unread_pipelines_add_job_lineage_instead_of_replacing_it() -> None:
     jobs = [e for e in emitted if isinstance(e, DataJob)]
     assert jobs
     assert all(job._get_aspect(DataJobInputOutputClass) is None for job in jobs)
+    job_urns = {str(job.urn) for job in jobs}
     patches = [
-        e.metadata
+        e.metadata.aspect.value.decode()
         for e in emitted
         if isinstance(e, MetadataWorkUnit)
-        and getattr(e.metadata, "changeType", None) == "PATCH"
-        and e.metadata.entityUrn in {str(job.urn) for job in jobs}
+        and isinstance(e.metadata, MetadataChangeProposalClass)
+        and e.metadata.changeType == "PATCH"
+        and e.metadata.entityUrn in job_urns
+        and isinstance(e.metadata.aspect, GenericAspectClass)
     ]
     assert len(patches) == len(jobs)
-    assert all(step in p.aspect.value.decode() for p in patches)
+    assert all(step in p for p in patches)

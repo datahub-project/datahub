@@ -131,3 +131,20 @@ def test_pipeline_links_require_notebook_execution() -> None:
                 "include_pipeline_links": True,
             }
         )
+
+
+def test_a_definition_without_pipeline_content_marks_links_incomplete() -> None:
+    client = MagicMock()
+    client.list_data_pipelines.return_value = iter([(PIPELINE, "gold")])
+    client.get_data_pipeline_content.return_value = None
+    source = _source(client)
+
+    source._collect_pipeline_notebook_steps(
+        FabricWorkspace(id=WS, name="sales", type="Workspace")
+    )
+
+    assert source._pipeline_notebook_steps_complete is False
+    assert any(
+        w.title == "Failed to Get Data Pipeline Definition"
+        for w in source.report.warnings
+    )
