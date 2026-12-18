@@ -127,6 +127,44 @@ def custom_user_setup(auth_session):
     wait_for_user_in_list(admin_session, REVOKE_SUITE_USER_EMAIL, present=False)
 
 
+def _create_suite_user_token(session):
+    res_data = generateAccessToken_v2(session, REVOKE_SUITE_USER_URN)
+    assert_graphql_mutation_succeeded(res_data)
+    assert res_data["data"]["createAccessToken"]
+    assert res_data["data"]["createAccessToken"]["accessToken"]
+    assert (
+        res_data["data"]["createAccessToken"]["metadata"]["actorUrn"]
+        == REVOKE_SUITE_USER_URN
+    )
+    return res_data
+
+
+def _assert_empty_listing(res_data):
+    assert res_data
+    assert res_data["data"]
+    assert res_data["data"]["listAccessTokens"]["total"] is not None
+    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+
+
+def _assert_no_user_tokens(session):
+    res_data = list_access_tokens(
+        session,
+        [
+            {"field": "ownerUrn", "values": [REVOKE_SUITE_USER_URN]},
+            *SUITE_TOKEN_FILTER,
+        ],
+    )
+    _assert_empty_listing(res_data)
+
+
+def _revoke_and_check(session, token_id):
+    res_data = revoke_access_token(session, token_id)
+    assert res_data
+    assert res_data["data"]
+    assert res_data["data"]["revokeAccessToken"]
+    assert res_data["data"]["revokeAccessToken"] is True
+
+
 def test_admin_can_create_list_and_revoke_tokens(auth_session):
     _ensure_no_suite_tokens(auth_session)
     admin_session = auth_session
@@ -134,10 +172,7 @@ def test_admin_can_create_list_and_revoke_tokens(auth_session):
 
     # Using a super account, there should be no tokens
     res_data = list_access_tokens(admin_session, filters=SUITE_TOKEN_FILTER)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_empty_listing(res_data)
 
     # Using a super account, generate a token for itself.
     res_data = generateAccessToken_v2(admin_session, admin_user_urn)
@@ -171,18 +206,11 @@ def test_admin_can_create_list_and_revoke_tokens(auth_session):
     )
 
     # Check that the super account can revoke tokens that it created
-    res_data = revoke_access_token(admin_session, admin_tokenId)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["revokeAccessToken"]
-    assert res_data["data"]["revokeAccessToken"] is True
+    _revoke_and_check(admin_session, admin_tokenId)
 
     # Using a super account, there should be no tokens
     res_data = list_access_tokens(admin_session, filters=SUITE_TOKEN_FILTER)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_empty_listing(res_data)
 
 
 def test_admin_can_create_and_revoke_tokens_for_other_user(auth_session):
@@ -191,20 +219,10 @@ def test_admin_can_create_and_revoke_tokens_for_other_user(auth_session):
 
     # Using a super account, there should be no tokens
     res_data = list_access_tokens(admin_session, filters=SUITE_TOKEN_FILTER)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_empty_listing(res_data)
 
     # Using a super account, generate a token for another user.
-    res_data = generateAccessToken_v2(admin_session, REVOKE_SUITE_USER_URN)
-    assert_graphql_mutation_succeeded(res_data)
-    assert res_data["data"]["createAccessToken"]
-    assert res_data["data"]["createAccessToken"]["accessToken"]
-    assert (
-        res_data["data"]["createAccessToken"]["metadata"]["actorUrn"]
-        == REVOKE_SUITE_USER_URN
-    )
+    res_data = _create_suite_user_token(admin_session)
     user_tokenId = res_data["data"]["createAccessToken"]["metadata"]["id"]
     # Sleep for eventual consistency
     wait_for_writes_to_sync(mae_only=True)
@@ -223,18 +241,11 @@ def test_admin_can_create_and_revoke_tokens_for_other_user(auth_session):
     )
 
     # Check that the super account can revoke tokens that it created for another user
-    res_data = revoke_access_token(admin_session, user_tokenId)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["revokeAccessToken"]
-    assert res_data["data"]["revokeAccessToken"] is True
+    _revoke_and_check(admin_session, user_tokenId)
 
     # Using a super account, there should be no tokens
     res_data = list_access_tokens(admin_session, filters=SUITE_TOKEN_FILTER)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_empty_listing(res_data)
 
 
 def test_non_admin_can_create_list_revoke_tokens(auth_session):
@@ -242,14 +253,7 @@ def test_non_admin_can_create_list_revoke_tokens(auth_session):
     user_session = login_as(REVOKE_SUITE_USER_EMAIL, "user")
 
     # Normal user should be able to generate token for himself.
-    res_data = generateAccessToken_v2(user_session, REVOKE_SUITE_USER_URN)
-    assert_graphql_mutation_succeeded(res_data)
-    assert res_data["data"]["createAccessToken"]
-    assert res_data["data"]["createAccessToken"]["accessToken"]
-    assert (
-        res_data["data"]["createAccessToken"]["metadata"]["actorUrn"]
-        == REVOKE_SUITE_USER_URN
-    )
+    res_data = _create_suite_user_token(user_session)
     user_tokenId = res_data["data"]["createAccessToken"]["metadata"]["id"]
     # Sleep for eventual consistency
     wait_for_writes_to_sync(mae_only=True)
@@ -271,24 +275,10 @@ def test_non_admin_can_create_list_revoke_tokens(auth_session):
     assert res_data["data"]["listAccessTokens"]["tokens"][0]["id"] == user_tokenId
 
     # User should be able to revoke his own token
-    res_data = revoke_access_token(user_session, user_tokenId)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["revokeAccessToken"]
-    assert res_data["data"]["revokeAccessToken"] is True
+    _revoke_and_check(user_session, user_tokenId)
 
     # Using a normal account, check that all its tokens where removed.
-    res_data = list_access_tokens(
-        user_session,
-        [
-            {"field": "ownerUrn", "values": [REVOKE_SUITE_USER_URN]},
-            *SUITE_TOKEN_FILTER,
-        ],
-    )
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_no_user_tokens(user_session)
 
 
 def test_admin_can_manage_tokens_generated_by_other_user(auth_session):
@@ -297,20 +287,10 @@ def test_admin_can_manage_tokens_generated_by_other_user(auth_session):
 
     # Using a super account, there should be no tokens
     res_data = list_access_tokens(admin_session, filters=SUITE_TOKEN_FILTER)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_empty_listing(res_data)
 
     user_session = login_as(REVOKE_SUITE_USER_EMAIL, "user")
-    res_data = generateAccessToken_v2(user_session, REVOKE_SUITE_USER_URN)
-    assert_graphql_mutation_succeeded(res_data)
-    assert res_data["data"]["createAccessToken"]
-    assert res_data["data"]["createAccessToken"]["accessToken"]
-    assert (
-        res_data["data"]["createAccessToken"]["metadata"]["actorUrn"]
-        == REVOKE_SUITE_USER_URN
-    )
+    res_data = _create_suite_user_token(user_session)
     assert (
         res_data["data"]["createAccessToken"]["metadata"]["ownerUrn"]
         == REVOKE_SUITE_USER_URN
@@ -339,40 +319,16 @@ def test_admin_can_manage_tokens_generated_by_other_user(auth_session):
 
     # Admin can delete token created by someone else.
     admin_session = auth_session
-    res_data = revoke_access_token(admin_session, user_tokenId)
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["revokeAccessToken"]
-    assert res_data["data"]["revokeAccessToken"] is True
+    _revoke_and_check(admin_session, user_tokenId)
 
     # Using a normal account, check that all its tokens where removed.
     user_session.cookies.clear()
     user_session = login_as(REVOKE_SUITE_USER_EMAIL, "user")
-    res_data = list_access_tokens(
-        user_session,
-        [
-            {"field": "ownerUrn", "values": [REVOKE_SUITE_USER_URN]},
-            *SUITE_TOKEN_FILTER,
-        ],
-    )
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_no_user_tokens(user_session)
 
     # Using the super account, check that all tokens where removed.
     admin_session = auth_session
-    res_data = list_access_tokens(
-        admin_session,
-        [
-            {"field": "ownerUrn", "values": [REVOKE_SUITE_USER_URN]},
-            *SUITE_TOKEN_FILTER,
-        ],
-    )
-    assert res_data
-    assert res_data["data"]
-    assert res_data["data"]["listAccessTokens"]["total"] is not None
-    assert len(res_data["data"]["listAccessTokens"]["tokens"]) == 0
+    _assert_no_user_tokens(admin_session)
 
 
 def test_non_admin_can_not_generate_tokens_for_others(auth_session):
