@@ -22,7 +22,7 @@ from datahub.sql_parsing.schema_resolver import (
 )
 from datahub.utilities.urns.urn import lowercased_urn
 
-_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
+_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 
 
 def _urn(name: str, platform: str = "snowflake") -> str:
@@ -130,10 +130,10 @@ def _v2_resolver(
             platform=platform,
             platform_instance=platform_instance,
             graph=gms.graph(),
-            version="v2",
+            lookup_version="v2",
         )
     resolver = SchemaResolver(
-        platform=platform, platform_instance=platform_instance, version="v2"
+        platform=platform, platform_instance=platform_instance, lookup_version="v2"
     )
     for urn, column in gms.stored.items():
         if urn in gms.soft_deleted:
@@ -228,7 +228,7 @@ def test_casing_examples(
 ) -> None:
     v1 = SchemaResolver(platform="snowflake", graph=_gms_for(stored).graph())
     v1_urn, v1_schema = v1.resolve_table(_table("db.s.Orders"))
-    assert v1.report.resolver_version == "v1"
+    assert v1.report.lookup_version == "v1"
     assert (v1_urn, v1_schema is not None) == (_urn(v1_name), v1_has_schema)
 
     resolver = _v2_resolver(mode, _gms_for(stored))
@@ -426,7 +426,7 @@ def test_v1_batch_fetch_in_shadow_does_not_add_a_casing() -> None:
         _table("db.s.Orders")
     )
     resolver = SchemaResolver(
-        platform="snowflake", graph=gms().graph(), version="shadow"
+        platform="snowflake", graph=gms().graph(), lookup_version="shadow"
     )
 
     assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
@@ -555,7 +555,9 @@ def test_search_schema_replaces_a_none_left_by_a_failed_fetch() -> None:
     graph = gms.graph()
     # v1's batch fetch fails and caches None for each spelling it tried.
     graph.get_entities.side_effect = TimeoutError("timed out")
-    resolver = SchemaResolver(platform="snowflake", graph=graph, version="shadow")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=graph, lookup_version="shadow"
+    )
 
     resolver.resolve_table(_table("db.s.Orders"))
 
@@ -570,7 +572,9 @@ def test_shadow_v2_error_keeps_v1_answer() -> None:
     ).resolve_table(_table("db.s.Orders"))
     gms = _gms_for({"orders": "a"})
     gms.search_error = RuntimeError("bug")
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="shadow")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
 
     assert resolver.resolve_table(_table("db.s.Orders")) == v1_answer
     assert resolver.report.num_v2_errors == 1
@@ -578,7 +582,9 @@ def test_shadow_v2_error_keeps_v1_answer() -> None:
 
 def test_search_schema_replaces_a_none_left_by_a_failed_fetch_with_v2_on() -> None:
     gms = _gms_for({"orders": "a"})
-    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="v2")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="v2"
+    )
     # What a failed or empty fetch by URN leaves in the cache.
     resolver.add_schema_metadata_from_fetch(_urn("db.s.orders"), None)
 
@@ -599,7 +605,7 @@ def test_shadow_search_does_not_change_later_v1_answers() -> None:
 
     shadow_gms = _gms_for({"ORDERS": "a", "orders": "b"})
     shadow = SchemaResolver(
-        platform="snowflake", graph=shadow_gms.graph(), version="shadow"
+        platform="snowflake", graph=shadow_gms.graph(), lookup_version="shadow"
     )
 
     assert [shadow.resolve_table(t) for t in tables] == v1_answers
@@ -615,7 +621,7 @@ def test_shadow_returns_v1_answers_and_counts_gms_calls() -> None:
 
     shadow_gms, _ = _all_rows_gms()
     shadow = SchemaResolver(
-        platform="snowflake", graph=shadow_gms.graph(), version="shadow"
+        platform="snowflake", graph=shadow_gms.graph(), lookup_version="shadow"
     )
     shadow_answers = [shadow.resolve_table(t) for t in tables]
 
@@ -624,7 +630,7 @@ def test_shadow_returns_v1_answers_and_counts_gms_calls() -> None:
     # One search per key; v1's fetch by URN registers no casing to skip it.
     assert len(shadow_gms.searched_keys) == len(tables)
     report = shadow.report
-    assert report.resolver_version == "shadow"
+    assert report.lookup_version == "shadow"
     assert report.num_v2_searches == len(tables)
     assert report.num_v2_search_failures == 0
     assert report.v2_rule_counts == {
