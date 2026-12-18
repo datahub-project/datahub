@@ -684,6 +684,18 @@ public class VersionSetPropertiesValidatorTest {
   }
 
   @Test
+  public void testHeadSet_restoredLatestIsAcceptedWhileTheIndexStillShowsItRemoved() {
+    // S2's status was just deleted (a restore), and the index hasn't caught up: it still shows S2
+    // removed. The guard reads the proposed S2 from storage, where it is visible.
+    VersionSetFixture fixture =
+        orders(S1)
+            .stored(S2, snapshotVp("2", "C", false))
+            .stored(S1, snapshotVp("1", "B", true), new Status().setRemoved(true))
+            .indexedAsHidden(S2);
+    Assert.assertFalse(ordersRejected(fixture, ordersProposal(S1, S2)));
+  }
+
+  @Test
   public void testHeadSet_otherLatestIsRefusedWhenStoredLatestIsHidden() {
     // S1 is the rule's pick; an older visible snapshot is not.
     VersionSetFixture fixture =

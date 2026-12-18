@@ -2009,4 +2009,108 @@ public class EbeanEntityServiceTest
     assertEquals(outcome.producedAspects(), List.of(), outcome.toString());
     assertEquals(outcome, directLatestWriteOnClassicSet(!entitySnapshotting, 1));
   }
+
+  /**
+   * A restore by deleting {@code status} whose post-commit repair the guard refuses (here a status
+   * write soft-deleted v3 again before the repair ran, so storage reads v3 removed while the
+   * delete's change log restored it). The repair is logged and counted; the delete, already
+   * committed, still succeeds, and latest stays where it was.
+   */
+  @Test
+  public void testRestoreByStatusDelete_refusedRepair_isCountedAndTheDeleteSucceeds() {
+    final String id = "refused-repair-" + PARITY_RUNS.incrementAndGet();
+    final Urn set = UrnUtils.getUrn("urn:li:versionSet:(" + id + ",dataset)");
+    final List<Urn> members =
+        List.of(
+            versionedDataset(id + "-v1"),
+            versionedDataset(id + "-v2"),
+            versionedDataset(id + "-v3"));
+    final EntityServiceImpl service = serviceWithSnapshotting(false);
+    final com.linkedin.metadata.models.registry.EntityRegistry registry =
+        versioningRegistry(_testEntityRegistry, false, List.of());
+    final MetricUtils repairMetrics = mock(MetricUtils.class);
+    registry.getAllMCPSideEffects().stream()
+        .filter(
+            com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect.class
+                ::isInstance)
+        .map(
+            com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect.class
+                ::cast)
+        .forEach(sideEffect -> sideEffect.setMetricUtils(repairMetrics));
+    final java.util.concurrent.atomic.AtomicBoolean v3ReadsRemoved =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    final OperationContext ctx =
+        TestOperationContexts.systemContext(
+            null,
+            null,
+            null,
+            () -> registry,
+            () -> {
+              final EntityServiceAspectRetriever retriever =
+                  spy(
+                      EntityServiceAspectRetriever.builder()
+                          .entityService(service)
+                          .entityRegistry(registry)
+                          .build());
+              doAnswer(
+                      invocation -> {
+                        @SuppressWarnings("unchecked")
+                        final Map<Urn, Map<String, com.linkedin.entity.Aspect>> read =
+                            (Map<Urn, Map<String, com.linkedin.entity.Aspect>>)
+                                invocation.callRealMethod();
+                        final Set<String> aspectNames = invocation.getArgument(2);
+                        if (!v3ReadsRemoved.get()
+                            || !aspectNames.contains(STATUS_ASPECT_NAME)
+                            || !((Set<?>) invocation.getArgument(1)).contains(members.get(2))) {
+                          return read;
+                        }
+                        final Map<Urn, Map<String, com.linkedin.entity.Aspect>> stale =
+                            new java.util.HashMap<>(read);
+                        final Map<String, com.linkedin.entity.Aspect> v3 =
+                            new java.util.HashMap<>(stale.getOrDefault(members.get(2), Map.of()));
+                        v3.put(
+                            STATUS_ASPECT_NAME,
+                            new com.linkedin.entity.Aspect(new Status().setRemoved(true).data()));
+                        stale.put(members.get(2), v3);
+                        return stale;
+                      })
+                  .when(retriever)
+                  .getLatestAspectObjects(any(), any(), any());
+              return RetrieverContext.builder()
+                  .aspectRetriever(retriever)
+                  .cachingAspectRetriever(
+                      TestOperationContexts.emptyActiveUsersAspectRetriever(() -> registry))
+                  .graphRetriever(GraphRetriever.EMPTY)
+                  .searchRetriever(
+                      versionSetIndex(
+                          Map.of(set, List.of(members.get(2), members.get(1), members.get(0)))))
+                  .build();
+            },
+            null,
+            opContext ->
+                ((EntityServiceAspectRetriever) opContext.getAspectRetriever())
+                    .setSystemOperationContext(opContext),
+            null);
+    for (int i = 0; i < 3; i++) {
+      ingestWith(service, ctx, members.get(i), versionOf(set, String.valueOf(i + 1)), null);
+    }
+    ingestWith(service, ctx, members.get(2), new Status().setRemoved(true), null);
+    consumeProduced(service, ctx);
+    assertEquals(outcome(service, ctx, set, members, List.of()).latest(), "v2");
+
+    v3ReadsRemoved.set(true);
+    service.deleteAspect(ctx, members.get(2).toString(), STATUS_ASPECT_NAME, Map.of(), true);
+
+    verify(repairMetrics, org.mockito.Mockito.times(1))
+        .increment(
+            eq(
+                com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect
+                    .class),
+            eq(
+                com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport
+                    .REPAIR_FAILED_METRIC),
+            org.mockito.ArgumentMatchers.anyDouble());
+    assertEquals(consumeProduced(service, ctx), List.of(), "the refused repair is not proposed");
+    assertEquals(outcome(service, ctx, set, members, List.of()).latest(), "v2");
+  }
 }

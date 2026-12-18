@@ -341,6 +341,15 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
         gone.add(urn);
       }
     }
+    // The proposed value as storage has it, not only as the index shows it: a repair after a
+    // restore runs before the index has seen the restore, and must get the same pick here.
+    if (!proposedLatest.equals(head) && !decided.containsKey(proposedLatest)) {
+      final Member proposed =
+          memberAsBatchLeavesIt(ctx, set, proposedLatest, batch, retrieverContext, stageCache);
+      if (proposed != null) {
+        decided.put(proposedLatest, proposed);
+      }
+    }
     final Urn expected =
         VersioningSideEffectSupport.decideLatest(
                 ctx,
