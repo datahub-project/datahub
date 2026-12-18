@@ -1,4 +1,3 @@
-import contextlib
 import hashlib
 import logging
 from dataclasses import dataclass, field, replace
@@ -7,7 +6,6 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
-    Iterator,
     List,
     MutableMapping,
     Optional,
@@ -23,9 +21,7 @@ from sqlglot import exp
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
-from datahub.configuration.env_vars import SchemaResolverVersion
 from datahub.emitter.mce_builder import (
-    DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
 )
 from datahub.ingestion.graph.client import DataHubGraph
@@ -75,15 +71,9 @@ from datahub.ingestion.source.microstrategy.spill_cache import (
     SpillCache,
     SpillConnection,
 )
-from datahub.metadata.schema_classes import SchemaMetadataClass
 from datahub.metadata.urns import DatasetUrn
-from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import (
-    CasingEntry,
-    CasingRule,
-    SchemaInfo,
     SchemaResolver,
-    SchemaResolverReport,
 )
 from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.split_statements import split_statements
@@ -94,7 +84,6 @@ from datahub.sql_parsing.sqlglot_lineage import (
 )
 from datahub.utilities.sentinels import Unset
 from datahub.utilities.str_enum import StrEnum
-from datahub.utilities.urns.urn import lowercased_urn
 
 logger = logging.getLogger(__name__)
 
@@ -244,96 +233,6 @@ _NO_STATEMENTS = _ParsedSqlView(status=_SqlViewParseStatus.NO_STATEMENTS)
 _PARSE_FAILED = _ParsedSqlView(status=_SqlViewParseStatus.FAILED)
 
 
-class _EvictingSchemaResolver(SchemaResolver):
-    # SchemaResolver caches a batch lookup that raised as "no schema" for good.
-    # Tracking those urns lets the caller evict them so a later parse retries.
-    def __init__(
-        self,
-        *,
-        platform: str,
-        platform_instance: Optional[str] = None,
-        env: str = DEFAULT_ENV,
-        graph: Optional[DataHubGraph] = None,
-        report: Optional[SchemaResolverReport] = None,
-        keep_platform_instance_case: bool = False,
-        version: SchemaResolverVersion = "v1",
-    ) -> None:
-        super().__init__(
-            platform=platform,
-            platform_instance=platform_instance,
-            env=env,
-            graph=graph,
-            report=report,
-            keep_platform_instance_case=keep_platform_instance_case,
-            version=version,
-        )
-        self._failed_lookup_urns: Set[str] = set()
-        # Keys whose v2 casing search failed, searched again after eviction.
-        self._failed_search_keys: Set[str] = set()
-        self._in_definitive_lookup = False
-
-    @contextlib.contextmanager
-    def _definitive_lookup(self) -> Iterator[None]:
-        # Inside these lookups a None entry means DataHub answered "no schema".
-        self._in_definitive_lookup = True
-        try:
-            yield
-        finally:
-            self._in_definitive_lookup = False
-
-    def add_schema_metadata_from_fetch(
-        self, urn: str, schema_metadata: Optional[SchemaMetadataClass]
-    ) -> None:
-        with self._definitive_lookup():
-            super().add_schema_metadata_from_fetch(urn, schema_metadata)
-
-    def _resolve_schema_info(self, urn: str) -> Optional[SchemaInfo]:
-        with self._definitive_lookup():
-            return super()._resolve_schema_info(urn)
-
-    def _search_key(self, key: str) -> bool:
-        # A successful search's None means "stored without a schema", not a failed
-        # lookup. A failed one caches nothing, so record its key; shadow is left
-        # alone, since v1 answered there.
-        with self._definitive_lookup():
-            found = super()._search_key(key)
-        if not found and self._version == "v2":
-            self._failed_search_keys.add(key)
-        return found
-
-    def _resolve_table_v2(
-        self, table: _TableName
-    ) -> Tuple[str, Optional[SchemaInfo], CasingRule, bool]:
-        urn, schema_info, rule, first_lookup = super()._resolve_table_v2(table)
-        if lowercased_urn(self.get_urn_for_table(table)) in self._failed_search_keys:
-            self._failed_lookup_urns.add(urn)
-        return urn, schema_info, rule, first_lookup
-
-    def _save_to_cache(
-        self,
-        urn: str,
-        schema_info: Optional[SchemaInfo],
-        original_field_paths: Optional[Dict[str, str]] = None,
-    ) -> None:
-        if schema_info is None and not self._in_definitive_lookup:
-            self._failed_lookup_urns.add(urn)
-        super()._save_to_cache(urn, schema_info, original_field_paths)
-
-    def evict_failed_lookups(self) -> List[str]:
-        failed = sorted(self._failed_lookup_urns)
-        self._failed_lookup_urns.clear()
-        for urn in failed:
-            with contextlib.suppress(KeyError):
-                del self._schema_cache[urn]
-        casings = self._casings
-        for key in self._failed_search_keys:
-            entry = casings.get(key) if casings is not None else None
-            if casings is not None and entry is not None:
-                casings[key] = CasingEntry(urns=entry["urns"], searched=False)
-        self._failed_search_keys.clear()
-        return failed
-
-
 @dataclass(frozen=True)
 class ColumnSetBinding:
     """Per-column-group dataset attribution for a compound-grid visualization.
@@ -432,7 +331,7 @@ class MicroStrategyLineageExtractor:
             spill_connection, "parsed_sql_views", MSTR_CACHE_MEMORY_ENTRIES
         )
         # One resolver per warehouse, so each table schema is fetched once per project.
-        self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
+        self._schema_resolvers: Dict[_WarehouseKey, SchemaResolver] = {}
 
     def reset_project_caches(self) -> None:
         self._parsed_sql_views.reset()
@@ -449,7 +348,7 @@ class MicroStrategyLineageExtractor:
 
     def _schema_resolver(
         self, context: "WarehouseLineageContext", graph: DataHubGraph
-    ) -> _EvictingSchemaResolver:
+    ) -> SchemaResolver:
         key = _WarehouseKey(
             platform=context.platform,
             platform_instance=context.platform_instance,
@@ -457,16 +356,13 @@ class MicroStrategyLineageExtractor:
         )
         resolver = self._schema_resolvers.get(key)
         if resolver is None:
-            built = make_schema_resolver(
+            resolver = make_schema_resolver(
                 platform=context.platform,
                 platform_instance=context.platform_instance,
                 env=context.env,
                 graph=graph,
                 report=self.report.schema_resolver,
-                resolver_cls=_EvictingSchemaResolver,
             )
-            assert isinstance(built, _EvictingSchemaResolver)
-            resolver = built
             self._schema_resolvers[key] = resolver
         return resolver
 
@@ -817,7 +713,7 @@ class MicroStrategyLineageExtractor:
         return kept, dropped
 
     def _evict_failed_lookups(
-        self, schema_resolver: Optional[_EvictingSchemaResolver], label: str
+        self, schema_resolver: Optional[SchemaResolver], label: str
     ) -> List[str]:
         if schema_resolver is None:
             return []
