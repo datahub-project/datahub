@@ -275,9 +275,11 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
    * The sortId of a version linked into {@code versionSet}: above every member of the set, hidden,
    * soft-deleted and orphaned ones included, so no older version can tie with or shadow it once it
    * becomes visible again. The members come from the index, confirmed in the primary store; the
-   * stored latest also counts, for when the index lags. SortIds not in the generated 8-letter form
-   * are ignored, except a latest that would still sort above the new version: the link is refused
-   * rather than leave the new version below it, as before (increment threw on such a latest).
+   * stored latest also counts, for when the index lags. SortIds the index still shows for the set
+   * count too, so a version deleted a moment ago isn't reused while the duplicate check (which
+   * reads the index) still sees it. SortIds not in the generated 8-letter form are ignored, except
+   * a latest that would still sort above the new version: the link is refused rather than leave the
+   * new version below it, as before (increment threw on such a latest).
    *
    * <p>A version linked a moment ago that is hidden (a draft, or already soft-deleted) is neither
    * the latest nor maybe in the index yet, so a link right after it can take the same sortId. That

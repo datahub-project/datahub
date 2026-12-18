@@ -17,6 +17,7 @@ import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
 from tests.e2e.utils import TestSessionWrapper, with_test_retry
+from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
@@ -281,6 +282,8 @@ def test_server_snapshot_after_soft_deleted_top_snapshot(
     """
     sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
     second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
+    # The latest rule finds ~1 through search: wait until it is indexed.
+    wait_for_writes_to_sync()
     response = sh.upsert(
         auth_session, "dataset", second["urn"], {"status": {"removed": True}}
     )
@@ -295,6 +298,7 @@ def test_server_snapshot_after_soft_deleted_top_snapshot(
 
     third = sh.snapshot_ok(auth_session, orders)
     assert third["version"] == "3"
+    wait_for_writes_to_sync()
     response = sh.upsert(
         auth_session, "dataset", second["urn"], {"status": {"removed": False}}
     )

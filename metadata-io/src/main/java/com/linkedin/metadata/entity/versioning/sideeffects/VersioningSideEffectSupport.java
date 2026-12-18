@@ -15,6 +15,7 @@ import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -57,6 +58,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -101,6 +103,19 @@ public final class VersioningSideEffectSupport {
           .setIncludeRestricted(false)
           .setFilterNonLatestVersions(false)
           .setIncludeHiddenLifecycleStages(true);
+
+  /** {@link #ALL_MEMBERS_FLAGS} that also return each hit's indexed sortId. */
+  private static final SearchFlags ALL_MEMBERS_WITH_SORT_ID_FLAGS =
+      new SearchFlags()
+          .setFulltext(false)
+          .setSkipCache(true)
+          .setSkipAggregates(true)
+          .setSkipHighlighting(true)
+          .setIncludeSoftDeleted(true)
+          .setIncludeRestricted(false)
+          .setFilterNonLatestVersions(false)
+          .setIncludeHiddenLifecycleStages(true)
+          .setFetchExtraFields(new StringArray(VERSION_SORT_ID_FIELD_NAME));
 
   /**
    * The members default search shows (not soft-deleted, not in a hidden stage), apart from their
@@ -556,14 +571,16 @@ public final class VersioningSideEffectSupport {
   }
 
   /**
-   * The highest stored sortId among the members of {@code set} that has the generated 8-letter
-   * form, hidden and soft-deleted members included: the floor for the next version's sortId. Walks
-   * the set in the index, highest first, and confirms each page from the primary store, reading
-   * versionProperties only; the stored sortId counts, not the indexed one. Stops at the first page
-   * with a confirmed match. A sortId in another form (ingested by a client) is skipped.
+   * The highest sortId in the generated 8-letter form that {@code set} holds or the index still
+   * shows for it, hidden and soft-deleted members included: the floor for the next version's
+   * sortId. Walks the set in the index, highest first, and reads each page's versionProperties from
+   * the primary store. Both the stored sortIds of confirmed members and the indexed sortIds of
+   * every hit count, so a version deleted or moved a moment ago, whose document the index still
+   * lists, is never given away again (the duplicate check reads the index too). Stops at the first
+   * page with a match. A sortId in another form (ingested by a client) is skipped.
    *
    * @param entityType the set's entity type
-   * @return empty when the set has no such member
+   * @return empty when neither storage nor the index has such a sortId for the set
    */
   @Nonnull
   public static Optional<String> highestSortId(
@@ -574,13 +591,14 @@ public final class VersioningSideEffectSupport {
     String scrollId = null;
     do {
       final ScrollResult page =
-          scrollMembers(set, entityType, scrollId, ALL_MEMBERS_FLAGS, retrieverContext);
+          scrollMembers(
+              set, entityType, scrollId, ALL_MEMBERS_WITH_SORT_ID_FLAGS, retrieverContext);
       if (page == null || page.getEntities() == null || page.getEntities().isEmpty()) {
         break;
       }
       final Set<Urn> hits = new LinkedHashSet<>();
       page.getEntities().forEach(hit -> hits.add(hit.getEntity()));
-      final Optional<String> highest =
+      final Stream<String> stored =
           readStored(
                   operationFingerprint,
                   set,
@@ -592,7 +610,13 @@ public final class VersioningSideEffectSupport {
               .map(
                   aspects ->
                       new VersionProperties(aspects.get(VERSION_PROPERTIES_ASPECT_NAME).data()))
-              .map(VersionProperties::getSortId)
+              .map(VersionProperties::getSortId);
+      final Stream<String> indexed =
+          page.getEntities().stream()
+              .map(VersioningSideEffectSupport::indexedSortId)
+              .filter(Objects::nonNull);
+      final Optional<String> highest =
+          Stream.concat(stored, indexed)
               .filter(AlphanumericSortIdGenerator::isGenerated)
               .max(Comparator.naturalOrder());
       if (highest.isPresent()) {
@@ -601,6 +625,18 @@ public final class VersioningSideEffectSupport {
       scrollId = page.getScrollId();
     } while (scrollId != null);
     return Optional.empty();
+  }
+
+  /** The sortId the index holds for {@code hit}, when the scroll fetched it; else null. */
+  @Nullable
+  private static String indexedSortId(@Nonnull SearchEntity hit) {
+    final StringMap extraFields = hit.getExtraFields();
+    final String value = extraFields == null ? null : extraFields.get(VERSION_SORT_ID_FIELD_NAME);
+    // Fetched fields come JSON-encoded; a generated sortId needs no escaping.
+    if (value != null && value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+      return value.substring(1, value.length() - 1);
+    }
+    return value;
   }
 
   /** One page of the walk over the members of {@code set} the flags select, highest first. */

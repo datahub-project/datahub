@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.INITIAL_VERSION_SORT_ID;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SORT_ID_FIELD_NAME;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
@@ -1130,6 +1131,19 @@ public class EntityVersioningServiceTest {
       List<Urn> indexed,
       boolean setExists,
       long setVersion) {
+    store(stored, indexed, Map.of(), setExists, setVersion);
+  }
+
+  /**
+   * As {@link #store(Map, List, boolean, long)}; a hit also carries its indexed sortId from {@code
+   * indexedSortIds} when the scroll asks for that field, as the index returns it (JSON-encoded).
+   */
+  private void store(
+      Map<Urn, List<RecordTemplate>> stored,
+      List<Urn> indexed,
+      Map<Urn, String> indexedSortIds,
+      boolean setExists,
+      long setVersion) {
     final Map<Urn, Map<String, RecordTemplate>> byAspect = new HashMap<>();
     stored.forEach(
         (urn, aspects) -> {
@@ -1202,7 +1216,20 @@ public class EntityVersioningServiceTest {
               if (flags != null
                   && Boolean.TRUE.equals(flags.isIncludeSoftDeleted())
                   && Boolean.TRUE.equals(flags.isIncludeHiddenLifecycleStages())) {
-                indexed.forEach(urn -> hits.add(new SearchEntity().setEntity(urn)));
+                final boolean fetchesSortId =
+                    flags.getFetchExtraFields() != null
+                        && flags.getFetchExtraFields().contains(VERSION_SORT_ID_FIELD_NAME);
+                for (Urn urn : indexed) {
+                  final SearchEntity hit = new SearchEntity().setEntity(urn);
+                  if (fetchesSortId && indexedSortIds.containsKey(urn)) {
+                    hit.setExtraFields(
+                        new StringMap(
+                            Map.of(
+                                VERSION_SORT_ID_FIELD_NAME,
+                                "\"" + indexedSortIds.get(urn) + "\"")));
+                  }
+                  hits.add(hit);
+                }
               }
               return new ScrollResult().setEntities(hits).setMetadata(new SearchResultMetadata());
             });
@@ -1464,6 +1491,52 @@ public class EntityVersioningServiceTest {
         7L);
 
     assertEquals(link(snapshotting, V4), "AAAAAAAC");
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testLinkSkipsSortIdOfHardDeletedLatestTheIndexStillLists(boolean snapshotting) {
+    // v2 (latest) was just hard-deleted: storage no longer has it, but the index still lists it
+    // with its sortId, so the duplicate check would refuse AAAAAAAC.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V2, V1),
+        Map.of(V2, "AAAAAAAC", V1, "AAAAAAAB"),
+        true,
+        7L);
+
+    assertEquals(link(snapshotting, V3), "AAAAAAAD");
+  }
+
+  @Test
+  public void testLinkIgnoresNonGeneratedSortIdTheIndexStillLists() {
+    // A gone member indexed with a client sortId sorts first in the index; it sets no floor.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V1))),
+        List.of(VX, V1),
+        Map.of(VX, "beta", V1, "AAAAAAAB"),
+        true,
+        7L);
+
+    assertEquals(link(true, V3), "AAAAAAAC");
+  }
+
+  @Test
+  public void testLinkUsesStoredSortIdWhenTheIndexedOneLags() {
+    // v1's sortId was raised in storage; the index still shows the old one.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAE").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V1))),
+        List.of(V1),
+        Map.of(V1, "AAAAAAAB"),
+        true,
+        7L);
+
+    assertEquals(link(true, V2), "AAAAAAAF");
   }
 
   @Test
