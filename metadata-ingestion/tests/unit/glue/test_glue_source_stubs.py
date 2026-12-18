@@ -97,6 +97,7 @@ resource_link_table_in_mixed_database = {
         "CatalogId": "432143214321",
         "DatabaseName": "test-database",
         "Name": "transactions",
+        "Region": "us-east-1",
     },
     "CatalogId": "123412341234",
 }
