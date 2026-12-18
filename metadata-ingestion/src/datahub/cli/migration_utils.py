@@ -81,7 +81,8 @@ ADDITIVE_MERGE_ENTITY_TYPES = frozenset(
 
 # Aspects the dataset path unions rather than overwrites, so a target's existing
 # values survive the merge. ownership/tags/terms/structuredProperties union by key
-# on any entity; upstreamLineage unions too but only through DatasetPatchBuilder's
+# on any entity (a structured property present on both sides with different values
+# follows --on-conflict, since its patch replaces by key); upstreamLineage unions too but only through DatasetPatchBuilder's
 # dataset-only lineage template, so it is dataset-path-only (its non-dataset
 # carriers, semanticModel and aiAgent, are outside ADDITIVE_MERGE_ENTITY_TYPES and
 # are fully overwritten).
@@ -832,6 +833,9 @@ def _merge_generic_entity(
         for k, v in src_aspect_map.items()
         if k in _GENERIC_UNIONABLE_ASPECTS and isinstance(v, DictWrapper)
     }
+    result = result + _drop_conflicting_structured_properties(
+        additive, dst_urn, src_urn, graph, on_conflict
+    )
     if additive:
         merged_names = _merge_additive_aspects_generic(
             additive, dst_urn, graph, dry_run
@@ -858,6 +862,68 @@ def _merge_generic_entity(
         remaining, src_aspect_map, dst_urn, src_urn, graph, on_conflict, dry_run
     )
     return result
+
+
+_STRUCTURED_PROPERTIES_ASPECT = "structuredProperties"
+
+
+def _drop_conflicting_structured_properties(
+    src_aspects: Dict[str, DictWrapper],
+    dst_urn: str,
+    src_urn: str,
+    graph: DataHubGraph,
+    on_conflict: ConflictStrategy,
+) -> MergeResult:
+    # The structured-property patch keys on propertyUrn, so a source entry replaces
+    # the target's entry for the same property rather than unioning with it. Resolve
+    # each such collision through the conflict strategy first, so PATCH keeps a
+    # curated target value instead of silently overwriting it.
+    src_aspect = src_aspects.get(_STRUCTURED_PROPERTIES_ASPECT)
+    if (
+        not isinstance(src_aspect, StructuredPropertiesClass)
+        or not src_aspect.properties
+    ):
+        return MergeResult(merged=0, skipped=0)
+    dst_aspect = graph.get_aspect(dst_urn, StructuredPropertiesClass)
+    if not isinstance(dst_aspect, StructuredPropertiesClass):
+        return MergeResult(merged=0, skipped=0)
+    dst_values = {p.propertyUrn: p.values for p in dst_aspect.properties or []}
+
+    kept = []
+    skipped = 0
+    for prop in src_aspect.properties:
+        dst_vals = dst_values.get(prop.propertyUrn)
+        if (
+            dst_vals is None
+            or sorted(map(str, dst_vals)) == sorted(map(str, prop.values))
+            or _resolve_conflict(
+                f"structured property '{prop.propertyUrn}'",
+                str(prop.values),
+                str(dst_vals),
+                src_urn,
+                dst_urn,
+                on_conflict,
+            )
+        ):
+            kept.append(prop)
+        else:
+            skipped += 1
+
+    if not skipped:
+        return MergeResult(merged=0, skipped=0)
+    if kept:
+        src_aspects[_STRUCTURED_PROPERTIES_ASPECT] = StructuredPropertiesClass(
+            properties=kept
+        )
+    else:
+        del src_aspects[_STRUCTURED_PROPERTIES_ASPECT]
+    return MergeResult(
+        merged=0,
+        skipped=skipped,
+        # Listed as skipped only when nothing of the aspect is left to write; a
+        # partial write reports it as merged, matching merge_mixed_aspects.
+        skipped_aspects=[] if kept else [_STRUCTURED_PROPERTIES_ASPECT],
+    )
 
 
 def _copy_aspects_conflict_aware(
@@ -961,6 +1027,9 @@ def merge_entity(
         for k, v in src_aspect_map.items()
         if k in ADDITIVE_ASPECTS and isinstance(v, DictWrapper)
     }
+    result = result + _drop_conflicting_structured_properties(
+        additive, dst_urn, src_urn, graph, on_conflict
+    )
     if additive:
         merged_names = merge_additive_aspects(additive, dst_urn, graph, dry_run)
         result = result + MergeResult(len(merged_names), 0, merged_names, [])

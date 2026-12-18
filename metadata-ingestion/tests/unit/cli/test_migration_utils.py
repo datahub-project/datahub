@@ -867,6 +867,86 @@ class TestMergeGenericEntity:
         assert [name for name, _ in emitted] == ["structuredProperties"]
         assert "arrayPrimaryKeys" in emitted[0][1]
 
+    @pytest.mark.parametrize(
+        "src_urn,dst_urn",
+        [
+            (SF_SRC, SF_DST),
+            (
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.old,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.new,PROD)",
+            ),
+        ],
+    )
+    @patch("datahub.cli.migration_utils.cli_utils.get_aspects_for_entity")
+    def test_patch_keeps_conflicting_target_structured_property(
+        self, mock_get_aspects: MagicMock, src_urn: str, dst_urn: str
+    ) -> None:
+        """A property set on both sides with different values keeps the target's value
+        under PATCH, while a property only the source has is still added."""
+        mock_get_aspects.return_value = {
+            "structuredProperties": StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn="urn:li:structuredProperty:tier", values=["bronze"]
+                    ),
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn="urn:li:structuredProperty:region", values=["eu"]
+                    ),
+                ]
+            )
+        }
+        graph = MagicMock()
+        graph.get_aspect.return_value = StructuredPropertiesClass(
+            properties=[
+                StructuredPropertyValueAssignmentClass(
+                    propertyUrn="urn:li:structuredProperty:tier", values=["gold"]
+                )
+            ]
+        )
+
+        result = merge_entity(
+            src_urn, dst_urn, ConflictStrategy.PATCH, graph, dry_run=False
+        )
+
+        assert result.skipped == 1
+        emitted = _emitted_patch_values(graph)
+        assert [name for name, _ in emitted] == ["structuredProperties"]
+        body = emitted[0][1]
+        assert "urn:li:structuredProperty:region" in body
+        assert "urn:li:structuredProperty:tier" not in body
+
+    @patch("datahub.cli.migration_utils.cli_utils.get_aspects_for_entity")
+    def test_patch_skips_structured_properties_when_all_conflict(
+        self, mock_get_aspects: MagicMock
+    ) -> None:
+        """When every source property conflicts, nothing is written and the aspect is
+        reported as skipped, not merged."""
+        mock_get_aspects.return_value = {
+            "structuredProperties": StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn="urn:li:structuredProperty:tier", values=["bronze"]
+                    )
+                ]
+            )
+        }
+        graph = MagicMock()
+        graph.get_aspect.return_value = StructuredPropertiesClass(
+            properties=[
+                StructuredPropertyValueAssignmentClass(
+                    propertyUrn="urn:li:structuredProperty:tier", values=["gold"]
+                )
+            ]
+        )
+
+        result = merge_entity(
+            self.SF_SRC, self.SF_DST, ConflictStrategy.PATCH, graph, dry_run=False
+        )
+
+        graph.emit.assert_not_called()
+        assert result.skipped_aspects == ["structuredProperties"]
+        assert "structuredProperties" not in result.merged_aspects
+
     @patch("datahub.cli.migration_utils.clone_aspect")
     def test_upstream_lineage_on_non_dataset_is_overwritten(
         self,
