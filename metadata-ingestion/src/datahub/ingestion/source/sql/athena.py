@@ -667,6 +667,15 @@ class AthenaSource(SQLAlchemySource):
                 return region
         return self.config.aws_region
 
+    def _claim_catalog(self, connection: Optional[AthenaConnection]) -> str:
+        # options.connect_args.catalog_name overrides catalog_name the same way.
+        catalog = getattr(connection, "catalog_name", None)
+        return (
+            catalog
+            if isinstance(catalog, str) and catalog
+            else self.config.catalog_name
+        )
+
     def _read_account_id(
         self, connection: Optional[AthenaConnection], region: str
     ) -> Optional[str]:
@@ -694,7 +703,9 @@ class AthenaSource(SQLAlchemySource):
                 ),
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
-                s3_tables_catalog=_is_s3_tables_catalog(self.config.catalog_name),
+                s3_tables_catalog=_is_s3_tables_catalog(
+                    self._claim_catalog(connection)
+                ),
                 report=self.report.platform_instance_claims,
             )
 

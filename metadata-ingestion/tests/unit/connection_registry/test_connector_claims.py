@@ -502,10 +502,15 @@ def test_athena_reads_the_account_from_sts_without_a_role() -> None:
     assert "athena://eu-west-1:210987654321" in stored
 
 
-def _athena_inspector(account: str, region_name: Optional[str] = None) -> MagicMock:
+def _athena_inspector(
+    account: str,
+    region_name: Optional[str] = None,
+    catalog_name: Optional[str] = None,
+) -> MagicMock:
     sts = MagicMock(**{"get_caller_identity.return_value": {"Account": account}})
     athena_connection = MagicMock(spec=AthenaConnection)
     athena_connection.region_name = region_name
+    athena_connection.catalog_name = catalog_name
     athena_connection.session.region_name = None
     athena_connection.session.client.return_value = sts
     inspector = MagicMock()
@@ -544,6 +549,19 @@ def test_athena_on_an_s3_tables_catalog_claims_nothing() -> None:
     )
 
     stored = _athena_claims(source)
+
+    assert stored == {}
+    assert source.report.platform_instance_claims.claims_skipped is not None
+
+
+def test_athena_on_an_s3_tables_catalog_from_connect_args_claims_nothing() -> None:
+    # options.connect_args.catalog_name overrides catalog_name for the queries.
+    source = _athena_source()
+
+    stored = _athena_claims(
+        source,
+        _athena_inspector("123456789012", catalog_name="s3tablescatalog/my-bucket"),
+    )
 
     assert stored == {}
     assert source.report.platform_instance_claims.claims_skipped is not None
