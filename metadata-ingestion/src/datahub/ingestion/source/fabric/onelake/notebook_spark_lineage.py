@@ -1,18 +1,3 @@
-"""Derive notebook table lineage from executed Spark physical plans.
-
-Fabric exposes no notebook lineage API, and the notebook source text hides the
-tables it touches when paths are supplied as run-time parameters, e.g.
-``spark.read.format("delta").load(f"{source}{table}")`` or
-``DeltaTable.forPath(spark, target)``. The concrete OneLake paths only exist
-once the notebook runs.
-
-The Fabric Spark monitoring API exposes the Spark History Server for each
-notebook run. Its SQL execution plans record the *resolved* ``abfss://`` paths
-that were actually read and written, which is exactly the lineage the source
-text hides. This module turns those plan descriptions into OneLake dataset
-URNs.
-"""
-
 import logging
 import re
 from dataclasses import dataclass
@@ -44,9 +29,18 @@ _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 # their location through FileScan/Scan nodes without a `path=` key.
 _WRITE_PATH_RE = re.compile(r"path=(?P<path>abfss://[^\s,\]\)]+)")
 
+# Spark write nodes that target a catalog table rather than a `path=` sink.
+_CATALOG_WRITE_RE = re.compile(
+    r"\b(InsertIntoHadoopFsRelationCommand|CreateDataSourceTableAsSelectCommand"
+    r"|CreateTableAsSelect|ReplaceTableAsSelect|AppendData|OverwriteByExpression"
+    r"|OverwritePartitionsDynamic|MergeIntoCommand|MergeIntoTable"
+    r"|InsertIntoStatement|WriteToDataSourceV2)\b"
+)
+
 # Structural suffixes that are not part of the logical table name.
 _NON_TABLE_SEGMENT_RE = re.compile(
-    r"^(_delta_log$|_temporary$|part-|.*=.*|.*\.(parquet|json|csv|snappy))"
+    r"^(_delta_log$|_temporary$|_change_data$|deletion_vector_|part-|.*=.*"
+    r"|.*\.(parquet|json|csv|snappy|bin))"
 )
 
 
@@ -92,15 +86,15 @@ def _ref_from_path(workspace_id: str, path: str) -> Optional[SparkTableRef]:
     ``/Files/`` path, which this connector does not model as a dataset).
     """
     parts = path.strip("/").split("/")
-    if "Tables" not in parts:
+    # Only `<item>/Tables/...`: a folder named Tables under Files is not a table.
+    if len(parts) < 3 or parts[1] != "Tables":
         return None
     item_id = parts[0]
-    if not _GUID_RE.match(item_id):
+    if not _GUID_RE.match(item_id) or not _GUID_RE.match(workspace_id):
         return None
-    tables_idx = parts.index("Tables")
     # Drop the structural suffix (_delta_log, partition dirs, data files).
     logical = []
-    for seg in parts[tables_idx + 1 :]:
+    for seg in parts[2:]:
         if _NON_TABLE_SEGMENT_RE.match(seg):
             break
         logical.append(seg)
@@ -174,7 +168,13 @@ def extract_spark_lineage(
         outputs = _plan_outputs(plan)
         reads = _plan_table_refs(plan) - outputs
         if not outputs:
-            pending_reads |= reads
+            if _CATALOG_WRITE_RE.search(plan):
+                # A catalog write (saveAsTable, INSERT INTO, MERGE INTO) names no
+                # path sink, so its output is unknown. Its reads belong to it,
+                # not to the next path write.
+                pending_reads = set()
+            else:
+                pending_reads |= reads
             continue
         inputs = pending_reads | reads
         for output in outputs:

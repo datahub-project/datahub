@@ -1,16 +1,3 @@
-"""Emit Fabric notebooks as a data process (DataFlow + DataJob) with lineage.
-
-A notebook reads and writes OneLake tables, so it is modelled as a pipeline
-(DataFlow, subtype "Fabric Spark Pipeline"). Every table it writes becomes its
-own DataJob (subtype "Fabric Spark Job") carrying that table's upstreams
-resolved from the executed Spark plans, so lineage is table->job->table rather
-than one job with a cross-product of every table read and written. A job whose
-input is another output of the same notebook chains job->job via inputDatajobs.
-The Job Scheduler reports one status per whole-notebook run, so each run becomes
-a DataProcessInstance of every per-table job (or of the DataFlow when no
-per-table lineage was resolved).
-"""
-
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -75,12 +62,7 @@ def _iso_to_millis(iso_str: str) -> int:
 
 @dataclass
 class PendingNotebook:
-    """A notebook deferred for process emission after all tables are ingested.
-
-    Deferred because notebook table references resolve against tables that may
-    live in a different workspace, so the registry must be fully populated
-    first (mirrors the deferred shortcut-dataset pass).
-    """
+    """A notebook held back until every workspace's tables have been emitted."""
 
     workspace_id: str
     workspace_name: str
@@ -88,7 +70,6 @@ class PendingNotebook:
     display_name: str
     description: Optional[str]
     owner_user_principal_name: Optional[str]
-    content: Optional[str]
     language: Optional[str]
 
 
@@ -105,6 +86,7 @@ class NotebookProcessEmitter:
         client: OneLakeClient,
         normalize_name: Callable[[str], str],
         owners_fn: OwnersFn,
+        keep_earlier_jobs: bool = False,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -116,59 +98,92 @@ class NotebookProcessEmitter:
         self._normalize_name = normalize_name
         # Reuse the source's owner builder so ownership modelling stays identical.
         self._owners_fn = owners_fn
+        # Incremental lineage adds to what earlier runs wrote instead of
+        # replacing it, so a job not seen in this window still holds valid edges.
+        self._keep_earlier_jobs = keep_earlier_jobs
 
     def emit(
         self, pending: List[PendingNotebook]
     ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
         for nb in pending:
-            workspace_key = make_workspace_key(
-                nb.workspace_id, self._platform_instance, self._env
-            )
-            dataflow = DataFlow(
-                platform=_PLATFORM,
-                name=make_notebook_flow_id(nb.workspace_id, nb.notebook_id),
-                platform_instance=self._platform_instance,
+            try:
+                # Materialized so a failure part way through one notebook drops
+                # only that notebook, not the notebooks after it.
+                workunits = list(self._emit_notebook(nb))
+            except Exception as e:
+                self._keep_flow_jobs(self._flow_urn(nb))
+                self._report.warning(
+                    title="Failed to Emit Notebook Pipeline",
+                    message=(
+                        "Could not build a notebook's pipeline, jobs and runs. "
+                        "Skipping it; jobs from earlier runs are kept."
+                    ),
+                    context=f"workspace={nb.workspace_name}, notebook={nb.display_name}",
+                    exc=e,
+                    log=False,
+                )
+                continue
+            yield from workunits
+
+    def _flow_urn(self, nb: PendingNotebook) -> str:
+        return str(
+            DataFlowUrn.create_from_ids(
+                orchestrator=_PLATFORM,
+                flow_id=make_notebook_flow_id(nb.workspace_id, nb.notebook_id),
                 env=self._env,
-                display_name=nb.display_name,
-                subtype=DataFlowSubTypes.FABRIC_SPARK_PIPELINE,
-                parent_container=workspace_key,
-                external_url=(
-                    f"{FABRIC_APP_BASE_URL}/groups/{nb.workspace_id}"
-                    f"/synapsenotebooks/{nb.notebook_id}"
-                ),
+                platform_instance=self._platform_instance,
             )
-            yield dataflow
+        )
 
-            lineage, complete = self._spark_lineage(nb)
-            if not complete:
-                self._keep_flow_jobs(str(dataflow.urn))
-            if lineage:
-                self._report.report_notebook_spark_lineage_extracted()
-            # Output-table URN -> the job that writes it, so a job can chain to
-            # the sibling job that produces one of its inputs (job -> job).
-            output_job_urns = {
-                out.to_urn(
-                    self._env, self._platform_instance, self._normalize_name
-                ): str(
-                    DataJobUrn.create_from_ids(
-                        job_id=self._job_id(out),
-                        data_flow_urn=str(dataflow.urn),
-                    )
-                )
-                for out in lineage
-            }
-            # Deterministic order (by job id) so repeated runs emit identically.
-            for output in sorted(lineage, key=self._job_id):
-                yield from self._emit_output_job(
-                    nb,
-                    dataflow,
-                    workspace_key,
-                    output,
-                    lineage[output],
-                    output_job_urns,
-                )
+    def _emit_notebook(
+        self, nb: PendingNotebook
+    ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
+        workspace_key = make_workspace_key(
+            nb.workspace_id, self._platform_instance, self._env
+        )
+        dataflow = DataFlow(
+            platform=_PLATFORM,
+            name=make_notebook_flow_id(nb.workspace_id, nb.notebook_id),
+            platform_instance=self._platform_instance,
+            env=self._env,
+            display_name=nb.display_name,
+            subtype=DataFlowSubTypes.FABRIC_SPARK_PIPELINE,
+            parent_container=workspace_key,
+            external_url=(
+                f"{FABRIC_APP_BASE_URL}/groups/{nb.workspace_id}"
+                f"/synapsenotebooks/{nb.notebook_id}"
+            ),
+        )
+        yield dataflow
 
-            yield from self._emit_runs(nb, dataflow, output_job_urns)
+        lineage, complete = self._spark_lineage(nb)
+        if not complete or self._keep_earlier_jobs:
+            self._keep_flow_jobs(str(dataflow.urn))
+        if lineage:
+            self._report.report_notebook_spark_lineage_extracted()
+        # Output-table URN -> the job that writes it, so a job can chain to
+        # the sibling job that produces one of its inputs (job -> job).
+        output_job_urns = {
+            out.to_urn(self._env, self._platform_instance, self._normalize_name): str(
+                DataJobUrn.create_from_ids(
+                    job_id=self._job_id(out),
+                    data_flow_urn=str(dataflow.urn),
+                )
+            )
+            for out in lineage
+        }
+        # Deterministic order (by job id) so repeated runs emit identically.
+        for output in sorted(lineage, key=self._job_id):
+            yield from self._emit_output_job(
+                nb,
+                dataflow,
+                workspace_key,
+                output,
+                lineage[output],
+                output_job_urns,
+            )
+
+        yield from self._emit_runs(nb, dataflow, output_job_urns)
 
     def _emit_output_job(
         self,
@@ -246,9 +261,11 @@ class NotebookProcessEmitter:
         # Jobs come only from Spark plans in the lookback window. A notebook that
         # did not run in it, or whose plans could not be read, would otherwise
         # lose the jobs earlier runs emitted.
+        # The flow is matched too, for a notebook that failed before emitting it.
         prefix = f"urn:li:dataJob:({flow_urn},"
         self._report.keep_from_stale_removal(
-            f"notebook-jobs:{flow_urn}", lambda urn: urn.startswith(prefix)
+            f"notebook-jobs:{flow_urn}",
+            lambda urn: urn == flow_urn or urn.startswith(prefix),
         )
 
     def _spark_lineage(
@@ -302,7 +319,18 @@ class NotebookProcessEmitter:
                 )
                 complete = False
                 continue
-            for output, inputs in extract_spark_lineage(plans).items():
+            if plans.truncated:
+                self._report.warning(
+                    title="Spark SQL Plans Truncated",
+                    message=(
+                        "A Spark run has more SQL executions than are read, so its "
+                        "later writes may be missing. Jobs from earlier runs are kept."
+                    ),
+                    context=f"notebook={nb.display_name}, app={session.application_id}",
+                    log=False,
+                )
+                complete = False
+            for output, inputs in extract_spark_lineage(plans.plans).items():
                 raw.setdefault(output, set()).update(inputs)
 
         # Case/space variants of one output table normalize to a single URN and

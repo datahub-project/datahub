@@ -140,7 +140,12 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import CorpUserUrn, DatasetUrn
+from datahub.metadata.urns import (
+    CorpUserUrn,
+    DataFlowUrn,
+    DataJobUrn,
+    DatasetUrn,
+)
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
@@ -236,8 +241,8 @@ class WarehouseSchemaKey(WarehouseKey):
     "target is emitted as an upstream of the shortcut table. When "
     "`include_notebook_execution` is enabled, each notebook is modelled as a "
     "pipeline (DataFlow) with one Spark-job DataJob per table it writes, whose "
-    "input tables are recovered from each run's Spark physical plans and "
-    "resolved against ingested tables.",
+    "input tables are recovered from each run's Spark physical plans, whether or "
+    "not this run ingested them.",
 )
 @capability(
     SourceCapability.LINEAGE_FINE,
@@ -535,8 +540,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         yield from self._emit_deferred_shortcut_datasets()
         report_owner_lookup_gaps(self.report, self.client_report)
 
-        # Notebooks wait until every table is registered so their source-parsed
-        # table references resolve to ingested dataset URNs.
         yield from self._emit_notebook_processes()
 
         # Drain the aggregator. Emits view lineage and (when usage is enabled)
@@ -708,9 +711,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             yield from self._attach_sensitivity(dataset, notebook.sensitivity_label_id)
             yield dataset
 
-            # Defer the process view (DataFlow/DataJob/lineage/runs) until every
-            # workspace is scanned so table references resolve against the full
-            # registry (mirrors the deferred shortcut-dataset pass).
+            # The notebook source is not kept: the process view reads only
+            # Spark plans and run history, and sources can be large.
             if self.config.include_notebook_execution:
                 self._pending_notebooks.append(
                     PendingNotebook(
@@ -720,7 +722,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         display_name=notebook.display_name,
                         description=notebook.description,
                         owner_user_principal_name=notebook.owner_user_principal_name,
-                        content=content,
                         language=language,
                     )
                 )
@@ -1286,7 +1287,20 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         platform_urn = make_data_platform_urn(PLATFORM)
 
         def matches(urn: str) -> bool:
-            if guess_entity_type(urn) != "dataset":
+            entity_type = guess_entity_type(urn)
+            if entity_type == "dataJob":
+                urn = str(DataJobUrn.from_string(urn).get_data_flow_urn())
+                entity_type = "dataFlow"
+            if entity_type == "dataFlow":
+                # The notebook's pipeline and its jobs, from include_notebook_execution.
+                flow_urn = DataFlowUrn.from_string(urn)
+                flow_id = flow_urn.flow_id.lower()
+                return (
+                    flow_urn.orchestrator == PLATFORM
+                    and flow_id.startswith(notebook_prefix)
+                    and "." not in flow_id[len(notebook_prefix) :]
+                )
+            if entity_type != "dataset":
                 return False
             dataset_urn = DatasetUrn.from_string(urn)
             if dataset_urn.platform != platform_urn:
@@ -1573,6 +1587,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             client=self.client,
             normalize_name=self._norm,
             owners_fn=self._owners,
+            keep_earlier_jobs=self.config.incremental_lineage,
         )
         yield from emitter.emit(self._pending_notebooks)
 

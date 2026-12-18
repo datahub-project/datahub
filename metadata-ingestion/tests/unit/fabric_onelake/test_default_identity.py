@@ -371,7 +371,6 @@ def _source_for_tables(
     source.report = MagicMock()
     source._ingested_dataset_names = set()
     source._ingested_columns = {}
-    source._notebook_known_table_urns = set()
     source._stale_handler = None
     source.client = MagicMock()
     source.client.list_lakehouse_tables.return_value = [

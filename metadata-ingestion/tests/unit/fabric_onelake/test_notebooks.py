@@ -244,9 +244,21 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
         return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
 
     assert source.report.is_kept_from_stale_removal(urn("ws-1.nb-1"))
+    # The notebook's pipeline and jobs from include_notebook_execution too.
+    flow = "urn:li:dataFlow:(fabric-onelake,ws-1.nb-1,PROD)"
+    assert source.report.is_kept_from_stale_removal(flow)
+    assert source.report.is_kept_from_stale_removal(
+        f"urn:li:dataJob:({flow},lh-1.dbo.orders)"
+    )
     # Tables and other workspaces' notebooks keep normal stale-entity removal.
     assert not source.report.is_kept_from_stale_removal(urn("ws-1.lh-1.dbo.orders"))
     assert not source.report.is_kept_from_stale_removal(urn("ws-2.nb-1"))
+    assert not source.report.is_kept_from_stale_removal(
+        "urn:li:dataFlow:(fabric-onelake,ws-2.nb-1,PROD)"
+    )
+    assert not source.report.is_kept_from_stale_removal(
+        "urn:li:dataFlow:(fabric-data-factory,ws-1.nb-1,PROD)"
+    )
 
 
 def test_failed_notebook_listing_keeps_lowercased_instance_urns(

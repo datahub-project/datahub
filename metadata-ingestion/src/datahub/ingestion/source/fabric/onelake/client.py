@@ -17,6 +17,7 @@ from datahub.ingestion.source.fabric.common.models import (
     FabricJobInstance,
     FabricSparkSession,
     FabricWorkspace,
+    SparkSqlPlans,
     item_owner_user_principal_name,
     sensitivity_label_id,
 )
@@ -71,6 +72,9 @@ _LRO_TERMINAL_FAILURE_STATES = frozenset({"Failed", "Canceled", "Cancelled"})
 # The Spark History Server SQL endpoint returns a bare array and defaults to 20
 # executions; page through it explicitly so late write executions aren't lost.
 _SPARK_SQL_PAGE_SIZE = 100
+# A session with more SQL executions than this is cut short rather than paged
+# forever if the proxy keeps returning pages.
+_SPARK_SQL_MAX_PAGES = 50
 
 
 class OneLakeClient(BaseFabricClient):
@@ -403,14 +407,20 @@ class OneLakeClient(BaseFabricClient):
             if not application_id or not livy_id:
                 continue
             start = data.get("startDateTime")
-            if start and parse_iso_datetime(start) < lookback_window_start:
-                continue
-            item = data.get("item") or {}
+            try:
+                if start and parse_iso_datetime(start) < lookback_window_start:
+                    continue
+            except (TypeError, ValueError):
+                # Keep a session whose start time cannot be read rather than
+                # fail the notebook's whole run history over one bad value.
+                start = None
+            item = data.get("item")
+            item_id = item.get("itemId") if isinstance(item, dict) else None
             sessions.append(
                 FabricSparkSession(
                     livy_id=livy_id,
                     application_id=application_id,
-                    item_id=item.get("itemId", notebook_id),
+                    item_id=item_id if isinstance(item_id, str) else notebook_id,
                     state=data.get("state"),
                     start_time_utc=start,
                     end_time_utc=data.get("endDateTime"),
@@ -424,7 +434,7 @@ class OneLakeClient(BaseFabricClient):
         notebook_id: str,
         livy_id: str,
         application_id: str,
-    ) -> List[str]:
+    ) -> SparkSqlPlans:
         """Return the physical plan text of each SQL execution in a Spark run.
 
         Proxies the Spark History Server SQL API, whose executions carry a
@@ -446,8 +456,10 @@ class OneLakeClient(BaseFabricClient):
             f"/livySessions/{livy_id}/applications/{application_id}/sql"
         )
         executions: List[Tuple[int, str]] = []
+        seen_ids: Set[int] = set()
         offset = 0
-        while True:
+        truncated = False
+        for page in range(_SPARK_SQL_MAX_PAGES):
             data = self.get(
                 endpoint,
                 params={
@@ -457,7 +469,13 @@ class OneLakeClient(BaseFabricClient):
             ).json()
             if not isinstance(data, list) or not data:
                 break
+            new_ids = 0
             for execution in data:
+                if isinstance(execution, dict) and isinstance(execution.get("id"), int):
+                    if execution["id"] in seen_ids:
+                        continue
+                    seen_ids.add(execution["id"])
+                new_ids += 1
                 if not isinstance(execution, dict) or not execution.get(
                     "planDescription"
                 ):
@@ -467,11 +485,15 @@ class OneLakeClient(BaseFabricClient):
                 exec_id = execution.get("id")
                 order = exec_id if isinstance(exec_id, int) else len(executions)
                 executions.append((order, execution["planDescription"]))
-            if len(data) < _SPARK_SQL_PAGE_SIZE:
+            # A proxy that ignores `offset` returns the same page again.
+            if len(data) < _SPARK_SQL_PAGE_SIZE or not new_ids:
                 break
+            truncated = page == _SPARK_SQL_MAX_PAGES - 1
             offset += _SPARK_SQL_PAGE_SIZE
         executions.sort(key=lambda item: item[0])
-        return [plan for _, plan in executions]
+        return SparkSqlPlans(
+            plans=[plan for _, plan in executions], truncated=truncated
+        )
 
     def _is_lakehouse_schemas_enabled(
         self, workspace_id: str, lakehouse_id: str

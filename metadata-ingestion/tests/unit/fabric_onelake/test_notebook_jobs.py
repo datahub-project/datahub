@@ -1,6 +1,6 @@
 """Notebook process emission: per-table jobs, job->job chaining, run DPIs."""
 
-from typing import Optional
+from typing import List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,6 +11,7 @@ from datahub.ingestion.source.fabric.common.models import (
     FabricJobInstance,
     FabricSparkSession,
     ItemJobStatus,
+    SparkSqlPlans,
 )
 from datahub.ingestion.source.fabric.onelake.notebook_jobs import (
     NotebookProcessEmitter,
@@ -60,7 +61,9 @@ def _emit() -> list:
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [_PLAN_MID, _PLAN_FINAL]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[_PLAN_MID, _PLAN_FINAL]
+    )
     client.get_notebook_runs.return_value = [
         FabricJobInstance(
             id="run-1",
@@ -88,7 +91,6 @@ def _emit() -> list:
         display_name="pipeline",
         description=None,
         owner_user_principal_name=None,
-        content=None,
         language="python",
     )
     return list(emitter.emit([nb]))
@@ -132,7 +134,9 @@ def _emit_case_variants() -> list:
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [_PLAN_UPPER, _PLAN_LOWER]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[_PLAN_UPPER, _PLAN_LOWER]
+    )
     client.get_notebook_runs.return_value = []
 
     emitter = NotebookProcessEmitter(
@@ -152,7 +156,6 @@ def _emit_case_variants() -> list:
         display_name="pipeline",
         description=None,
         owner_user_principal_name=None,
-        content=None,
         language="python",
     )
     return list(emitter.emit([nb]))
@@ -188,7 +191,11 @@ def test_run_attaches_as_dpi_to_every_job_not_the_flow() -> None:
     assert str(flow.urn) not in templates
 
 
-def _emit_with(client: MagicMock) -> tuple:
+def _emit_with(
+    client: MagicMock,
+    keep_earlier_jobs: bool = False,
+    pending: Optional[List[PendingNotebook]] = None,
+) -> tuple:
     report = FabricOneLakeSourceReport()
     emitter = NotebookProcessEmitter(
         platform_instance=None,
@@ -198,6 +205,7 @@ def _emit_with(client: MagicMock) -> tuple:
         client=client,
         normalize_name=lambda name: name,
         owners_fn=lambda _upn: None,
+        keep_earlier_jobs=keep_earlier_jobs,
     )
     nb = PendingNotebook(
         workspace_id=WS,
@@ -206,10 +214,9 @@ def _emit_with(client: MagicMock) -> tuple:
         display_name="pipeline",
         description=None,
         owner_user_principal_name=None,
-        content=None,
         language="python",
     )
-    return list(emitter.emit([nb])), report
+    return list(emitter.emit(pending or [nb])), report
 
 
 def test_output_and_input_this_run_did_not_ingest_still_get_a_job() -> None:
@@ -220,14 +227,16 @@ def test_output_and_input_this_run_did_not_ingest_still_get_a_job() -> None:
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [
-        f"""== Physical Plan ==
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[
+            f"""== Physical Plan ==
 (1) SaveIntoDataSourceCommand
 Arguments: [path={_onelake("Tables/gold/orphan")}], Overwrite
 (2) Scan json
 Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}]
 """
-    ]
+        ]
+    )
     client.get_notebook_runs.return_value = []
 
     emitted, _report = _emit_with(client)
@@ -245,14 +254,16 @@ def test_name_form_paths_are_not_linked() -> None:
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [
-        f"""== Physical Plan ==
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[
+            f"""== Physical Plan ==
 (1) SaveIntoDataSourceCommand
 Arguments: [path={named}/Tables/gold/orphan], Overwrite
 (2) Scan json
 Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}]
 """
-    ]
+        ]
+    )
     client.get_notebook_runs.return_value = []
 
     emitted, _report = _emit_with(client)
@@ -276,7 +287,7 @@ def test_schemaless_output_job_id_matches_the_dbo_dataset_urn() -> None:
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [_PLAN_SCHEMALESS]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_SCHEMALESS])
     client.get_notebook_runs.return_value = []
 
     emitted, _report = _emit_with(client)
@@ -381,23 +392,32 @@ def _flow_job_urn(emitted: list) -> str:
     return f"urn:li:dataJob:({flow.urn},{LH}.gold.previous)"
 
 
+_SESSION = FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
+
+
 @pytest.mark.parametrize(
-    "sessions, plans_error",
+    "sessions, plans",
     [
         pytest.param([], None, id="no_run_in_window"),
         pytest.param(
-            [FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)],
-            RuntimeError("history expired"),
-            id="plans_unreadable",
+            [_SESSION], RuntimeError("history expired"), id="plans_unreadable"
+        ),
+        pytest.param(
+            [_SESSION],
+            SparkSqlPlans(plans=[_PLAN_MID], truncated=True),
+            id="plans_truncated",
         ),
     ],
 )
 def test_jobs_from_earlier_runs_are_kept_when_the_window_is_incomplete(
-    sessions: list, plans_error: Optional[Exception]
+    sessions: list, plans: object
 ) -> None:
     client = MagicMock()
     client.list_notebook_spark_sessions.return_value = sessions
-    client.get_spark_sql_plans.side_effect = plans_error
+    if isinstance(plans, Exception):
+        client.get_spark_sql_plans.side_effect = plans
+    else:
+        client.get_spark_sql_plans.return_value = plans
     client.get_notebook_runs.return_value = []
 
     emitted, report = _emit_with(client)
@@ -410,9 +430,63 @@ def test_jobs_are_not_kept_when_every_run_was_read() -> None:
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [_PLAN_MID]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
     client.get_notebook_runs.return_value = []
 
     emitted, report = _emit_with(client)
 
     assert not report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+
+
+def test_jobs_are_kept_under_incremental_lineage() -> None:
+    # Incremental lineage adds to earlier edges, so a job this window did not
+    # see still describes a real write.
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
+    client.get_notebook_runs.return_value = []
+
+    emitted, report = _emit_with(client, keep_earlier_jobs=True)
+
+    assert report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+
+
+def _notebook(notebook_id: str, name: str) -> PendingNotebook:
+    return PendingNotebook(
+        workspace_id=WS,
+        workspace_name="analytics",
+        notebook_id=notebook_id,
+        display_name=name,
+        description=None,
+        owner_user_principal_name=None,
+        language="python",
+    )
+
+
+def test_a_failing_notebook_is_skipped_and_kept_without_stopping_the_rest() -> None:
+    other_nb = "44444444-4444-4444-4444-444444444444"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_notebook_runs.return_value = []
+
+    def plans(_ws: str, notebook_id: str, _livy: str, _app: str) -> SparkSqlPlans:
+        if notebook_id == NB:
+            # Not a SparkSqlPlans: fails the notebook outside any inner guard.
+            return MagicMock(truncated=False, plans=None)
+        return SparkSqlPlans(plans=[_PLAN_MID])
+
+    client.get_spark_sql_plans.side_effect = plans
+
+    emitted, report = _emit_with(
+        client, pending=[_notebook(NB, "broken"), _notebook(other_nb, "fine")]
+    )
+
+    flows = [e for e in emitted if isinstance(e, DataFlow)]
+    assert [f.urn.flow_id for f in flows] == [f"{WS}.{other_nb}"]
+    assert [e for e in emitted if isinstance(e, DataJob)]
+    broken_flow = str(flows[0].urn).replace(other_nb, NB)
+    assert report.is_kept_from_stale_removal(broken_flow)
+    assert report.is_kept_from_stale_removal(
+        f"urn:li:dataJob:({broken_flow},{LH}.gold.previous)"
+    )
+    assert any(w.title == "Failed to Emit Notebook Pipeline" for w in report.warnings)

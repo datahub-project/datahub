@@ -118,3 +118,14 @@ def test_default_identity_user_principal_name() -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "iso_str", ["2024-03-01T10:20:30.1234567Z", "2024-03-01T10:20:30.1Z"]
+)
+def test_fabric_fractional_seconds_parse_at_any_precision(iso_str: str) -> None:
+    parsed = parse_iso_datetime(iso_str)
+    assert parsed.replace(microsecond=0) == datetime(
+        2024, 3, 1, 10, 20, 30, tzinfo=timezone.utc
+    )
+    assert parsed.microsecond in (123456, 100000)

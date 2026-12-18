@@ -329,9 +329,10 @@ class FabricOneLakeSourceConfig(
             "Spark monitoring API (`livySessions` + the Spark History Server SQL "
             "API) - grouped per write so each output table gets its own precise "
             "upstreams, accumulated across runs (which may each execute "
-            "different cells), keeping only edges to tables ingested in the same "
-            "run; and (2) run history as DataProcessInstances of the DataFlow "
-            "from the Job Scheduler API "
+            "different cells), including edges to tables this run did not "
+            "ingest; and (2) run history as DataProcessInstances of each "
+            "DataJob, or of the DataFlow when no table write was found, from the "
+            "Job Scheduler API "
             "(`GET /workspaces/{id}/items/{id}/jobs/instances`). Adds API calls "
             "per notebook run. Requires `include_notebooks=True`."
         ),

@@ -3,8 +3,11 @@
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
+import pytest
+
 from datahub.ingestion.source.fabric.common.urn_generator import make_onelake_urn
 from datahub.ingestion.source.fabric.onelake.client import (
+    _SPARK_SQL_MAX_PAGES,
     _SPARK_SQL_PAGE_SIZE,
     OneLakeClient,
 )
@@ -277,7 +280,7 @@ def test_get_spark_sql_plans_extracts_plan_descriptions() -> None:
         )
     )
 
-    plans = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+    plans = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1").plans
 
     assert plans == ["== Physical Plan ==\nA", "== Physical Plan ==\nB"]
 
@@ -296,7 +299,7 @@ def test_get_spark_sql_plans_orders_by_execution_id() -> None:
         )
     )
 
-    plans = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+    plans = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1").plans
 
     assert plans == ["read-a", "read-b", "write"]
 
@@ -314,9 +317,169 @@ def test_get_spark_sql_plans_pages_past_the_default_limit() -> None:
         side_effect=[_response(full_page), _response(short_page)]
     )
 
-    plans = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+    result = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+    plans = result.plans
 
+    assert not result.truncated
     assert len(plans) == _SPARK_SQL_PAGE_SIZE + 1
     assert plans[-1] == "page1-write"
     offsets = [call.kwargs["params"]["offset"] for call in client.get.call_args_list]
     assert offsets == ["0", str(_SPARK_SQL_PAGE_SIZE)]
+
+
+def test_get_spark_sql_plans_stops_when_a_page_repeats() -> None:
+    # A proxy that ignores `offset` would otherwise be paged until the cap.
+    full_page = [
+        {"id": i, "planDescription": f"plan-{i}"} for i in range(_SPARK_SQL_PAGE_SIZE)
+    ]
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(return_value=_response(full_page))  # type: ignore[method-assign]
+
+    plans = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1").plans
+
+    assert len(plans) == _SPARK_SQL_PAGE_SIZE
+    assert client.get.call_count == 2
+
+
+def test_list_spark_sessions_tolerates_an_item_that_is_not_an_object() -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(  # type: ignore[method-assign]
+        return_value=_response(
+            {
+                "value": [
+                    {
+                        "sparkApplicationId": "app-1",
+                        "livyId": "livy-1",
+                        "startDateTime": "2026-10-12T07:00:00.1234567Z",
+                        "item": "nb-1",
+                    }
+                ]
+            }
+        )
+    )
+
+    sessions = client.list_notebook_spark_sessions(
+        "ws-1", "nb-1", datetime(2026, 10, 1, tzinfo=timezone.utc)
+    )
+
+    assert [s.item_id for s in sessions] == ["nb-1"]
+
+
+def test_reads_of_a_catalog_write_are_not_credited_to_the_next_path_write() -> None:
+    read_a = f"""== Physical Plan ==
+(1) Scan json
+Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_a/_delta_log/0.json")}]
+"""
+    catalog_write = f"""== Physical Plan ==
+(1) AppendData
+(2) Scan json
+Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_b/_delta_log/0.json")}]
+"""
+    path_write = f"""== Physical Plan ==
+(1) SaveIntoDataSourceCommand
+Arguments: [path={_onelake("Tables/gold/gold_dim")}], Overwrite
+(2) Scan json
+Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_c/_delta_log/0.json")}]
+"""
+
+    lineage = extract_spark_lineage([read_a, catalog_write, path_write])
+
+    assert lineage == {
+        _GOLD_DIM: {
+            SparkTableRef(
+                workspace_id=WS, item_id=LH, table="silver_c", schema="silver"
+            )
+        }
+    }
+
+
+def test_get_spark_sql_plans_reports_the_page_cap() -> None:
+    def page(n: int) -> MagicMock:
+        start = n * _SPARK_SQL_PAGE_SIZE
+        return _response(
+            [
+                {"id": i, "planDescription": f"plan-{i}"}
+                for i in range(start, start + _SPARK_SQL_PAGE_SIZE)
+            ]
+        )
+
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(  # type: ignore[method-assign]
+        side_effect=[page(n) for n in range(_SPARK_SQL_MAX_PAGES)]
+    )
+
+    result = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+
+    assert result.truncated
+    assert len(result.plans) == _SPARK_SQL_MAX_PAGES * _SPARK_SQL_PAGE_SIZE
+
+
+def test_list_spark_sessions_keeps_a_session_with_an_unreadable_start() -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(  # type: ignore[method-assign]
+        return_value=_response(
+            {
+                "value": [
+                    {
+                        "sparkApplicationId": "app-1",
+                        "livyId": "livy-1",
+                        "startDateTime": "not-a-timestamp",
+                    },
+                    {
+                        "sparkApplicationId": "app-2",
+                        "livyId": "livy-2",
+                        "startDateTime": "2026-10-12T07:00:00Z",
+                    },
+                ]
+            }
+        )
+    )
+
+    sessions = client.list_notebook_spark_sessions(
+        "ws-1", "nb-1", datetime(2026, 10, 1, tzinfo=timezone.utc)
+    )
+
+    assert [s.application_id for s in sessions] == ["app-1", "app-2"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(_onelake("Files/Tables/raw/orders/x.parquet"), id="files_folder"),
+        pytest.param(
+            f"abfss://my_workspace@onelake.dfs.fabric.microsoft.com/{LH}/Tables/dbo/orders",
+            id="named_workspace",
+        ),
+    ],
+)
+def test_paths_that_are_not_lakehouse_tables_are_not_linked(path: str) -> None:
+    plan = f"""== Physical Plan ==
+(1) SaveIntoDataSourceCommand
+Arguments: [path={path}], Overwrite
+(2) Scan json
+Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_a/_delta_log/0.json")}]
+"""
+
+    assert extract_spark_lineage([plan]) == {}
+
+
+@pytest.mark.parametrize(
+    "internal", ["_change_data/cdc-0.snappy.parquet", "deletion_vector_ab12.bin"]
+)
+def test_delta_internal_folders_of_a_schemaless_table_are_not_a_table(
+    internal: str,
+) -> None:
+    # Read as <schema>/<table>, `orders/_change_data` would name a table
+    # `_change_data` in a schema `orders`.
+    plan = f"""== Physical Plan ==
+(1) SaveIntoDataSourceCommand
+Arguments: [path={_onelake("Tables/gold/gold_dim")}], Overwrite
+(2) Scan parquet
+Location: InMemoryFileIndex[{_onelake("Tables/orders/" + internal)}]
+"""
+
+    assert extract_spark_lineage([plan]) == {
+        _GOLD_DIM: {
+            SparkTableRef(workspace_id=WS, item_id=LH, table="orders", schema=None)
+        }
+    }
