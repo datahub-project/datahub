@@ -15,6 +15,9 @@ query getDocument($urn: String!, $includeParentDocuments: Boolean = false) {
         settings {
             showInGlobalContext
         }
+        okfProperties {
+            ...documentOkfPropertiesFields
+        }
         info {
             title
             source {
@@ -112,6 +115,31 @@ query getDocument($urn: String!, $includeParentDocuments: Boolean = false) {
                 }
             }
         }
+    }
+}
+
+fragment documentOkfPropertiesFields on OkfProperties {
+    conceptId
+    description
+    status
+    staleAfter
+    generated {
+        at
+    }
+    verified {
+        by
+        at
+    }
+    frontmatter
+    raw
+    bundle {
+        location
+        rootPath
+        okfVersion
+    }
+    revision {
+        ref
+        commit
     }
 }
 
@@ -332,82 +360,7 @@ query getRelatedDocuments($urn: String!, $input: RelatedDocumentsInput!) {
     entity(urn: $urn) {
         urn
         type
-        ... on Dataset {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on Dashboard {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on Chart {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on DataJob {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on DataFlow {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on Container {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on MLModel {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on MLModelGroup {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on MLPrimaryKey {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on MLFeature {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on MLFeatureTable {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on DataProduct {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on Domain {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on GlossaryTerm {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on GlossaryNode {
-            relatedDocuments(input: $input) {
-                ...relatedDocumentsFields
-            }
-        }
-        ... on Application {
+        ... on HasRelatedDocuments {
             relatedDocuments(input: $input) {
                 ...relatedDocumentsFields
             }
@@ -422,5 +375,51 @@ mutation importDocumentsFromFiles($input: ImportDocumentsFromFilesInput!) {
         failedCount
         errors
         documentUrns
+    }
+}
+
+# Finds the documents an OKF card's field values refer to, by the declared `id:` or the concept path. Ids are only
+# unique within a bundle, so matches are limited to the referring document's bundle (location and root path).
+query getOkfReferencedDocuments($ids: [String!]!, $bundleLocation: String!, $bundleRootPath: String!, $count: Int!) {
+    searchAcrossEntities(
+        input: {
+            types: [DOCUMENT]
+            query: "*"
+            start: 0
+            count: $count
+            orFilters: [
+                {
+                    and: [
+                        { field: "okfDeclaredId", values: $ids }
+                        { field: "okfBundleLocation", values: [$bundleLocation] }
+                        { field: "okfBundleRootPath", values: [$bundleRootPath] }
+                    ]
+                }
+                {
+                    and: [
+                        { field: "okfConceptId", values: $ids }
+                        { field: "okfBundleLocation", values: [$bundleLocation] }
+                        { field: "okfBundleRootPath", values: [$bundleRootPath] }
+                    ]
+                }
+            ]
+        }
+    ) {
+        searchResults {
+            entity {
+                urn
+                type
+                ... on Document {
+                    okfProperties {
+                        conceptId
+                        declaredId
+                        bundle {
+                            location
+                            rootPath
+                        }
+                    }
+                }
+            }
+        }
     }
 }

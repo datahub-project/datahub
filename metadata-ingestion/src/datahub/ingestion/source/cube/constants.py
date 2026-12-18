@@ -16,6 +16,11 @@ CUBE_PLATFORM = "cube"
 # REST (JSON) API endpoint exposed by both Cube Core and Cube Cloud.
 # Returns cubes/views with their measures, dimensions, segments and joins.
 API_ENDPOINT_META = "v1/meta"
+# Compiles a query to SQL without running it; the response names the data
+# source the query's cube runs on.
+API_ENDPOINT_SQL = "v1/sql"
+# Cube's name for the data source a cube uses when it sets no `data_source`.
+DEFAULT_DATA_SOURCE = "default"
 
 # Cube Cloud "Metadata API" endpoints. These are only available on Cube Cloud
 # and additionally expose data lineage (table/column references).
@@ -28,6 +33,8 @@ CONTROL_PLANE_META_SYNC_TOKEN_PATH = (
     "api/v1/deployments/{deployment_id}/environments/{environment_id}/"
     "tokens-for-meta-sync"
 )
+# Requested when minting a token with include_private.
+META_PRIVATE_SCOPE = "meta-private"
 
 # Cube Cloud Platform API: lists saved reports (charts) and workbooks
 # (dashboards) for a deployment. Authenticated with the Cube Cloud API key as a
@@ -63,6 +70,8 @@ MAX_REQUEST_TIMEOUT_WARNING_THRESHOLD = 300
 # Entity discriminator returned by both APIs.
 ENTITY_TYPE_CUBE = "cube"
 ENTITY_TYPE_VIEW = "view"
+# The only cube_references type Cube documents (Metadata API).
+CUBE_REFERENCE_TYPE_UPSTREAM = "upstream"
 
 # Cube member data types (the `type` field on a dimension/measure) mapped to
 # DataHub schema field types. Cube's primitive set is small and stable.

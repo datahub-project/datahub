@@ -8,7 +8,7 @@ import lombok.NoArgsConstructor;
 public class QueryFilterRewriterConfiguration {
 
   private ExpansionRewriterConfiguration containerExpansion;
-  private ExpansionRewriterConfiguration domainExpansion;
+  private DomainExpansionRewriterConfiguration domainExpansion;
   private ExpansionRewriterConfiguration documentExpansion;
 
   @NoArgsConstructor

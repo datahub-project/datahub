@@ -5,12 +5,13 @@ path, and precedence over static tokens (env, ~/.datahubenv, sink blocks)."""
 
 import concurrent.futures
 import logging
+from pathlib import Path
 
 import pytest
 import yaml
 
-import datahub.cli.config_utils as config_utils
 import datahub.ingestion.sink.datahub_rest as sink_mod
+from datahub.cli import cli_utils
 from datahub.cli.config_utils import MissingConfigError, load_client_config
 from datahub.configuration.common import ConfigurationError
 from datahub.emitter.rest_emitter import DataHubRestEmitter
@@ -19,6 +20,8 @@ from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.sink.datahub_rest import DatahubRestSink, DatahubRestSinkConfig
 
 _AUTH_ENV_VARS = [
+    "DATAHUB_PROFILE",
+    "DATAHUB_SKIP_CONFIG",
     "DATAHUB_AUTH_TYPE",
     "DATAHUB_AUTH_TOKEN_FILE",
     "DATAHUB_AUTH_AUDIENCE",
@@ -38,7 +41,8 @@ _AUTH_ENV_VARS = [
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     for var in _AUTH_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
 
@@ -229,6 +233,7 @@ def test_explicit_sink_env_auth_requires_matching_server(monkeypatch, caplog):
     # Env OAuth applies only to the env-configured server: a credential-less
     # sink pointing at a different origin must not receive env-minted bearer
     # tokens (audience scoping limits use, not disclosure).
+    monkeypatch.setattr(cli_utils, "_ENV_AUTH_SKIPPED_SERVERS", set())
     monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms:8080")
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "https://idp/token")
@@ -244,6 +249,7 @@ def test_explicit_sink_env_auth_requires_matching_server(monkeypatch, caplog):
 def test_explicit_sink_env_auth_skipped_without_env_server(monkeypatch, caplog):
     # Without DATAHUB_GMS_URL there is no env-configured server to match, so
     # env OAuth is not merged into an explicit sink — loudly.
+    monkeypatch.setattr(cli_utils, "_ENV_AUTH_SKIPPED_SERVERS", set())
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "https://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
@@ -343,7 +349,7 @@ def test_load_client_config_file_branch_env_auth_overrides_stored_token(
     path.write_text(
         yaml.safe_dump({"gms": {"server": "http://gms:8080", "token": "stored-pat"}})
     )
-    monkeypatch.setattr(config_utils, "DATAHUB_CONFIG_PATH", str(path))
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "k8s_oidc")
 
     with caplog.at_level(logging.WARNING):
@@ -356,9 +362,7 @@ def test_load_client_config_file_branch_env_auth_overrides_stored_token(
 def test_missing_server_error_names_gms_url_when_env_auth_set(tmp_path, monkeypatch):
     # A fully env-configured OAuth container missing only DATAHUB_GMS_URL should
     # be told exactly that, not to run `datahub init`.
-    monkeypatch.setattr(
-        config_utils, "DATAHUB_CONFIG_PATH", str(tmp_path / "missing-datahubenv")
-    )
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "k8s_oidc")
 
     with pytest.raises(MissingConfigError, match="DATAHUB_GMS_URL"):

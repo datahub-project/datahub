@@ -31,18 +31,13 @@ def compose_env_for_service(
     when the service is recognised. Merges ``passthrough`` (token-service
     secrets) so a recreated container doesn't crash on Spring init, and
     ``mount_env`` so host mounts follow the same OLD/NEW side as the image.
-
-    Also forces ``METADATA_SERVICE_AUTH_ENABLED=false`` to preserve the
-    auth-bypass SetupOldStackPhase established: Compose's
-    ``${METADATA_SERVICE_AUTH_ENABLED:-true}`` substitution reads the parent
-    process env, not the env_file, so omitting it silently re-enables auth and
-    later phases hit 401 against a token whose MySQL state the nuke wiped.
+    The auth bypass comes from the ZDU job layer (``ZDU_ENV_JOB_DIR``), not
+    from here.
 
     Direction-agnostic: ``image_tag`` may be the OLD or the NEW tag.
     """
     env: dict[str, str] = {
         "DATAHUB_VERSION": image_tag,
-        "METADATA_SERVICE_AUTH_ENABLED": "false",
     }
     per_service_key = PER_SERVICE_VERSION_KEY.get(service)
     if per_service_key is not None:

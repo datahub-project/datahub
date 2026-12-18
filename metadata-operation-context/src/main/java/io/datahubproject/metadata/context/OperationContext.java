@@ -21,6 +21,7 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.query.LineageFlags;
 import com.linkedin.metadata.query.SearchFlags;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.elasticsearch.canonicalization.QueryTimeCanonicalizer;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -362,12 +363,96 @@ public class OperationContext implements AuthorizationSession, OperationFingerpr
     }
   }
 
+  /**
+   * Applies the search template the View this search runs through names, as if the request had
+   * named it in {@code searchFlags.searchTemplate}, unless the request names its own. Selection
+   * reports a template applied here in the {@code view} slot. A null {@code template} leaves the
+   * context unchanged.
+   */
+  @Nonnull
+  public OperationContext withViewSearchTemplate(@Nullable Urn template) {
+    final SearchFlags flags = getSearchContext().getSearchFlags();
+    if (template == null || (flags != null && flags.hasSearchTemplate())) {
+      return this;
+    }
+    final OperationContext named = withSearchFlags(f -> f.setSearchTemplate(template));
+    try {
+      return named.toBuilder()
+          .searchContext(named.getSearchContext().toBuilder().searchTemplateFromView(true).build())
+          .build(named.getSessionActorContext(), false);
+    } catch (OperationContextException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  /**
+   * Drops the search template {@link #withViewSearchTemplate} applied, so the search selects its
+   * template as if the View named none. The View's filter is not touched. A template the request
+   * named itself is kept, and a context with no View template is returned unchanged.
+   */
+  @Nonnull
+  public OperationContext withoutViewSearchTemplate() {
+    if (!getSearchContext().isSearchTemplateFromView()) {
+      return this;
+    }
+    final OperationContext unnamed =
+        withSearchFlags(
+            f -> {
+              f.removeSearchTemplate();
+              return f;
+            });
+    try {
+      return unnamed.toBuilder()
+          .searchContext(
+              unnamed.getSearchContext().toBuilder().searchTemplateFromView(false).build())
+          .build(unnamed.getSessionActorContext(), false);
+    } catch (OperationContextException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
   /** Tags the search surface used to select a query template. Does not select the template. */
   @Nonnull
   public OperationContext withSearchSurface(@Nullable String searchSurface) {
     try {
       return toBuilder()
           .searchContext(getSearchContext().toBuilder().searchSurface(searchSurface).build())
+          .build(getSessionActorContext(), false);
+    } catch (OperationContextException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  /** Records caller-owned optional filter fields for template matched-field reporting. */
+  @Nonnull
+  public OperationContext withCallerOptionalFilterFields(@Nonnull Set<String> fields) {
+    try {
+      return toBuilder()
+          .searchContext(
+              getSearchContext().toBuilder().callerOptionalFilterFields(Set.copyOf(fields)).build())
+          .build(getSessionActorContext(), false);
+    } catch (OperationContextException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  /** Records whether the caller's own filter had a criterion; see {@link SearchContext}. */
+  public OperationContext withCallerFiltered(boolean callerFiltered) {
+    try {
+      return toBuilder()
+          .searchContext(getSearchContext().toBuilder().callerFiltered(callerFiltered).build())
+          .build(getSessionActorContext(), false);
+    } catch (OperationContextException e) {
+      throw new RuntimeException(e);
+    }
+  }
+
+  /** Records the filter a similarity anchor must pass; see {@link SearchContext}. */
+  @Nonnull
+  public OperationContext withAnchorFilter(@Nullable Filter anchorFilter) {
+    try {
+      return toBuilder()
+          .searchContext(getSearchContext().toBuilder().anchorFilter(anchorFilter).build())
           .build(getSessionActorContext(), false);
     } catch (OperationContextException e) {
       throw new RuntimeException(e);

@@ -1,18 +1,9 @@
 import functools
 import itertools
 import logging
-from contextlib import AbstractContextManager, nullcontext
-from typing import Dict, Iterable, List, Optional, Sequence, Union
+from dataclasses import replace
+from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
-from google.api_core.exceptions import (
-    DeadlineExceeded,
-    GoogleAPICallError,
-    NotFound,
-    PermissionDenied,
-    ResourceExhausted,
-    ServiceUnavailable,
-    Unauthenticated,
-)
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform_v1 import MetadataServiceClient
 from google.cloud.aiplatform_v1.types import (
@@ -27,6 +18,7 @@ from datahub.ingestion.source.vertexai.protobuf_utils import (
 )
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    DetailCalls,
     HyperparameterPatterns,
     MetricPatterns,
     MLMetadataDefaults,
@@ -39,17 +31,23 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     LineageMetadata,
     MLMetadataConfig,
 )
+from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
+from datahub.ingestion.source.vertexai.vertexai_scope import (
+    DetailReader,
+    DetailResult,
+    ErrorKind,
+    Scope,
+    StoppedScopes,
+    scope_context,
+)
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    create_vertex_retry_without_429,
-    format_api_error_message,
+    VertexCaller,
+    call_vertex,
     rate_limited_paged_call,
 )
 from datahub.metadata.schema_classes import MLHyperParamClass, MLMetricClass
-from datahub.utilities.ratelimiter import RateLimiter
 
 logger = logging.getLogger(__name__)
-
-_METADATA_RETRY = create_vertex_retry_without_429()
 
 
 class MLMetadataHelper:
@@ -58,99 +56,93 @@ class MLMetadataHelper:
         metadata_client: MetadataServiceClient,
         config: MLMetadataConfig,
         uri_parser: VertexAIURIParser,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        report: VertexAISourceReport,
+        stopped_scopes: StoppedScopes,
+        scope: Callable[[], Scope],
+        caller: VertexCaller,
     ):
         self.client = metadata_client
         self.config = config
         self.uri_parser = uri_parser
-        self.rate_limiter = rate_limiter
+        self.report = report
+        self._stopped = stopped_scopes
+        self._scope = scope
+        self._read_detail = DetailReader(report, stopped_scopes, scope)
+        self._caller = caller
         self._execution_cache: Optional[List[Execution]] = None
 
-    def _list_executions(self, request: ListExecutionsRequest) -> Iterable[Execution]:
+    def _list_executions(
+        self, request: ListExecutionsRequest, kind: str
+    ) -> Iterable[Execution]:
         return rate_limited_paged_call(
-            functools.partial(self.client.list_executions, retry=_METADATA_RETRY),
+            self.client.list_executions,
             request,
-            self.rate_limiter,
+            self._caller,
+            kind=kind,
         )
 
     def get_job_lineage_metadata(
         self, job: VertexAiResourceNoun
-    ) -> Optional[LineageMetadata]:
-        try:
-            executions = self._find_executions_for_job(job)
+    ) -> DetailResult[Optional[LineageMetadata]]:
+        executions = self._read_detail(
+            DetailCalls.ML_METADATA,
+            lambda: self._read_job_executions(job),
+            item=job.name,
+        )
+        if executions.keep_previous or not executions.value:
+            return DetailResult(value=None, keep_previous=executions.keep_previous)
 
-            if not executions:
-                logger.debug(
-                    f"No executions found in ML Metadata for job {job.display_name}"
-                )
-                return None
+        lineage = LineageMetadata()
 
-            lineage = LineageMetadata()
-
-            for execution in executions:
-                exec_metadata = self._extract_execution_metadata(execution)
-                lineage.input_urns.extend(exec_metadata.input_artifact_urns)
-                lineage.output_urns.extend(exec_metadata.output_artifact_urns)
-                lineage.hyperparams.extend(exec_metadata.hyperparams)
-                lineage.metrics.extend(exec_metadata.metrics)
-
-            lineage.deduplicate()
-
-            logger.info(
-                f"Extracted lineage for job {job.display_name}: "
-                f"{len(lineage.input_urns)} inputs, {len(lineage.output_urns)} outputs, "
-                f"{len(lineage.hyperparams)} hyperparams, {len(lineage.metrics)} metrics"
-            )
-
-            return lineage
-
-        except (
-            PermissionDenied,
-            Unauthenticated,
-            ResourceExhausted,
-            DeadlineExceeded,
-            ServiceUnavailable,
-        ) as e:
-            logger.warning(
-                format_api_error_message(
-                    e,
-                    f"extracting lineage metadata for job {job.display_name}",
-                    "training_job",
-                    job.name,
+        for exec_metadata in executions.value:
+            lineage.hyperparams.extend(exec_metadata.hyperparams)
+            lineage.metrics.extend(exec_metadata.metrics)
+            if not self.config.enable_lineage_extraction:
+                continue
+            # A separate call, so losing it costs only the links.
+            artifacts = self._read_detail(
+                DetailCalls.ML_METADATA_ARTIFACTS,
+                functools.partial(
+                    self._extract_artifact_lineage, exec_metadata.execution_name
                 ),
-                exc_info=True,
+                item=job.name,
             )
-            return None
-        except NotFound as e:
-            logger.warning(
-                format_api_error_message(
-                    e,
-                    f"ML Metadata for job {job.display_name}",
-                    "training_job",
-                    job.name,
-                )
+            if artifacts.keep_previous:
+                return DetailResult(value=None, keep_previous=True)
+            if artifacts.value:
+                lineage.input_urns.extend(artifacts.value.input_urns)
+                lineage.output_urns.extend(artifacts.value.output_urns)
+
+        lineage.deduplicate()
+
+        logger.info(
+            f"Extracted lineage for job {job.display_name}: "
+            f"{len(lineage.input_urns)} inputs, {len(lineage.output_urns)} outputs, "
+            f"{len(lineage.hyperparams)} hyperparams, {len(lineage.metrics)} metrics"
+        )
+
+        return DetailResult(value=lineage, keep_previous=False)
+
+    def _read_job_executions(
+        self, job: VertexAiResourceNoun
+    ) -> List[ExecutionMetadata]:
+        executions = self._find_executions_for_job(job)
+        if not executions:
+            logger.debug(
+                f"No executions found in ML Metadata for job {job.display_name}"
             )
-            return None
-        except AttributeError as e:
-            logger.warning(
-                f"Failed to extract lineage metadata for job {job.display_name} due to missing attribute | resource_type=training_job | resource_name={job.name} | cause={type(e).__name__}: {e}",
-                exc_info=True,
-            )
-            return None
-        except GoogleAPICallError as e:
-            logger.warning(
-                f"Failed to extract lineage metadata for job {job.display_name} | resource_type=training_job | resource_name={job.name} | cause={type(e).__name__}: {e}",
-                exc_info=True,
-            )
-            return None
+        return [self._extract_execution_metadata(e) for e in executions]
 
     def _find_executions_for_job(self, job: VertexAiResourceNoun) -> List[Execution]:
         parent = self.config.get_parent_path()
 
-        filter_str = f'display_name="{job.display_name}"'
+        escaped_name = job.display_name.replace("\\", "\\\\").replace('"', '\\"')
+        filter_str = f'display_name="{escaped_name}"'
         request = ListExecutionsRequest(parent=parent, filter=filter_str)
 
-        executions: List[Execution] = list(self._list_executions(request))
+        executions: List[Execution] = list(
+            self._list_executions(request, DetailCalls.ML_METADATA)
+        )
 
         if not executions:
             matching = self._find_executions_by_schema_and_name(
@@ -194,17 +186,25 @@ class MLMetadataHelper:
         )
 
         executions = list(
-            itertools.islice(self._list_executions(request), max_to_retrieve)
+            itertools.islice(
+                self._list_executions(request, DetailCalls.ML_METADATA_EXECUTION_CACHE),
+                max_to_retrieve,
+            )
         )
         logger.info(
             f"Loaded {len(executions)} executions into cache for ML Metadata matching"
         )
 
         if len(executions) >= max_to_retrieve:
-            logger.warning(
-                f"Hit execution cache limit of {max_to_retrieve}. Some training jobs may "
-                f"not have lineage/metrics. Consider increasing "
-                f"ml_metadata_max_execution_search_limit."
+            self.report.warning(
+                title="Execution cache limit reached",
+                message="The ML Metadata execution cache is full, so training jobs beyond it may be written without lineage or metrics. Raise ml_metadata_max_execution_search_limit.",
+                context=f"{scope_context(self._scope())}, limit={max_to_retrieve}",
+            )
+            self._stopped.lost(
+                replace(self._scope(), kind=DetailCalls.ML_METADATA_EXECUTION_CACHE),
+                ErrorKind.ITEM_LASTING,
+                None,
             )
 
         self._execution_cache = executions
@@ -244,11 +244,6 @@ class MLMetadataHelper:
             exec_metadata.hyperparams = self._extract_hyperparams(execution)
             exec_metadata.metrics = self._extract_metrics(execution)
 
-        if self.config.enable_lineage_extraction:
-            artifact_urns = self._extract_artifact_lineage(execution.name)
-            exec_metadata.input_artifact_urns = artifact_urns.input_urns
-            exec_metadata.output_artifact_urns = artifact_urns.output_urns
-
         return exec_metadata
 
     def _extract_hyperparams(self, execution: Execution) -> List[MLHyperParamClass]:
@@ -284,71 +279,29 @@ class MLMetadataHelper:
         return metrics
 
     def _extract_artifact_lineage(self, execution_name: str) -> ArtifactURNs:
-        try:
-            request = QueryExecutionInputsAndOutputsRequest(execution=execution_name)
+        request = QueryExecutionInputsAndOutputsRequest(execution=execution_name)
 
-            with self.rate_limiter:
-                response = self.client.query_execution_inputs_and_outputs(
-                    request=request, retry=_METADATA_RETRY
-                )
+        response = call_vertex(
+            self.client.query_execution_inputs_and_outputs,
+            self._caller,
+            kind=DetailCalls.ML_METADATA_ARTIFACTS,
+            request=request,
+        )
 
-            input_urns: List[str] = []
-            output_urns: List[str] = []
+        input_urns: List[str] = []
+        output_urns: List[str] = []
 
-            artifact_events: Dict[str, str] = {}
-            for event in response.events:
-                artifact_events[event.artifact] = event.type_.name
+        artifact_events: Dict[str, str] = {}
+        for event in response.events:
+            artifact_events[event.artifact] = event.type_.name
 
-            for artifact in response.artifacts:
-                if not artifact.uri:
-                    continue
+        for artifact in response.artifacts:
+            event_type = artifact_events.get(artifact.name, "")
+            dataset_urns = self.uri_parser.dataset_urns_from_artifact_uri(artifact.uri)
 
-                event_type = artifact_events.get(artifact.name, "")
-                dataset_urns = self.uri_parser.dataset_urns_from_artifact_uri(
-                    artifact.uri
-                )
+            if event_type == MLMetadataEventTypes.INPUT:
+                input_urns.extend(dataset_urns)
+            elif event_type == MLMetadataEventTypes.OUTPUT:
+                output_urns.extend(dataset_urns)
 
-                if event_type == MLMetadataEventTypes.INPUT:
-                    input_urns.extend(dataset_urns)
-                elif event_type == MLMetadataEventTypes.OUTPUT:
-                    output_urns.extend(dataset_urns)
-
-            return ArtifactURNs(input_urns=input_urns, output_urns=output_urns)
-
-        except (
-            PermissionDenied,
-            Unauthenticated,
-            ResourceExhausted,
-            DeadlineExceeded,
-            ServiceUnavailable,
-        ) as e:
-            logger.warning(
-                format_api_error_message(
-                    e,
-                    f"extracting artifact lineage for execution {execution_name}",
-                    "execution",
-                    execution_name,
-                )
-            )
-            return ArtifactURNs()
-        except NotFound as e:
-            logger.warning(
-                format_api_error_message(
-                    e,
-                    f"Artifact lineage for execution {execution_name}",
-                    "execution",
-                    execution_name,
-                )
-            )
-            return ArtifactURNs()
-        except AttributeError as e:
-            logger.warning(
-                f"Failed to extract artifact lineage for execution {execution_name} due to missing attribute | resource_type=execution | resource_name={execution_name} | cause={type(e).__name__}: {e}",
-                exc_info=True,
-            )
-            return ArtifactURNs()
-        except GoogleAPICallError as e:
-            logger.warning(
-                f"Failed to extract artifact lineage for execution {execution_name} | resource_type=execution | resource_name={execution_name} | cause={type(e).__name__}: {e}"
-            )
-            return ArtifactURNs()
+        return ArtifactURNs(input_urns=input_urns, output_urns=output_urns)

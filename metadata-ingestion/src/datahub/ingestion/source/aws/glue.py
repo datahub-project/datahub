@@ -3,11 +3,13 @@ import datetime
 import json
 import logging
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field as dataclass_field
 from functools import lru_cache
 from typing import (
     Annotated,
     Any,
+    DefaultDict,
     Dict,
     Iterable,
     Iterator,
@@ -27,7 +29,6 @@ import yaml
 from pydantic import field_validator, model_validator
 from pydantic.fields import Field
 
-from datahub.api.entities.dataset.dataset import Dataset
 from datahub.api.entities.external.lake_formation_external_entites import (
     LakeFormationTag,
 )
@@ -36,6 +37,7 @@ from datahub.configuration.source_common import DatasetSourceConfigMixin
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.emitter import mce_builder
 from datahub.emitter.mce_builder import (
+    ALL_ENV_TYPES,
     get_sys_time,
     make_data_platform_urn,
     make_dataplatform_instance_urn,
@@ -75,6 +77,7 @@ from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws import s3_util
 from datahub.ingestion.source.aws.aws_common import (
+    ROLE_ARN_PATTERN,
     AwsSourceConfig,
     make_dynamodb_dataset_name,
 )
@@ -97,13 +100,15 @@ from datahub.ingestion.source.aws.platform_resource_repository import (
 from datahub.ingestion.source.aws.s3_util import (
     is_s3_uri,
     make_s3_urn,
-    make_s3_urn_for_lineage,
 )
 from datahub.ingestion.source.aws.tag_entities import (
     LakeFormationTagPlatformResourceId,
 )
 from datahub.ingestion.source.common.presto_view_decoder import (
+    PrestoViewColumn,
     decode_presto_view,
+    get_presto_view_column_schema,
+    get_presto_view_columns,
     is_presto_view,
 )
 from datahub.ingestion.source.common.subtypes import (
@@ -111,6 +116,12 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
     FlowContainerSubTypes,
     SourceCapabilityModifier,
+)
+from datahub.ingestion.source.data_lake_common.config import (
+    DataLakeLineageProviderConfig,
+    DataLakeLineageProviderConfigBase,
+    LineageUrnOutcome,
+    PathMode,
 )
 from datahub.ingestion.source.glue_profiling_config import GlueProfilingConfig
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -123,8 +134,6 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.ingestion.source_config.operation_config import is_profiling_enabled
 from datahub.metadata.com.linkedin.pegasus2avro.common import Status, SubTypes
-from datahub.metadata.com.linkedin.pegasus2avro.metadata.snapshot import DatasetSnapshot
-from datahub.metadata.com.linkedin.pegasus2avro.mxe import MetadataChangeEvent
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     MySqlDDL,
     SchemaField,
@@ -132,10 +141,8 @@ from datahub.metadata.com.linkedin.pegasus2avro.schema import (
 )
 from datahub.metadata.schema_classes import (
     DataFlowInfoClass,
-    DataFlowSnapshotClass,
     DataJobInfoClass,
     DataJobInputOutputClass,
-    DataJobSnapshotClass,
     DataPlatformInstanceClass,
     DatasetFieldProfileClass,
     DatasetLineageTypeClass,
@@ -148,7 +155,6 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageUpstreamTypeClass,
     GlobalTagsClass,
     MetadataAttributionClass,
-    MetadataChangeEventClass,
     OperationClass,
     OperationTypeClass,
     OwnerClass,
@@ -167,6 +173,7 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
+    _Aspect,
 )
 from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlAggregatorReport,
@@ -182,8 +189,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PLATFORM = "glue"
 VALID_PLATFORMS = [DEFAULT_PLATFORM, "athena"]
+ICEBERG_FIELD_CURRENT = "iceberg.field.current"
 
 GLUE_TABLE_TYPE_ICEBERG = "ICEBERG"
+PATH_SPECS_WITHOUT_STORAGE_LINEAGE_WARNING = "datalake_lineage_config.path_specs has no effect unless emit_storage_lineage is enabled."
 
 # Actor stamped on system-generated tag attribution (matches the DataHub
 # tag-propagation action's actor).
@@ -197,6 +206,18 @@ LAKE_FORMATION_TAG_ORIGIN = "lake-formation"
 # partition/region agreement is validated separately (check_catalog_arn_keys) against botocore's
 # authoritative partition data, so the shape here only pins the segments and the 12-digit account.
 GLUE_CATALOG_ARN_PATTERN = re.compile(r"^arn:aws[a-z-]*:glue:([^:\s]+):\d{12}$")
+
+FIELD_PATH_V2_PREFIX = "[version=2.0]"
+# Only the annotations a v2 field path adds, each a whole "."-separated segment. Glue
+# column names may themselves contain brackets and dots (e.g. "[col_a]", "col.b",
+# "a[type=x]b"), so stripping every [...] and "." would mangle them. A column whose
+# name starts with an annotation-like segment followed by "." (e.g. "[type=x].y") is
+# indistinguishable from an annotation and still simplifies to "y".
+FIELD_PATH_V2_ANNOTATION_PATTERN = re.compile(
+    r"(?<![^.])\[(?:version|type|key)=[^\]]*\]\."
+)
+# Field paths through these types are kept whole, as their simplified forms can collide.
+FIELD_PATH_V2_UNSIMPLIFIED_TYPES = ("[type=array]", "[type=map]", "[type=union]")
 
 
 @lru_cache(maxsize=None)
@@ -241,6 +262,7 @@ GLUE_NATIVE_CONNECTION_TYPE_MAP: Dict[str, str] = {
 JDBC_PREFIX = "jdbc:"
 DYNAMODB_CONNECTION_TYPE = "dynamodb"
 DYNAMODB_PLATFORM = "dynamodb"
+S3_PLATFORM = "s3"
 DYNAMODB_INPUT_TABLE_NAME = "dynamodb.input.tableName"
 DYNAMODB_OUTPUT_TABLE_NAME = "dynamodb.output.tableName"
 DYNAMODB_TABLE_ARN = "dynamodb.tableArn"
@@ -251,8 +273,7 @@ DYNAMODB_STS_ROLE_ARN = "dynamodb.sts.roleArn"
 DYNAMODB_TABLE_ARN_PATTERN = re.compile(
     r"^arn:aws[a-z-]*:dynamodb:([^:\s]+):(\d{12}):table/([^/\s]+)$"
 )
-# arn:{partition}:iam::{account}:role/{name}
-DYNAMODB_STS_ROLE_ARN_PATTERN = re.compile(r"^arn:aws[a-z-]*:iam::(\d{12}):role/.+$")
+DYNAMODB_STS_ROLE_ARN_PATTERN = ROLE_ARN_PATTERN
 # Cap STS GetCallerIdentity retries: building a session + client is expensive (~seconds with an
 # SSO profile) and _aws_config() already retries internally, so don't re-attempt once per node for
 # a persistent failure (AccessDenied) or sustained throttling across an unbounded node count.
@@ -292,10 +313,22 @@ class TargetPlatformConfig(ConfigModel):
         description="Environment used by the separate ingestion of this platform. Defaults to the Glue source env.",
     )
 
+    @field_validator("env", mode="after")
+    @classmethod
+    def env_must_be_one_of(cls, v: Optional[str]) -> Optional[str]:
+        # Same normalisation as EnvConfigMixin, so "dev" matches the DEV the
+        # target platform's own connector stamps on its URNs.
+        if v is None:
+            return None
+        if v.upper() not in ALL_ENV_TYPES:
+            raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {v}")
+        return v.upper()
+
 
 @dataclass
 class ResolvedTarget:
-    """The platform_instance/env a table's URN is stamped with, after catalog resolution.
+    """The platform_instance/env a URN is stamped with, after resolving the owning catalog
+    (``catalog_to_platform_instance``) or the target platform (``target_platform_configs``).
 
     Distinct from the ``TargetPlatformConfig`` *input* type: ``env`` is always resolved here (never
     ``None``), so call sites don't need to re-apply the source-env fallback.
@@ -322,6 +355,7 @@ class GlueSourceConfig(
     DatasetSourceConfigMixin,
     AwsSourceConfig,
     IncrementalPropertiesConfigMixin,
+    DataLakeLineageProviderConfigBase,
 ):
     platform: str = Field(
         default=DEFAULT_PLATFORM,
@@ -379,6 +413,22 @@ class GlueSourceConfig(
         "glue_s3_lineage_direction",
         "glue_storage_lineage_direction",
     )
+    # Redeclared from DataLakeLineageProviderConfigBase only for the description: the
+    # shared text covers S3, GCS and ABS and points at a PathSpec section the Glue docs
+    # do not have. Same model, same defaults.
+    datalake_lineage_config: DataLakeLineageProviderConfig = Field(
+        default=DataLakeLineageProviderConfig(),
+        description=(
+            "Path specs used by storage lineage (`emit_storage_lineage`) to resolve a table's "
+            "S3 Location to the dataset the S3 source ingests. Copy `path_specs` from the S3 "
+            "recipe that covers the same buckets; see the S3 source's "
+            "[Path Specs](https://docs.datahub.com/docs/generated/ingestion/sources/s3#path-specs). "
+            "A partition or snapshot Location such as `s3://my-bucket/my_table/dt=2024-01-01` "
+            "then resolves to `my-bucket/my_table`. Only S3 path specs are accepted. "
+            "`ignore_non_path_spec_path` skips tables whose Location matches no spec; "
+            "`strip_urls` has no effect."
+        ),
+    )
     domain: Dict[str, AllowDenyPattern] = Field(
         default=dict(),
         description="regex patterns for tables to filter to assign domain_key. ",
@@ -432,6 +482,11 @@ class GlueSourceConfig(
         description="If enabled, delta schemas can be alternatively fetched from table parameters.",
     )
 
+    include_non_current_iceberg_columns: bool = Field(
+        default=False,
+        description="Whether to include dropped Iceberg columns that Glue marks with `iceberg.field.current` set to `false`.",
+    )
+
     include_column_lineage: bool = Field(
         default=True,
         description="When enabled, column-level lineage will be extracted between Glue table columns and storage location fields, and between a Lake Formation resource link's columns and the same-named columns of the shared table it points at.",
@@ -474,9 +529,10 @@ class GlueSourceConfig(
         default_factory=dict,
         description=(
             "Optional per-platform config for aligning dataset URNs with separately ingested platforms. "
-            "Keys are DataHub platform names (e.g. 'postgres', 'mysql', 'redshift'). "
+            "Keys are DataHub platform names (e.g. 's3', 'postgres', 'mysql', 'redshift'). "
             "When provided, the platform_instance and env are applied to dataset URNs so they match "
-            "the URNs produced by the platform's own connector. "
+            "the URNs produced by the platform's own connector. The 's3' entry applies to storage "
+            "lineage (`emit_storage_lineage`) and to S3 nodes in Glue job lineage. "
             "Only needed when the target platform's connector uses a platform_instance or a different env."
         ),
     )
@@ -691,6 +747,29 @@ class GlueSourceConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def validate_datalake_path_specs(self) -> "GlueSourceConfig":
+        # datalake_lineage_config is the shared data-lake model (S3, GCS, ABS), but Glue
+        # only resolves S3 table Locations with it, and only for storage lineage.
+        path_specs = self.datalake_lineage_config.path_specs
+        for path_spec in path_specs:
+            if not is_s3_uri(path_spec.include):
+                raise ValueError(
+                    f"datalake_lineage_config path spec '{path_spec.include}' is not an "
+                    "S3 URI. Glue storage lineage only resolves S3 table locations."
+                )
+        if path_specs and not self.emit_storage_lineage:
+            logger.warning(PATH_SPECS_WITHOUT_STORAGE_LINEAGE_WARNING)
+        return self
+
+
+def simplify_glue_field_path(field_path: str) -> str:
+    if not field_path.startswith(FIELD_PATH_V2_PREFIX) or any(
+        marker in field_path for marker in FIELD_PATH_V2_UNSIMPLIFIED_TYPES
+    ):
+        return field_path
+    return FIELD_PATH_V2_ANNOTATION_PATTERN.sub("", field_path)
+
 
 @dataclass
 class GlueSourceReport(StaleEntityRemovalSourceReport):
@@ -715,9 +794,23 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_database_tables: int = 0
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
+    # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
+    num_storage_lineage_folded: int = 0
+    num_storage_lineage_raw_location: int = 0
+    num_storage_lineage_excluded_by_path_spec: int = 0
+    num_storage_lineage_unmatched_by_path_spec: int = 0
+    num_storage_lineage_unresolved_location: int = 0
+    num_storage_lineage_non_s3_location: int = 0
     num_resource_link_schema_from_datahub: int = 0
     num_resource_link_schema_from_glue: int = 0
     num_resource_link_schema_unresolved: int = 0
+    num_view_schema_from_view_definition: int = 0
+    num_view_placeholder_schema_unresolved: int = 0
+    num_view_columns_type_unresolved: int = 0
+    num_non_current_iceberg_columns_skipped: int = 0
+    # Counts skipped column edges, not columns: a table with both storage and
+    # resource-link lineage skips (and warns about) the same column once per upstream.
+    num_column_lineage_empty_field_path: int = 0
 
     def report_table_scanned(self) -> None:
         self.tables_scanned += 1
@@ -820,6 +913,12 @@ class GlueSource(StatefulIngestionSourceBase):
     # catalog) with this TableType. Everything else is a table.
     _VIRTUAL_VIEW_TABLE_TYPE = "VIRTUAL_VIEW"
 
+    # When a view has an output column whose type Hive cannot represent (e.g.
+    # `timestamp with time zone`, `char(256)`), the engine writing the view to Glue
+    # replaces StorageDescriptor.Columns with a single column of this name. The real
+    # columns survive only in the encoded Presto view definition.
+    _PLACEHOLDER_VIEW_COLUMN_NAME = "dummy"
+
     # sqlglot dialects for the two kinds of Glue view SQL. Presto/Athena views are
     # Trino SQL; raw views are authored by Spark (Glue ETL/EMR) or Hive. sqlglot's
     # "spark" dialect extends "hive", so it parses both Spark and Hive SQL — the
@@ -843,8 +942,25 @@ class GlueSource(StatefulIngestionSourceBase):
         # Tracks which structured property definitions have been emitted this run
         # so each key's definition is only upserted once.
         self._seen_column_param_urns: Set[str] = set()
+        # Views whose Presto definition already failed to decode and was reported
+        # while building the schema, so _get_view_definition does not report the
+        # same root cause again.
+        self._presto_view_decode_failures_reported: Set[str] = set()
         self._aws_account_id: Optional[str] = None
         self._aws_account_id_loaded: bool = False
+        # Downstream storage lineage, keyed by storage dataset URN -> Glue dataset URNs.
+        self._downstream_storage_edges: DefaultDict[str, Set[str]] = defaultdict(set)
+        if (
+            self.source_config.datalake_lineage_config.path_specs
+            and not self.source_config.emit_storage_lineage
+        ):
+            # The config validator logs this; repeat it in the structured report, which
+            # is what the UI and --test-source-connection show.
+            self.report.warning(
+                title="path_specs have no effect",
+                message=PATH_SPECS_WITHOUT_STORAGE_LINEAGE_WARNING,
+                log=False,
+            )
 
         self.platform_resource_repository: Optional[
             "GluePlatformResourceRepository"
@@ -1089,11 +1205,14 @@ class GlueSource(StatefulIngestionSourceBase):
                 message="A Lake Formation resource link's owning catalog is not in "
                 "catalog_to_platform_instance, or is mapped to the same platform_instance/env as "
                 "the ingesting catalog, so the shared table resolves to the link's own URN and no "
-                "upstream lineage or owner schema is emitted for it. Map the owning account "
-                "(arn:<partition>:glue:<region>:<account_id>) in catalog_to_platform_instance to "
-                "the platform_instance/env its own Glue ingestion uses. If both ingestions use "
-                "the same instance and env, give one of them a distinct platform_instance or "
-                "rename the link.",
+                "upstream edge to the owner or owner schema is emitted for it. A link to a view "
+                "instead gets lineage parsed from the view's SQL under this source's "
+                "platform_instance, which can name datasets that do not exist. Map the owning "
+                "account (arn:<partition>:glue:<region>:<account_id>) in "
+                "catalog_to_platform_instance to the platform_instance/env its own Glue ingestion "
+                "uses; for a link to a view, this also replaces the parsed lineage with an edge to "
+                "the owner view. If both ingestions use the same instance and env, give one of "
+                "them a distinct platform_instance or rename the link.",
                 context=f"{dataset_urn} -> owning catalog {target.get('CatalogId')}",
             )
             return None
@@ -1363,15 +1482,13 @@ class GlueSource(StatefulIngestionSourceBase):
         """
         # Apply the target platform's instance/env (if configured) so the parsed upstream URNs match
         # what that platform's own connector emits — same as _make_dataset_urn_for_platform.
-        target_config = self.source_config.target_platform_configs.get(platform)
+        target = self._resolve_target_platform(platform)
         result = create_lineage_sql_parsed_result(
             query=query,
             default_db=database,
             platform=platform,
-            platform_instance=(
-                target_config.platform_instance if target_config else None
-            ),
-            env=target_config.env if target_config and target_config.env else self.env,
+            platform_instance=target.platform_instance,
+            env=target.env,
             default_schema=JDBC_DEFAULT_SCHEMA.get(platform),
             schema_aware=False,
             generate_column_lineage=False,
@@ -1484,6 +1601,106 @@ class GlueSource(StatefulIngestionSourceBase):
 
                     yield s3_uri, extension
 
+    def _resolve_target_platform(self, platform: str) -> ResolvedTarget:
+        """The platform_instance / env from ``target_platform_configs[platform]``, so URNs
+        for that platform match what its own connector emits. Env falls back to the Glue
+        env; the instance is None when the platform has no entry."""
+        target_config = self.source_config.target_platform_configs.get(platform)
+        return ResolvedTarget(
+            platform_instance=(
+                target_config.platform_instance if target_config else None
+            ),
+            env=target_config.env if target_config and target_config.env else self.env,
+        )
+
+    def _make_s3_storage_urn(self, location: str, dataset_urn: str) -> Optional[str]:
+        """The S3 dataset URN for a table's storage ``location``, or None when it does
+        not resolve to one.
+
+        The Location is folded to the ``{table}`` boundary through the same path specs
+        the S3 source uses, then stamped with ``target_platform_configs.s3``, so the
+        result is the URN the S3 source emits for that folder. Each outcome is counted
+        in the report so an intended exclude can be told from a spec that never matches.
+        """
+        target = self._resolve_target_platform(S3_PLATFORM)
+        try:
+            resolution = (
+                self.source_config.datalake_lineage_config.resolve_urn_for_lineage(
+                    location,
+                    target.env,
+                    mode=PathMode.DIRECTORY,
+                    platform_instance=target.platform_instance,
+                )
+            )
+        except Exception as e:
+            # One odd Location must not abort the table or the rest of the run.
+            self.report.num_storage_lineage_unresolved_location += 1
+            self.report.warning(
+                title="Failed to resolve storage location",
+                message="Could not build the S3 dataset URN for the table's Location, "
+                "so no storage lineage was emitted for it.",
+                context=f"{dataset_urn}: {location}",
+                exc=e,
+            )
+            return None
+
+        outcome = resolution.outcome
+        if outcome is LineageUrnOutcome.FOLDED:
+            self.report.num_storage_lineage_folded += 1
+        elif outcome is LineageUrnOutcome.RAW:
+            if self.source_config.datalake_lineage_config.path_specs:
+                self.report.num_storage_lineage_raw_location += 1
+        elif outcome is LineageUrnOutcome.DENIED:
+            self.report.num_storage_lineage_excluded_by_path_spec += 1
+            self.report.info(
+                title="Storage lineage skipped: Location excluded by path spec",
+                message="A path spec's exclude or tables_filter_pattern rejected the "
+                "table's Location, so no storage lineage was emitted.",
+                context=f"{dataset_urn}: {location}",
+                log=False,
+            )
+        elif outcome is LineageUrnOutcome.UNMATCHED:
+            self.report.num_storage_lineage_unmatched_by_path_spec += 1
+            self.report.info(
+                title="Storage lineage skipped: Location matched no path spec",
+                message="No path spec matched the table's Location and "
+                "ignore_non_path_spec_path is set, so no storage lineage was emitted.",
+                context=f"{dataset_urn}: {location}",
+                log=False,
+            )
+        else:
+            self.report.num_storage_lineage_unresolved_location += 1
+            self.report.warning(
+                title="Storage location did not resolve to an S3 dataset",
+                message="The table's Location has no bucket or key behind its scheme, "
+                "so no storage lineage was emitted for it.",
+                context=f"{dataset_urn}: {location}",
+                log=False,
+            )
+        return resolution.urn
+
+    def _warn_if_no_location_matched_path_specs(self) -> None:
+        """One warning per run when path specs are configured but folded nothing: the
+        likely cause is a typo in `include`, and the raw-Location fallback URNs will not
+        match the S3 source's datasets."""
+        report = self.report
+        if (
+            self.source_config.datalake_lineage_config.path_specs
+            and report.num_storage_lineage_folded == 0
+            and (
+                report.num_storage_lineage_raw_location
+                + report.num_storage_lineage_unmatched_by_path_spec
+            )
+            > 0
+        ):
+            report.warning(
+                title="No S3 table Location matched any path spec",
+                message="datalake_lineage_config.path_specs folded no table Location, so "
+                "storage lineage points at raw Locations (or was skipped). Check that the "
+                "specs are the ones the S3 recipe uses for these buckets.",
+                log=False,
+            )
+
     def _make_dataset_urn_for_platform(self, platform: str, dataset_name: str) -> str:
         """Build a dataset URN using target_platform_configs if available.
 
@@ -1491,14 +1708,12 @@ class GlueSource(StatefulIngestionSourceBase):
         platform_instance and env so the URN matches what the platform's own
         connector produces.
         """
-        target_config = self.source_config.target_platform_configs.get(platform)
+        target = self._resolve_target_platform(platform)
         return make_dataset_urn_with_platform_instance(
             platform=platform,
             name=dataset_name,
-            env=target_config.env if target_config and target_config.env else self.env,
-            platform_instance=(
-                target_config.platform_instance if target_config else None
-            ),
+            env=target.env,
+            platform_instance=target.platform_instance,
         )
 
     def _build_jdbc_dataset_name(
@@ -1738,9 +1953,7 @@ class GlueSource(StatefulIngestionSourceBase):
             platform=DYNAMODB_PLATFORM,
             name=dataset_name,
             platform_instance=platform_instance,
-            env=(
-                target_config.env if target_config and target_config.env else self.env
-            ),
+            env=self._resolve_target_platform(DYNAMODB_PLATFORM).env,
         )
 
     def process_dataflow_node(
@@ -1785,7 +1998,10 @@ class GlueSource(StatefulIngestionSourceBase):
                     )
                     return None
 
-                node_urn = make_s3_urn(s3_uri, self.env)
+                s3_target = self._resolve_target_platform(S3_PLATFORM)
+                node_urn = make_s3_urn(
+                    s3_uri, s3_target.env, platform_instance=s3_target.platform_instance
+                )
 
             # if data object references a named Glue connection (visual editor style)
             elif (node_args.get("connection_options") or {}).get("connectionName"):
@@ -1928,21 +2144,16 @@ class GlueSource(StatefulIngestionSourceBase):
         if command is not None:
             custom_props["command"] = command
 
-        mce = MetadataChangeEventClass(
-            proposedSnapshot=DataFlowSnapshotClass(
-                urn=flow_urn,
-                aspects=[
-                    DataFlowInfoClass(
-                        name=job["Name"],
-                        description=job.get("Description"),
-                        externalUrl=f"https://{region}.console.aws.amazon.com/gluestudio/home?region={region}#/editor/job/{job['Name']}/graph",
-                        # specify a few Glue-specific properties
-                        customProperties=custom_props,
-                    ),
-                ],
-            )
-        )
-        yield MetadataWorkUnit(id=job["Name"], mce=mce)
+        yield MetadataChangeProposalWrapper(
+            entityUrn=flow_urn,
+            aspect=DataFlowInfoClass(
+                name=job["Name"],
+                description=job.get("Description"),
+                externalUrl=f"https://{region}.console.aws.amazon.com/gluestudio/home?region={region}#/editor/job/{job['Name']}/graph",
+                # specify a few Glue-specific properties
+                customProperties=custom_props,
+            ),
+        ).as_workunit()
 
         yield MetadataChangeProposalWrapper(
             entityUrn=flow_urn,
@@ -1991,45 +2202,44 @@ class GlueSource(StatefulIngestionSourceBase):
                 ),
             ).as_workunit()
 
-    def get_datajob_wu(self, node: Dict[str, Any], job_name: str) -> MetadataWorkUnit:
+    def gen_datajob_workunits(
+        self, node: Dict[str, Any], job_name: str
+    ) -> Iterable[MetadataWorkUnit]:
         """
-        Generate a DataJob workunit for a component (node) in a Glue job.
+        Generate the DataJob workunits for a component (node) in a Glue job.
 
         Parameters
         ----------
             node:
                 Node from process_dataflow_graph()
-            job:
-                Job object from get_all_jobs()
+            job_name:
+                Name of the Glue job the node belongs to
         """
 
         region = self.source_config.aws_region
 
-        mce = MetadataChangeEventClass(
-            proposedSnapshot=DataJobSnapshotClass(
-                urn=node["urn"],
-                aspects=[
-                    DataJobInfoClass(
-                        name=f"{job_name}:{node['NodeType']}-{node['Id']}",
-                        type="GLUE",
-                        # there's no way to view an individual job node by link, so just show the graph
-                        externalUrl=f"https://{region}.console.aws.amazon.com/gluestudio/home?region={region}#/editor/job/{job_name}/graph",
-                        customProperties={
-                            **{x["Name"]: x["Value"] for x in node["Args"]},
-                            "transformType": node["NodeType"],
-                            "nodeId": node["Id"],
-                        },
-                    ),
-                    DataJobInputOutputClass(
-                        inputDatasets=node["inputDatasets"],
-                        outputDatasets=node["outputDatasets"],
-                        inputDatajobs=node["inputDatajobs"],
-                    ),
-                ],
-            )
-        )
-
-        return MetadataWorkUnit(id=f"{job_name}-{node['Id']}", mce=mce)
+        yield MetadataChangeProposalWrapper(
+            entityUrn=node["urn"],
+            aspect=DataJobInfoClass(
+                name=f"{job_name}:{node['NodeType']}-{node['Id']}",
+                type="GLUE",
+                # there's no way to view an individual job node by link, so just show the graph
+                externalUrl=f"https://{region}.console.aws.amazon.com/gluestudio/home?region={region}#/editor/job/{job_name}/graph",
+                customProperties={
+                    **{x["Name"]: x["Value"] for x in node["Args"]},
+                    "transformType": node["NodeType"],
+                    "nodeId": node["Id"],
+                },
+            ),
+        ).as_workunit()
+        yield MetadataChangeProposalWrapper(
+            entityUrn=node["urn"],
+            aspect=DataJobInputOutputClass(
+                inputDatasets=node["inputDatasets"],
+                outputDatasets=node["outputDatasets"],
+                inputDatajobs=node["inputDatajobs"],
+            ),
+        ).as_workunit()
 
     def get_all_databases(self) -> Iterable[Mapping[str, Any]]:
         logger.debug("Getting all databases")
@@ -2135,42 +2345,60 @@ class GlueSource(StatefulIngestionSourceBase):
                 )
         return all_databases, all_tables
 
+    def _gen_downstream_storage_lineage(self) -> Iterable[MetadataWorkUnit]:
+        """Emit the UpstreamLineage aspect on each S3 or Iceberg dataset collected in the
+        ``downstream`` direction, one per storage URN with every Glue table that maps to
+        it (several Glue tables can fold to one S3 folder).
+
+        The storage dataset belongs to the S3 or Iceberg recipe, so the workunit is not
+        a primary source: Glue's stale-entity removal must never record (and later
+        soft-delete) it when a Location or path spec changes.
+        """
+        for storage_urn, glue_urns in sorted(self._downstream_storage_edges.items()):
+            yield MetadataChangeProposalWrapper(
+                entityUrn=storage_urn,
+                aspect=UpstreamLineageClass(
+                    upstreams=[
+                        UpstreamClass(dataset=urn, type=DatasetLineageTypeClass.COPY)
+                        for urn in sorted(glue_urns)
+                    ]
+                ),
+            ).as_workunit(is_primary_source=False)
+        self._downstream_storage_edges.clear()
+
     def get_lineage_if_enabled(
         self,
-        mce: MetadataChangeEventClass,
+        dataset_urn: str,
+        dataset_properties: DatasetPropertiesClass,
+        schema_metadata: Optional[SchemaMetadataClass],
         resource_link_owner_urn: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """Emit the dataset's single UpstreamLineage aspect, merging storage lineage with the
         resource-link edge to ``resource_link_owner_urn`` so neither overwrites the other."""
-        dataset_urn = mce.proposedSnapshot.urn
-        schema_metadata: Optional[SchemaMetadataClass] = (
-            mce_builder.get_aspect_if_available(mce, SchemaMetadataClass)
-        )
-
         storage_upstreams: List[UpstreamClass] = []
         storage_fine_grained: List[FineGrainedLineageClass] = []
         if self.source_config.emit_storage_lineage:
-            dataset_properties: Optional[DatasetPropertiesClass] = (
-                mce_builder.get_aspect_if_available(mce, DatasetPropertiesClass)
-            )
-
             # get urn for underlying table storage
             table_storage_urn: Optional[str] = None
             if (
-                dataset_properties
-                and dataset_properties.customProperties.get("table_type")
+                dataset_properties.customProperties.get("table_type")
                 == GLUE_TABLE_TYPE_ICEBERG
             ):
                 table_storage_urn = dataset_urn.replace(
                     "urn:li:dataPlatform:glue", "urn:li:dataPlatform:iceberg"
                 )
-            elif (
-                dataset_properties and "Location" in dataset_properties.customProperties
-            ):
+            # Views and some external tables carry an empty Location: nothing to link.
+            elif dataset_properties.customProperties.get("Location"):
                 location = dataset_properties.customProperties["Location"]
                 if is_s3_uri(location):
-                    table_storage_urn = make_s3_urn_for_lineage(
-                        location, self.source_config.env
+                    table_storage_urn = self._make_s3_storage_urn(location, dataset_urn)
+                else:
+                    self.report.num_storage_lineage_non_s3_location += 1
+                    self.report.info(
+                        title="Storage lineage skipped for non-S3 location",
+                        message="Glue storage lineage only resolves S3 table locations.",
+                        context=f"{dataset_urn}: {location}",
+                        log=False,
                     )
 
             if table_storage_urn:
@@ -2194,19 +2422,11 @@ class GlueSource(StatefulIngestionSourceBase):
                         )
                     ]
                 else:
-                    # Downstream direction: the storage edge lives on the S3 dataset's own URN, so it
-                    # never collides with dataset_urn's aspect — emit it standalone.
-                    yield MetadataChangeProposalWrapper(
-                        entityUrn=table_storage_urn,
-                        aspect=UpstreamLineageClass(
-                            upstreams=[
-                                UpstreamClass(
-                                    dataset=dataset_urn,
-                                    type=DatasetLineageTypeClass.COPY,
-                                )
-                            ]
-                        ),
-                    ).as_workunit()
+                    # Downstream direction: the storage edge lives on the storage dataset's
+                    # own URN. Several Glue tables can fold to one S3 folder, so the edges
+                    # are collected and emitted as one aspect per storage URN once all
+                    # tables are processed (see _gen_downstream_storage_lineage).
+                    self._downstream_storage_edges[table_storage_urn].add(dataset_urn)
 
         link_upstreams: List[UpstreamClass] = []
         link_fine_grained: List[FineGrainedLineageClass] = []
@@ -2246,12 +2466,24 @@ class GlueSource(StatefulIngestionSourceBase):
         schema_metadata_for_upstream: SchemaMetadata,
     ) -> List[FineGrainedLineageClass]:
         upstream_paths = {
-            Dataset._simplify_field_path(f.fieldPath)
+            simplify_glue_field_path(f.fieldPath)
             for f in schema_metadata_for_upstream.fields
         }
         fine_grained_lineages: List[FineGrainedLineageClass] = []
         for field in schema_metadata.fields:
-            field_path_v1 = Dataset._simplify_field_path(field.fieldPath)
+            field_path_v1 = simplify_glue_field_path(field.fieldPath)
+            if not field_path_v1:
+                # An empty field path makes an invalid schemaField URN, which GMS rejects
+                # along with the rest of its write batch.
+                self.report.num_column_lineage_empty_field_path += 1
+                self.report.warning(
+                    title="Column lineage skipped for unsupported column name",
+                    message="The column's field path is empty once its type annotations are "
+                    "removed, so no valid column-level lineage could be built for it. The "
+                    "table's other lineage is unaffected.",
+                    context=f"{dataset_urn} upstream={upstream_urn} field_path={field.fieldPath}",
+                )
+                continue
             if field_path_v1 in upstream_paths:
                 fine_grained_lineages.append(
                     FineGrainedLineageClass(
@@ -2273,7 +2505,7 @@ class GlueSource(StatefulIngestionSourceBase):
 
     def _create_profile_mcp(
         self,
-        mce: MetadataChangeEventClass,
+        dataset_urn: str,
         table_stats: dict,
         column_stats: dict,
         partition_spec: Optional[str] = None,
@@ -2296,6 +2528,8 @@ class GlueSource(StatefulIngestionSourceBase):
         # inject column level stats
         dataset_profile.fieldProfiles = []
         for profile in column_stats:
+            if self._should_skip_iceberg_column(profile):
+                continue
             column_name = profile["Name"]
 
             # some columns may not be profiled
@@ -2360,13 +2594,13 @@ class GlueSource(StatefulIngestionSourceBase):
             )
 
         mcp = MetadataChangeProposalWrapper(
-            entityUrn=mce.proposedSnapshot.urn,
+            entityUrn=dataset_urn,
             aspect=dataset_profile,
         )
         return mcp
 
     def get_profile_if_enabled(
-        self, mce: MetadataChangeEventClass, database_name: str, table_name: str
+        self, dataset_urn: str, database_name: str, table_name: str
     ) -> Iterable[MetadataWorkUnit]:
         if self.source_config.is_profiling_enabled():
             # for cross-account ingestion
@@ -2407,7 +2641,7 @@ class GlueSource(StatefulIngestionSourceBase):
                         partition_spec
                     ):
                         profile_mcp = self._create_profile_mcp(
-                            mce, table_stats, column_stats, partition_spec
+                            dataset_urn, table_stats, column_stats, partition_spec
                         )
                         if profile_mcp:
                             yield profile_mcp.as_workunit()
@@ -2417,7 +2651,9 @@ class GlueSource(StatefulIngestionSourceBase):
                 # ingest data profile without partition
                 table_stats = response["Table"]["Parameters"]
                 column_stats = response["Table"]["StorageDescriptor"]["Columns"]
-                profile_mcp = self._create_profile_mcp(mce, table_stats, column_stats)
+                profile_mcp = self._create_profile_mcp(
+                    dataset_urn, table_stats, column_stats
+                )
                 if profile_mcp:
                     yield profile_mcp.as_workunit()
 
@@ -2567,12 +2803,17 @@ class GlueSource(StatefulIngestionSourceBase):
             table_name = table["Name"]
             try:
                 yield from self._gen_table_wu(table=table)
-            except KeyError as e:
+            except Exception as e:
+                # One malformed table must not abort the run; the rest of the catalog
+                # (and the downstream storage lineage collected so far) still emits.
                 self.report.failure(
                     message="Failed to extract workunit for table",
                     context=f"Table: {table_name}",
                     exc=e,
                 )
+        self._warn_if_no_location_matched_path_specs()
+        yield from self._gen_downstream_storage_lineage()
+
         if jobs_verdict(self.source_config).included:
             yield from self._transform_extraction()
 
@@ -2612,13 +2853,15 @@ class GlueSource(StatefulIngestionSourceBase):
             platform_instance=resolved.platform_instance,
         )
 
-        yield from self._extract_record(dataset_urn, table, full_table_name)
+        # Computed once: it bumps counters and reports warnings, and it decides below
+        # whether a resource link to a view has its SQL parsed.
+        link_owner_urn = self._resource_link_upstream_urn(table, dataset_urn)
+        yield from self._extract_record(
+            dataset_urn, table, full_table_name, resource_link_owner_urn=link_owner_urn
+        )
 
         is_view = table.get("TableType") == self._VIRTUAL_VIEW_TABLE_TYPE
 
-        # We assign the "Table"/"View" subType to the dataset representing the glue
-        # table - unfortunately it is not possible via the Dataset snapshot embedded
-        # in an mce, so we have to generate a separate mcp.
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
             aspect=SubTypes(
@@ -2637,7 +2880,11 @@ class GlueSource(StatefulIngestionSourceBase):
                     viewLogic=view_definition.sql if view_definition else "",
                 ),
             ).as_workunit()
-            if view_definition and self.aggregator:
+            # Skip resource links that got a COPY edge to the owner. upstreamLineage is
+            # written as a whole aspect, so the aggregator's parsed lineage (resolved under
+            # this catalog's instance) would replace that edge rather than add to it. The
+            # owner's own ingestion parses the SQL.
+            if view_definition and self.aggregator and link_owner_urn is None:
                 # Glue is a two-level namespace (database.table); the view's Glue
                 # database is the default schema for resolving unqualified tables.
                 # Parse with the view's own dialect (Trino for Athena/Presto views,
@@ -2656,6 +2903,14 @@ class GlueSource(StatefulIngestionSourceBase):
         )
         yield from self.add_table_to_database_container(
             dataset_urn=dataset_urn, db_name=database_name
+        )
+
+    @staticmethod
+    def _glue_table_key(table: Dict) -> str:
+        # Includes the catalog because a shared owner table and a local table can
+        # have the same database and name.
+        return (
+            f"{table.get('CatalogId')}:{table.get('DatabaseName')}.{table.get('Name')}"
         )
 
     def _get_view_definition(
@@ -2684,11 +2939,15 @@ class GlueSource(StatefulIngestionSourceBase):
             try:
                 original_sql = decode_presto_view(view_text).get("originalSql")
             except Exception as e:
-                self.report.warning(
-                    message="Failed to decode Presto view definition",
-                    context=f"table={full_table_name}: {e}",
-                    log=False,
-                )
+                if (
+                    self._glue_table_key(table)
+                    not in self._presto_view_decode_failures_reported
+                ):
+                    self.report.warning(
+                        message="Failed to decode Presto view definition",
+                        context=f"table={full_table_name}: {e}",
+                        log=False,
+                    )
                 return None
             if isinstance(original_sql, str) and original_sql:
                 return GlueViewDefinition(
@@ -2737,7 +2996,7 @@ class GlueSource(StatefulIngestionSourceBase):
 
             for node in nodes.values():
                 if node["NodeType"] not in ["DataSource", "DataSink"]:
-                    yield self.get_datajob_wu(node, job["Name"])
+                    yield from self.gen_datajob_workunits(node, job["Name"])
                 elif (node["NodeType"] == "DataSource" and node["outputDatasets"]) or (
                     node["NodeType"] == "DataSink" and node["inputDatasets"]
                 ):
@@ -2745,22 +3004,19 @@ class GlueSource(StatefulIngestionSourceBase):
                     self.report.num_dataset_to_dataset_edges_in_job += 1
 
     def _extract_record(
-        self, dataset_urn: str, table: Dict, table_name: str
+        self,
+        dataset_urn: str,
+        table: Dict,
+        table_name: str,
+        resource_link_owner_urn: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """Extract and yield metadata work units for a Glue table."""
         logger.debug(
             f"extract record from table={table_name} for dataset={dataset_urn}"
         )
 
-        # Create the main dataset snapshot
         dataset_properties = self._get_dataset_properties(table)
-        dataset_snapshot = DatasetSnapshot(
-            urn=dataset_urn,
-            aspects=[
-                Status(removed=False),
-                dataset_properties,
-            ],
-        )
+        aspects: List[_Aspect] = [Status(removed=False), dataset_properties]
 
         # Add operations if available
         if dataset_properties.created:
@@ -2826,25 +3082,25 @@ class GlueSource(StatefulIngestionSourceBase):
             # Schemaless so far — try to populate a Lake Formation resource link from its owner.
             schema_metadata = self._resource_link_schema(table, dataset_urn, table_name)
         if schema_metadata:
-            dataset_snapshot.aspects.append(schema_metadata)
+            aspects.append(schema_metadata)
             # Register every table/view schema so the aggregator can resolve
             # column-level lineage when it parses view definitions.
             if self.aggregator:
                 self.aggregator.register_schema(dataset_urn, schema_metadata)
 
         # Add platform instance
-        dataset_snapshot.aspects.append(self._get_data_platform_instance())
+        aspects.append(self._get_data_platform_instance())
 
         # Add ownership if enabled
         if self.extract_owners:
             ownership = GlueSource._get_ownership(table.get("Owner"))
             if ownership:
-                dataset_snapshot.aspects.append(ownership)
+                aspects.append(ownership)
 
         # Add S3 tags if enabled
         s3_tags = self._get_s3_tags(table, dataset_urn)
         if s3_tags:
-            dataset_snapshot.aspects.append(s3_tags)
+            aspects.append(s3_tags)
 
         # Add Lake Formation tags if enabled
         if table_lf_tags is not None:
@@ -2857,7 +3113,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 propagated_origin=db_container_urn,
             )
             if global_tags:
-                dataset_snapshot.aspects.append(global_tags)
+                aspects.append(global_tags)
                 # Generate platform resources for table-level LF tags
                 for tag in [
                     *resolved_table_tags.direct,
@@ -2871,24 +3127,29 @@ class GlueSource(StatefulIngestionSourceBase):
                 }:
                     yield from self.gen_platform_resource(column_tag)
 
-        # Create and yield the main metadata work unit
-        metadata_record = MetadataChangeEvent(proposedSnapshot=dataset_snapshot)
-        yield MetadataWorkUnit(table_name, mce=metadata_record)
+        # S3 tags and Lake Formation tags are two globalTags writes in that order, so the
+        # Lake Formation copy is the one the server keeps.
+        for aspect in aspects:
+            yield MetadataChangeProposalWrapper(
+                entityUrn=dataset_urn, aspect=aspect
+            ).as_workunit()
 
         if self.source_config.extract_column_parameters:
             yield from self._get_column_param_workunits(table, dataset_urn)
 
+        # Reads the same SchemaMetadata object that was yielded: the field-path validators
+        # edit it in place, so dropped field paths stay out of column lineage.
         yield from self.get_lineage_if_enabled(
-            metadata_record,
-            resource_link_owner_urn=self._resource_link_upstream_urn(
-                table, dataset_urn
-            ),
+            dataset_urn,
+            dataset_properties,
+            schema_metadata,
+            resource_link_owner_urn=resource_link_owner_urn,
         )
 
         # Add profile if enabled
         try:
             yield from self.get_profile_if_enabled(
-                metadata_record, table["DatabaseName"], table["Name"]
+                dataset_urn, table["DatabaseName"], table["Name"]
             )
         except KeyError as e:
             self.report.failure(
@@ -3039,8 +3300,22 @@ class GlueSource(StatefulIngestionSourceBase):
         schema = table["StorageDescriptor"]["Columns"]
         fields: List[SchemaField] = []
 
+        view_fields = self._get_placeholder_view_schema_fields(
+            table,
+            table_name,
+            column_tags,
+            column_parent_tags,
+            column_parent_origin,
+        )
+        if view_fields is not None:
+            fields.extend(view_fields)
+            schema = []
+
         # Process regular columns
         for field in schema:
+            if self._should_skip_iceberg_column(field):
+                self.report.num_non_current_iceberg_columns_skipped += 1
+                continue
             schema_fields = get_schema_fields_for_hive_column(
                 hive_column_name=field["Name"],
                 hive_column_type=field["Type"],
@@ -3084,6 +3359,102 @@ class GlueSource(StatefulIngestionSourceBase):
             hash="",
             platformSchema=MySqlDDL(tableSchema=""),
         )
+
+    def _get_placeholder_view_schema_fields(
+        self,
+        table: Dict,
+        table_name: str,
+        column_tags: Optional[Dict[str, List[LakeFormationTag]]],
+        column_parent_tags: Optional[List[LakeFormationTag]],
+        column_parent_origin: Optional[str],
+    ) -> Optional[List[SchemaField]]:
+        """Recover a view's columns from its Presto definition when Glue only holds
+        the ``dummy`` placeholder column.
+
+        Returns ``None`` when the table is not a view with a placeholder schema, or
+        when the real columns cannot be recovered, so the caller falls back to
+        ``StorageDescriptor.Columns``.
+        """
+        if table.get("TableType") != self._VIRTUAL_VIEW_TABLE_TYPE:
+            return None
+        columns = table["StorageDescriptor"].get("Columns") or []
+        if (
+            len(columns) != 1
+            or str(columns[0].get("Name", "")).lower()
+            != self._PLACEHOLDER_VIEW_COLUMN_NAME
+        ):
+            return None
+
+        view_text = table.get("ViewOriginalText")
+        if not isinstance(view_text, str) or not is_presto_view(view_text):
+            # Only Presto/Athena writes the placeholder; a Spark/Hive view whose
+            # single column happens to be named `dummy` is a real column.
+            return None
+
+        # On the resource-link path table_name is the link, so name the owning
+        # view too.
+        view_name = f"{table.get('DatabaseName')}.{table.get('Name')}"
+        context_name = (
+            table_name if table_name == view_name else f"{table_name} -> {view_name}"
+        )
+
+        view_columns: Optional[List[PrestoViewColumn]] = None
+        decode_error: Optional[Exception] = None
+        try:
+            definition = decode_presto_view(view_text)
+        except ValueError as e:
+            # Covers bad base64/JSON/Unicode and over-nested payloads, which must
+            # not escape the table loop. Reported here rather than only in
+            # _get_view_definition, because the resource-link owner path reaches
+            # this method without it.
+            decode_error = e
+            reason = "view definition could not be decoded"
+            self._presto_view_decode_failures_reported.add(self._glue_table_key(table))
+        else:
+            view_columns = get_presto_view_columns(definition)
+            reason = "view definition has no valid 'columns' list"
+
+        if view_columns is None:
+            self.report.num_view_placeholder_schema_unresolved += 1
+            self.report.warning(
+                title="View schema is a placeholder column",
+                message="Glue stores only a placeholder 'dummy' column for this view "
+                "because one of its output columns has a type Hive cannot represent, "
+                "and the real columns could not be read from the view definition.",
+                context=f"{context_name}: {reason}",
+                exc=decode_error,
+                log=False,
+            )
+            return None
+
+        fields: List[SchemaField] = []
+        unconverted_columns: List[str] = []
+        for column in view_columns:
+            column_schema = get_presto_view_column_schema(column)
+            if column_schema.type_unresolved:
+                unconverted_columns.append(f"{column['name']} ({column['type']})")
+            if column_schema.fields:
+                self._apply_column_lf_tags(
+                    column_schema.fields,
+                    column["name"],
+                    column_tags,
+                    column_parent_tags,
+                    column_parent_origin,
+                )
+                fields.extend(column_schema.fields)
+
+        if unconverted_columns:
+            self.report.num_view_columns_type_unresolved += len(unconverted_columns)
+            self.report.warning(
+                title="View column types could not be converted",
+                message="Some columns recovered from this view's definition have a "
+                "type DataHub could not convert, so they are ingested without a type "
+                "(or with part of their type missing) or typed as string.",
+                context=f"{context_name}: {', '.join(unconverted_columns)}",
+                log=False,
+            )
+        self.report.num_view_schema_from_view_definition += 1
+        return fields
 
     def _get_delta_schema_metadata(
         self,
@@ -3178,10 +3549,20 @@ class GlueSource(StatefulIngestionSourceBase):
         )
         return f"urn:li:structuredProperty:{qualified_name}"
 
+    def _should_skip_iceberg_column(self, column: Mapping[str, Any]) -> bool:
+        if self.source_config.include_non_current_iceberg_columns:
+            return False
+        current = (column.get("Parameters") or {}).get(ICEBERG_FIELD_CURRENT)
+        return isinstance(current, str) and current.lower() == "false"
+
     def _get_column_param_workunits(
         self, table: Dict, dataset_urn: str
     ) -> Iterable[MetadataWorkUnit]:
-        columns = table.get("StorageDescriptor", {}).get("Columns", [])
+        columns = [
+            column
+            for column in table.get("StorageDescriptor", {}).get("Columns", [])
+            if not self._should_skip_iceberg_column(column)
+        ]
         columns = columns + table.get("PartitionKeys", [])
         for column in columns:
             try:

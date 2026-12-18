@@ -11,9 +11,12 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.query.filter.RelationshipFilter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.AllArgsConstructor;
@@ -168,6 +171,41 @@ public interface GraphService {
       int maxHops);
 
   /**
+   * Counts the entities one hop away from any of {@code entityUrns} in the direction of {@code
+   * graphFilters}, excluding the urns themselves. Passing a sibling group counts it as one entity:
+   * a neighbour shared by several members is counted once. Implementations with a cheaper count
+   * than walking the edges override this; the default reads every page of each urn's one-hop
+   * lineage and merges.
+   *
+   * @param sampleSize how many of the counted neighbours to return for post-processing
+   */
+  @Nonnull
+  default LineageCountResult getLineageCount(
+      @Nonnull final OperationContext opContext,
+      @Nonnull Set<Urn> entityUrns,
+      @Nonnull LineageGraphFilters graphFilters,
+      int sampleSize) {
+    Set<Urn> neighbours = new LinkedHashSet<>();
+    for (Urn urn : entityUrns) {
+      // getLineage returns one page (the backend's default size) while reporting the full count
+      // in total, so read every page; an empty page also ends the loop in case total is unset.
+      int offset = 0;
+      while (true) {
+        EntityLineageResult page = getLineage(opContext, urn, graphFilters, offset, null, 1);
+        List<LineageRelationship> relationships = page.getRelationships();
+        relationships.forEach(relationship -> neighbours.add(relationship.getEntity()));
+        offset += relationships.size();
+        if (relationships.isEmpty() || page.getTotal() == null || offset >= page.getTotal()) {
+          break;
+        }
+      }
+    }
+    neighbours.removeAll(entityUrns);
+    return new LineageCountResult(
+        neighbours.size(), neighbours.stream().limit(sampleSize).collect(Collectors.toList()));
+  }
+
+  /**
    * Returns lineage information for impact analysis with configurable limits and timeout.
    *
    * @param opContext operation context
@@ -203,6 +241,29 @@ public interface GraphService {
       @Nonnull final Urn urn,
       @Nonnull final Set<String> relationshipTypes,
       @Nonnull final RelationshipFilter relationshipFilter);
+
+  /**
+   * Removes every edge whose {@code lifecycleOwner} is {@code lifecycleOwner}, across all nodes.
+   */
+  default void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    throw new UnsupportedOperationException(
+        "Removing edges by lifecycleOwner is not supported by this graph service implementation.");
+  }
+
+  /**
+   * Removes every edge from {@code urn} whose {@code properties.source} is {@code edgeSource},
+   * whatever its relationship type and including edges marked soft-deleted, except {@code kept}.
+   * Kept edges are left in place, so their soft-delete marks survive being added again.
+   */
+  default void removeOutgoingEdgesBySource(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final String edgeSource,
+      @Nonnull final Collection<Edge> kept) {
+    throw new UnsupportedOperationException(
+        "Removing edges by source is not supported by this graph service implementation.");
+  }
 
   default void configure() {}
 
@@ -275,6 +336,14 @@ public interface GraphService {
         startTimeMillis,
         endTimeMillis);
   }
+
+  /**
+   * Releases a scroll the caller will not continue. Elasticsearch closes the point-in-time the
+   * scroll id carries. Other stores do nothing. A null scroll id, or one with no point-in-time, is
+   * nothing to close.
+   */
+  default void closeRelatedEntitiesScroll(
+      @Nonnull OperationContext opContext, @Nullable String scrollId) {}
 
   @Nonnull
   RelatedEntitiesScrollResult scrollRelatedEntities(

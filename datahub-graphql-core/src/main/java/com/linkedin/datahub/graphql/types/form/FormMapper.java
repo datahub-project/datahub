@@ -21,18 +21,31 @@ import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.datahub.graphql.generated.StructuredPropertyParams;
 import com.linkedin.datahub.graphql.types.common.mappers.OwnershipMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.util.MappingHelper;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspectMap;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 public class FormMapper implements ModelMapper<EntityResponse, Form> {
 
+  private static final UnknownDataGuard UNREPRESENTABLE =
+      UnknownDataGuard.forSite(FormMapper.class, "form");
+
   public static final FormMapper INSTANCE = new FormMapper();
+
+  /** Every aspect a form response is built from. */
+  public static final Set<String> MAPPED_ASPECTS =
+      Set.of(FORM_INFO_ASPECT_NAME, OWNERSHIP_ASPECT_NAME);
+
+  /** The aspect a response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS = Set.of(FORM_INFO_ASPECT_NAME);
 
   public static Form map(@Nullable final QueryContext context, @Nonnull final EntityResponse form) {
     return INSTANCE.apply(context, form);
@@ -60,7 +73,10 @@ public class FormMapper implements ModelMapper<EntityResponse, Form> {
     com.linkedin.form.FormInfo gmsFormInfo = new com.linkedin.form.FormInfo(dataMap);
     FormInfo formInfo = new FormInfo();
     formInfo.setName(gmsFormInfo.getName());
-    formInfo.setType(FormType.valueOf(gmsFormInfo.getType().toString()));
+    // A form type only a newer version knows shows as COMPLETION (the schema's default), not the
+    // stronger VERIFICATION.
+    formInfo.setType(
+        UnknownEnumValues.map(FormType.class, gmsFormInfo.getType(), FormType.COMPLETION));
     if (gmsFormInfo.hasDescription()) {
       formInfo.setDescription(gmsFormInfo.getDescription());
     }
@@ -73,9 +89,13 @@ public class FormMapper implements ModelMapper<EntityResponse, Form> {
       @Nonnull com.linkedin.form.FormInfo gmsFormInfo, @Nonnull String formUrn) {
     List<FormPrompt> formPrompts = new ArrayList<>();
     if (gmsFormInfo.hasPrompts()) {
-      gmsFormInfo
-          .getPrompts()
-          .forEach(FormPrompt -> formPrompts.add(mapFormPrompt(FormPrompt, formUrn)));
+      // A prompt holding a value only a newer version knows (e.g. after a rollback) is skipped.
+      formPrompts.addAll(
+          UnknownEnumValues.mapRepresentable(
+              UNREPRESENTABLE,
+              "form prompt",
+              gmsFormInfo.getPrompts(),
+              prompt -> mapFormPrompt(prompt, formUrn)));
     }
     return formPrompts;
   }
@@ -85,7 +105,7 @@ public class FormMapper implements ModelMapper<EntityResponse, Form> {
     final FormPrompt formPrompt = new FormPrompt();
     formPrompt.setId(gmsFormPrompt.getId());
     formPrompt.setTitle(gmsFormPrompt.getTitle());
-    formPrompt.setType(FormPromptType.valueOf(gmsFormPrompt.getType().toString()));
+    formPrompt.setType(UnknownEnumValues.require(FormPromptType.class, gmsFormPrompt.getType()));
     formPrompt.setRequired(gmsFormPrompt.isRequired());
     formPrompt.setFormUrn(formUrn);
     if (gmsFormPrompt.hasDescription()) {

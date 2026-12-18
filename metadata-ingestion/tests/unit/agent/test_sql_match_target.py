@@ -36,7 +36,7 @@ _NO_PARENT = (
 )
 _UNITY_NEEDS_PARENT = (
     "unity-catalog matches catalog_pattern and schema_pattern against the full "
-    "id (`[metastore.]catalog[.schema]`); pass the containing names with "
+    "id (`catalog[.schema]`); pass the containing names with "
     "--parent, outermost first, for exact verdicts. Judged on the bare name "
     "instead."
 )
@@ -164,7 +164,10 @@ def _declares_no(source_type: str, kind: str, declared: str) -> str:
     [
         ("mysql", _MY, "schema", [], "shop", "Schema", "Database, Table, View"),
         ("mysql", _MY, "Schema", ["x"], "shop", "Schema", "Database, Table, View"),
-        ("bigquery", _BQ, "database", [], "p1", "Database", "Schema"),
+        # "Project, Schema": BigQuery lists its projects through the
+        # `projects` command, which declares that kind, so the warning
+        # names the level a dataset is actually qualified by.
+        ("bigquery", _BQ, "database", [], "p1", "Database", "Project, Schema"),
         ("kafka", _KAFKA, "table", [], "t1", "Table", "Topic"),
     ],
 )
@@ -303,10 +306,8 @@ def test_the_sql_hook_answers_tables_and_views_and_leaves_containers_bare(
     [
         ({}, "Catalog", (), "my_cat", []),
         ({}, "Schema", ("my cat",), "my_cat.my_cat", []),
-        ({"include_metastore": True}, "Schema", ("meta", "c"), "meta.c.my_cat", []),
         ({"catalogs": ["only cat"]}, "Schema", (), "only_cat.my_cat", []),
         ({}, "Schema", (), "my cat", [_UNITY_NEEDS_PARENT]),
-        ({"include_metastore": True}, "Catalog", (), "my cat", [_UNITY_NEEDS_PARENT]),
         ({}, "Table", ("cat", "sch"), "cat.sch.my cat", []),
         ({}, "Table", (), None, [_NO_PARENT]),
     ],

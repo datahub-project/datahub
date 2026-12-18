@@ -441,6 +441,7 @@ class GCSSourceReport(DataLakeSourceReport):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class GCSSource(StatefulIngestionSourceBase):
     def __init__(self, config: GCSSourceConfig, ctx: PipelineContext):
         super().__init__(config, ctx)
@@ -489,7 +490,36 @@ class GCSSource(StatefulIngestionSourceBase):
         return adapter.apply_customizations(source)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        return self.s3_source.get_workunits_internal()
+        try:
+            yield from self.s3_source.get_workunits_internal()
+        finally:
+            self._copy_inner_report()
+
+    def _copy_inner_report(self) -> None:
+        # Stale-entity removal reads this report, not the inner S3Source's, so what
+        # S3Source skipped and kept must be copied here or it would be soft-deleted.
+        # Contexts already carry the exception text, so exc is not passed again.
+        inner = self.s3_source.report
+        for entry in inner.failures:
+            for context in entry.context or [None]:
+                self.report.failure(
+                    title=entry.title, message=entry.message, context=context, log=False
+                )
+        for entry in inner.warnings:
+            for context in entry.context or [None]:
+                self.report.warning(
+                    title=entry.title, message=entry.message, context=context, log=False
+                )
+        for entry in inner.infos:
+            for context in entry.context or [None]:
+                self.report.info(
+                    title=entry.title, message=entry.message, context=context, log=False
+                )
+        self.report.paths_skipped_on_listing_error += (
+            inner.paths_skipped_on_listing_error
+        )
+        for keep in inner.stale_removal_keeps:
+            self.report.keep_from_stale_removal(keep.scope, keep.matches)
 
     def get_report(self) -> GCSSourceReport:
         return self.report

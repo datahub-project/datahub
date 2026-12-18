@@ -106,6 +106,12 @@ public class PoliciesConfig {
   public static final Privilege MANAGE_DOMAINS_PRIVILEGE =
       Privilege.of("MANAGE_DOMAINS", "Manage Domains", "Create and remove Asset Domains.");
 
+  public static final Privilege MANAGE_ALL_DATA_PRODUCTS_PRIVILEGE =
+      Privilege.of(
+          "MANAGE_ALL_DATA_PRODUCTS",
+          "Manage All Data Products",
+          "Create, edit, and remove Data Products in any Domain.");
+
   public static final Privilege MANAGE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE =
       Privilege.of(
           "MANAGE_GLOBAL_ANNOUNCEMENTS",
@@ -155,6 +161,13 @@ public class PoliciesConfig {
           "Manage Public Views",
           "Create, update, and delete any Public (shared) Views.");
 
+  public static final Privilege MANAGE_GLOBAL_SEARCH_TEMPLATES =
+      Privilege.of(
+          "MANAGE_GLOBAL_SEARCH_TEMPLATES",
+          "Manage Global Search Templates",
+          "Create, update, and delete any global (shared) search template, and make a personal search"
+              + " template you own global.");
+
   public static final Privilege MANAGE_GLOBAL_OWNERSHIP_TYPES =
       Privilege.of(
           "MANAGE_GLOBAL_OWNERSHIP_TYPES",
@@ -196,6 +209,12 @@ public class PoliciesConfig {
           "MANAGE_STRUCTURED_PROPERTIES",
           "Manage Structured Properties",
           "Manage structured properties in your instance.");
+
+  public static final Privilege MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE =
+      Privilege.of(
+          "MANAGE_CUSTOM_FABRIC_TYPES",
+          "Manage Environments",
+          "Create, edit, deprecate and delete custom environments.");
 
   public static final Privilege MANAGE_DOCUMENTS_PRIVILEGE =
       Privilege.of("MANAGE_DOCUMENTS", "Manage Documents", "Manage documents in DataHub");
@@ -287,6 +306,7 @@ public class PoliciesConfig {
           VIEW_ANALYTICS_PRIVILEGE,
           GET_ANALYTICS_PRIVILEGE,
           MANAGE_DOMAINS_PRIVILEGE,
+          MANAGE_ALL_DATA_PRODUCTS_PRIVILEGE,
           MANAGE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE,
           MANAGE_INGESTION_PRIVILEGE,
           MANAGE_SECRETS_PRIVILEGE,
@@ -304,12 +324,14 @@ public class PoliciesConfig {
           CREATE_LOGICAL_MODELS_PRIVILEGE,
           CREATE_GLOBAL_ANNOUNCEMENTS_PRIVILEGE,
           MANAGE_GLOBAL_VIEWS,
+          MANAGE_GLOBAL_SEARCH_TEMPLATES,
           MANAGE_GLOBAL_OWNERSHIP_TYPES,
           MANAGE_GLOBAL_SETTINGS,
           CREATE_BUSINESS_ATTRIBUTE_PRIVILEGE,
           MANAGE_BUSINESS_ATTRIBUTE_PRIVILEGE,
           MANAGE_CONNECTIONS_PRIVILEGE,
           MANAGE_STRUCTURED_PROPERTIES_PRIVILEGE,
+          MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE,
           MANAGE_DOCUMENTS_PRIVILEGE,
           VIEW_STRUCTURED_PROPERTIES_PAGE_PRIVILEGE,
           MANAGE_DOCUMENTATION_FORMS_PRIVILEGE,
@@ -491,6 +513,12 @@ public class PoliciesConfig {
           "EDIT_DATASET_COL_GLOSSARY_TERMS",
           "Edit Dataset Column Glossary Terms",
           "The ability to edit the column (field) glossary terms associated with a dataset schema.");
+
+  public static final Privilege EDIT_DATASET_COL_PROPERTIES_PRIVILEGE =
+      Privilege.of(
+          "EDIT_DATASET_COL_PROPERTIES",
+          "Edit Dataset Column Properties",
+          "The ability to edit the column (field) structured properties associated with a dataset schema.");
 
   public static final Privilege EDIT_DATASET_COL_DESCRIPTION_PRIVILEGE =
       Privilege.of(
@@ -706,6 +734,7 @@ public class PoliciesConfig {
                       VIEW_DATASET_PROFILE_PRIVILEGE,
                       VIEW_DATASET_OPERATIONS_PRIVILEGE,
                       EDIT_DATASET_COL_DESCRIPTION_PRIVILEGE,
+                      EDIT_DATASET_COL_PROPERTIES_PRIVILEGE,
                       EDIT_DATASET_COL_TAGS_PRIVILEGE,
                       EDIT_DATASET_COL_GLOSSARY_TERMS_PRIVILEGE,
                       EDIT_ENTITY_ASSERTIONS_PRIVILEGE,
@@ -777,7 +806,8 @@ public class PoliciesConfig {
           "dataProcessInstance",
           "Data Task/Pipeline Runs",
           "Data Tasks/Pipeline Runs indexed by DataHub",
-          COMMON_ENTITY_PRIVILEGES);
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
 
   // Tag Privileges
   public static final ResourcePrivileges TAG_PRIVILEGES =
@@ -982,12 +1012,26 @@ public class PoliciesConfig {
               EDIT_ENTITY_PRIVILEGE,
               DELETE_ENTITY_PRIVILEGE));
 
+  public static final ResourcePrivileges CUSTOM_FABRIC_TYPE_PRIVILEGES =
+      ResourcePrivileges.of(
+          "customFabricType",
+          "Environments",
+          "Custom environments, beyond the built-in ones",
+          ImmutableList.of(
+              CREATE_ENTITY_PRIVILEGE,
+              VIEW_ENTITY_PAGE_PRIVILEGE,
+              EXISTS_ENTITY_PRIVILEGE,
+              EDIT_ENTITY_PRIVILEGE,
+              EDIT_ENTITY_OWNERS_PRIVILEGE,
+              EDIT_ENTITY_DEPRECATION_PRIVILEGE,
+              DELETE_ENTITY_PRIVILEGE));
+
   // ERModelRelationship Privileges
   public static final ResourcePrivileges ER_MODEL_RELATIONSHIP_PRIVILEGES =
       ResourcePrivileges.of(
           "erModelRelationship",
-          "ERModelRelationship",
-          "update privileges for ermodelrelations",
+          "ER Model Relationships",
+          "Privileges for ER Model Relationships",
           COMMON_ENTITY_PRIVILEGES);
   public static final ResourcePrivileges BUSINESS_ATTRIBUTE_PRIVILEGES =
       ResourcePrivileges.of(
@@ -1041,7 +1085,20 @@ public class PoliciesConfig {
   // ML Model Privileges
   public static final ResourcePrivileges ML_MODEL_PRIVILEGES =
       ResourcePrivileges.of(
-          "mlModel", "ML Models", "ML Models indexed by DataHub", COMMON_ENTITY_PRIVILEGES);
+          "mlModel",
+          "ML Models",
+          "ML Models indexed by DataHub",
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
+
+  // ML Model Group Privileges
+  public static final ResourcePrivileges ML_MODEL_GROUP_PRIVILEGES =
+      ResourcePrivileges.of(
+          "mlModelGroup",
+          "ML Model Groups",
+          "ML Model Groups indexed by DataHub",
+          Stream.concat(COMMON_ENTITY_PRIVILEGES.stream(), Stream.of(EDIT_LINEAGE_PRIVILEGE))
+              .collect(Collectors.toList()));
 
   // ML Feature Privileges
   public static final ResourcePrivileges ML_FEATURE_PRIVILEGES =
@@ -1055,6 +1112,24 @@ public class PoliciesConfig {
           "ML Feature Tables",
           "ML Feature Tables indexed by DataHub",
           COMMON_ENTITY_PRIVILEGES);
+
+  // Assertion Privileges. Assertions are usually managed through EDIT_ENTITY_ASSERTIONS on the
+  // asserted entity (e.g. the dataset); these entries cover policies scoped to the assertion
+  // itself.
+  public static final ResourcePrivileges ASSERTION_PRIVILEGES =
+      ResourcePrivileges.of(
+          Constants.ASSERTION_ENTITY_NAME,
+          "Assertions",
+          "Data quality assertions on DataHub",
+          ImmutableList.of(
+              VIEW_ENTITY_PAGE_PRIVILEGE,
+              EXISTS_ENTITY_PRIVILEGE,
+              EDIT_ENTITY_TAGS_PRIVILEGE,
+              EDIT_ENTITY_OWNERS_PRIVILEGE,
+              EDIT_ENTITY_PROPERTIES_PRIVILEGE,
+              EDIT_ENTITY_PRIVILEGE,
+              CREATE_ENTITY_PRIVILEGE,
+              DELETE_ENTITY_PRIVILEGE));
 
   public static final List<ResourcePrivileges> ENTITY_RESOURCE_PRIVILEGES =
       ImmutableList.of(
@@ -1077,14 +1152,17 @@ public class PoliciesConfig {
           ER_MODEL_RELATIONSHIP_PRIVILEGES,
           BUSINESS_ATTRIBUTE_PRIVILEGES,
           STRUCTURED_PROPERTIES_PRIVILEGES,
+          CUSTOM_FABRIC_TYPE_PRIVILEGES,
           INGESTION_SOURCE_PRIVILEGES,
           VERSION_SET_PRIVILEGES,
           PLATFORM_INSTANCE_PRIVILEGES,
           APPLICATION_PRIVILEGES,
           DATAHUB_VIEW_PRIVILEGES,
           ML_MODEL_PRIVILEGES,
+          ML_MODEL_GROUP_PRIVILEGES,
           ML_FEATURE_PRIVILEGES,
-          ML_FEATURE_TABLE_PRIVILEGES);
+          ML_FEATURE_TABLE_PRIVILEGES,
+          ASSERTION_PRIVILEGES);
 
   // Merge all entity specific resource privileges to create a superset of all resource privileges
   public static final ResourcePrivileges ALL_RESOURCE_PRIVILEGES =
@@ -1375,6 +1453,36 @@ public class PoliciesConfig {
                           ApiOperation.EXISTS,
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
                       .build())
+              // Standard ENTITY privileges, plus MANAGE_GLOBAL_SEARCH_TEMPLATES for writes so a
+              // manager can write global templates through the entity API. Which templates a writer
+              // may change is decided per template by SearchTemplateValidator.
+              .put(
+                  Constants.SEARCH_TEMPLATE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(
+                              CREATE_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.READ,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.READ))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(
+                              EDIT_ENTITY_PRIVILEGE, MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(
+                              DELETE_ENTITY_PRIVILEGE, MANAGE_GLOBAL_SEARCH_TEMPLATES))
+                      .put(
+                          ApiOperation.EXECUTE,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXECUTE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
               .put(
                   Constants.SECRETS_ENTITY_NAME,
                   ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
@@ -1382,6 +1490,66 @@ public class PoliciesConfig {
                       .put(ApiOperation.READ, Disjunctive.disjoint(MANAGE_SECRETS_PRIVILEGE))
                       .put(ApiOperation.UPDATE, Disjunctive.disjoint(MANAGE_SECRETS_PRIVILEGE))
                       .put(ApiOperation.DELETE, Disjunctive.disjoint(MANAGE_SECRETS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
+                  // Connection details hold an encrypted credentials blob. The GraphQL connection
+                  // APIs already require MANAGE_CONNECTIONS; without this entry the generic entity
+                  // APIs return the blob to any user with the default view privileges.
+                  Constants.DATAHUB_CONNECTION_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(ApiOperation.CREATE, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(ApiOperation.READ, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(ApiOperation.UPDATE, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(ApiOperation.DELETE, Disjunctive.disjoint(MANAGE_CONNECTIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
+                  // Retention configuration is platform-wide and is managed by GMS with system
+                  // authorization; only system operators may read or change it through the generic
+                  // entity APIs.
+                  Constants.DATAHUB_RETENTION_ENTITY,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
+                  // Upgrade requests and results drive system-update and bootstrap steps (a result
+                  // marks a step as done). They are written by system-update and GMS with system
+                  // authorization; only system operators may read or change them through the
+                  // generic
+                  // entity APIs.
+                  Constants.DATA_HUB_UPGRADE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(MANAGE_SYSTEM_OPERATIONS_PRIVILEGE))
                       .put(
                           ApiOperation.EXISTS,
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
@@ -1490,6 +1658,45 @@ public class PoliciesConfig {
                           ApiOperation.EXISTS,
                           Disjunctive.disjoint(
                               MANAGE_STRUCTURED_PROPERTIES_PRIVILEGE,
+                              EXISTS_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              DELETE_ENTITY_PRIVILEGE,
+                              VIEW_ENTITY_PAGE_PRIVILEGE,
+                              SEARCH_PRIVILEGE))
+                      .build())
+              // Each operation is allowed by Manage Environments, or by the matching entity
+              // privilege, which a policy can scope to individual environments.
+              .put(
+                  Constants.CUSTOM_FABRIC_TYPE_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .put(
+                          ApiOperation.CREATE,
+                          Disjunctive.disjoint(
+                              CREATE_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.READ,
+                          Disjunctive.disjoint(
+                              VIEW_ENTITY_PAGE_PRIVILEGE,
+                              GET_ENTITY_PRIVILEGE,
+                              EDIT_ENTITY_PRIVILEGE,
+                              DELETE_ENTITY_PRIVILEGE,
+                              MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.UPDATE,
+                          Disjunctive.disjoint(
+                              EDIT_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.DELETE,
+                          Disjunctive.disjoint(
+                              DELETE_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXECUTE,
+                          Disjunctive.disjoint(
+                              EXECUTE_ENTITY_PRIVILEGE, MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE))
+                      .put(
+                          ApiOperation.EXISTS,
+                          Disjunctive.disjoint(
+                              MANAGE_CUSTOM_FABRIC_TYPES_PRIVILEGE,
                               EXISTS_ENTITY_PRIVILEGE,
                               EDIT_ENTITY_PRIVILEGE,
                               DELETE_ENTITY_PRIVILEGE,

@@ -85,7 +85,7 @@ or after a fresh clone.
 Set `AGENT_MODE=1` to get machine-readable JSON test reports at `smoke-test/build/test-report.json`:
 
 ```bash
-AGENT_MODE=1 scripts/dev/datahub-dev.sh test tests/test_system_info.py
+AGENT_MODE=1 scripts/dev/datahub-dev.sh test tests/e2e/test_system_info.py
 ```
 
 For the frontend pre-completion checklist (lint, Vitest), see

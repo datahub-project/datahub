@@ -15,34 +15,63 @@ import json
 import logging
 import re
 import time
-from dataclasses import field
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from typing import Any, Dict, Generator, Iterable, Optional, cast
+from typing import Any, Dict, Generator, Iterable, Mapping, Optional, cast
+
+import requests
 
 from datahub.configuration.common import GraphError, OperationalError
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
+    capability,
     config_class,
     platform_name,
     support_status,
 )
-from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.api.source import (
+    CapabilityReport,
+    SourceCapability,
+    SourceReport,
+    TestableSource,
+    TestConnectionReport,
+)
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import DatahubClientConfig
+from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
+from datahub.ingestion.graph.openapi import EntityAspects
 from datahub.ingestion.source.datahub_documents.datahub_documents_config import (
     DataHubDocumentsSourceConfig,
 )
 from datahub.ingestion.source.datahub_documents.document_chunking_state_handler import (
     DocumentChunkingStateHandler,
 )
+from datahub.ingestion.source.datahub_documents.document_embedding import (
+    is_below_embed_minimum,
+    resolve_embed_text,
+)
 from datahub.ingestion.source.datahub_documents.document_indexing_lock import (
     DocumentIndexingLock,
 )
-from datahub.ingestion.source.datahub_documents.text_partitioner import TextPartitioner
+from datahub.ingestion.source.datahub_documents.source_markers import (
+    DOCUMENT_TEXT_WATCH_KEYS,
+    build_refresh_marker,
+    deletion_token,
+    marker_tokens,
+    profile_state,
+    refresh_due,
+    source_token,
+    unwrap_avro_union,
+    watch_key_tokens,
+)
+from datahub.ingestion.source.datahub_documents.text_partitioner import (
+    PartitionTimeoutError,
+    TextPartitioner,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfig,
     StatefulIngestionConfigBase,
@@ -58,7 +87,12 @@ from datahub.ingestion.source.unstructured.chunking_source import (
     DocumentChunkingSource,
     compute_source_text_sha256,
 )
+from datahub.ingestion.source.unstructured.embedding_target import (
+    model_storage_key,
+    resolve_embedding_target,
+)
 from datahub.ingestion.source.unstructured.event_consumer import DocumentEventConsumer
+from datahub.metadata.schema_classes import SemanticSourceTokenClass
 
 logger = logging.getLogger(__name__)
 
@@ -71,13 +105,32 @@ EMBED_SOURCE_ASPECT_NAMES = ("documentInfo", "semanticText")
 # Source types whose documents DataHub owns and embeds itself. SYSTEM marks
 # documents managed by the platform rather than created by users.
 DATAHUB_OWNED_SOURCE_TYPES = ("NATIVE", "SYSTEM")
+PARTITION_TIMEOUT_SKIP_REASON = "PARTITION_TIMEOUT"
+
+
+@dataclass(frozen=True)
+class _AspectRead:
+    """An aspect payload and the source token of the version that was read."""
+
+    value: dict[str, Any]
+    token: Optional[SemanticSourceTokenClass]
+
+
+@dataclass(frozen=True)
+class _OverrideRead:
+    """The standalone semanticText override as read. ``confirmed_absent`` is true only
+    when the read completed and found no aspect, so a failed read is never taken for a
+    deletion."""
+
+    read: Optional[_AspectRead]
+    confirmed_absent: bool
 
 
 class DocumentEnumerationError(Exception):
     """Raised when document enumeration or hydration breaks systemically.
 
-    Distinct from ``GraphError``, which hydration treats as a per-document data
-    problem worth retrying URN by URN. This one means the document set can no
+    Distinct from a single document failing to read, which hydration retries URN
+    by URN. This one means the document set can no
     longer be trusted, so the run must abort rather than embed a silent subset.
     """
 
@@ -93,9 +146,11 @@ class DataHubDocumentsReport(StatefulIngestionReport):
     num_documents_skipped_empty: int = 0
     num_documents_skipped_existing_embeddings: int = 0
     num_documents_skipped_orphaned: int = 0
+    num_documents_partition_timeout: int = 0
     num_documents_pruned_from_state: int = 0
     num_chunks_created: int = 0
     lock_skipped_run: bool = False
+    skipped_server_generates_embeddings: bool = False
     num_embeddings_generated: int = 0
     num_embedding_failures: int = 0
     embedding_failures: list[str] = field(default_factory=list)
@@ -134,6 +189,10 @@ class DataHubDocumentsReport(StatefulIngestionReport):
         """Report a URN skipped because it has no resolvable backing entity."""
         self.num_documents_skipped_orphaned += 1
 
+    def report_partition_timeout(self) -> None:
+        """Report a document skipped because partitioning exceeded the time limit."""
+        self.num_documents_partition_timeout += 1
+
     def report_embeddings_generated(self, count: int) -> None:
         self.num_embeddings_generated += count
 
@@ -144,7 +203,8 @@ class DataHubDocumentsReport(StatefulIngestionReport):
 @platform_name("DataHubDocuments", id="datahub-documents")
 @support_status(SupportStatus.ALPHA)
 @config_class(DataHubDocumentsSourceConfig)
-class DataHubDocumentsSource(StatefulIngestionSourceBase):
+@capability(SourceCapability.TEST_CONNECTION, "Checks semantic embedding availability")
+class DataHubDocumentsSource(StatefulIngestionSourceBase, TestableSource):
     """
     Extract Document entities from DataHub and generate semantic embeddings for semantic search.
 
@@ -205,7 +265,9 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             self.graph = DataHubGraph(config=graph_config)
 
         # Initialize text partitioner
-        self.text_partitioner = TextPartitioner()
+        self.text_partitioner = TextPartitioner(
+            timeout_seconds=self.config.partition_timeout_seconds
+        )
 
         # Initialize chunking/embedding sub-component (same pattern as NotionSource)
         chunking_config = DocumentChunkingSourceConfig(
@@ -272,6 +334,49 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         )
 
     @staticmethod
+    def test_connection(config_dict: dict) -> TestConnectionReport:
+        graph: Optional[DataHubGraph] = None
+        try:
+            config = DataHubDocumentsSourceConfig.model_validate(config_dict)
+            graph = DataHubGraph(
+                config=DatahubClientConfig(
+                    server=config.datahub.server,
+                    token=config.datahub.token.get_secret_value()
+                    if config.datahub.token
+                    else None,
+                )
+            )
+            graph.test_connection()
+            try:
+                embedding = DocumentChunkingSource.resolve_embedding_config(
+                    config.embedding, graph, fail_on_lookup_error=True
+                )
+                capability_report = DocumentChunkingSource.test_embedding_capability(
+                    embedding, graph=graph
+                )
+            except Exception as error:
+                capability_report = CapabilityReport(
+                    capable=False,
+                    failure_reason=str(error),
+                    mitigation_message="Check the embedding configuration. Use a provider with its own credentials if server embeddings are unavailable.",
+                )
+            return TestConnectionReport(
+                basic_connectivity=CapabilityReport(capable=True),
+                capability_report={"semantic_search": capability_report},
+            )
+        except Exception as error:
+            return TestConnectionReport(
+                basic_connectivity=CapabilityReport(
+                    capable=False,
+                    failure_reason=str(error),
+                    mitigation_message="Check the DataHub connection and embedding configuration. Use a provider with its own credentials if server embeddings are unavailable.",
+                )
+            )
+        finally:
+            if graph is not None:
+                graph.close()
+
+    @staticmethod
     def _default_lock_id(pipeline_name: Optional[str]) -> str:
         """Derive a clean, per-source lock id from the pipeline name.
 
@@ -330,6 +435,18 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         """Main entry point - route to batch or event mode."""
+        if (
+            self.chunking_source.config.embedding is not None
+            and self.chunking_source.config.embedding._server_generates_embeddings
+        ):
+            self.report.skipped_server_generates_embeddings = True
+            self.report.event_not_produced_warn = False
+            logger.info(
+                "Skipping datahub-documents run because the DataHub server generates "
+                "embeddings for the active semantic search profile itself."
+            )
+            return
+
         # Acquire the distributed lock before doing any work so overlapping scheduled
         # runs do not duplicate scroll + indexing work. If another run holds it, exit
         # cleanly without processing (this is expected, not a failure).
@@ -345,6 +462,7 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             return
 
         try:
+            self.chunking_source.verify_embedding_service()
             if self.config.event_mode.enabled:
                 yield from self._process_event_mode()
             else:
@@ -413,7 +531,9 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 self.config.incremental.enabled
                 and not self.config.incremental.force_reprocess
             ):
-                if not self._should_process(doc["urn"], doc.get("text", "")):
+                if not self._should_process(
+                    doc["urn"], doc.get("text", ""), doc.get("refresh_due", False)
+                ):
                     logger.debug(
                         f"Skipping document {doc['urn']} (unchanged content hash)"
                     )
@@ -501,8 +621,10 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         Yields:
             MetadataWorkUnit objects for the document if it should be processed, empty otherwise
         """
-        entity_urn = event.get("entityUrn")
-        aspect_name = event.get("aspectName")
+        # Nullable MCL fields arrive Avro-JSON encoded, so a string is wrapped:
+        # {"string": "documentInfo"}. The consumer unwraps aspectName only to filter.
+        entity_urn = unwrap_avro_union(event.get("entityUrn"))
+        aspect_name = unwrap_avro_union(event.get("aspectName"))
         aspect_data = event.get("aspect")
 
         if not entity_urn or not aspect_name:
@@ -511,6 +633,10 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
 
         if aspect_name not in EMBED_SOURCE_ASPECT_NAMES:
             return
+
+        # Read before the source aspects below: the marker and profile must be no newer
+        # than the source reads they are compared with.
+        semantic = self._read_semantic_content(entity_urn)
 
         # Parse aspect data (handles Avro union wrapping)
         try:
@@ -522,15 +648,37 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             )
             return
 
+        # Whether this write changed the text a profile watches. The marker that records the
+        # change can lag this event, so the event is judged from its own previous value too.
+        watched_text_moved = self._watched_text_moved(
+            aspect_name, aspect_dict, event.get("previousAspectValue")
+        )
+
+        # Tokens of the aspect versions the embedded text is read from, by aspect
+        # name. The event's own aspect is a read of that version. A delete has no
+        # system metadata of its own, so its token comes from the version it removed.
+        if unwrap_avro_union(event.get("changeType")) == "DELETE":
+            own_token = deletion_token(event.get("previousSystemMetadata"))
+        else:
+            own_token = source_token(event.get("systemMetadata"))
+        aspect_tokens: Dict[str, Optional[SemanticSourceTokenClass]] = {
+            aspect_name: own_token
+        }
+        # Watch-key tokens with no aspect read behind them: the deletion token of an
+        # override that is absent now (see _carried_override_token).
+        carried_tokens: Dict[str, SemanticSourceTokenClass] = {}
+
         if aspect_name == "semanticText":
             # The event carries the override; the document body and source type
             # live on documentInfo, so fetch it.
-            info_dict = self._fetch_document_info_dict(entity_urn)
-            if info_dict is None:
+            info_read = self._read_document_info(entity_urn)
+            if info_read is None:
                 logger.debug(
                     f"semanticText event for {entity_urn} without readable documentInfo, skipping"
                 )
                 return
+            info_dict = info_read.value
+            aspect_tokens["documentInfo"] = info_read.token
             raw_info_contents = info_dict.get("contents")
             override_text = aspect_dict.get("text")
             if raw_info_contents is None and not override_text:
@@ -548,15 +696,17 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             aspect_dict = info_dict
         else:
             # documentInfo event: the override (if any) lives in the standalone
-            # semanticText aspect, so fetch it.
+            # semanticText aspect, so fetch it. The marker is read before any source
+            # aspect, so a token it holds is no newer than the reads that follow.
+            prior_tokens = marker_tokens(semantic)
             raw_contents = aspect_dict.get("contents")
             if raw_contents is None:
                 # Partial event payload with no contents: fall back to fetching the full
                 # aspect (mirroring the semanticText branch) so a document whose only
                 # event was partial is not silently dropped until some later event.
-                info_dict = self._fetch_document_info_dict(entity_urn)
-                raw_contents = info_dict.get("contents") if info_dict else None
-                if info_dict is None or raw_contents is None:
+                info_read = self._read_document_info(entity_urn)
+                raw_contents = info_read.value.get("contents") if info_read else None
+                if info_read is None or raw_contents is None:
                     # Genuinely unreadable body: skip without stamping a skip marker from
                     # content we could not read.
                     logger.debug(
@@ -565,15 +715,27 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                     )
                     return
                 # Downstream source-type filtering reads from the documentInfo shape.
-                aspect_dict = info_dict
+                aspect_dict = info_read.value
+                aspect_tokens["documentInfo"] = info_read.token
             contents = dict(raw_contents)
-            contents["semanticText"] = self._fetch_semantic_text(entity_urn)
+            override = self._read_semantic_text(entity_urn)
+            contents["semanticText"] = (
+                override.read.value.get("text") if override.read is not None else None
+            )
+            aspect_tokens["semanticText"] = (
+                override.read.token if override.read is not None else None
+            )
+            # Only a read that confirmed the override is gone carries its deletion token.
+            # A failed read says nothing about the override, so the body is embedded
+            # without one.
+            if override.confirmed_absent:
+                carried_tokens = self._carried_override_token(prior_tokens)
 
-        # semanticText overrides text as the embedding source; see _resolve_embed_text.
+        # semanticText overrides text as the embedding source; see resolve_embed_text.
         # Empty text is NOT an early return: _process_single_document emits a skip marker
         # for it (and for too-short text) so the document is classified rather than
         # silently invisible, and incremental state stops re-visiting it.
-        text = self._resolve_embed_text(contents)
+        text = resolve_embed_text(contents)
 
         # Filter by source type (NATIVE vs EXTERNAL)
         # Default to NATIVE if source or sourceType is not set (backward compatibility with old documents)
@@ -597,18 +759,30 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             self.report.report_document_skipped_existing_embeddings()
             return
 
+        source_tokens = {
+            **watch_key_tokens(aspect_tokens),
+            **carried_tokens,
+        }
+
         # Check if we should process (incremental mode)
         if (
             self.config.incremental.enabled
             and not self.config.incremental.force_reprocess
         ):
-            if not self._should_process(entity_urn, text):
+            if not self._should_process(
+                entity_urn, text, watched_text_moved or self._refresh_due(semantic)
+            ):
                 logger.debug(f"Skipping document {entity_urn} (unchanged content hash)")
                 self.report.report_document_skipped_unchanged()
                 return
 
         # Build document dict
-        doc = {"urn": entity_urn, "text": text, "source_type": source_type}
+        doc = {
+            "urn": entity_urn,
+            "text": text,
+            "source_type": source_type,
+            "source_tokens": source_tokens,
+        }
         self.report.report_document_fetched()
 
         # Process document and yield work units
@@ -699,7 +873,7 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 yield from self._process_batch_mode()
                 return
 
-        except DocumentEnumerationError:
+        except (DocumentEnumerationError, ServerEmbeddingRunError):
             # A batch fallback above aborted systemically and already reported a
             # specific failure. Falling back again would replay a full
             # enumeration + hydration storm against GMS for the same outcome.
@@ -744,43 +918,129 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         else:
             return {}
 
-    def _fetch_semantic_text(self, document_urn: str) -> Optional[str]:
-        """Read the standalone semanticText aspect (curated embedding-source
-        override), or None when absent.
+    def _read_document_aspects(
+        self, document_urn: str, aspect_names: list[str]
+    ) -> EntityAspects:
+        """Read aspects with their system metadata in one OpenAPI v3 batchGet, so the
+        text and the token that describes its version come from the same read."""
+        return self.graph.get_entities(
+            "document", [document_urn], aspects=aspect_names, with_system_metadata=True
+        ).get(document_urn, {})
+
+    def _read_semantic_text(self, document_urn: str) -> _OverrideRead:
+        """Read the standalone semanticText aspect (curated embedding-source override).
 
         On read failure we fall back to embedding the document body: a transient
         wrong embed self-corrects on a later run because incremental state hashes
-        the embedded value.
+        the embedded value. The result says whether the absence was confirmed.
         """
-        from datahub.metadata.schema_classes import SemanticTextClass
-
         try:
-            aspect = self.graph.get_aspect(
-                entity_urn=document_urn, aspect_type=SemanticTextClass
-            )
+            aspects = self._read_document_aspects(document_urn, ["semanticText"])
         except Exception as e:
             logger.warning(
                 f"Failed to read semanticText for {document_urn}: {e}; "
                 "embedding document text."
             )
-            return None
-        return aspect.text if aspect else None
+            return _OverrideRead(read=None, confirmed_absent=False)
+        read = aspects.get("semanticText")
+        if read is None:
+            return _OverrideRead(read=None, confirmed_absent=True)
+        aspect, system_metadata = read
+        return _OverrideRead(
+            read=_AspectRead(aspect.to_obj(), source_token(system_metadata)),
+            confirmed_absent=False,
+        )
 
-    def _fetch_document_info_dict(self, document_urn: str) -> Optional[dict[str, Any]]:
+    def _read_document_info(self, document_urn: str) -> Optional[_AspectRead]:
         """Read the documentInfo aspect as a dict (the MCL payload shape), or
         None when absent or unreadable."""
-        from datahub.metadata.schema_classes import DocumentInfoClass
-
         try:
-            aspect = self.graph.get_aspect(
-                entity_urn=document_urn, aspect_type=DocumentInfoClass
-            )
+            aspects = self._read_document_aspects(document_urn, ["documentInfo"])
         except Exception as e:
             logger.warning(
                 f"Failed to read documentInfo for {document_urn}: {e}; skipping event."
             )
             return None
-        return aspect.to_obj() if aspect else None
+        read = aspects.get("documentInfo")
+        if read is None:
+            return None
+        aspect, system_metadata = read
+        return _AspectRead(aspect.to_obj(), source_token(system_metadata))
+
+    def _read_semantic_content(self, document_urn: str) -> Optional[Mapping[str, Any]]:
+        """The document's stored semanticContent, {} when it has none, or None when it
+        cannot be read. None makes the profile due for re-embedding: an unreadable
+        profile cannot be shown current."""
+        try:
+            aspects = self._read_document_aspects(document_urn, ["semanticContent"])
+        except Exception as e:
+            logger.warning(
+                f"Failed to read semanticContent for {document_urn}: {e}; "
+                "re-embedding the document this run."
+            )
+            return None
+        read = aspects.get("semanticContent")
+        if read is None:
+            return {}
+        return read[0].to_obj()
+
+    def _refresh_due(self, semantic: Optional[Mapping[str, Any]]) -> bool:
+        """Whether the stored profile must be re-embedded though its text is unchanged.
+
+        Checked outside the content hash, so a title-only version bump of the source
+        aspects does not re-embed, while a watched edit that moved the marker past the
+        profile does, even when the text is the same again (an A to B to A edit).
+        """
+        if semantic is None:
+            return True
+        model_key = self.chunking_source.get_model_embedding_key()
+        if model_key is None:
+            return False
+        return refresh_due(profile_state(semantic, model_key), marker_tokens(semantic))
+
+    def _watched_text_moved(
+        self, aspect_name: str, aspect: Mapping[str, Any], previous_value: Any
+    ) -> bool:
+        """Whether this write changed the text a profile watches, judged from the MCL's
+        previous value. A title or other unwatched edit leaves the watched text unchanged.
+
+        The marker that records a watched edit can land after this event, and an unchanged
+        embedded text matches the checkpoint hash. The event would then be skipped and the
+        profile would stay not current. A write without a previous value is not judged here,
+        so the marker and hash decide as before.
+        """
+        if previous_value is None:
+            return False
+        try:
+            previous = self._parse_mcl_aspect(previous_value)
+            if aspect_name == "documentInfo":
+                return (previous.get("contents") or {}).get("text") != (
+                    aspect.get("contents") or {}
+                ).get("text")
+            if aspect_name == "semanticText":
+                return previous.get("text") != aspect.get("text")
+        except Exception as e:
+            logger.warning(
+                f"Failed to read the previous {aspect_name} value: {e}; "
+                "the marker and hash decide."
+            )
+        return False
+
+    @staticmethod
+    def _carried_override_token(
+        prior_tokens: Mapping[str, SemanticSourceTokenClass],
+    ) -> Dict[str, SemanticSourceTokenClass]:
+        """The override's watch key with the token the marker held before the source
+        aspects were read, for an override that is absent now.
+
+        A deleted override leaves its deletion token on the marker. Without it the
+        re-embedded body profile would not cover that key and would stay not current.
+        Only a token the marker already holds is carried, so a later edit still moves
+        the key forward and marks the profile not current.
+        """
+        key = DOCUMENT_TEXT_WATCH_KEYS["semanticText"]
+        token = prior_tokens.get(key)
+        return {key: token} if token is not None else {}
 
     def _extract_platform_from_aspect(
         self, aspect_dict: dict[str, Any]
@@ -1021,8 +1281,8 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 return parts[-1]
         return None
 
-    # URNs hydrated per GraphQL request. Kept modest so a single response stays
-    # within GMS's GraphQL limits even for large documents.
+    # URNs hydrated per batchGet request. Kept modest so a single response stays
+    # within GMS's response limits even for large documents.
     #
     # Deliberately fixed and independent of the configurable `scroll_batch_size`:
     # that one sizes an Elasticsearch page of URNs (cheap, tuned for scroll
@@ -1054,8 +1314,8 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             if self.config.document_urns and urn not in self.config.document_urns:
                 continue
 
-            # Extract text content (GraphQL returns null for missing aspects).
-            # semanticText overrides text as the embedding source; see _resolve_embed_text.
+            # Extract text content (a missing aspect leaves its field null).
+            # semanticText overrides text as the embedding source; see resolve_embed_text.
             info = entity.get("info") or {}
             contents = info.get("contents")
             if contents is None:
@@ -1063,7 +1323,7 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 # document with empty text: skip silently rather than stamping a skip
                 # marker onto an entity whose content we could not read.
                 continue
-            text = self._resolve_embed_text(contents)
+            text = resolve_embed_text(contents)
 
             # Default to NATIVE when sourceType is absent (older documents).
             source = info.get("source") or {}
@@ -1080,7 +1340,13 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
 
             num_documents += 1
             self.report.report_document_fetched()
-            yield {"urn": urn, "text": text, "source_type": source_type}
+            yield {
+                "urn": urn,
+                "text": text,
+                "source_type": source_type,
+                "source_tokens": entity.get("source_tokens") or {},
+                "refresh_due": entity.get("refresh_due", False),
+            }
 
         logger.info(
             f"Fetched {num_documents} documents with text content from platforms: {self.config.platform_filter}"
@@ -1247,6 +1513,123 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         # checkpoint commits even when the run fails, so this can't rely on that.
         self._enumeration_complete = not truncated
 
+    # Aspects a document's embed text, source type and platform are read from.
+    _HYDRATE_ASPECT_NAMES = ["documentInfo", "semanticText", "dataPlatformInstance"]
+
+    # HTTP statuses that mean GMS is unreachable or rejecting this caller, so a
+    # per-URN retry would repeat the same failure. A plain 500 is left out on purpose:
+    # a single document GMS cannot serialize fails its whole batch that way, and the
+    # per-URN retry is what isolates it.
+    _HYDRATE_ABORT_HTTP_STATUSES = frozenset({401, 403, 502, 503, 504})
+
+    def _document_from_aspects(
+        self,
+        urn: str,
+        aspects: EntityAspects,
+        semantic: Optional[Mapping[str, Any]] = None,
+    ) -> dict[str, Any]:
+        """Shape batchGet aspects as the entity dict the batch-mode filters read,
+        plus the source tokens of the aspect versions the text came from and whether
+        the stored profile is due for re-embedding.
+
+        ``semantic`` is the stored semanticContent read before ``aspects``, None when it
+        could not be read. Its marker supplies the deletion token of an override that is
+        absent (see _carried_override_token)."""
+        entity: dict[str, Any] = {"urn": urn, "info": None}
+        aspect_tokens: Dict[str, Optional[SemanticSourceTokenClass]] = {}
+
+        info_read = aspects.get("documentInfo")
+        if info_read is not None:
+            info_aspect, info_metadata = info_read
+            info = info_aspect.to_obj()
+            contents = info.get("contents")
+            aspect_tokens["documentInfo"] = source_token(info_metadata)
+            semantic_read = aspects.get("semanticText")
+            if contents is not None and semantic_read is not None:
+                contents["semanticText"] = semantic_read[0].to_obj().get("text")
+                aspect_tokens["semanticText"] = source_token(semantic_read[1])
+            entity["info"] = info
+
+        platform_read = aspects.get("dataPlatformInstance")
+        if platform_read is not None:
+            entity["dataPlatformInstance"] = {
+                "platform": {"urn": platform_read[0].to_obj().get("platform")}
+            }
+
+        source_tokens = watch_key_tokens(aspect_tokens)
+        if semantic is not None and aspects.get("semanticText") is None:
+            source_tokens.update(self._carried_override_token(marker_tokens(semantic)))
+        entity["source_tokens"] = source_tokens
+        entity["refresh_due"] = self._refresh_due(semantic)
+        return entity
+
+    def _read_semantic_content_batch(
+        self, urns: list[str]
+    ) -> Optional[Dict[str, Mapping[str, Any]]]:
+        """The stored semanticContent of each URN, read before the source aspects.
+
+        None when the read fails, so every document in the batch is due for re-embedding.
+        A down GMS is still reported by the source-aspect read that follows.
+        """
+        try:
+            markers = self.graph.get_entities(
+                "document", urns, aspects=["semanticContent"]
+            )
+        except Exception as e:
+            logger.warning(
+                f"Failed to read semanticContent for {len(urns)} document(s): {e}; "
+                "re-embedding these documents this run."
+            )
+            return None
+        semantic: Dict[str, Mapping[str, Any]] = {}
+        for urn, aspects in markers.items():
+            read = aspects.get("semanticContent")
+            semantic[urn] = read[0].to_obj() if read is not None else {}
+        return semantic
+
+    def _read_documents(self, urns: list[str]) -> Dict[str, dict[str, Any]]:
+        """Read documents in one OpenAPI v3 batchGet, keyed by URN.
+
+        A URN with no stored aspects is absent from the result. Connection and
+        timeout failures, and HTTP statuses in ``_HYDRATE_ABORT_HTTP_STATUSES``,
+        raise ``OperationalError``; any other failure propagates so the caller can
+        retry the batch one URN at a time.
+        """
+        # Semantic state first: the source aspects below must be read no earlier than
+        # the marker that describes them (see _read_semantic_content_batch).
+        semantic_by_urn = self._read_semantic_content_batch(urns)
+        try:
+            entities = self.graph.get_entities(
+                "document",
+                urns,
+                aspects=self._HYDRATE_ASPECT_NAMES,
+                with_system_metadata=True,
+            )
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+            raise OperationalError(
+                "Document hydration could not reach GMS", {"urns": len(urns)}
+            ) from e
+        except requests.exceptions.HTTPError as e:
+            # raise_for_status() in get_entities surfaces HTTP failures unwrapped.
+            # `is not None` because a Response is falsy for any 4xx/5xx status.
+            status = e.response.status_code if e.response is not None else None
+            if status in self._HYDRATE_ABORT_HTTP_STATUSES:
+                raise OperationalError(
+                    f"Document hydration was refused by GMS with HTTP {status}",
+                    {"urns": len(urns)},
+                ) from e
+            raise
+        requested = set(urns)
+        return {
+            urn: self._document_from_aspects(
+                urn,
+                aspects,
+                None if semantic_by_urn is None else semantic_by_urn.get(urn, {}),
+            )
+            for urn, aspects in entities.items()
+            if urn in requested
+        }
+
     def _hydrate_documents(self, urns: Iterable[str]) -> Iterable[dict[str, Any]]:
         """Resolve document URNs to entities in batches.
 
@@ -1254,40 +1637,14 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         catalog is never materialized: enumeration and hydration interleave, one
         batch at a time.
 
-        Uses the nullable ``entities(urns:)`` query: an orphaned URN comes back
-        as null and is counted and skipped, instead of aborting the run as the
-        non-null ``SearchResult.entity`` in ``scrollAcrossEntities`` would.
-        """
-        query = """
-        query hydrateDocuments($urns: [String!]!) {
-          entities(urns: $urns) {
-            urn
-            type
-            ... on Document {
-              info {
-                contents {
-                  text
-                  semanticText
-                }
-                customProperties {
-                  key
-                  value
-                }
-                source {
-                  sourceType
-                }
-              }
-              dataPlatformInstance {
-                platform {
-                  urn
-                }
-              }
-            }
-          }
-        }
+        Reads aspects through OpenAPI v3 batchGet rather than GraphQL, because only
+        it returns each aspect's system metadata, which holds the source tokens.
+        An orphaned URN has no stored aspects, so it is absent from the response;
+        it is counted and skipped instead of aborting the run as the non-null
+        ``SearchResult.entity`` in ``scrollAcrossEntities`` would.
         """
         urn_iter = iter(urns)
-        # Whether an all-null batch means a serving problem or just orphans can
+        # Whether an all-orphan batch means a serving problem or just orphans can
         # only be judged across the whole run, so track both run-wide.
         resolved_any = False
         first_all_null_urn: Optional[str] = None
@@ -1301,36 +1658,35 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 self.lock.heartbeat()
 
             try:
-                response = self.graph.execute_graphql(query, {"urns": batch})
+                entities_by_urn = self._read_documents(batch)
             except OperationalError:
                 # Transport/outage error — abort rather than silently skipping
                 # every document (which would report success with 0 embeddings).
                 raise
-            except GraphError as batch_error:
-                # One document with an unexpected null in a non-null field (e.g.
-                # DocumentContent.text) makes GMS fail the whole batch. Retry the
-                # batch one URN at a time so a single bad document can't drop the
-                # rest.
+            except Exception as batch_error:
+                # One document GMS cannot serialize fails the whole batch. Retry
+                # the batch one URN at a time so a single bad document can't drop
+                # the rest.
                 logger.warning(
                     f"Batch hydration failed for {len(batch)} URN(s); retrying individually"
                 )
                 hydrated_any = False
-                for entity in self._hydrate_individually(query, batch):
+                for entity in self._hydrate_individually(batch):
                     hydrated_any = True
                     resolved_any = True
                     yield entity
                 if not hydrated_any:
                     # Every URN in the batch failed the same way — a systemic
-                    # error (typically a GraphQL schema mismatch, e.g. the GMS is
-                    # missing a queried field), not per-document data. Abort:
-                    # continuing would repeat batch-fail plus a per-URN retry
-                    # storm for every remaining batch, hammering GMS with O(N)
-                    # doomed requests before the run finally ends.
+                    # error (an unsupported request or an authorization failure),
+                    # not per-document data. Abort: continuing would repeat
+                    # batch-fail plus a per-URN retry storm for every remaining
+                    # batch, hammering GMS with O(N) doomed requests before the
+                    # run finally ends.
                     self.report.failure(
                         title="Document hydration failed for an entire batch",
                         message="Every URN in a hydration batch failed to resolve; "
-                        "this usually means a GraphQL schema mismatch (the GMS is "
-                        "missing a queried field) rather than per-document issues.",
+                        "this usually means GMS is rejecting the request (for example "
+                        "an authorization failure) rather than per-document issues.",
                         context=batch[0],
                     )
                     raise DocumentEnumerationError(
@@ -1338,48 +1694,22 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                     ) from batch_error
                 continue
 
-            entities = response.get("entities") or []
-            if len(entities) != len(batch):
-                # GMS returns exactly one (possibly null) slot per requested URN —
-                # BatchGetEntitiesResolver sizes its array from the input list. Any
-                # other length means the response cannot be aligned with the
-                # request, so nothing in it is trustworthy. That includes an empty
-                # list, which would otherwise read as a batch of orphans.
-                self.report.failure(
-                    title="Document hydration returned an unexpected entity count",
-                    message="GMS returned a different number of entities than URNs "
-                    "requested, so the hydrated document set is incomplete.",
-                    context=f"requested={len(batch)}, returned={len(entities)}",
-                )
-                raise DocumentEnumerationError(
-                    "entities(urns:) length did not match the hydration batch"
-                )
-
-            # Match on each entity's own URN rather than zipping positionally: a
-            # reordered response would otherwise attribute one document's content
-            # to another URN. Requested URNs with no entity in the response are
-            # counted as orphans, never silently dropped.
-            entities_by_urn = {
-                entity["urn"]: entity
-                for entity in entities
-                if entity and entity.get("urn")
-            }
             if entities_by_urn:
                 resolved_any = True
             else:
-                # Right length, but every slot came back null. On its own this is
-                # orphan drift, not a serving problem: enumeration is ordered by
-                # URN, so orphans sharing a prefix (e.g. a family of documents
-                # hard-deleted together) are contiguous and can fill whole
-                # batches. Warn and keep going; whether it was really a serving
-                # problem is decided once the run has seen every batch, below.
+                # Nothing in the batch resolved. On its own this is orphan drift,
+                # not a serving problem: enumeration is ordered by URN, so orphans
+                # sharing a prefix (e.g. a family of documents hard-deleted
+                # together) are contiguous and can fill whole batches. Warn and
+                # keep going; whether it was really a serving problem is decided
+                # once the run has seen every batch, below.
                 if first_all_null_urn is None:
                     first_all_null_urn = batch[0]
                 self.report.warning(
                     title="Document hydration resolved nothing in a batch",
-                    message="Every URN in a hydration batch resolved to null "
-                    "(a contiguous run of orphaned index entries); the batch was "
-                    "skipped and the run continues.",
+                    message="No URN in a hydration batch resolved to a stored "
+                    "document (a contiguous run of orphaned index entries); the "
+                    "batch was skipped and the run continues.",
                     context=batch[0],
                 )
             for urn in batch:
@@ -1396,37 +1726,28 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             # embedded nothing.
             self.report.failure(
                 title="Document hydration resolved nothing",
-                message="Every enumerated document URN resolved to null, which is "
+                message="Every enumerated document URN resolved to nothing, which is "
                 "usually a serving problem rather than every document being "
                 "orphaned; nothing was embedded.",
                 context=first_all_null_urn,
             )
 
-    def _hydrate_individually(
-        self, query: str, urns: list[str]
-    ) -> Iterable[dict[str, Any]]:
+    def _hydrate_individually(self, urns: list[str]) -> Iterable[dict[str, Any]]:
         """Hydrate URNs one at a time so a single un-resolvable document is
         skipped instead of failing its whole batch."""
         for urn in urns:
             try:
-                response = self.graph.execute_graphql(query, {"urns": [urn]})
+                entity = self._read_documents([urn]).get(urn)
             except OperationalError:
                 raise
-            except GraphError:
+            except Exception:
                 self.report.warning(
                     title="Skipped document that failed to hydrate",
-                    message="A document's content could not be resolved from GMS "
-                    "(a non-null field returned null); it was skipped.",
+                    message="A document's content could not be read from GMS; "
+                    "it was skipped.",
                     context=urn,
                 )
                 continue
-            # Match by URN for the same reason the batch path does, rather than
-            # trusting the first slot to be the document we asked for.
-            entities = response.get("entities") or []
-            entity = next(
-                (e for e in entities if e and e.get("urn") == urn),
-                None,
-            )
             if entity is None:
                 self._skip_orphaned(urn)
                 continue
@@ -1444,12 +1765,23 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             context=urn,
         )
 
-    def _should_process(self, document_urn: str, text: str) -> bool:
-        """Check if document should be processed based on content hash."""
+    def _should_process(
+        self,
+        document_urn: str,
+        text: str,
+        refresh_due: bool = False,
+    ) -> bool:
+        """Check if document should be processed based on content hash.
+
+        ``refresh_due`` is the stored profile's freshness check (see _refresh_due). It
+        overrides the hash, since the hash covers only the text and processing config.
+        """
         if (
             not self.config.incremental.enabled
             or self.config.incremental.force_reprocess
         ):
+            return True
+        if refresh_due:
             return True
 
         current_hash = self._calculate_text_hash(text)
@@ -1480,6 +1812,11 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         # server, so the recipe copy stays empty and server changes would never re-hash.
         embedding = self.chunking_source.config.embedding
         embedding_enabled = embedding.provider is not None
+        target = (
+            resolve_embedding_target(embedding, self.graph)
+            if embedding_enabled
+            else None
+        )
 
         fingerprint: Dict[str, Any] = {
             # Chunking affects chunk boundaries and structure
@@ -1498,8 +1835,8 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
             else None,
             # Embedding affects vector embeddings on chunks
             "embedding_enabled": embedding_enabled,
-            "embedding_provider": embedding.provider if embedding_enabled else None,
-            "embedding_model": embedding.model if embedding_enabled else None,
+            "embedding_provider": target.model_provider if target else None,
+            "embedding_model": target.model_id if target else None,
             # Partitioning affects how text is extracted
             "partition_strategy": self.config.partition_strategy,
         }
@@ -1517,37 +1854,19 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         # cls and mean pooling give different vectors from the same onnx model. Like
         # the chunk cap, only a non-default value is fingerprinted (normalized as the
         # provider does), so onnx documents hashed before this knob are not re-embedded.
-        if embedding.provider == "onnx":
-            pooling = (embedding.onnx_pooling or "cls").lower()
+        if target is not None and target.model_provider == "onnx":
+            pooling = target.onnx_pooling or "unknown_server_pooling"
             if pooling != "cls":
                 fingerprint["onnx_pooling"] = pooling
+        # The storage key names the semanticContent entry the vectors are written
+        # under. Only a key that differs from the model's default is fingerprinted,
+        # so default-key hashes recorded before this field stay valid; a custom key
+        # re-embeds once after upgrading (see breaking-changes.md).
+        if target is not None and target.model_embedding_key != model_storage_key(
+            target.model_id
+        ):
+            fingerprint["embedding_model_key"] = target.model_embedding_key
         return fingerprint
-
-    @staticmethod
-    def _resolve_embed_text(contents: Dict[str, Any]) -> str:
-        """Resolve the text to embed from a contents dict.
-
-        `semanticText` overrides `text` as the embedding source when present, so
-        a curated representation can drive retrieval while the full body stays in
-        `text`. The override lives in the standalone `semanticText` aspect: batch
-        mode still receives it under `contents` because the GraphQL surface maps
-        the aspect there, and event mode injects it into the dict before calling
-        this. Resolving here (rather than in the hash) means the content hash
-        tracks the embedded value: editing `semanticText` re-embeds, and a change
-        to `text` while `semanticText` is set does not.
-
-        A blank override counts as missing. `or` already handles `""`, but a
-        whitespace-only value is truthy, so it would win, and the callers'
-        `if not text` check does not catch it either. The document would then be
-        embedded as whitespace and could not be found, while a good body sat
-        unused in `text`. Only the emptiness check strips; the value itself is
-        returned as-is, so existing content hashes do not change.
-        """
-        semantic_text = contents.get("semanticText") or ""
-        if semantic_text.strip():
-            return semantic_text
-        text = contents.get("text") or ""
-        return text if text.strip() else ""
 
     def _calculate_text_hash(self, text: str) -> str:
         """Calculate hash of document content AND processing configuration.
@@ -1556,8 +1875,9 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         1. Content changes (text is different)
         2. Processing config changes (chunking enabled, embedding model changed, etc.)
 
-        Args:
-            text: Document text content
+        Source-aspect versions are not hashed. A title-only edit moves the source
+        version but not the embedded text, and a watched edit that moves the refresh
+        marker is caught by _refresh_due instead.
 
         Returns:
             SHA256 hash hex string
@@ -1588,11 +1908,17 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         empty documents are always skipped, but skip_empty_text=False keeps
         short-but-non-empty documents embeddable regardless of min_text_length.
         """
-        return not text or (
-            self.config.skip_empty_text and len(text) < self.config.min_text_length
+        return is_below_embed_minimum(
+            text,
+            min_text_length=self.config.min_text_length,
+            skip_empty_text=self.config.skip_empty_text,
         )
 
-    def _update_document_state(self, document_urn: str, text: str) -> None:
+    def _update_document_state(
+        self,
+        document_urn: str,
+        text: str,
+    ) -> None:
         """Update state after processing document."""
         content_hash = self._calculate_text_hash(text)
         last_processed = datetime.utcnow().isoformat()
@@ -1665,8 +1991,8 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         """Check whether the document already has a semanticContent aspect for the active model.
 
         Used to avoid recomputing embeddings when local incremental state is unavailable
-        (e.g. after an ingestion of external documents that were indexed in the source). Returns False if no embedding model is configured or
-        the aspect is absent for the current model key.
+        (e.g. after an ingestion of external documents that were indexed in the source). Returns False if no embedding model is configured,
+        the aspect is absent for the current model key, or that profile is only a skip marker.
         """
         from datahub.metadata.schema_classes import SemanticContentClass
 
@@ -1682,7 +2008,14 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 f"Failed to read semanticContent for {document_urn}: {e}; will process."
             )
             return False
-        return bool(aspect and aspect.embeddings and model_key in aspect.embeddings)
+        if not aspect or not aspect.embeddings:
+            return False
+        profile = aspect.embeddings.get(model_key)
+        # A skip marker is a profile with no vectors. Counting it as source-owned would
+        # leave an empty external document unchecked after it gains text.
+        return (
+            profile is not None and getattr(profile, "vectorState", None) != "SKIPPED"
+        )
 
     def _throttle_after_indexing(self) -> None:
         """Pause after indexing a document to smooth write load to GMS."""
@@ -1728,6 +2061,9 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
         Returns False when processing failed (the failure is swallowed and
         reported); returns True on success or a legitimate skip.
         """
+        # Source tokens are read with the document, so every profile this function writes,
+        # skips included, records the tokens its text was read at.
+        refresh_marker = build_refresh_marker(doc.get("source_tokens") or {})
         try:
             document_urn = doc["urn"]
             text = doc.get("text", "")
@@ -1744,6 +2080,7 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 yield self.chunking_source.build_skip_marker_workunit(
                     document_urn,
                     "EMPTY_TEXT" if not text else "BELOW_MIN_TEXT_LENGTH",
+                    refresh_marker=refresh_marker,
                 )
                 return True
 
@@ -1757,7 +2094,9 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 )
                 self.report.report_document_skipped()
                 yield self.chunking_source.build_skip_marker_workunit(
-                    document_urn, "NO_INDEXABLE_CONTENT"
+                    document_urn,
+                    "NO_INDEXABLE_CONTENT",
+                    refresh_marker=refresh_marker,
                 )
                 return True
 
@@ -1770,8 +2109,46 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
                 document_urn=document_urn,
                 elements=elements,
                 source_text_sha256=compute_source_text_sha256(text),
+                refresh_marker=refresh_marker,
             )
 
+        except ServerEmbeddingRunError:
+            raise
+        except PartitionTimeoutError:
+            document_urn = doc.get("urn", "unknown")
+            self.report.report_partition_timeout()
+            self.report.warning(
+                title="Document partitioning timed out",
+                message="Partitioning exceeded partition_timeout_seconds, so the document "
+                f"was skipped (limit {self.config.partition_timeout_seconds:g}s of CPU "
+                "time). With incremental processing on, it is not retried until its "
+                "content changes.",
+                context=document_urn,
+            )
+            # The marker drops this pipeline's embeddings, which were built from an
+            # earlier version of the text; leaving them would keep search matching
+            # content the document no longer has.
+            try:
+                marker = self.chunking_source.build_skip_marker_workunit(
+                    document_urn,
+                    PARTITION_TIMEOUT_SKIP_REASON,
+                    refresh_marker=refresh_marker,
+                )
+            except Exception as e:
+                self.report.report_document_failed()
+                self.report.warning(
+                    title="Failed to mark timed-out document",
+                    message="Could not write the partition-timeout skip marker; the "
+                    "document is retried next run.",
+                    context=document_urn,
+                    exc=e,
+                )
+                return False
+            yield marker
+            # Deterministic for this text, so return True: incremental state records the
+            # hash and the document is not retried (and does not cost another full time
+            # limit every run) until its content changes.
+            return True
         except Exception as e:
             if self.chunking_source.report.num_documents_limit_reached:
                 self.report.num_documents_limit_reached = True
@@ -1820,9 +2197,15 @@ class DataHubDocumentsSource(StatefulIngestionSourceBase):
 
     def close(self) -> None:
         """Cleanup resources."""
-        if self.config.incremental.enabled:
-            self._save_state()
-        # Safety net: release the lock if the work generator was never fully consumed.
-        if self.lock is not None:
-            self.lock.release()
-        super().close()
+        try:
+            self.chunking_source.close()
+        finally:
+            try:
+                if self.config.incremental.enabled:
+                    self._save_state()
+            finally:
+                # Safety net: release the lock if the work generator was never
+                # fully consumed, even when teardown above raised.
+                if self.lock is not None:
+                    self.lock.release()
+                super().close()
