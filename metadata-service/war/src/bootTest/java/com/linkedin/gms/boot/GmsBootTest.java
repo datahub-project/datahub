@@ -110,7 +110,7 @@ public class GmsBootTest {
             // GMS-only schedulers
             .requires(DailyReport.class)
             .requiresBeans("ingestionScheduler")
-            .check(AspectMigrationMutators.allRegistered(false))
+            .check(AspectMigrationMutators.allRegistered())
             .check(
                 HttpRoutes.mounted(
                     "",

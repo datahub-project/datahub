@@ -91,9 +91,7 @@ public class SystemUpdateBootTest {
         .profiles("upgrade")
         .web(WebApplicationType.NONE)
         .args("-u", "SystemUpdate")
-        .messaging(messaging)
-        // Chain membership is only populated with the flag on; check the full set.
-        .property("featureFlags.aspectMigrationMutatorEnabled", "true");
+        .messaging(messaging);
   }
 
   private static BootContract contract(Messaging messaging) {
@@ -105,7 +103,7 @@ public class SystemUpdateBootTest {
             .requiresBean("entityService", EntityServiceImpl.class)
             .requiresBeans("ebeanServer", "searchClusterRegistry", "systemOperationContext")
             // Every aspect migration mutator must run during the upgrade's aspect migrations.
-            .check(AspectMigrationMutators.allRegistered(true))
+            .check(AspectMigrationMutators.allRegistered())
             // Excluded by GeneralUpgradeConfiguration: serving-only and scheduled components.
             .forbids(ScheduledAnalyticsFactory.class, DailyReport.class)
             .forbidsBeans(

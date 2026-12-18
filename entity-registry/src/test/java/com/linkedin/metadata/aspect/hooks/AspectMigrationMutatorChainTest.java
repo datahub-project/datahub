@@ -6,11 +6,14 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
+import com.linkedin.common.OwnershipType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
@@ -428,6 +431,147 @@ public class AspectMigrationMutatorChainTest {
         "Disabled chain should not update schema version");
   }
 
+  @Test
+  public void testConstructedDisabled_readWriteNoOp() {
+    AspectMigrationMutatorChain chain =
+        new AspectMigrationMutatorChain(List.of(mutator(1L, 2L)), false);
+    assertFalse(chain.isEnabled());
+    assertEquals(chain.getChainByAspect().get(OWNERSHIP_ASPECT_NAME).size(), 1);
+
+    ChangeMCP item = ownershipItem();
+    List<Pair<ChangeMCP, Boolean>> results =
+        chain
+            .writeMutation(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
+            .collect(Collectors.toList());
+    assertFalse(results.get(0).getSecond());
+    assertFalse(item.getSystemMetadata().hasSchemaVersion());
+  }
+
+  // ── upgrade ────────────────────────────────────────────────────────────────
+
+  @Test
+  public void testUpgrade_runsEachHopOnACopy() {
+    AspectMigrationMutatorChain chain =
+        chain(List.of(markingMutator(2L, 3L), markingMutator(1L, 2L)));
+    Ownership stored = new Ownership().setOwners(new OwnerArray());
+    SystemMetadata storedSm = new SystemMetadata();
+
+    AspectMigrationMutatorChain.Upgrade upgrade =
+        chain.upgrade(OWNERSHIP_ASPECT_NAME, stored, storedSm, 3L, retrieverContext);
+
+    assertEquals(ownerIds(upgrade.getValue()), List.of("v1", "v2"));
+    assertEquals(upgrade.getSchemaVersion(), 3L);
+    assertTrue(stored.getOwners().isEmpty(), "stored value must not be modified");
+    assertFalse(storedSm.hasSchemaVersion(), "stored system metadata must not be modified");
+  }
+
+  @Test
+  public void testUpgrade_startsAtStoredVersion() {
+    AspectMigrationMutatorChain chain =
+        chain(List.of(markingMutator(1L, 2L), markingMutator(2L, 3L)));
+
+    AspectMigrationMutatorChain.Upgrade upgrade =
+        chain.upgrade(
+            OWNERSHIP_ASPECT_NAME,
+            new Ownership().setOwners(new OwnerArray()),
+            new SystemMetadata().setSchemaVersion(2L),
+            3L,
+            retrieverContext);
+
+    assertEquals(ownerIds(upgrade.getValue()), List.of("v2"));
+    assertEquals(upgrade.getSchemaVersion(), 3L);
+  }
+
+  @Test
+  public void testUpgrade_bridgesGapsToCurrentVersion() {
+    AspectMigrationMutatorChain chain = chain(List.of(markingMutator(2L, 3L)));
+
+    AspectMigrationMutatorChain.Upgrade upgrade =
+        chain.upgrade(
+            OWNERSHIP_ASPECT_NAME,
+            new Ownership().setOwners(new OwnerArray()),
+            null,
+            5L,
+            retrieverContext);
+
+    assertEquals(ownerIds(upgrade.getValue()), List.of("v2"));
+    assertEquals(upgrade.getSchemaVersion(), 5L);
+  }
+
+  @Test
+  public void testUpgrade_transformReturningNullKeepsValue() {
+    TestOwnershipMutator noOp =
+        new TestOwnershipMutator(1L, 2L) {
+          @Override
+          protected RecordTemplate transform(
+              @Nonnull RecordTemplate sourceAspect, @Nonnull RetrieverContext context) {
+            return null;
+          }
+        };
+    AspectMigrationMutatorChain chain = chain(List.of(noOp, markingMutator(2L, 3L)));
+
+    AspectMigrationMutatorChain.Upgrade upgrade =
+        chain.upgrade(
+            OWNERSHIP_ASPECT_NAME,
+            new Ownership().setOwners(new OwnerArray()),
+            null,
+            3L,
+            retrieverContext);
+
+    assertEquals(ownerIds(upgrade.getValue()), List.of("v2"));
+    assertEquals(upgrade.getSchemaVersion(), 3L);
+  }
+
+  @Test
+  public void testUpgrade_nullWhenAlreadyCurrentOrNewer() {
+    AspectMigrationMutatorChain chain = chain(List.of(markingMutator(1L, 2L)));
+    Ownership stored = new Ownership().setOwners(new OwnerArray());
+
+    assertNull(
+        chain.upgrade(
+            OWNERSHIP_ASPECT_NAME,
+            stored,
+            new SystemMetadata().setSchemaVersion(2L),
+            2L,
+            retrieverContext));
+    assertNull(
+        chain.upgrade(
+            OWNERSHIP_ASPECT_NAME,
+            stored,
+            new SystemMetadata().setSchemaVersion(3L),
+            2L,
+            retrieverContext));
+  }
+
+  @Test
+  public void testUpgrade_nullWithoutMutatorsForAspect() {
+    assertNull(
+        chain(Collections.emptyList())
+            .upgrade(
+                OWNERSHIP_ASPECT_NAME,
+                new Ownership().setOwners(new OwnerArray()),
+                null,
+                2L,
+                retrieverContext));
+  }
+
+  @Test
+  public void testUpgrade_runsWhenReadWriteDisabled() {
+    AspectMigrationMutatorChain chain =
+        new AspectMigrationMutatorChain(List.of(markingMutator(1L, 2L)), false);
+
+    AspectMigrationMutatorChain.Upgrade upgrade =
+        chain.upgrade(
+            OWNERSHIP_ASPECT_NAME,
+            new Ownership().setOwners(new OwnerArray()),
+            null,
+            2L,
+            retrieverContext);
+
+    assertEquals(ownerIds(upgrade.getValue()), List.of("v1"));
+    assertEquals(upgrade.getSchemaVersion(), 2L);
+  }
+
   // ── Priority ───────────────────────────────────────────────────────────────
 
   @Test
@@ -538,6 +682,29 @@ public class AspectMigrationMutatorChainTest {
       migrated.setOwners(new OwnerArray());
       return migrated;
     }
+  }
+
+  /** Appends an owner named after its source version, modifying its input in place. */
+  private TestOwnershipMutator markingMutator(long sourceVersion, long targetVersion) {
+    return new TestOwnershipMutator(sourceVersion, targetVersion) {
+      @Override
+      protected RecordTemplate transform(
+          @Nonnull RecordTemplate sourceAspect, @Nonnull RetrieverContext context) {
+        Ownership ownership = new Ownership(sourceAspect.data());
+        ownership
+            .getOwners()
+            .add(
+                new Owner()
+                    .setOwner(UrnUtils.getUrn("urn:li:corpuser:v" + sourceVersion))
+                    .setType(OwnershipType.TECHNICAL_OWNER));
+        return ownership;
+      }
+    };
+  }
+
+  private static List<String> ownerIds(RecordTemplate value) {
+    return ((Ownership) value)
+        .getOwners().stream().map(o -> o.getOwner().getId()).collect(Collectors.toList());
   }
 
   private TestOwnershipMutator mutator(long sourceVersion, long targetVersion) {
