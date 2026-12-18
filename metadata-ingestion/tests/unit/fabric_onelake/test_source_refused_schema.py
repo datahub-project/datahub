@@ -51,6 +51,7 @@ def test_refused_schema_is_warned_and_only_that_schema_kept_from_stale_removal(
             item_display_name="lh",
             schema_map={},
             emitted_schemas=set(),
+            profile_targets=[],
         )
     )
 

@@ -268,7 +268,9 @@ source:
 
 #### Usage Statistics
 
-The connector extracts query usage statistics from each Lakehouse and Warehouse by reading the [`queryinsights.exec_requests_history`](https://learn.microsoft.com/en-us/fabric/data-warehouse/query-insights) view on the SQL Analytics Endpoint. Each captured query is parsed by the SQL parsing aggregator and emitted as:
+The connector extracts query usage statistics from each Lakehouse and Warehouse by reading the [`queryinsights.exec_requests_history`](https://learn.microsoft.com/en-us/fabric/data-warehouse/query-insights) view on the SQL Analytics Endpoint. Usage and lineage are attached only to datasets this run ingested. Tables that appear only inside query text, including the connector's own schema and profiling SQL, are not created as assets. Warehouse tables are listed from the OneLake catalog, not from query history.
+
+Each captured query is parsed by the SQL parsing aggregator and emitted as:
 
 - `datasetUsageStatistics` aspects — query counts, distinct user counts, top users, top fields, and (when enabled) top SQL queries, bucketed by the configured window.
 - `operation` aspects — per-query operation events (insert, update, delete, etc.) when `usage.include_operational_stats` is enabled.
@@ -342,6 +344,35 @@ When enabled, the connector will:
 - Remove entities from DataHub that no longer exist in Fabric
 - Maintain state across ingestion runs
 
+#### Shortcuts
+
+Shortcut detection is enabled by default (`shortcuts.enabled`). Each lakehouse is checked against the [OneLake Shortcuts API](https://learn.microsoft.com/en-us/rest/api/fabric/core/onelake-shortcuts/list-shortcuts). Shortcuts whose path is under `Tables` are matched to ingested tables. Those tables are tagged `shortcut` and receive these custom properties:
+
+| Property                         | Value                                                                                   |
+| -------------------------------- | --------------------------------------------------------------------------------------- |
+| `shortcut_origin_name`           | Original table name at the target                                                       |
+| `shortcut_origin_path`           | Target path (`Tables/<schema>/<table>` for OneLake; location plus subpath for external) |
+| `shortcut_origin_workspace_id`   | Target workspace GUID (OneLake targets only)                                            |
+| `shortcut_origin_workspace_name` | Target workspace display name, resolved via `GET /workspaces/{id}`                      |
+| `shortcut_origin_item_id`        | Target lakehouse/item GUID (OneLake targets only)                                       |
+| `shortcut_origin_item_name`      | Target item display name, resolved via `GET /workspaces/{id}/items/{id}`                |
+
+In a schemas-enabled lakehouse, a shortcut directly under `Tables` is a **schema shortcut**: every table under that local schema is the table of the same name under the target schema. Those tables get the same tag and properties, with `shortcut_origin_path` set to `Tables/<target schema>/<table>`.
+
+Display names are resolved once per workspace and item. If the caller cannot read the target workspace or item, the `_name` properties are omitted and the GUIDs remain.
+
+`shortcuts.include_lineage` (off by default) also emits an upstream dataset when the shortcut target is another OneLake table (`Tables/<schema>/<table>` or `Tables/<table>`, or a table under a `Tables/<schema>` schema shortcut) and that origin table is ingested in the same run. When both tables have schema, each shortcut column is linked to the origin column of the same name. An origin that the run does not ingest (for example in a workspace excluded by `workspace_pattern`, one the identity cannot read, or one ingested by another recipe) gets no lineage, and is listed under `shortcut_upstreams_not_ingested` in the report. To get lineage to tables in another workspace, include both workspaces in the same recipe. Shortcuts to ADLS, S3, and other external locations keep the tag and origin properties and do not get a dataset upstream. The caller needs `OneLake.Read.All` or `OneLake.ReadWrite.All`.
+
+#### Profiling
+
+When `profiling.enabled` is `true`, the connector profiles each ingested table through that item's SQL Analytics Endpoint. The connection is `mssql+pyodbc` with the Microsoft ODBC Driver for SQL Server, and the statistics are computed by the same SQLAlchemy profiler the `mssql-odbc` source uses. Profiles are attached to the Fabric dataset URN, not a separate SQL Server dataset.
+
+`profile_pattern` filters tables as `schema.table` and columns as `schema.table.column`, the same way `mssql-odbc` does. Column metrics (`include_field_null_count`, `include_field_distinct_count`, min/max/mean/median/stddev, quantiles, histograms, distinct value frequencies, and sample values), `profile_table_level_only`, `query_combiner_enabled`, and `max_workers` all apply. Set `turn_off_expensive_profiling_metrics` to skip quantiles, histograms, frequencies, and sample values.
+
+`profile_table_row_limit`, `profile_table_size_limit`, and `profile_if_updated_since_days` are not enforced: every ingested table that `profile_pattern` allows is profiled, whatever its size or last update. The `mssql-odbc` source does not enforce them either. Use `profile_pattern` to keep large tables out of profiling.
+
+`profiling.enabled` requires `sql_endpoint.enabled=true`.
+
 #### Probe support
 
 `datahub recipe probe` lists what the recipe's credential can see and judges it
@@ -404,6 +435,9 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 - **View Extraction Requires SQL Endpoint**: Views are only discovered through the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, or if the endpoint is unreachable for a given Lakehouse/Warehouse, views in that item will not be ingested.
 - **Usage Statistics Retention**: Fabric `queryinsights` retains query history for only **30 days**. Older usage cannot be backfilled, regardless of the configured `usage.start_time`.
 - **Usage Statistics Requires SQL Endpoint**: Usage extraction reads `queryinsights.exec_requests_history` over the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, the configuration validator will reject `usage.include_usage_statistics=true`. If the endpoint is unreachable for a specific Lakehouse/Warehouse, usage for that item is skipped without failing the run.
+- **Profiling Requires SQL Endpoint**: Table and column profiling queries the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, the configuration validator will reject `profiling.enabled=true`. If the endpoint is unreachable for a specific Lakehouse/Warehouse, profiling for that item is skipped.
+- **Profiling Covers Tables Only**: Views are registered for usage tracking but are not profiled — only Delta/warehouse tables are.
+- **Shortcuts Are Lakehouse Tables**: Shortcut detection lists `Tables` shortcuts on lakehouses. File shortcuts and warehouse items are not tagged. Schema shortcuts are supported only for schemas-enabled lakehouses, where the tables under them are listed by the OneLake table API. If the shortcuts API fails for a lakehouse, that lakehouse is ingested without shortcut tags.
 
 ### Troubleshooting
 
