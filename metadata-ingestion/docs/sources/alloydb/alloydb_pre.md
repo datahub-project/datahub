@@ -17,4 +17,20 @@ CREATE ROLE datahub LOGIN PASSWORD '<password>';
 GRANT CONNECT ON DATABASE <database> TO datahub;  -- once per database
 ```
 
-Profiling, usage and query-based lineage need more (`SELECT` on tables, `pg_read_all_stats`); see the [Postgres source](postgres.md).
+Profiling needs `SELECT` on the tables it profiles.
+
+#### Query-based lineage and usage (optional)
+
+`include_query_lineage` and `include_usage_statistics` read `pg_stat_statements`. On AlloyDB the setup is shorter than on self-managed PostgreSQL:
+
+- Every AlloyDB version (PostgreSQL 14 and later) meets the PostgreSQL 13 requirement of the [Postgres source](postgres.md).
+- `pg_stat_statements` is available on every instance. AlloyDB manages `shared_preload_libraries` itself, so there is no configuration file to edit and no restart.
+
+Create the extension in each database you want query lineage for, as a member of `alloydbsuperuser` (by default, the `postgres` user), and let the DataHub login read the statistics:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_stat_statements;  -- once per database
+GRANT pg_read_all_stats TO datahub;
+```
+
+To keep more queries, or to track statements inside functions, set the `pg_stat_statements.max` and `pg_stat_statements.track` [database flags](https://cloud.google.com/alloydb/docs/reference/database-flags) on the instance. Changing `pg_stat_statements.max` restarts the instance.

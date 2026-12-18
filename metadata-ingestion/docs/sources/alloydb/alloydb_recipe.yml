@@ -3,13 +3,40 @@ source:
   config:
     # The AlloyDB Auth Proxy's local port for this instance
     host_port: localhost:5432
-    # Leave `database` unset to ingest every database on the instance
+    # Leave `database` unset to ingest every database on the instance;
+    # set it to ingest only one.
+    # database: sales
     platform_instance: my_alloydb_instance
 
     # Password login. For an IAM database user behind the Auth Proxy with
     # --auto-iam-authn, set the IAM user name and omit the password.
     username: datahub
     password: "${ALLOYDB_PASSWORD}"
+
+    # Databases to skip when listing every database on the instance.
+    # alloydbadmin and alloydbmetadata are skipped without being listed here.
+    # database_pattern:
+    #   deny:
+    #     - "^staging_.*"
+
+    # Overriding schema_pattern or table_pattern replaces the AlloyDB defaults
+    # that leave out its system schemas and extension views; keep their deny
+    # entries in your own pattern (see the AlloyDB source docs).
+
+    # Query-based lineage and usage (optional). Needs pg_stat_statements and
+    # pg_read_all_stats; see Prerequisites.
+    # include_query_lineage: true
+    # max_queries_to_extract: 1000
+    # include_usage_statistics: true
+
+    # Profiling (optional). Needs SELECT on the profiled tables.
+    # profiling:
+    #   enabled: true
+    #   profile_table_level_only: true
+
+    # Soft-delete datasets that disappear from AlloyDB between runs.
+    stateful_ingestion:
+      enabled: true
 
 sink:
   # sink configs
