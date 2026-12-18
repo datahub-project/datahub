@@ -17,11 +17,11 @@ the one you are on and the one you are moving to, not just the target.
 
 ### Power BI: semantic models and metrics on DataHub Cloud ([#19596](https://github.com/datahub-project/datahub/pull/19596))
 
-**Affected:** Power BI recipes on DataHub Cloud 2.1.0 or later that set `include_workspace_name_in_dataset_urn: true`.
+**Affected:** Power BI recipes on DataHub Cloud 2.1.0 or later that set `include_workspace_name_in_dataset_urn: true`. The change comes with the CLI upgrade itself: no recipe edit is needed to get it, so read this before you upgrade.
 
 **Before:** each Power BI dataset was a container of `Table` datasets, and measures were fields of those tables.
 
-**Now:** on those servers each Power BI dataset is a `semanticModel`, its tables are `Semantic Model Dataset`s with the same URNs, and its measures are `metric` entities. The dataset containers are removed by stale-entity removal.
+**Now:** on those servers each Power BI dataset is a `semanticModel`, its tables are `Semantic Model Dataset`s with the same URNs, and its measures are `metric` entities. When stateful ingestion is enabled, stale-entity removal soft-deletes the old `Semantic Model` containers, and anything you added to them (documentation, owners, glossary terms, tags, domains) is removed with them. Without stateful ingestion the old containers stay in place.
 
 **Action:** to keep the previous shape, set `emit_semantic_model_entities: false`. Recipes without `include_workspace_name_in_dataset_urn: true`, and OSS servers, are not affected.
 
