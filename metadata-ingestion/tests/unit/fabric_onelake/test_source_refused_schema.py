@@ -1,5 +1,7 @@
 from typing import Callable, Iterator, Optional
 
+import pytest
+
 from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.source.fabric.onelake.models import FabricTable
 from datahub.ingestion.source.fabric.onelake.source import (
@@ -16,8 +18,12 @@ def _table_urn(schema: str, table: str) -> str:
     return make_dataset_urn(PLATFORM, f"{WS.id}.{LH_ID}.{schema}.{table}", "PROD")
 
 
+@pytest.mark.parametrize(
+    "status, title",
+    [(403, "Lakehouse Schema Not Accessible"), (404, "Lakehouse Schema Not Found")],
+)
 def test_refused_schema_is_warned_and_only_that_schema_kept_from_stale_removal(
-    make_onelake_source: OneLakeSourceFactory,
+    make_onelake_source: OneLakeSourceFactory, status: int, title: str
 ) -> None:
     source = make_onelake_source()
 
@@ -29,7 +35,7 @@ def test_refused_schema_is_warned_and_only_that_schema_kept_from_stale_removal(
         **_: object,
     ) -> Iterator[FabricTable]:
         assert on_schema_refused is not None
-        on_schema_refused("shortcut", 403)
+        on_schema_refused("shortcut", status)
         yield FabricTable(
             name="orders", schema_name="gold", item_id=LH_ID, workspace_id=WS.id
         )
@@ -52,9 +58,7 @@ def test_refused_schema_is_warned_and_only_that_schema_kept_from_stale_removal(
     assert [str(e.urn) for e in emitted if isinstance(e, Dataset)] == [
         _table_urn("gold", "orders")
     ]
-    assert [w.title for w in source.report.warnings] == [
-        "Lakehouse Schema Not Accessible"
-    ]
+    assert [w.title for w in source.report.warnings] == [title]
 
     report = source.report
     assert report.is_kept_from_stale_removal(_table_urn("shortcut", "events"))
@@ -102,17 +106,3 @@ def test_refused_schema_keep_follows_platform_instance_and_lowercasing(
     )
     assert source.report.is_kept_from_stale_removal(str(kept))
     assert not source.report.is_kept_from_stale_removal(str(other_instance))
-
-
-def test_schema_with_a_deleted_target_is_warned_but_left_to_stale_removal(
-    make_onelake_source: OneLakeSourceFactory,
-) -> None:
-    source = make_onelake_source()
-
-    source._skip_refused_schema(WS.id, LH_ID, "shortcut", 404)
-
-    assert [w.title for w in source.report.warnings] == ["Lakehouse Schema Not Found"]
-    assert list(source.report.schemas_not_found) == [f"{WS.id}.{LH_ID}.shortcut"]
-    assert not source.report.is_kept_from_stale_removal(
-        _table_urn("shortcut", "events")
-    )

@@ -662,35 +662,36 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
         context = f"schema={scope}, status={status_code}"
+        # Kept on 404 too: OneLake may answer 404 for a target the identity
+        # cannot see, so a 404 does not prove the tables are gone.
         if status_code == HTTPStatus.NOT_FOUND:
-            # A deleted shortcut target does not come back, so its tables are
-            # left to stale-entity removal instead of being kept every run.
             self.report.schemas_not_found.append(scope)
             self.report.warning(
                 title="Lakehouse Schema Not Found",
                 message=(
                     "Listing the tables of this schema returned HTTP 404, so they "
-                    "were skipped. A schema shortcut whose target was deleted "
-                    "causes this: remove the shortcut, or deny the schema with "
-                    "schema_pattern."
+                    "were skipped and kept from stale-entity removal. A schema "
+                    "shortcut whose target was deleted, or is not visible to the "
+                    "ingestion identity, causes this: fix or remove the shortcut, "
+                    "or deny the schema with schema_pattern."
                 ),
                 context=context,
                 log=False,
             )
-            return
-        self.report.schemas_not_accessible.append(scope)
-        self.report.warning(
-            title="Lakehouse Schema Not Accessible",
-            message=(
-                "Listing the tables of this schema was refused, so they were "
-                "skipped and kept from stale-entity removal. A schema shortcut to "
-                "a workspace the ingestion identity is not a member of causes "
-                "this: add the identity to that workspace, or deny the schema "
-                "with schema_pattern."
-            ),
-            context=context,
-            log=False,
-        )
+        else:
+            self.report.schemas_not_accessible.append(scope)
+            self.report.warning(
+                title="Lakehouse Schema Not Accessible",
+                message=(
+                    "Listing the tables of this schema was refused, so they were "
+                    "skipped and kept from stale-entity removal. A schema shortcut "
+                    "to a workspace the ingestion identity is not a member of "
+                    "causes this: add the identity to that workspace, or deny the "
+                    "schema with schema_pattern."
+                ),
+                context=context,
+                log=False,
+            )
         self.report.keep_from_stale_removal(
             scope,
             self._schema_scope_matcher(
