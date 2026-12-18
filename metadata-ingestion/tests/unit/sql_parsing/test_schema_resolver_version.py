@@ -14,7 +14,6 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import (
-    _dataset_aliases_backfilled,
     make_schema_resolver,
     schema_resolver_version,
 )
@@ -26,7 +25,6 @@ _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
 def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(_ENV_VAR, raising=False)
     yield
-    _dataset_aliases_backfilled.cache_clear()
 
 
 def _graph() -> DataHubGraph:
@@ -95,14 +93,12 @@ def test_readable_marker_states(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, mode)
     graph = _graph()
-    # Read once per graph, whatever it says: a pipeline's graph lives for one run.
     with patch.object(graph, "get_aspect", return_value=marker) as get_aspect:
         resolver = make_schema_resolver(platform="snowflake", graph=graph)
         version = schema_resolver_version(graph)
     if expected == "v2" and mode == "shadow":
         expected = "shadow"
     assert version == resolver.version == expected
-    assert get_aspect.call_count == 1
     assert get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
 
 
