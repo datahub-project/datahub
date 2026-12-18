@@ -190,7 +190,7 @@ Which are granted by default **Editor** and **Admin** roles.
 2. Click plus to open **Create New Domain**. To nest the Domain, pick a parent Domain (or open plus from an existing parent Domain).
 3. Fill in the Domain name (required). Optionally add a description and a custom id.
 4. Click **Propose**. **Save** creates the Domain immediately and requires `Create Domains`. **Propose** requires `Propose Create Domain`. You can add an optional note for reviewers.
-5. The proposal appears in the **Task Center** for users with `Manage Domains`. Accepting creates the Domain (nested under the parent Domain when one was set). Rejecting leaves no Domain behind.
+5. The proposal appears in the **Task Center** for users with `Manage Domains`. Before accepting, reviewers can edit the proposed name, description, and parent Domain. Accepting creates the Domain (nested under the parent Domain when one was set). Rejecting leaves no Domain behind.
 
 ### Proposing a new Data Product
 
@@ -209,7 +209,7 @@ You can propose a Data Product from a Domain or from the **Data Products** page.
 2. Fill in the Data Product name (required), and optionally a description and a Domain.
 3. Click **Propose**. **Create** writes the Data Product immediately and requires `Manage All Data Products`. **Propose** requires `Propose Create Data Product`. You can add an optional note for reviewers.
 
-The proposal appears in the **Task Center** for users who can review it: `Manage Data Products` on its Domain or `Manage All Data Products`, or only `Manage All Data Products` when it has no Domain. Accepting creates the Data Product, in its Domain if it has one. Rejecting leaves no Data Product behind.
+The proposal appears in the **Task Center** for users who can review it: `Manage Data Products` on its Domain or `Manage All Data Products`, or only `Manage All Data Products` when it has no Domain. Before accepting, reviewers can edit the proposed name, description, Domain, and parent Data Product. Accepting creates the Data Product, in its Domain if it has one. Rejecting leaves no Data Product behind.
 
 ### Reviewing Proposals
 

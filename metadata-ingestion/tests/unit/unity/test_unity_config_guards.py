@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
-from datahub.configuration.common import AllowDenyPattern
+from datahub.configuration.common import AllowDenyPattern, ConfigurationWarning
 from datahub.ingestion.agent.verdicts import ClassifyContext
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
@@ -19,6 +19,30 @@ def test_local_temp_path_must_be_an_existing_directory(
     with pytest.raises(ValueError):
         unity_config(local_temp_path=str(tmp_path / "missing"))
     assert unity_config(local_temp_path=str(tmp_path)).local_temp_path == tmp_path
+
+
+@pytest.mark.parametrize(
+    "value", [True, "true", "True", "yes", "y", "t", 1, "not-a-bool"]
+)
+def test_include_metastore_true_is_rejected(value: object) -> None:
+    with pytest.raises(ValueError, match="include_metastore"):
+        unity_config(include_metastore=value)
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        {"include_metastore": False},
+        {"include_metastore": "false"},
+        {"include_metastore": "0"},
+        {"ingest_data_platform_instance_aspect": True},
+        {"workspace_name": "my_workspace"},
+    ],
+)
+def test_removed_fields_only_warn(removed: Dict[str, Any]) -> None:
+    with pytest.warns(ConfigurationWarning):
+        config = unity_config(**removed)
+    assert not set(removed) & set(config.model_dump())
 
 
 def test_profiling_needs_a_warehouse_from_either_level() -> None:
@@ -129,21 +153,10 @@ def _ctx(
     ("config_kwargs", "kind", "parents", "expected", "warned"),
     [
         ({}, DatasetContainerSubTypes.CATALOG, (), "main", False),
-        (
-            {"include_metastore": True},
-            DatasetContainerSubTypes.CATALOG,
-            ("ms",),
-            "ms.main",
-            False,
-        ),
-        (
-            {"include_metastore": True},
-            DatasetContainerSubTypes.CATALOG,
-            (),
-            "main",
-            True,
-        ),
         ({}, DatasetContainerSubTypes.SCHEMA, ("main",), "main.sales", False),
+        # A metastore name from an old --parent habit is outermost, so ignored.
+        ({}, DatasetContainerSubTypes.SCHEMA, ("ms", "main"), "main.sales", False),
+        ({}, DatasetContainerSubTypes.CATALOG, ("ms",), "main", False),
         (
             {"catalogs": ["main"]},
             DatasetContainerSubTypes.SCHEMA,
@@ -162,7 +175,7 @@ def test_container_verdicts_match_the_ids_ingestion_filters_on(
     warned: bool,
 ) -> None:
     """Catalog / schema verdicts must be judged on the same id ingestion
-    filters on (metastore-prefixed when include_metastore is set), and warn
+    filters on, and warn
     when the parent path is too short to build that id."""
     name = "main" if kind == DatasetContainerSubTypes.CATALOG else "sales"
     ctx, warnings = _ctx(unity_config(**config_kwargs), kind, name, parents)
