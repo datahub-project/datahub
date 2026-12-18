@@ -365,3 +365,19 @@ show as `docker / …` and `docker-free / …`.
 ---
 
 💡 **Pro Tip**: For rapid development, use `pytest tests/e2e/test_system_info.py -vv` which runs in ~30 seconds vs the full test suite which can take 30+ minutes.
+
+## Check for duplicated Python code
+
+From the repository root with Git, Python 3 and [uv](https://docs.astral.sh/uv/) installed, run the same jscpd 5.4.4 comparison as PR lint.
+
+```bash
+bash .github/scripts/check_smoke_duplicates.sh
+BASE=origin/master bash .github/scripts/check_smoke_duplicates.sh
+bash .github/scripts/check_smoke_duplicates.sh --inventory > /tmp/smoke-clones.json
+```
+
+The default compares the working tree (including untracked files) with HEAD. Set BASE to a locally available commit to compare a branch. Inventory writes the full JSON report, including source snippets, to stdout.
+
+PR lint compares the merge checkout with its first parent, falling back to the event base for a non-merge checkout. The summary includes the exact comparison command. New pairs produce warnings at both locations. A broken scan, missing base or empty scope fails the step.
+
+The scan covers Python under smoke-test, skipping virtual environments, generated and build directories and import statements. Editing part of an existing copy can produce a new fingerprint. Inspect both locations before extracting shared setup or making a consistent change in both places. Preserve each test's assertions.

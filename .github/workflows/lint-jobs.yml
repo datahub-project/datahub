@@ -306,6 +306,9 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
 
+      - name: Report new smoke test duplicates
+        uses: ./.github/actions/jscpd-dup-check
+
       # Ahead of the venv install on purpose: the check is stdlib-only, so it
       # still runs when the install breaks, and it fails in seconds rather
       # than after it.

@@ -28,6 +28,9 @@ pdl:
   - added|modified: "**/*.pdl"
   - ".github/scripts/bump_schema_versions.py"
 smoke-test-python:
+  - ".jscpd.json"
+  - ".github/scripts/*smoke_duplicates*"
+  - ".github/actions/jscpd-dup-check/**"
   - added|modified: "smoke-test/**/*.py"
   - "smoke-test/pyproject.toml"
   - "smoke-test/requirements.txt"

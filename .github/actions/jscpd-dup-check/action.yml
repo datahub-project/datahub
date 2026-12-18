@@ -1,0 +1,9 @@
+name: Smoke test duplication report
+description: Annotate new Python clones relative to the PR merge base tree
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+      run: bash "$GITHUB_ACTION_PATH/check.sh"
