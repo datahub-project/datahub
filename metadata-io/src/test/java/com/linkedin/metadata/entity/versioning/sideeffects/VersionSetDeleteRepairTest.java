@@ -350,6 +350,55 @@ public class VersionSetDeleteRepairTest {
   }
 
   @Test
+  public void testHeadSet_statusDeletedOnSnapshot_indexNotYetUpdated_movesOffHiddenLatest() {
+    // As above, but the repair runs before the index has consumed the status delete: the index
+    // still shows S2 removed. The guard reads S2 from storage too, so it accepts the repair's S2.
+    final VersionSetFixture fixture =
+        orders(S1)
+            .stored(S2, snapshotVp("2", "C", false))
+            .stored(S1, snapshotVp("1", "B", true), removed())
+            .indexedAsHidden(S2);
+
+    final List<MCPItem> results =
+        fixture.postCommit(
+            List.of(
+                VersionSetFixture.deleteLog(
+                    S2, STATUS_ASPECT_NAME, removed(), VersionSetFixture.markedFor(S2))));
+
+    final MCPItem write = onlySetWrite(results, ORDERS);
+    assertEquals(write.getAspect(VersionSetProperties.class).getLatest(), S2);
+    assertFalse(guardRefuses(fixture, write));
+  }
+
+  @Test
+  public void testHeadSet_repairTheGuardRefuses_isCountedNotProposed() {
+    // The status delete restored S2, but a status write soft-deleted it again before the repair
+    // ran. The repair still takes S2 as restored; the guard, reading S2 from storage, refuses
+    // it. The repair is counted and proposes nothing, so the committed delete gets no error.
+    final VersionSetFixture fixture =
+        orders(S1)
+            .stored(S2, snapshotVp("2", "C", false), removed())
+            .stored(S1, snapshotVp("1", "B", true), removed());
+    final MetricUtils metricUtils = mock(MetricUtils.class);
+
+    final List<MCPItem> results =
+        fixture.postCommit(
+            TestOperationContexts.systemContextNoSearchAuthorization(),
+            fixture.context(),
+            metricUtils,
+            List.of(
+                VersionSetFixture.deleteLog(
+                    S2, STATUS_ASPECT_NAME, removed(), VersionSetFixture.markedFor(S2))));
+
+    assertTrue(results.isEmpty(), VersionSetFixture.describe(results));
+    verify(metricUtils, times(1))
+        .increment(
+            eq(LifecycleVersionSideEffect.class),
+            eq(VersioningSideEffectSupport.REPAIR_FAILED_METRIC),
+            anyDouble());
+  }
+
+  @Test
   public void testHeadSet_restoreThenHardDelete_repairsPassTheGuard() {
     // S0, S1, S2 soft-deleted: the pointer stays on S2. Restore S1 by deleting its status.
     final Urn s0 = VersionSetFixture.dataset("orders-s0");

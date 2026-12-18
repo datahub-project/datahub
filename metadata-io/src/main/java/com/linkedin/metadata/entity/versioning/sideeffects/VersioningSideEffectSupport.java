@@ -25,9 +25,11 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.Condition;
@@ -702,8 +704,9 @@ public final class VersioningSideEffectSupport {
    * and a write that landed in between must win. The consumer's {@link VersionSetSideEffect} then
    * flags the members.
    *
-   * <p>A failure is logged and counted, never thrown: the delete is already committed, and the
-   * pointer heals on the next version write to the set.
+   * <p>A failure, or a write the latest guard would refuse, is logged and counted, never thrown or
+   * proposed: the delete is already committed, and the pointer heals on the next version write to
+   * the set.
    *
    * @param gone members whose versionProperties were deleted
    * @param decided members whose state the change fixes, keyed by URN
@@ -764,7 +767,7 @@ public final class VersioningSideEffectSupport {
           trigger.getAuditStamp() != null
               ? trigger.getAuditStamp()
               : AuditStampUtils.createDefaultAuditStamp();
-      return Optional.of(
+      final ChangeItemImpl repair =
           latestWrite(
               set,
               storedAspect,
@@ -772,7 +775,24 @@ public final class VersioningSideEffectSupport {
               true,
               auditStamp,
               new SystemMetadata().setLastObserved(System.currentTimeMillis()),
-              retrieverContext.getAspectRetriever()));
+              retrieverContext.getAspectRetriever());
+      // The commit validates this write before it is sent, in the request that triggered it. A
+      // refusal there would fail that request, which has already committed, so the repair checks
+      // the guard itself and is counted instead.
+      final Optional<AspectValidationException> refused =
+          VersionSetPropertiesValidator.validateLatestProposals(
+                  operationFingerprint, List.of(repair), retrieverContext)
+              .findFirst();
+      if (refused.isPresent()) {
+        repairFailed(
+            set,
+            trigger.getUrn(),
+            new IllegalStateException("refused: " + refused.get().getMsg()),
+            metricUtils,
+            owner);
+        return Optional.empty();
+      }
+      return Optional.of(repair);
     } catch (RuntimeException e) {
       repairFailed(set, trigger.getUrn(), e, metricUtils, owner);
       return Optional.empty();

@@ -95,6 +95,7 @@ public final class VersionSetFixture {
   public record Read(Urn urn, String aspectName) {}
 
   private final Set<Urn> unreadable = new java.util.HashSet<>();
+  private final Set<Urn> indexedAsHidden = new java.util.HashSet<>();
   private boolean searchFails = false;
 
   public VersionSetFixture() {
@@ -262,6 +263,15 @@ public final class VersionSetFixture {
     return true;
   }
 
+  /**
+   * The index shows {@code members} soft-deleted, whatever their stored status: a status change
+   * whose index update hasn't been consumed yet (a stale index).
+   */
+  public VersionSetFixture indexedAsHidden(Urn... members) {
+    indexedAsHidden.addAll(List.of(members));
+    return this;
+  }
+
   /** Every read that includes {@code urn} throws, as a failed primary-store read would. */
   public VersionSetFixture unreadable(Urn urn) {
     unreadable.add(urn);
@@ -340,14 +350,18 @@ public final class VersionSetFixture {
               final int count = invocation.getArgument(3);
               final SearchFlags flags = invocation.getArgument(5);
               // Default visibility (soft-deleted and hidden-stage members left out) follows the
-              // stored status; asking for them includes every indexed member.
+              // stored status, unless the index is stale ({@link #indexedAsHidden}); asking for
+              // them includes every indexed member.
               final boolean defaultVisibility =
                   flags != null
                       && Boolean.FALSE.equals(flags.isIncludeSoftDeleted())
                       && Boolean.FALSE.equals(flags.isIncludeHiddenLifecycleStages());
               final List<Urn> matching =
                   index.getOrDefault(set, List.of()).stream()
-                      .filter(member -> !defaultVisibility || storedVisible(member))
+                      .filter(
+                          member ->
+                              !defaultVisibility
+                                  || (storedVisible(member) && !indexedAsHidden.contains(member)))
                       .toList();
               final int from = scrollId == null ? 0 : Integer.parseInt(scrollId);
               final int to = Math.min(matching.size(), from + count);
