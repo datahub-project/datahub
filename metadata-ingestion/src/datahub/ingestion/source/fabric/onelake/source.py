@@ -770,9 +770,11 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 content = self.client.get_data_pipeline_content(
                     workspace.id, pipeline_id
                 )
-                if content is None:
-                    raise ValueError("definition has no pipeline-content.json object")
-                steps = pipeline_notebook_steps(content, workspace.id, pipeline_id)
+                steps = (
+                    pipeline_notebook_steps(content, workspace.id, pipeline_id)
+                    if content is not None
+                    else []
+                )
             except Exception as e:
                 self.report.warning(
                     title="Failed to Get Data Pipeline Definition",

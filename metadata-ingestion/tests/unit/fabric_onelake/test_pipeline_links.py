@@ -55,6 +55,19 @@ def test_client_decodes_the_pipeline_content_part() -> None:
     assert client.get_data_pipeline_content(WS, PIPELINE) == _CONTENT
 
 
+def test_client_rejects_pipeline_content_that_is_not_an_object() -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    response = MagicMock(status_code=200)
+    payload = base64.b64encode(json.dumps([1]).encode()).decode()
+    response.json.return_value = {
+        "definition": {"parts": [{"path": "pipeline-content.json", "payload": payload}]}
+    }
+    client.post = MagicMock(return_value=response)  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError):
+        client.get_data_pipeline_content(WS, PIPELINE)
+
+
 def test_client_waits_for_a_long_running_definition() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
     client.post = MagicMock(return_value=MagicMock(status_code=202))  # type: ignore[method-assign]
@@ -133,7 +146,7 @@ def test_pipeline_links_require_notebook_execution() -> None:
         )
 
 
-def test_a_definition_without_pipeline_content_marks_links_incomplete() -> None:
+def test_a_definition_without_pipeline_content_has_no_steps() -> None:
     client = MagicMock()
     client.list_data_pipelines.return_value = iter([(PIPELINE, "gold")])
     client.get_data_pipeline_content.return_value = None
@@ -143,8 +156,6 @@ def test_a_definition_without_pipeline_content_marks_links_incomplete() -> None:
         FabricWorkspace(id=WS, name="sales", type="Workspace")
     )
 
-    assert source._pipeline_notebook_steps_complete is False
-    assert any(
-        w.title == "Failed to Get Data Pipeline Definition"
-        for w in source.report.warnings
-    )
+    assert source._pipeline_notebook_steps == {}
+    assert source._pipeline_notebook_steps_complete is True
+    assert not source.report.warnings

@@ -336,7 +336,10 @@ class OneLakeClient(BaseFabricClient):
     def get_data_pipeline_content(
         self, workspace_id: str, pipeline_id: str
     ) -> Optional[dict]:
-        """Return a Data Pipeline's decoded ``pipeline-content.json``.
+        """Return a Data Pipeline's decoded ``pipeline-content.json``, or None
+        when the definition has no such part (a pipeline with no activities).
+        A part that does not decode to an object raises, so the caller treats
+        the pipeline as unread rather than empty.
 
         Reference: https://learn.microsoft.com/en-us/rest/api/fabric/datapipeline/items/get-data-pipeline-definition
         """
@@ -351,7 +354,12 @@ class OneLakeClient(BaseFabricClient):
         for part in (body.get("definition") or {}).get("parts") or []:
             if part.get("path") == PIPELINE_CONTENT_PART:
                 content = json.loads(base64.b64decode(part.get("payload") or ""))
-                return content if isinstance(content, dict) else None
+                if not isinstance(content, dict):
+                    raise ValueError(
+                        f"{PIPELINE_CONTENT_PART} is {type(content).__name__}, "
+                        "not an object"
+                    )
+                return content
         return None
 
     def _await_operation_result(self, response: requests.Response) -> dict:
