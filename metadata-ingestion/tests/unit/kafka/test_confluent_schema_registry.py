@@ -468,6 +468,99 @@ def test_avro_reference_first_used_in_a_union_is_inlined(
     assert len(_parsed_record(schema_str).fields) == 3
 
 
+# A referenced record that itself references Amount, so Amount reaches the
+# Payment both directly and through Line.
+LINE_SUBJECT = "common.line"
+LINE_REF = SchemaReference(name="io.acryl.common.Line", subject=LINE_SUBJECT, version=1)
+TOTAL_FIELD = {"name": "total", "type": "io.acryl.common.Amount"}
+LINE_FIELD = {"name": "line", "type": "io.acryl.common.Line"}
+
+
+def _line_schema(amount_ref: SchemaReference) -> Schema:
+    return Schema(
+        schema_str=json.dumps(
+            {
+                "type": "record",
+                "name": "Line",
+                "namespace": "io.acryl.common",
+                "fields": [{"name": "price", "type": "io.acryl.common.Amount"}],
+            }
+        ),
+        schema_type="AVRO",
+        references=[amount_ref],
+    )
+
+
+def _amount_schema() -> Schema:
+    return Schema(schema_str=json.dumps(AMOUNT_TYPE), schema_type="AVRO")
+
+
+@pytest.mark.parametrize(
+    "references,fields",
+    [
+        pytest.param([AMOUNT_REF, LINE_REF], [TOTAL_FIELD, LINE_FIELD], id="in-order"),
+        pytest.param(
+            [LINE_REF, AMOUNT_REF], [TOTAL_FIELD, LINE_FIELD], id="refs-reversed"
+        ),
+        pytest.param(
+            [AMOUNT_REF, LINE_REF], [LINE_FIELD, TOTAL_FIELD], id="fields-reversed"
+        ),
+        pytest.param([LINE_REF, AMOUNT_REF], [LINE_FIELD, TOTAL_FIELD], id="both"),
+    ],
+)
+def test_avro_type_shared_through_a_reference_chain_is_defined_before_use(
+    make_registry: RegistryFactory,
+    references: List[SchemaReference],
+    fields: List[Dict[str, Any]],
+) -> None:
+    # Avro defines a type at its first use in parse order, whichever schema in the
+    # chain that use sits in, so neither the reference order nor the field order may
+    # move the definition after a plain use.
+    payment = _payment_schema(fields, references=references)
+    registry = make_registry(
+        {
+            "payments-value": payment,
+            AMOUNT_SUBJECT: _amount_schema(),
+            LINE_SUBJECT: _line_schema(AMOUNT_REF),
+        }
+    )
+
+    schema_str = registry.get_schema_str_replace_confluent_ref_avro(payment)
+
+    assert schema_str.count('"fixed"') == 1
+    assert len(_parsed_record(schema_str).fields) == 2
+
+
+def test_avro_type_referenced_under_two_subjects_is_defined_once(
+    make_registry: RegistryFactory,
+) -> None:
+    # Line reaches Amount through a different subject than the Payment does; it is
+    # still one type, so it may only be defined once.
+    other_amount_subject = "common.amount.copy"
+    payment = _payment_schema(
+        [TOTAL_FIELD, LINE_FIELD], references=[AMOUNT_REF, LINE_REF]
+    )
+    registry = make_registry(
+        {
+            "payments-value": payment,
+            AMOUNT_SUBJECT: _amount_schema(),
+            other_amount_subject: _amount_schema(),
+            LINE_SUBJECT: _line_schema(
+                SchemaReference(
+                    name="io.acryl.common.Amount",
+                    subject=other_amount_subject,
+                    version=1,
+                )
+            ),
+        }
+    )
+
+    schema_str = registry.get_schema_str_replace_confluent_ref_avro(payment)
+
+    assert schema_str.count('"fixed"') == 1
+    assert len(_parsed_record(schema_str).fields) == 2
+
+
 def test_referenced_avro_schema_is_stored_self_contained(
     make_registry: RegistryFactory,
 ) -> None:
