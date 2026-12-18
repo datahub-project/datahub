@@ -37,6 +37,16 @@ from datahub.testing import mce_helpers
 FROZEN_TIME = datetime(2024, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _schemas_disabled_lakehouses() -> Iterator[None]:
+    # The tests stub list_lakehouse_tables, which would otherwise read this
+    # setting first; unstubbed it is a lakehouse GET with a token request.
+    with patch.object(
+        OneLakeClient, "is_lakehouse_schemas_enabled", return_value=False
+    ):
+        yield
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.integration
 def test_fabric_onelake_workspace_ingestion() -> None:

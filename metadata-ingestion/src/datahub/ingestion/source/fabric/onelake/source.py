@@ -756,6 +756,13 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 self.report.report_table_scanned()
                 tables_by_schema[normalized_schema].append(table)
 
+            # Read after the listing: a failed detection falls back to the
+            # schemas endpoint during listing and corrects this setting.
+            schemas_enabled = (
+                shortcuts is not None
+                and self.client.is_lakehouse_schemas_enabled(workspace.id, item_id)
+            )
+
             # Process each schema
             for schema_name, schema_tables in tables_by_schema.items():
                 # Schema name as it goes into URNs (lowercased when configured),
@@ -805,9 +812,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         shortcut = shortcuts.lookup(
                             schema_name,
                             table.name,
-                            schemas_enabled=self.client.is_lakehouse_schemas_enabled(
-                                workspace.id, item_id
-                            ),
+                            schemas_enabled=schemas_enabled,
                         )
                     # A shortcut with table-level lineage is not yielded here. It is
                     # stashed and emitted after every workspace has been scanned.
@@ -1049,10 +1054,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             )
             return LakehouseShortcuts()
 
-        table_count, root_count = shortcuts.counts()
+        nested_count, root_count = shortcuts.counts()
         logger.info(
-            f"Found {table_count} table shortcut(s) and {root_count} directly "
-            f"under Tables in lakehouse {lakehouse_id}"
+            f"Found {root_count} shortcut(s) directly under Tables and "
+            f"{nested_count} under a schema folder in lakehouse {lakehouse_id}"
         )
         return shortcuts
 
