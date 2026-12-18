@@ -694,6 +694,28 @@ def test_v2_answer_with_a_schema_is_not_a_failed_lookup() -> None:
     assert resolver.resolve_urn(_urn("db.s.orders"))[1] == {"a": "INT"}
 
 
+def test_shadow_search_failure_is_not_a_failed_lookup() -> None:
+    # v1 answered, so only v1's failures are reported for a retry.
+    gms = _gms_for({"orders": "a"})
+    gms.search_error = ConnectionError("GMS down")
+    resolver = SchemaResolver(platform="snowflake", graph=gms.graph(), version="shadow")
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.orders"),
+        {"a": "INT"},
+    )
+    assert resolver.report.num_v2_search_failures == 1
+    assert resolver.evict_failed_lookups() == []
+
+
+def test_schemaless_search_result_is_not_a_failed_lookup() -> None:
+    # The search succeeded: the dataset is stored without a schema.
+    resolver = _v2_resolver("lazy", _gms_for({"ORDERS": None}))
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.ORDERS"), None)
+    assert resolver.evict_failed_lookups() == []
+
+
 def test_registering_without_a_schema_leaves_v1_unchanged() -> None:
     gms = _gms_for({"orders": "a"})
     resolver = SchemaResolver(platform="snowflake", graph=gms.graph())
