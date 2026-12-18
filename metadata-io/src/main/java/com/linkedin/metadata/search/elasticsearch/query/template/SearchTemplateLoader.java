@@ -403,6 +403,7 @@ public class SearchTemplateLoader {
     TermWeightArray termWeights = null;
     EntityTypeBoostArray entityTypeBoosts = null;
     SearchTemplateNormalization normalization = null;
+    Map<String, List<String>> lists = Map.of();
     List<SearchTemplateRoute> routes = null;
     String defaultRoute = null;
     boolean defaultRouteSet = false;
@@ -512,6 +513,10 @@ public class SearchTemplateLoader {
         normalization =
             SearchTemplateNormalizationPolicy.merge(normalization, props.getNormalization());
       }
+      if (props.hasLists() && props.getLists() != null) {
+        props.getLists().forEach((name, list) -> requireKnownFields(list, "lists." + name));
+        lists = SearchTemplateWordLists.merge(lists, props.getLists());
+      }
       if (props.hasParameters() && props.getParameters() != null) {
         parameters.putAll(props.getParameters());
       }
@@ -585,6 +590,10 @@ public class SearchTemplateLoader {
     builder.termWeights(termWeights);
     builder.entityTypeBoosts(entityTypeBoosts);
     builder.normalization(normalization);
+    Map<String, List<String>> mergedLists = SearchTemplateWordLists.seal(lists);
+    builder.lists(mergedLists);
+    builder.listsJson(SearchTemplateWordLists.json(mergedLists));
+    builder.synonymGroups(SearchTemplateWordLists.synonymGroups(mergedLists, normalization));
     builder.profiles(profiles);
     builder.profilesSet(profilesSet);
     builder.scope(scope);
@@ -620,8 +629,11 @@ public class SearchTemplateLoader {
         throw new SearchTemplateException("Search template capability is required: rankingFormula");
       }
     }
+    // Resolved once here, so the compilers read plain values as they read inline ones.
+    ranking = SearchTemplateWordLists.resolveRanking(ranking, mergedLists);
     builder.ranking(ranking);
     MergedSearchTemplate merged = builder.build();
+    SearchTemplateWordLists.requireReferenced(mergedLists, SearchTemplateWordLists.bodies(merged));
     SearchTemplateCapabilities.requireContract(merged);
     SearchTemplateCapabilities.requireSemanticApiVersion(merged);
     return merged;

@@ -56,7 +56,7 @@ import com.linkedin.common.Urn
 @Aspect = {
   "name": "searchTemplateProperties",
   "aspectJson": true,
-  "schemaVersion": 6
+  "schemaVersion": 7
 }
 record SearchTemplateProperties {
   /**
@@ -329,6 +329,14 @@ record SearchTemplateProperties {
    * User Mustache variables, for example {@code deprecatedBoost}.
    */
   parameters: optional map[string, string]
+
+  /**
+   * Named word lists, by list name. A name matches {@code [A-Za-z_][A-Za-z0-9_]*}. Unset keeps the
+   * parent's lists. Each name merges with the parent's list of that name; see
+   * {@code SearchTemplateWordList}. A list does nothing on its own: a section that names it reads
+   * it.
+   */
+  lists: optional map[string, SearchTemplateWordList]
 
   /**
    * List-membership weights. Each entry names a field, an injectable list, and a weight. An empty

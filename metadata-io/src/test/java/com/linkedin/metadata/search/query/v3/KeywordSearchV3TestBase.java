@@ -131,7 +131,11 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClusterAccess;
 import com.linkedin.metadata.version.GitVersion;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.search.template.HighlightFieldOverrides;
+import com.linkedin.search.template.SearchTemplateDialect;
+import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateWordList;
+import com.linkedin.search.template.SearchTemplateWordListMap;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -261,6 +265,13 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,vocabulary,PROD)");
   private static final Urn LONG_QUERY_DASHBOARD =
       UrnUtils.getUrn("urn:li:dashboard:(looker,vocabulary)");
+  // Two invented words that no synonym file pairs, each a dataset name
+  private static final String SYNONYM_WORD = "glimmerdusk";
+  private static final String SYNONYM_PARTNER = "thornwhistle";
+  private static final Urn SYNONYM_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + SYNONYM_WORD + ",PROD)");
+  private static final Urn SYNONYM_PARTNER_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + SYNONYM_PARTNER + ",PROD)");
 
   private final List<String> createdIndices = new ArrayList<>();
   // Kept to create every registry index in testEngineAcceptsEveryRegistryIndex
@@ -1143,6 +1154,90 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       assertEquals(shipped.getNumEntities(), expected.getNumEntities());
       assertEquals(
           shipped.getMetadata().getAggregations(), expected.getMetadata().getAggregations());
+    }
+  }
+
+  /**
+   * A child of the shipped fulltext that names a synonym list finds a dataset by a synonym the
+   * synonym files and the analyzers do not know: the clauses the template writes search it.
+   */
+  @Test
+  public void testATemplateSynonymListFindsTheOtherWord() throws Exception {
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    String synonymsUrn = "urn:li:searchTemplate:fulltextSynonymList";
+    catalog.put(
+        synonymsUrn,
+        new SearchTemplateProperties()
+            .setName("Fulltext with a synonym list")
+            .setDialect(SearchTemplateDialect.ELASTICSEARCH)
+            .setParent(UrnUtils.getUrn(FULLTEXT_TEMPLATE))
+            .setLists(
+                new SearchTemplateWordListMap(
+                    Map.of(
+                        "invented",
+                        new SearchTemplateWordList()
+                            .setValues(
+                                new StringArray(List.of(SYNONYM_WORD + ", " + SYNONYM_PARTNER))))))
+            .setNormalization(
+                new SearchTemplateNormalization()
+                    .setSynonymLists(new StringArray(List.of("invented")))));
+    OperationContext searching =
+        opContext.withSearchTemplateRuntime(
+            new SearchTemplateCoordinator(
+                config,
+                null,
+                new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+                ForkJoinPool.commonPool(),
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none()));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              SYNONYM_DATASET,
+              events(SYNONYM_DATASET, new DatasetProperties().setName(SYNONYM_WORD)),
+              SYNONYM_PARTNER_DATASET,
+              events(SYNONYM_PARTNER_DATASET, new DatasetProperties().setName(SYNONYM_PARTNER))),
+          false);
+      syncAfterWrite(getBulkProcessor());
+      Map<String, List<Urn>> served = new HashMap<>();
+      for (String template : List.of(FULLTEXT_TEMPLATE, synonymsUrn)) {
+        served.put(
+            template,
+            searchService
+                .search(
+                    searching.withSearchFlags(
+                        flags ->
+                            flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(template))),
+                    List.of(DATASET_ENTITY_NAME),
+                    SYNONYM_WORD,
+                    null,
+                    null,
+                    0,
+                    10)
+                .getEntities()
+                .stream()
+                .map(SearchEntity::getEntity)
+                .toList());
+      }
+      assertEquals(served.get(FULLTEXT_TEMPLATE), List.of(SYNONYM_DATASET));
+      assertEqualsNoOrder(
+          served.get(synonymsUrn), List.of(SYNONYM_DATASET, SYNONYM_PARTNER_DATASET));
+    } finally {
+      // Other tests count the datasets.
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              SYNONYM_DATASET,
+              keyDeletion(SYNONYM_DATASET),
+              SYNONYM_PARTNER_DATASET,
+              keyDeletion(SYNONYM_PARTNER_DATASET)),
+          false);
+      syncAfterWrite(getBulkProcessor());
     }
   }
 

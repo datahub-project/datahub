@@ -48,6 +48,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQ
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSynonyms;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateViewer;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateWordLists;
 import com.linkedin.metadata.search.elasticsearch.query.template.StructuredPropertyClauses;
 import com.linkedin.metadata.search.elasticsearch.query.template.StructuredPropertyReferences;
 import com.linkedin.metadata.search.elasticsearch.query.template.StructuredPropertySubfields;
@@ -453,7 +454,8 @@ public class SearchV3QueryBuilder {
         SearchTemplateNormalizationPolicy.budgetClamp(
             requestedNormalization, operatorEscaped, fieldCounts);
     SearchTemplateQueryShape shape =
-        SearchTemplateQueryShape.of(unquoted, normalization.wildcardMinimumLength());
+        SearchTemplateQueryShape.of(
+            unquoted, normalization.wildcardMinimumLength(), template.getSynonymGroups());
     String sanitized = V3SearchQueryBuilder.splitAlphanumericTokens(operatorEscaped);
     String fuzzyCandidate =
         V3SearchQueryBuilder.makeFuzzyQuery(
@@ -680,6 +682,9 @@ public class SearchV3QueryBuilder {
               : "[]");
     }
     context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
+    // Set after the parameters, so a parameter of the same name does not hide a list.
+    context.put(SearchTemplateWordLists.LISTS, template.getLists());
+    context.put(SearchTemplateWordLists.LISTS_JSON, template.getListsJson());
     SearchTemplateContextVariables.requireProduced(
         context.keySet(), template.getParameters().keySet());
     return new TemplateContext(

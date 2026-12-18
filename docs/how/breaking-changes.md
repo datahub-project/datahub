@@ -15,6 +15,29 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
+
+Search templates can define named word lists (`lists`) that query synonyms
+(`normalization.synonymLists`), ranking signals (`keywordMatch.valuesList` and
+`excludedValuesList`) and template bodies (`lists` and `listsJson`) read by name. See the
+[Search V3 design](../developers/search-v3-design.md#word-lists). Nothing shipped uses them.
+
+Two things change for custom templates:
+
+- A tag in a template body now reads a value only as a map key, a list or a scalar. A tag that
+  named a Java method or field of a value, such as `{{#query}}{{&trim}}{{/query}}` or
+  `{{names.size}}`, now renders nothing. The shipped templates don't use any.
+- **Rollback:** a release before this one ignores `lists`, `synonymLists` and the `*List`
+  `keywordMatch` fields without an error. A template's synonym lines stop applying, a
+  `normalization` section that set only `synonymLists` is read as empty and drops the
+  parent's normalization settings, and a body that reads `listsJson` renders empty and fails its
+  searches.
+
+**Action:** before rolling back to an earlier release, remove `lists`, `synonymLists` and
+`valuesList`/`excludedValuesList` from your custom templates, or switch them back to inline
+words. If a custom template body names a Java method or field of a value, rewrite it to read
+context values only.
+
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 
 **Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance
