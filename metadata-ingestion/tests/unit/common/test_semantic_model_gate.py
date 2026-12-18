@@ -1,16 +1,18 @@
 import logging
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
 
 from datahub.configuration.common import GraphError
-from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.common.semantic_model_gate import (
     SemanticModelEmissionReport,
     resolve_and_report_emission,
     resolve_emit_semantic_model_entities,
+)
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalSourceReport,
 )
 from datahub.utilities.server_config_util import RestServiceConfig
 
@@ -185,7 +187,7 @@ def test_no_graph_recipe_true_enables_and_none_disabled():
 
 
 @dataclass
-class _EmissionReport(SourceReport, SemanticModelEmissionReport):
+class _EmissionReport(StaleEntityRemovalSourceReport, SemanticModelEmissionReport):
     pass
 
 
@@ -253,11 +255,12 @@ _UNPARSEABLE_VERSION = {
     "version": "nightly-abc123",
     "metrics_flags": {"metricsEnabled": True},
 }
-_PROBE_FAILS = {
+_PROBE_FAILS: Dict[str, Any] = {
     "version": "2.1.0",
     "metrics_error": GraphError("Unauthorized: token expired"),
 }
 _KILL_SWITCH_OFF = {"version": "2.1.0", "metrics_flags": {"metricsEnabled": False}}
+_SUPPORTED = {"version": "2.1.0", "metrics_flags": {"metricsEnabled": True}}
 
 
 @pytest.mark.parametrize(
@@ -277,6 +280,26 @@ def test_each_gate_fallback_logs_one_warning(caplog, recipe_value, server):
         report = _resolve_and_report(_make_graph(is_cloud=True, **server), recipe_value)
     assert len(report.warnings) == 1
     assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+_MODEL_URN = "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,db.schema,view)"
+_METRIC_URN = "urn:li:metric:(urn:li:dataPlatform:snowflake,db.schema.view,revenue)"
+_TABLE_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table,PROD)"
+
+
+def test_a_failed_probe_skips_stale_removal_for_the_run():
+    # The probe can pass on the next run, so this run's fallback must not
+    # delete what earlier runs emitted, and the run itself does not fail.
+    report = _resolve_and_report(_make_graph(is_cloud=True, **_PROBE_FAILS), None)
+    for urn in (_MODEL_URN, _METRIC_URN, _TABLE_URN):
+        assert report.is_kept_from_stale_removal(urn)
+    assert not report.failures
+
+
+@pytest.mark.parametrize("server", [_UNPARSEABLE_VERSION, _KILL_SWITCH_OFF, _SUPPORTED])
+def test_a_repeatable_server_answer_keeps_nothing(server):
+    report = _resolve_and_report(_make_graph(is_cloud=True, **server), None)
+    assert not report.is_kept_from_stale_removal(_MODEL_URN)
 
 
 def test_probe_failure_cause_is_in_the_reason():
