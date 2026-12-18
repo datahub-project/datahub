@@ -257,6 +257,9 @@ class FabricOneLakeSourceConfig(
         ),
     )
 
+    # No Filters marker: this pattern picks which ingested tables get profiled,
+    # not which tables are ingested, so the probe must not treat it as a table
+    # filter alongside table_pattern.
     profile_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
         description=(
@@ -326,9 +329,10 @@ class FabricOneLakeSourceConfig(
             "Spark monitoring API (`livySessions` + the Spark History Server SQL "
             "API) - grouped per write so each output table gets its own precise "
             "upstreams, accumulated across runs (which may each execute "
-            "different cells), keeping only edges to tables ingested in the same "
-            "run; and (2) run history as DataProcessInstances of the DataFlow "
-            "from the Job Scheduler API "
+            "different cells), including edges to tables this run did not "
+            "ingest; and (2) run history as DataProcessInstances of each "
+            "DataJob, or of the DataFlow when no table write was found, from the "
+            "Job Scheduler API "
             "(`GET /workspaces/{id}/items/{id}/jobs/instances`). Adds API calls "
             "per notebook run. Requires `include_notebooks=True`."
         ),
@@ -389,7 +393,9 @@ class FabricOneLakeSourceConfig(
             "Table and column profiling, run through the SQL Analytics Endpoint "
             "with the Microsoft ODBC Driver for SQL Server. Uses the same "
             "profiler and options as the `mssql-odbc` source. Disabled by default. "
-            "Requires `sql_endpoint.enabled=True`."
+            "Requires `sql_endpoint.enabled=True`. `profile_table_row_limit`, "
+            "`profile_table_size_limit` and `profile_if_updated_since_days` are "
+            "not enforced; use `profile_pattern` to exclude large tables."
         ),
     )
 
@@ -498,7 +504,11 @@ class FabricOneLakeSourceConfig(
 
     @model_validator(mode="after")
     def pass_profile_pattern_to_profiling(self):
-        """Column filters inside the SQL profiler read `profiling._allow_deny_patterns`."""
-        if self.profiling.enabled:
-            self.profiling._allow_deny_patterns = self.profile_pattern
+        """Column filters inside the SQL profiler read `profiling._allow_deny_patterns`.
+
+        Copied whether or not profiling is enabled: the copy is cheap, and the
+        profiler then never runs with the allow-all default in place of the
+        recipe's pattern.
+        """
+        self.profiling._allow_deny_patterns = self.profile_pattern
         return self

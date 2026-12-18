@@ -7,6 +7,7 @@ import styled from 'styled-components';
 import { AvatarType } from '@components/components/AvatarStack/types';
 
 import { HoverEntityTooltip } from '@app/recommendations/renderer/component/HoverEntityTooltip';
+import { HoverCardOwnershipRole } from '@app/sharedV2/hoverCard/EntityHoverCard';
 import { AttributionDetails } from '@app/sharedV2/propagation/types';
 import { useEmbeddedProfileLinkProps } from '@app/sharedV2/useEmbeddedProfileLinkProps';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -43,9 +44,21 @@ interface Props {
     hideLink?: boolean;
     propagationDetails?: AttributionDetails;
     onClick?: () => void;
+    hideHoverCard?: boolean;
+    /** A role the actor holds on the asset this pill sits on, shown as a section of the hover card. */
+    ownershipRole?: HoverCardOwnershipRole;
 }
 
-export default function ActorPill({ actor, isProposed, onClose, hideLink, propagationDetails, onClick }: Props) {
+export default function ActorPill({
+    actor,
+    isProposed,
+    onClose,
+    hideLink,
+    propagationDetails,
+    onClick,
+    hideHoverCard,
+    ownershipRole,
+}: Props) {
     const entityRegistry = useEntityRegistry();
     const name = actor && entityRegistry.getDisplayName(actor.type, actor);
     const avatarUrl = (actor && 'editableProperties' in actor && actor.editableProperties?.pictureLink) || undefined;
@@ -56,7 +69,13 @@ export default function ActorPill({ actor, isProposed, onClose, hideLink, propag
     const avatarType = actor.type === EntityType.CorpGroup ? AvatarType.group : AvatarType.user;
 
     return (
-        <HoverEntityTooltip entity={actor} showArrow={false} previewContext={{ propagationDetails }}>
+        <HoverEntityTooltip
+            entity={actor}
+            canOpen={!hideHoverCard}
+            showArrow={false}
+            previewContext={{ propagationDetails }}
+            ownershipRole={ownershipRole}
+        >
             <Link
                 to={hideLink ? null : `${entityRegistry.getEntityUrl(actor.type, actor.urn)}`}
                 data-testid={`owner-${actor.urn}`}

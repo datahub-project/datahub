@@ -23,7 +23,10 @@ From **`datahub-web-react/`**:
 
 ```bash
 # Dev server proxying to a remote GMS instead of a local one
-../gradlew yarnPreview -Pproxy="<remote-instance-url>"
+../gradlew yarnServe -Pproxy="<remote-instance-url>"
+
+# Preview an already built bundle
+../gradlew yarnPreview
 
 # Regenerate TypeScript types after changing .graphql files
 yarn generate
@@ -72,7 +75,7 @@ chore, not a merge blocker.
 
 - Top-level folders: `app` (application components, one folder per top-level nav page;
   nested pages live inside their parent's folder), `graphql` (GraphQL files and generated
-  types), `images` (custom images), plus `conf`, `fonts`, `providers`, `utils`.
+  types), `images` (custom images), `alchemy-components`, `i18n`, `conf`, `fonts`, `providers`, `utils`.
 - Do not create `index.ts(x)` barrel files.
 - Tests: in `__tests__/` next to the file under test, named `OriginalFile.test.ts(x)`.
 - Utils: used by one file → `SourceFile.utils.ts`; used across a folder →
@@ -91,6 +94,9 @@ chore, not a merge blocker.
   The alchemy library is documented in
   [`src/alchemy-components/README.mdx`](src/alchemy-components/README.mdx); preview
   components with `yarn storybook`.
+- Some alchemy components must be used through an app wrapper that adds app behavior
+  (an error boundary, DataHub mentions…). The `rulesdir/use-app-wrappers` entry in
+  `.eslintrc.js` lists them with the wrapper to import, and its lint error names the wrapper.
 - An alchemy component is generalized and reusable anywhere: it must not depend on DataHub
   aspects, data structures, or GraphQL types.
 - Reusable DataHub-specific components (which may take GraphQL types as props) go under
@@ -99,7 +105,7 @@ chore, not a merge blocker.
   large or complex, or for any logical/reusable chunk. Same rule for extracting hooks from
   component logic.
 - Contexts: err on the side of not creating them. Use a global context only for truly
-  global values (e.g. `AppContext`, `UserContext`). For a small self-contained scope, use
+  global values (e.g. `AppConfigContext`, `UserContext`). For a small self-contained scope, use
   `folder/<Folder>Context.ts` (type, default value, helper hooks) plus
   `folder/<Folder>ContextProvider.tsx` (just the provider).
 - Props: individual values for a small number of props; group into logical objects as they

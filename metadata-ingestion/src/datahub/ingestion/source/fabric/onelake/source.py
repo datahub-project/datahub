@@ -12,7 +12,19 @@ This connector extracts metadata from Microsoft Fabric OneLake including:
 
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING, Iterable, List, Literal, Optional, Union
+from http import HTTPStatus
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+)
 
 from typing_extensions import assert_never
 
@@ -22,6 +34,7 @@ if TYPE_CHECKING:
     )
 
 from datahub.emitter.mce_builder import (
+    make_data_platform_urn,
     make_dataset_urn_with_platform_instance,
     make_tag_urn,
 )
@@ -49,6 +62,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.auth import FabricAuthHelper
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace, WorkspaceKey
+from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
 from datahub.ingestion.source.fabric.common.sensitivity import (
     SENSITIVITY_LABEL_CAPABILITY,
     SensitivityLabelEmitter,
@@ -56,7 +70,6 @@ from datahub.ingestion.source.fabric.common.sensitivity import (
 from datahub.ingestion.source.fabric.common.urn_generator import (
     make_lakehouse_name,
     make_notebook_name,
-    make_onelake_urn,
     make_schema_name,
     make_table_name,
     make_warehouse_name,
@@ -103,16 +116,22 @@ from datahub.ingestion.source.fabric.onelake.shortcuts import (
     ORIGIN_WORKSPACE_ID_PROPERTY,
     ORIGIN_WORKSPACE_NAME_PROPERTY,
     SHORTCUT_TAG,
+    LakehouseShortcuts,
     LakehouseTableShortcut,
     matching_column_pairs,
-    parse_table_shortcut,
 )
 from datahub.ingestion.source.fabric.onelake.usage import FabricUsageExtractor
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantUsageRunSkipHandler,
 )
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
+)
+from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
+    AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
@@ -121,11 +140,17 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import CorpUserUrn
+from datahub.metadata.urns import (
+    CorpUserUrn,
+    DataFlowUrn,
+    DataJobUrn,
+    DatasetUrn,
+)
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
+from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
@@ -195,9 +220,10 @@ class WarehouseSchemaKey(WarehouseKey):
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
 @capability(
     SourceCapability.OWNERSHIP,
-    "Optionally enabled via `extract_owners`. Item default identity "
+    "Enabled by default; disable with `extract_owners.enabled: false`. Item "
+    "default identity "
     "userPrincipalName, when the identity is a user. A warehouse or notebook "
-    "with no default identity uses creatorPrincipal from the admin item API. "
+    "with no default identity uses creatorPrincipal from the admin item API, which needs Fabric administrator rights. "
     "`extract_owners.ownership_type` sets the DataHub ownership type. "
     "Children inherit it when `extract_owners.cascade_ownership` is true.",
 )
@@ -215,8 +241,8 @@ class WarehouseSchemaKey(WarehouseKey):
     "target is emitted as an upstream of the shortcut table. When "
     "`include_notebook_execution` is enabled, each notebook is modelled as a "
     "pipeline (DataFlow) with one Spark-job DataJob per table it writes, whose "
-    "input tables are recovered from each run's Spark physical plans and "
-    "resolved against ingested tables.",
+    "input tables are recovered from each run's Spark physical plans, whether or "
+    "not this run ingested them.",
 )
 @capability(
     SourceCapability.LINEAGE_FINE,
@@ -268,6 +294,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             output=config.extract_sensitivity_label.output,
             auth_helper=auth_helper,
             timeout=config.api_timeout,
+            report=self.report,
         )
         # Link client report to source report for reporting
         self.report.client_report = self.client_report
@@ -297,21 +324,20 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             # are not created as assets.
             is_allowed_table=self._is_usage_table_allowed,
         )
-        self._ingested_dataset_names: set[str] = set()
+        self._ingested_dataset_names: Set[str] = set()
+        # Set by get_workunit_processors when stale entity removal is enabled.
+        self._stale_handler: Optional[StaleEntityRemovalHandler] = None
         # dataset name (lowered) -> (name used in the URN, schema field paths)
-        self._ingested_columns: dict[str, tuple[str, list[str]]] = {}
+        self._ingested_columns: Dict[str, Tuple[str, List[str]]] = {}
         # Shortcut datasets whose origin may be ingested later in the run.
         # Emitted after every workspace so column lineage can see that origin.
-        self._deferred_shortcut_datasets: list[tuple[Dataset, list[str], str]] = []
+        self._deferred_shortcut_datasets: List[Tuple[Dataset, List[str], str]] = []
         # Shortcut targets only carry GUIDs; display names are resolved once
         # per workspace/item and reused across all shortcuts in the run.
-        self._workspace_display_names: dict[str, Optional[str]] = {}
-        self._item_display_names: dict[tuple[str, str], Optional[str]] = {}
-        # Notebook execution lineage: the set of ingested table URNs (so a
-        # notebook's Spark-plan lineage only keeps edges to real datasets) and
-        # notebooks deferred until every workspace is scanned, so cross-workspace
-        # table references resolve against the full set.
-        self._notebook_known_table_urns: set[str] = set()
+        self._workspace_display_names: Dict[str, Optional[str]] = {}
+        self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
+        # Notebooks are deferred until every workspace is scanned, so their
+        # process view is emitted after the tables it links to.
         self._pending_notebooks: list[PendingNotebook] = []
         self.report.sql_aggregator = self.aggregator.report
 
@@ -351,28 +377,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
     def _is_usage_table_allowed(self, name: str) -> bool:
         return name.lower() in self._ingested_dataset_names
 
-    def _register_notebook_table(
-        self,
-        workspace_id: str,
-        item_id: str,
-        schema_name: str,
-        table_name: str,
-    ) -> None:
-        # Record the GUID-based URN of every ingested table so a notebook's
-        # Spark-plan lineage can validate its GUID-built URNs against the set and
-        # drop edges to tables not ingested in this run.
-        if not self.config.include_notebook_execution:
-            return
-        urn = make_onelake_urn(
-            workspace_id=workspace_id,
-            item_id=item_id,
-            table_name=self._norm(table_name),
-            schema_name=self._norm(schema_name),
-            env=self.config.env,
-            platform_instance=self.config.platform_instance,
-        )
-        self._notebook_known_table_urns.add(urn)
-
     def _owners(
         self,
         user_principal_name: Optional[str],
@@ -398,18 +402,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
     def get_report(self) -> FabricOneLakeSourceReport:
         """Return the ingestion report."""
         return self.report
-
-    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
-        # The base already converts dataset UpstreamLineage to a patch via
-        # AutoIncrementalLineageProcessor; this adds the equivalent for the
-        # notebook DataJob's dataJobInputOutput, which that processor does not
-        # cover. Appended last so it runs on the final upsert aspect.
-        return [
-            *super().get_workunit_processors(),
-            self._convert_notebook_lineage_to_patch
-            if self.config.incremental_lineage
-            else None,
-        ]
 
     def _convert_notebook_lineage_to_patch(
         self, stream: Iterable[MetadataWorkUnit]
@@ -500,6 +492,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         try:
             # List all workspaces
             workspaces = list(self.client.list_workspaces())
+            # Shortcut origins name workspaces by GUID. Most are in this
+            # listing, so seed the cache instead of fetching each one.
+            for workspace in workspaces:
+                self._workspace_display_names[workspace.id] = workspace.name
 
             for workspace in workspaces:
                 self.report.report_api_call()
@@ -542,9 +538,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Shortcut datasets wait until every table has been seen, so an origin
         # ingested later in the run can contribute column lineage.
         yield from self._emit_deferred_shortcut_datasets()
+        report_owner_lookup_gaps(self.report, self.client_report)
 
-        # Notebooks wait until every table is registered so their source-parsed
-        # table references resolve to ingested dataset URNs.
         yield from self._emit_notebook_processes()
 
         # Drain the aggregator. Emits view lineage and (when usage is enabled)
@@ -595,6 +590,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         if self.config.extract_lakehouses:
             try:
                 for lakehouse in self.client.list_lakehouses(workspace.id):
+                    self._item_display_names[(workspace.id, lakehouse.id)] = (
+                        lakehouse.name
+                    )
                     # Filter lakehouses
                     if not self.config.lakehouse_pattern.allowed(lakehouse.name):
                         self.report.report_lakehouse_filtered(lakehouse.name)
@@ -618,6 +616,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         if self.config.extract_warehouses:
             try:
                 for warehouse in self.client.list_warehouses(workspace.id):
+                    self._item_display_names[(workspace.id, warehouse.id)] = (
+                        warehouse.name
+                    )
                     # Filter warehouses
                     if not self.config.warehouse_pattern.allowed(warehouse.name):
                         self.report.report_warehouse_filtered(warehouse.name)
@@ -660,17 +661,24 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 exc=e,
                 log=False,
             )
+            # Paths fall back to /<name>, so a folder-based notebook_pattern can
+            # drop notebooks that still exist.
+            self._keep_workspace_notebooks(workspace.id)
 
         try:
             notebooks = list(self.client.list_notebooks(workspace.id))
         except Exception as e:
             self.report.warning(
                 title="Failed to List Notebooks",
-                message="Unable to retrieve notebooks from workspace.",
+                message=(
+                    "Unable to retrieve notebooks from workspace. Notebooks from "
+                    "the last run are kept from stale-entity removal."
+                ),
                 context=f"workspace={workspace.name}",
                 exc=e,
                 log=False,
             )
+            self._keep_workspace_notebooks(workspace.id)
             return
 
         for notebook in notebooks:
@@ -703,9 +711,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             yield from self._attach_sensitivity(dataset, notebook.sensitivity_label_id)
             yield dataset
 
-            # Defer the process view (DataFlow/DataJob/lineage/runs) until every
-            # workspace is scanned so table references resolve against the full
-            # registry (mirrors the deferred shortcut-dataset pass).
+            # The notebook source is not kept: the process view reads only
+            # Spark plans and run history, and sources can be large.
             if self.config.include_notebook_execution:
                 self._pending_notebooks.append(
                     PendingNotebook(
@@ -715,7 +722,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         display_name=notebook.display_name,
                         description=notebook.description,
                         owner_user_principal_name=notebook.owner_user_principal_name,
-                        content=content,
                         language=language,
                     )
                 )
@@ -793,7 +799,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Track emitted schema containers to avoid duplicates
         emitted_schemas: set[str] = set()
 
-        profile_targets: list[FabricProfileTarget] = []
+        profile_targets: List[FabricProfileTarget] = []
         shortcuts = self._load_lakehouse_shortcuts(workspace.id, lakehouse.id)
         # Process tables
         yield from self._process_item_tables(
@@ -867,7 +873,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Track emitted schema containers to avoid duplicates
         emitted_schemas: set[str] = set()
 
-        profile_targets: list[FabricProfileTarget] = []
+        profile_targets: List[FabricProfileTarget] = []
         # Process tables
         yield from self._process_item_tables(
             workspace,
@@ -939,7 +945,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         workspace_id: str,
         item_id: str,
         schema_client: Optional["SchemaExtractionClient"],
-        profile_targets: list[FabricProfileTarget],
+        profile_targets: List[FabricProfileTarget],
     ) -> Iterable[MetadataWorkUnit]:
         """Profile ingested tables on this item's SQL Analytics Endpoint."""
         if not self.config.is_profiling_enabled() or not profile_targets:
@@ -985,17 +991,43 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         item_display_name: str,
         schema_map: dict[tuple[str, str], list[FabricColumn]],
         emitted_schemas: set[str],
-        profile_targets: list[FabricProfileTarget],
-        shortcuts: Optional[dict[tuple[str, str], LakehouseTableShortcut]] = None,
+        profile_targets: List[FabricProfileTarget],
+        shortcuts: Optional[LakehouseShortcuts] = None,
         owner_user_principal_name: Optional[str] = None,
     ) -> Iterable[Union[Container, Dataset]]:
         """Process tables in a lakehouse or warehouse."""
         try:
             # List tables
             if item_type == "Lakehouse":
-                tables = list(self.client.list_lakehouse_tables(workspace.id, item_id))
+                tables = list(
+                    self.client.list_lakehouse_tables(
+                        workspace.id,
+                        item_id,
+                        on_schema_refused=lambda schema_name, status_code: (
+                            self._skip_refused_schema(
+                                workspace.id, item_id, schema_name, status_code
+                            )
+                        ),
+                    )
+                )
             else:
-                tables = list(self.client.list_warehouse_tables(workspace.id, item_id))
+                tables = list(
+                    self.client.list_warehouse_tables(
+                        workspace.id,
+                        item_id,
+                        # info(), not warning(): a warehouse without a
+                        # catalog (e.g. a staging warehouse) stays that way, so
+                        # a warning would repeat on every run.
+                        on_degraded=lambda reason: self.report.info(
+                            title="Warehouse Tables Unavailable",
+                            message=(
+                                "The warehouse has no OneLake table catalog, so no "
+                                "tables were ingested for it."
+                            ),
+                            context=f"warehouse={item_display_name}, {reason}",
+                        ),
+                    )
+                )
 
             # Group tables by schema
             tables_by_schema: dict[str, list[FabricTable]] = defaultdict(list)
@@ -1017,6 +1049,13 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
                 self.report.report_table_scanned()
                 tables_by_schema[normalized_schema].append(table)
+
+            # Read after the listing: a failed detection falls back to the
+            # schemas endpoint during listing and corrects this setting.
+            schemas_enabled = (
+                shortcuts is not None
+                and self.client.is_lakehouse_schemas_enabled(workspace.id, item_id)
+            )
 
             # Process each schema
             for schema_name, schema_tables in tables_by_schema.items():
@@ -1065,10 +1104,16 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                             )
                         )
                     shortcut = None
-                    if shortcuts:
-                        shortcut = shortcuts.get(
-                            (schema_name.lower(), table.name.lower())
+                    # None means shortcut detection was not run. An empty
+                    # LakehouseShortcuts means it ran and found none.
+                    if shortcuts is not None:
+                        shortcut = shortcuts.lookup(
+                            schema_name,
+                            table.name,
+                            schemas_enabled=schemas_enabled,
                         )
+                    # A shortcut with table-level lineage is not yielded here. It is
+                    # stashed and emitted after every workspace has been scanned.
                     yield from self._create_table_dataset(
                         workspace,
                         item_id,
@@ -1079,21 +1124,215 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         shortcut=shortcut,
                         owner_user_principal_name=owner_user_principal_name,
                     )
-                    self._register_notebook_table(
-                        workspace.id,
-                        item_id,
-                        schema_name,
-                        table.name,
-                    )
 
         except Exception as e:
+            # warning(), not failure(). A source failure makes stale entity
+            # removal skip soft-deletes for every workspace. Carry this item's
+            # previous URNs forward so only this item is left unchanged.
             self.report.warning(
                 title="Failed to Process Tables",
-                message="Unable to retrieve tables from item.",
+                message=(
+                    "Unable to retrieve tables from item. Tables previously "
+                    "ingested for this item are left in place."
+                ),
                 context=f"item_id={item_id}, item_type={item_type}",
                 exc=e,
                 log=False,
             )
+            self._preserve_item_urns_from_last_checkpoint(
+                workspace.id, item_id, item_type
+            )
+
+    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
+        processors = super().get_workunit_processors()
+        # Keep the stale removal handler the framework creates, so a failed
+        # table listing can carry that item's previous URNs forward.
+        for process in processors:
+            owner = getattr(process, "__self__", None)
+            if isinstance(owner, AutoStaleEntityRemovalProcessor):
+                self._stale_handler = owner.handler
+        # The base converts dataset UpstreamLineage to a patch, not a notebook
+        # DataJob's dataJobInputOutput. Appended last so it sees the final aspect.
+        return [
+            *processors,
+            self._convert_notebook_lineage_to_patch
+            if self.config.incremental_lineage
+            else None,
+        ]
+
+    def _preserve_item_urns_from_last_checkpoint(
+        self,
+        workspace_id: str,
+        item_id: str,
+        item_type: Literal["Lakehouse", "Warehouse"],
+    ) -> None:
+        """Copy this item's datasets and schema containers from the last run.
+
+        Stale entity removal then still soft-deletes other items. A source
+        failure would have skipped removal for the whole run.
+        """
+        handler = self._stale_handler
+        if handler is None or not handler.is_checkpointing_enabled():
+            return
+        last_checkpoint = handler.state_provider.get_last_checkpoint(
+            handler.job_id, handler.state_type_class
+        )
+        if last_checkpoint is None or not last_checkpoint.state:
+            return
+
+        prefix = f"{workspace_id}.{item_id}."
+        if self.config.platform_instance:
+            prefix = f"{self.config.platform_instance}.{prefix}"
+        prefix_key = prefix.casefold()
+        platform_urn = make_data_platform_urn(PLATFORM)
+
+        schemas: set[str] = set()
+        preserved = 0
+        for urn in last_checkpoint.state.urns:
+            if not urn.startswith("urn:li:dataset:"):
+                continue
+            dataset_urn = DatasetUrn.from_string(urn)
+            if str(dataset_urn.platform) != platform_urn:
+                continue
+            if not dataset_urn.name.casefold().startswith(prefix_key):
+                continue
+            handler.add_entity_to_state("dataset", urn)
+            preserved += 1
+            schema_name, separator, _table_name = dataset_urn.name[
+                len(prefix) :
+            ].partition(".")
+            if separator and schema_name:
+                schemas.add(schema_name)
+
+        if self.config.extract_schemas:
+            for schema_name in schemas:
+                handler.add_entity_to_state(
+                    "container",
+                    self._make_schema_key(
+                        workspace_id, item_id, item_type, schema_name
+                    ).as_urn(),
+                )
+                preserved += 1
+
+        if preserved:
+            logger.info(
+                f"Kept {preserved} previously ingested entity URN(s) for "
+                f"{item_type} {item_id} because its table listing did not finish."
+            )
+
+    def _skip_refused_schema(
+        self,
+        workspace_id: str,
+        lakehouse_id: str,
+        schema_name: str,
+        status_code: int,
+    ) -> None:
+        # Its tables from earlier runs must stay eligible for stale-entity removal.
+        if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
+            return
+        scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
+        context = f"schema={scope}, status={status_code}"
+        # Kept on 404 too: OneLake may answer 404 for a target the identity
+        # cannot see, so a 404 does not prove the tables are gone.
+        if status_code == HTTPStatus.NOT_FOUND:
+            self.report.schemas_not_found.append(scope)
+            self.report.warning(
+                title="Lakehouse Schema Not Found",
+                message=(
+                    "Listing the tables of this schema returned HTTP 404, so they "
+                    "were skipped and kept from stale-entity removal. A schema "
+                    "shortcut whose target was deleted, or is not visible to the "
+                    "ingestion identity, causes this: fix or remove the shortcut, "
+                    "or deny the schema with schema_pattern."
+                ),
+                context=context,
+                log=False,
+            )
+        else:
+            self.report.schemas_not_accessible.append(scope)
+            self.report.warning(
+                title="Lakehouse Schema Not Accessible",
+                message=(
+                    "Listing the tables of this schema was refused, so they were "
+                    "skipped and kept from stale-entity removal. A schema shortcut "
+                    "to a workspace the ingestion identity is not a member of "
+                    "causes this: add the identity to that workspace, or deny the "
+                    "schema with schema_pattern."
+                ),
+                context=context,
+                log=False,
+            )
+        self.report.keep_from_stale_removal(
+            scope,
+            self._schema_scope_matcher(
+                scope,
+                self._make_schema_key(
+                    workspace_id, lakehouse_id, "Lakehouse", self._norm(schema_name)
+                ).as_urn(),
+            ),
+        )
+
+    def _keep_workspace_notebooks(self, workspace_id: str) -> None:
+        self.report.keep_from_stale_removal(
+            f"notebooks:{workspace_id}",
+            self._workspace_notebooks_matcher(workspace_id),
+        )
+
+    def _workspace_notebooks_matcher(self, workspace_id: str) -> Callable[[str], bool]:
+        instance_prefix = (
+            f"{self.config.platform_instance}." if self.config.platform_instance else ""
+        )
+        # convert_urns_to_lowercase lowercases the instance in emitted URNs.
+        notebook_prefix = f"{instance_prefix}{workspace_id}.".lower()
+        platform_urn = make_data_platform_urn(PLATFORM)
+
+        def matches(urn: str) -> bool:
+            entity_type = guess_entity_type(urn)
+            if entity_type == "dataJob":
+                urn = str(DataJobUrn.from_string(urn).get_data_flow_urn())
+                entity_type = "dataFlow"
+            if entity_type == "dataFlow":
+                # The notebook's pipeline and its jobs, from include_notebook_execution.
+                flow_urn = DataFlowUrn.from_string(urn)
+                flow_id = flow_urn.flow_id.lower()
+                return (
+                    flow_urn.orchestrator == PLATFORM
+                    and flow_id.startswith(notebook_prefix)
+                    and "." not in flow_id[len(notebook_prefix) :]
+                )
+            if entity_type != "dataset":
+                return False
+            dataset_urn = DatasetUrn.from_string(urn)
+            if dataset_urn.platform != platform_urn:
+                return False
+            name = dataset_urn.name.lower()
+            # A notebook is <workspace>.<notebook>; tables have more parts.
+            return (
+                name.startswith(notebook_prefix)
+                and "." not in name[len(notebook_prefix) :]
+            )
+
+        return matches
+
+    def _schema_scope_matcher(
+        self, schema_qualified_name: str, schema_container_urn: str
+    ) -> Callable[[str], bool]:
+        instance_prefix = (
+            f"{self.config.platform_instance}." if self.config.platform_instance else ""
+        )
+        table_prefix = f"{instance_prefix}{schema_qualified_name}."
+
+        def matches(urn: str) -> bool:
+            if urn == schema_container_urn:
+                return True
+            if guess_entity_type(urn) != "dataset":
+                return False
+            dataset_urn = DatasetUrn.from_string(urn)
+            return dataset_urn.platform == make_data_platform_urn(
+                PLATFORM
+            ) and dataset_urn.name.startswith(table_prefix)
+
+        return matches
 
     def _get_columns(
         self,
@@ -1170,11 +1409,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
         tags = None
         custom_properties = None
-        upstreams = None
         if shortcut is not None:
             tags = [make_tag_urn(SHORTCUT_TAG)]
             custom_properties = self._shortcut_properties(shortcut)
-            upstreams = self._shortcut_upstream(shortcut)
             self.report.shortcuts_found += 1
 
         dataset = Dataset(
@@ -1189,7 +1426,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             subtype=DatasetSubTypes.TABLE,
             tags=tags,
             custom_properties=custom_properties,
-            upstreams=upstreams,
             owners=self._owners(
                 None,
                 parent_user_principal_name=owner_user_principal_name,
@@ -1197,10 +1433,13 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         )
 
         upstream_name = (
-            self._shortcut_upstream_dataset_name(shortcut) if shortcut else None
+            self._shortcut_upstream_dataset_name(shortcut)
+            if shortcut is not None and self.config.shortcuts.include_lineage
+            else None
         )
-        if upstreams is not None and upstream_name is not None:
-            # Hold the dataset until the origin table may have been ingested.
+        if upstream_name is not None:
+            # Hold the dataset until the origin table may have been ingested,
+            # so column lineage can use its schema.
             self._deferred_shortcut_datasets.append(
                 (dataset, field_paths, upstream_name)
             )
@@ -1210,12 +1449,23 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _load_lakehouse_shortcuts(
         self, workspace_id: str, lakehouse_id: str
-    ) -> dict[tuple[str, str], LakehouseTableShortcut]:
-        """Map `(schema, table)` to shortcut metadata for one lakehouse."""
+    ) -> Optional[LakehouseShortcuts]:
+        """Table and schema shortcut metadata for one lakehouse.
+
+        Returns None when shortcut detection is disabled, so callers can tell
+        that apart from a lakehouse that was checked and has no shortcuts
+        (an empty result). A listing or parsing failure also returns an empty result: tables
+        are ingested without shortcut tags.
+        """
         if not self.config.shortcuts.enabled:
-            return {}
+            return None
+        # Parsing is inside the try too: a malformed payload must not escape
+        # and skip the lakehouse, which would let stale removal soft-delete
+        # its tables.
         try:
-            payloads = list(self.client.list_shortcuts(workspace_id, lakehouse_id))
+            shortcuts = LakehouseShortcuts()
+            for payload in self.client.list_shortcuts(workspace_id, lakehouse_id):
+                shortcuts.add(payload)
         except Exception as e:
             self.report.warning(
                 title="Failed to List Shortcuts",
@@ -1227,16 +1477,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 exc=e,
                 log=False,
             )
-            return {}
+            return LakehouseShortcuts()
 
-        shortcuts: dict[tuple[str, str], LakehouseTableShortcut] = {}
-        for payload in payloads:
-            parsed = parse_table_shortcut(payload)
-            if parsed is None:
-                continue
-            shortcuts[parsed.lookup_key()] = parsed
+        nested_count, root_count = shortcuts.counts()
         logger.info(
-            f"Found {len(shortcuts)} table shortcut(s) in lakehouse {lakehouse_id}"
+            f"Found {root_count} shortcut(s) directly under Tables and "
+            f"{nested_count} in a Tables subfolder in lakehouse {lakehouse_id}"
         )
         return shortcuts
 
@@ -1295,16 +1541,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             self._norm(shortcut.upstream_table_name),
         )
 
-    def _shortcut_upstream(
-        self, shortcut: LakehouseTableShortcut
-    ) -> Optional[UpstreamLineageClass]:
-        if not self.config.shortcuts.include_lineage:
-            return None
-        dataset_name = self._shortcut_upstream_dataset_name(shortcut)
-        if dataset_name is None:
-            return None
-        return self._copy_lineage(dataset_name, column_pairs=None)
-
     def _copy_lineage(
         self,
         upstream_dataset_name: str,
@@ -1349,17 +1585,20 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             execution_history_days=self.config.notebook_execution_history_days,
             report=self.report,
             client=self.client,
-            known_table_urns=self._notebook_known_table_urns,
             normalize_name=self._norm,
             owners_fn=self._owners,
+            keep_earlier_jobs=self.config.incremental_lineage,
         )
         yield from emitter.emit(self._pending_notebooks)
 
     def _emit_deferred_shortcut_datasets(self) -> Iterable[Dataset]:
         """Yield shortcut datasets once their origin table may have been ingested.
 
-        Column lineage is added only when this run ingested the origin and both
-        tables have schema. Table-level lineage is kept either way.
+        The table-level upstream is always emitted, as other connectors link to
+        tables they do not ingest: the origin's URN is fully determined by its
+        workspace and item GUIDs, so the edge joins up when another recipe or a
+        later run ingests it. Column lineage needs both schemas, so it is added
+        only when this run ingested the origin.
         """
         column_lineage_count = 0
         for (
@@ -1380,6 +1619,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 )
                 if pairs:
                     column_lineage_count += 1
+            else:
+                dataset.set_upstreams(self._copy_lineage(upstream_name, None))
+                self.report.shortcut_upstreams_not_ingested.append(upstream_name)
             yield dataset
         if column_lineage_count:
             logger.info(
@@ -1609,12 +1851,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     parent_container_key,
                     columns,
                     owner_user_principal_name=owner_user_principal_name,
-                )
-                self._register_notebook_table(
-                    workspace.id,
-                    item_id,
-                    schema_name,
-                    view.name,
                 )
 
     def _create_view_dataset(

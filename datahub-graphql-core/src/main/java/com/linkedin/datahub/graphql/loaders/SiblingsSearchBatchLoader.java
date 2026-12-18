@@ -261,19 +261,7 @@ public final class SiblingsSearchBatchLoader {
 
     final List<String> urns = chunk.stream().map(Key::getUrn).collect(Collectors.toList());
 
-    final OperationContext opContext =
-        queryContext
-            .getOperationContext()
-            .withSearchFlags(
-                flags -> {
-                  // Copy: the group's flags are part of the key, so mutating them breaks its
-                  // hash. `flags` is already a copy. Default facets stay suppressed — a chunk's
-                  // aggregations describe every urn in it, so they are never returned; callers
-                  // that select facets take the unbatched path instead.
-                  final SearchFlags base =
-                      group.searchFlags != null ? copyFlags(group.searchFlags) : flags;
-                  return base.setIncludeDefaultFacets(false);
-                });
+    final OperationContext opContext = searchContext(group, queryContext, resolved.view);
 
     ScrollResult searchResult =
         runChunkSearch(
@@ -369,6 +357,23 @@ public final class SiblingsSearchBatchLoader {
         Collections.emptyList());
   }
 
+  /**
+   * The context a sibling search runs on. The group's flags are copied: they are part of the key,
+   * so mutating them breaks its hash, and {@code flags} is already a copy. Default facets are off,
+   * since no facets are requested and a chunk's aggregations describe every urn in it; callers that
+   * select facets take the unbatched path. The View's template applies as on other searches.
+   */
+  private static OperationContext searchContext(
+      final GroupKey group, final QueryContext queryContext, @Nullable final DataHubViewInfo view) {
+    return queryContext
+        .getOperationContext()
+        .withSearchFlags(
+            flags ->
+                (group.searchFlags != null ? copyFlags(group.searchFlags) : flags)
+                    .setIncludeDefaultFacets(false))
+        .withViewSearchTemplate(SearchUtils.viewSearchTemplate(view));
+  }
+
   private static ScrollResults loadSingle(
       final Key key,
       final GroupKey group,
@@ -377,14 +382,7 @@ public final class SiblingsSearchBatchLoader {
       final EntityClient entityClient)
       throws Exception {
 
-    // No facets requested, so don't aggregate the default set.
-    final OperationContext opContext =
-        queryContext
-            .getOperationContext()
-            .withSearchFlags(
-                flags ->
-                    (group.searchFlags != null ? copyFlags(group.searchFlags) : flags)
-                        .setIncludeDefaultFacets(false));
+    final OperationContext opContext = searchContext(group, queryContext, resolved.view);
 
     final ScrollResult result =
         entityClient.scrollAcrossEntities(
@@ -475,19 +473,20 @@ public final class SiblingsSearchBatchLoader {
       final GroupKey group, final QueryContext queryContext, final ViewService viewService) {
 
     if (group.viewUrn == null) {
-      return new ResolvedQuery(group.entityNames, group.inputFilter);
+      return new ResolvedQuery(group.entityNames, group.inputFilter, null);
     }
 
     final DataHubViewInfo view =
         SearchUtils.resolveView(
             queryContext.getOperationContext(), viewService, UrnUtils.getUrn(group.viewUrn));
     if (view == null) {
-      return new ResolvedQuery(group.entityNames, group.inputFilter);
+      return new ResolvedQuery(group.entityNames, group.inputFilter, null);
     }
 
     return new ResolvedQuery(
         SearchUtils.intersectEntityTypes(group.entityNames, view.getDefinition().getEntityTypes()),
-        FilterUtils.combineFilters(group.inputFilter, view.getDefinition().getFilter()));
+        FilterUtils.combineFilters(group.inputFilter, view.getDefinition().getFilter()),
+        view);
   }
 
   private static Filter combineWithSiblingsFilter(
@@ -573,10 +572,15 @@ public final class SiblingsSearchBatchLoader {
   private static final class ResolvedQuery {
     private final List<String> entityNames;
     @Nullable private final Filter baseFilter;
+    @Nullable private final DataHubViewInfo view;
 
-    private ResolvedQuery(final List<String> entityNames, @Nullable final Filter baseFilter) {
+    private ResolvedQuery(
+        final List<String> entityNames,
+        @Nullable final Filter baseFilter,
+        @Nullable final DataHubViewInfo view) {
       this.entityNames = entityNames;
       this.baseFilter = baseFilter;
+      this.view = view;
     }
   }
 }

@@ -213,6 +213,7 @@ def test_datahub_source_uses_correct_azure_parameters(mock_blob_service_client_c
     mock_blob = Mock()
     mock_blob.name = "test/path/file.csv"
     mock_blob.size = 1024
+    mock_blob.last_modified = datetime(2026, 1, 1)
     mock_container_client.list_blobs.return_value = [mock_blob]
 
     # Now test the REAL DataHub code

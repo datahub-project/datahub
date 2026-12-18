@@ -1,5 +1,7 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.datahub.util.exception.ModelConversionException;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
@@ -21,6 +23,8 @@ import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
+import jakarta.json.JsonException;
+import jakarta.json.JsonPatch;
 import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
@@ -43,6 +47,7 @@ public class ChangeItemImpl implements ChangeMCP {
       @Nonnull AspectSpec aspectSpec,
       @Nullable RecordTemplate recordTemplate,
       GenericPatchTemplate<? extends RecordTemplate> genericPatchTemplate,
+      @Nonnull JsonPatch jsonPatch,
       @Nonnull MetadataChangeProposal metadataChangeProposal,
       @Nullable SystemMetadata systemMetadata,
       @Nonnull AuditStamp auditStamp,
@@ -61,12 +66,36 @@ public class ChangeItemImpl implements ChangeMCP {
         recordTemplate != null ? recordTemplate : genericPatchTemplate.getDefault();
 
     try {
-      builder.recordTemplate(genericPatchTemplate.applyPatch(currentValue));
-    } catch (IOException e) {
-      throw new RuntimeException(e);
+      builder.recordTemplate(genericPatchTemplate.applyPatch(currentValue, jsonPatch));
+    } catch (IOException | RuntimeException e) {
+      throw patchNotApplicable(e, aspectSpec, urn);
     }
 
     return builder.build(aspectRetriever);
+  }
+
+  /**
+   * A patch that does not apply to the value (a missing path, an index out of range, an unsupported
+   * op) is the caller's error, so it becomes an {@link IllegalArgumentException}, which the APIs
+   * report as a bad request. Anything else is rethrown. Only the root cause's message is kept:
+   * outer messages can quote the whole stored aspect.
+   */
+  private static RuntimeException patchNotApplicable(
+      @Nonnull Exception e, @Nonnull AspectSpec aspectSpec, @Nonnull Urn urn) {
+    Throwable root = e;
+    while (root.getCause() != null && root.getCause() != root) {
+      root = root.getCause();
+    }
+    if (root instanceof JsonException
+        || root instanceof IOException
+        || root instanceof IndexOutOfBoundsException
+        || root instanceof IllegalArgumentException) {
+      return new IllegalArgumentException(
+          String.format(
+              "Unable to apply patch to aspect %s of %s: %s",
+              aspectSpec.getName(), urn, root.getMessage()));
+    }
+    return e instanceof RuntimeException ? (RuntimeException) e : new RuntimeException(e);
   }
 
   // type of change
@@ -166,13 +195,27 @@ public class ChangeItemImpl implements ChangeMCP {
         this.headers = Map.of();
       }
 
-      ValidationApiUtils.validateUrn(aspectRetriever.getEntityRegistry(), this.urn);
-      log.debug("entity type = {}", this.urn.getEntityType());
+      if (handling().toleratesUnknownEntityAspect()) {
+        // Check the entity type before validating the urn: an unknown type (e.g. written by a newer
+        // version before a rollback) must fail as a ValidationException, like an unknown aspect,
+        // not as the IllegalArgumentException batch building treats as "skip silently".
+        entitySpec(
+            ValidationApiUtils.validateEntity(
+                aspectRetriever.getEntityRegistry(), this.urn.getEntityType()));
+        log.debug("entity spec = {}", this.entitySpec);
+        ValidationApiUtils.validateKeyEntityTypes(aspectRetriever.getEntityRegistry(), this.urn);
 
-      entitySpec(
-          ValidationApiUtils.validateEntity(
-              aspectRetriever.getEntityRegistry(), this.urn.getEntityType()));
-      log.debug("entity spec = {}", this.entitySpec);
+        ValidationApiUtils.validateUrn(aspectRetriever.getEntityRegistry(), this.urn);
+        log.debug("entity type = {}", this.urn.getEntityType());
+      } else {
+        ValidationApiUtils.validateUrn(aspectRetriever.getEntityRegistry(), this.urn);
+        log.debug("entity type = {}", this.urn.getEntityType());
+
+        entitySpec(
+            ValidationApiUtils.validateEntity(
+                aspectRetriever.getEntityRegistry(), this.urn.getEntityType()));
+        log.debug("entity spec = {}", this.entitySpec);
+      }
 
       aspectSpec(ValidationApiUtils.validateAspect(this.entitySpec, this.aspectName));
       log.debug("aspect spec = {}", this.aspectSpec);
@@ -181,8 +224,8 @@ public class ChangeItemImpl implements ChangeMCP {
         this.recordTemplate = convertToRecordTemplate(this.metadataChangeProposal, aspectSpec);
       }
 
-      ValidationApiUtils.validateRecordTemplate(
-          this.entitySpec, this.urn, this.recordTemplate, aspectRetriever);
+      ValidationApiUtils.validateWrittenRecordTemplate(
+          this.entitySpec, this.aspectSpec, this.urn, this.recordTemplate, aspectRetriever);
 
       if (this.systemMetadata == null) {
         // generate default

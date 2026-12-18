@@ -23,7 +23,15 @@ import com.linkedin.data.template.SetMode;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.CachingAspectRetriever;
+import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
+import com.linkedin.metadata.config.resolver.ConfigKeyConstants;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
+import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
@@ -31,10 +39,13 @@ import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver.Intent;
+import com.linkedin.metadata.search.elasticsearch.query.filter.DomainExpansionRewriter;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriterContext;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
@@ -42,6 +53,7 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
@@ -438,6 +450,132 @@ public class ESUtilsTest {
             + "}";
 
     assertEquals(result.toString(), expected);
+  }
+
+  @Test
+  public void testGetQueryBuilderFromCriterionIn() {
+    final Criterion inCriterion =
+        buildCriterion("myTestField", Condition.IN, "value1", "value2", "value3");
+
+    QueryBuilder result =
+        ESUtils.getQueryBuilderFromCriterion(
+            inCriterion,
+            false,
+            new HashMap<>(),
+            mock(OperationContext.class),
+            QueryFilterRewriteChain.EMPTY);
+
+    assertTrue(result instanceof TermsQueryBuilder, result.toString());
+    TermsQueryBuilder termsQuery = (TermsQueryBuilder) result;
+    assertEquals(termsQuery.fieldName(), "myTestField.keyword");
+    assertEquals(termsQuery.values(), List.of("value1", "value2", "value3"));
+    assertEquals(termsQuery.queryName(), "myTestField");
+  }
+
+  /**
+   * A negated WITHIN filter on a domain must exclude the data products' assets too: the rewritten
+   * should-bool sits under the must_not, not beside it.
+   */
+  @Test
+  public void testNegatedDomainWithinIncludesDataProducts() {
+    GraphRetriever graphRetriever = Mockito.spy(GraphRetriever.class);
+    when(graphRetriever.scrollRelatedEntities(
+            any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Set<String> relationshipTypes = invocation.getArgument(4);
+              List<RelatedEntities> entities =
+                  relationshipTypes.contains("IsPartOf")
+                      ? List.of()
+                      : List.of(
+                          new RelatedEntities(
+                              "AssociatedWith",
+                              "urn:li:dataProduct:dp1",
+                              "urn:li:domain:parent",
+                              RelationshipDirection.OUTGOING,
+                              null));
+              return new RelatedEntitiesScrollResult(
+                  entities.size(), entities.size(), null, entities);
+            });
+    CachingAspectRetriever aspectRetriever = mock(CachingAspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry())
+        .thenReturn(TestOperationContexts.defaultEntityRegistry());
+    OperationContext base = TestOperationContexts.systemContextNoSearchAuthorization();
+    OperationContext opContext =
+        base.toBuilder()
+            .retrieverContext(
+                RetrieverContext.builder()
+                    .aspectRetriever(aspectRetriever)
+                    .cachingAspectRetriever(
+                        TestOperationContexts.emptyActiveUsersAspectRetriever(
+                            TestOperationContexts::defaultEntityRegistry))
+                    .graphRetriever(graphRetriever)
+                    .searchRetriever(SearchRetriever.EMPTY)
+                    .build())
+            .build(base.getSessionAuthentication(), false);
+    OperationContext flagOn =
+        TestOperationContexts.withConfigOverride(
+            opContext,
+            ConfigKeyConstants.SearchService.QueryFilterRewriter.DomainExpansion
+                .INCLUDE_DATA_PRODUCTS,
+            true);
+    QueryFilterRewriteChain chain =
+        QueryFilterRewriteChain.of(
+            DomainExpansionRewriter.builder()
+                .config(new DomainExpansionRewriterConfiguration(false, 100, 100, false))
+                .build());
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "domains",
+                                    Condition.DESCENDANTS_INCL,
+                                    true,
+                                    "urn:li:domain:parent")))));
+
+    BoolQueryBuilder result =
+        (BoolQueryBuilder) ESUtils.buildFilterQuery(filter, false, new HashMap<>(), flagOn, chain);
+
+    String json = result.toString();
+    assertTrue(json.contains("must_not"), json);
+    assertTrue(json.contains("urn:li:dataProduct:dp1"), json);
+    BoolQueryBuilder negated = (BoolQueryBuilder) result.should().get(0);
+    BoolQueryBuilder clause = (BoolQueryBuilder) negated.mustNot().get(0);
+    assertEquals(clause.should().size(), 2, json);
+    assertEquals(clause.minimumShouldMatch(), "1", json);
+  }
+
+  /** A saved View or search filter using IN goes through buildFilterQuery and must not throw. */
+  @Test
+  public void testBuildFilterQueryWithInCondition() {
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "platform",
+                                    Condition.IN,
+                                    "urn:li:dataPlatform:hive",
+                                    "urn:li:dataPlatform:snowflake")))));
+
+    String result =
+        ESUtils.buildFilterQuery(
+                filter, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY)
+            .toString();
+
+    assertTrue(result.contains("\"terms\""), result);
+    assertTrue(result.contains("\"platform.keyword\""), result);
+    assertFalse(result.contains("platform_urn"), result);
+    assertTrue(result.contains("urn:li:dataPlatform:hive"), result);
+    assertTrue(result.contains("urn:li:dataPlatform:snowflake"), result);
   }
 
   @Test
@@ -1183,6 +1321,36 @@ public class ESUtilsTest {
     assertEquals(
         sortField("structuredProperties.ab.fgh.ten.keyword", null, opContext, aspectRetriever),
         "structuredProperties.ab.fgh.ten.keyword");
+  }
+
+  @Test
+  public void testSystemFieldsSortAsIndexFields() {
+    List<EntitySpec> entitySpecs =
+        List.of(TestOperationContexts.defaultEntityRegistry().getEntitySpec("dataset"));
+
+    SearchSourceBuilder timeSource = new SearchSourceBuilder();
+    ESUtils.buildSortOrder(
+        timeSource,
+        List.of(
+            new SortCriterion()
+                .setField(MappingConstants.SYSTEM_MODIFIED_TIME_FIELD)
+                .setOrder(SortOrder.DESCENDING)),
+        entitySpecs);
+    FieldSortBuilder timeSort = (FieldSortBuilder) timeSource.sorts().get(0);
+    assertEquals(timeSort.getFieldName(), MappingConstants.SYSTEM_MODIFIED_TIME_FIELD);
+    assertEquals(timeSort.unmappedType(), "date");
+
+    SearchSourceBuilder actorSource = new SearchSourceBuilder();
+    ESUtils.buildSortOrder(
+        actorSource,
+        List.of(
+            new SortCriterion()
+                .setField(MappingConstants.SYSTEM_MODIFIED_ACTOR_FIELD)
+                .setOrder(SortOrder.ASCENDING)),
+        entitySpecs);
+    FieldSortBuilder actorSort = (FieldSortBuilder) actorSource.sorts().get(0);
+    assertEquals(actorSort.getFieldName(), MappingConstants.SYSTEM_MODIFIED_ACTOR_FIELD);
+    assertEquals(actorSort.unmappedType(), "keyword");
   }
 
   private static String sortField(

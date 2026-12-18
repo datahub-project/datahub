@@ -77,6 +77,30 @@ public class HdfsPathDatasetTest {
   }
 
   @Test
+  public void testMatchedPathSpecEnvOverridesTheGlobalEnv()
+      throws InstantiationException, IllegalArgumentException, URISyntaxException {
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .pathSpecs(
+                Collections.singletonMap(
+                    "s3",
+                    Collections.singletonList(
+                        PathSpec.builder()
+                            .env(Optional.of("dev"))
+                            .platform("s3")
+                            .pathSpecList(List.of("s3a://my-bucket/foo/{table}"))
+                            .build())))
+            .fabricType(FabricType.PROD)
+            .build();
+
+    SparkDataset dataset =
+        HdfsPathDataset.create(new URI("s3a://my-bucket/foo/tests/bar.avro"), config);
+    Assert.assertEquals(
+        dataset.urn().toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:s3,my-bucket/foo/tests,DEV)");
+  }
+
+  @Test
   public void testNoMatchPathSpecListWithFolder()
       throws InstantiationException, IllegalArgumentException, URISyntaxException {
     DatahubOpenlineageConfig datahubConfig =

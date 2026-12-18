@@ -1,12 +1,3 @@
-"""Fabric notebook listing and fabricGitSource definition parsing.
-
-Notebooks are ingested as datasets with subtype Notebook, matching the
-Databricks Unity Catalog notebook emission. The path used by
-``notebook_pattern`` is the workspace folder path plus the display name
-(``/<folder>/.../<name>``), because the list API returns a folder id
-rather than a path string.
-"""
-
 import base64
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
