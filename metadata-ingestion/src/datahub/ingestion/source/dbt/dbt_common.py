@@ -5188,8 +5188,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                             aspect=upstreams_lineage_class,
                             system_metadata=None,
                         )
-                        wu.is_primary_source = False
-                        yield wu
+                        if wu is not None:
+                            wu.is_primary_source = False
+                            yield wu
                     else:
                         yield MetadataChangeProposalWrapper(
                             entityUrn=node_datahub_urn,

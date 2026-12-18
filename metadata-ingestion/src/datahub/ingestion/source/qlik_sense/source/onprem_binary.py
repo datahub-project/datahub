@@ -278,7 +278,9 @@ class OnPremBinaryMixin(TableLineageMixin):
         lineage = self._binary_upstream_lineage(link, source_urn, fine_grained)
         if not lineage.upstreams and not lineage.fineGrainedLineages:
             return
-        yield convert_upstream_lineage_to_patch(link.dataset_urn, lineage, None)
+        wu = convert_upstream_lineage_to_patch(link.dataset_urn, lineage, None)
+        if wu is not None:
+            yield wu
 
     def _gen_binary_lineage(self) -> Iterable[MetadataWorkUnit]:
         """Lineage of the tables an app BINARY loads from another app, written
