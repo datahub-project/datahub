@@ -205,7 +205,7 @@ class ProfilingConfig(ProfilingBaseConfig):
     )
 
     profile_table_row_count_estimate_only: Annotated[
-        bool, SupportedSources(["postgres", "mysql", "redshift"])
+        bool, SupportedSources(["postgres", "alloydb", "mysql", "redshift"])
     ] = Field(
         default=False,
         description="Use an approximate query for row count. This will be much faster but slightly "
@@ -272,7 +272,8 @@ class ProfilingConfig(ProfilingBaseConfig):
     # PostgresSource._get_engine_options). AUTOCOMMIT makes each profiling
     # SELECT self-contained, at the cost of cross-statement snapshot consistency.
     profiling_isolation_level: Annotated[
-        Optional[ProfilingIsolationLevel], SupportedSources(["mysql", "postgres"])
+        Optional[ProfilingIsolationLevel],
+        SupportedSources(["mysql", "postgres", "alloydb"]),
     ] = Field(
         default=None,
         description=(
@@ -293,7 +294,8 @@ class ProfilingConfig(ProfilingBaseConfig):
     )
 
     query_timeout_seconds: Annotated[
-        Optional[pydantic.PositiveInt], SupportedSources(["mysql", "postgres"])
+        Optional[pydantic.PositiveInt],
+        SupportedSources(["mysql", "postgres", "alloydb"]),
     ] = Field(
         default=None,
         # Postgres takes statement_timeout in milliseconds as a signed 32-bit

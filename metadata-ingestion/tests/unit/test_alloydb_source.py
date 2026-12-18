@@ -1,8 +1,14 @@
+from unittest.mock import MagicMock
+
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.sql.alloydb import AlloyDBConfig, AlloyDBSource
 from datahub.ingestion.source.sql.postgres import PostgresConfig
+from datahub.ingestion.source.sqlalchemy_profiler.adapters import get_adapter
+from datahub.ingestion.source.sqlalchemy_profiler.adapters.postgres import (
+    PostgresAdapter,
+)
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 
 
@@ -92,3 +98,10 @@ def test_alloydb_system_databases_are_postgres_defaults() -> None:
     # Applies to the plain postgres source too, so `type: postgres` recipes
     # pointed at AlloyDB don't fail connecting to them.
     assert {"alloydbadmin", "alloydbmetadata"} <= PostgresConfig.default_databases()
+
+
+def test_alloydb_profiles_with_the_postgres_adapter() -> None:
+    # The profiler picks its adapter by platform name; alloydb must get the
+    # Postgres one, not the generic fallback.
+    adapter = get_adapter("alloydb", MagicMock(), MagicMock(), MagicMock())
+    assert isinstance(adapter, PostgresAdapter)
