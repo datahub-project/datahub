@@ -167,9 +167,10 @@ def test_wait_for_scan_stops_when_powerbi_reports_the_scan_failed(
     requests_mock.get(
         f"{_ORG}/admin/workspaces/scanStatus/scan-1", json={"status": "Failed"}
     )
-    assert not make_resolver(AdminAPIResolver).wait_for_scan_to_complete(
-        scan_id="scan-1", timeout=300
-    )
+    with pytest.raises(ValueError):
+        make_resolver(AdminAPIResolver).wait_for_scan_to_complete(
+            scan_id="scan-1", timeout=300
+        )
     assert requests_mock.call_count == 1
 
 

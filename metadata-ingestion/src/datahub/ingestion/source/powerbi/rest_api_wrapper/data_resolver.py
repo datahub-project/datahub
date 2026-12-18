@@ -882,8 +882,9 @@ class AdminAPIResolver(DataResolverBase):
                 logger.debug(f"Scan result is available for scan id({scan_id})")
                 return True
             if status == SCAN_STATUS_FAILED:
-                logger.warning(f"PowerBI reported scan {scan_id} as failed.")
-                return False
+                # Raised rather than returned so the caller does not report it
+                # as a timeout and send the operator to raise scan_timeout.
+                raise ValueError(f"PowerBI reported scan {scan_id} as failed.")
 
             remaining = timeout - waited
             if remaining <= 0:

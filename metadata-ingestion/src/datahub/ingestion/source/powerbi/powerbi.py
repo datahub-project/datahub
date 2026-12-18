@@ -4272,9 +4272,14 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         return super().get_workunit_processors()
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        """
-        Datahub Ingestion framework invokes this method
-        """
+        # In finally, so a run cut short by preview or an error still reports
+        # the throttling it saw.
+        try:
+            yield from self._get_workunits()
+        finally:
+            self.powerbi_client.report_throttling()
+
+    def _get_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("PowerBi plugin execution is started")
         # Validate dataset type mapping
         self.validate_dataset_type_mapping()
@@ -4429,7 +4434,6 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             yield from self.mapper.generate_missing_owner_containers()
 
         self._report_unmatched_athena_table_platform_overrides()
-        self.powerbi_client.report_throttling()
 
     def _report_unmatched_athena_table_platform_overrides(self) -> None:
         # A typo in an override silently leaves lineage on Athena, so surface every
