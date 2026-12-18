@@ -201,7 +201,7 @@ Switching between the shapes, in either direction:
 - **Tables keep their URNs.** The first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations stay on the tables, pointing at the removed model, until the tables are deleted.
 
 :::caution Pin the setting
-Left unset, the shape is decided on every run from the server version and the Metrics setting, so a server upgrade or a failed server check can switch it. Removed entities are soft-deleted: what you added to them in DataHub (documentation, owners, glossary terms, tags, domains) is hidden with them and comes back if they are restored. Set `emit_semantic_model_entities` to `true` or `false` to keep one shape.
+Left unset, the shape is decided on every run from the server version and the Metrics setting, so a server upgrade or a failed server check can switch it. If the Metrics check fails, stale-entity removal is skipped for that run. Removed entities are soft-deleted: what you added to them in DataHub (documentation, owners, glossary terms, tags, domains) is hidden with them and comes back if they are restored. Set `emit_semantic_model_entities` to `true` or `false` to keep one shape.
 :::
 
 ```yaml
