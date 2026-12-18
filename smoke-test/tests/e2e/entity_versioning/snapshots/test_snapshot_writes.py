@@ -13,6 +13,7 @@ import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
 from tests.e2e.utils import TestSessionWrapper, with_test_retry
+from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.CATALOG)
@@ -113,6 +114,9 @@ def two_snapshots(auth_session: TestSessionWrapper, orders: str) -> dict:
     first = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
     second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
     assert first["versionSet"] == second["versionSet"]
+    # The latest rule finds a set's other snapshots through search: wait until S1 is
+    # indexed before a test deletes S2.
+    wait_for_writes_to_sync()
     return {"s1": first["urn"], "s2": second["urn"], "versionSet": first["versionSet"]}
 
 
@@ -189,6 +193,7 @@ def test_restore_snapshot_by_status_delete(
             {"status": {"removed": True}},
         )
         assert response.status_code == 200, response.text
+        wait_for_writes_to_sync()
 
     @with_test_retry(max_attempts=12)
     def _s1_latest() -> None:
