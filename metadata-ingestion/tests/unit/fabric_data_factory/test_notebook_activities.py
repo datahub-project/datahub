@@ -129,3 +129,24 @@ def test_notebook_step_with_an_expression_is_reported() -> None:
 
     assert "notebook_id" not in (job.custom_properties or {})
     assert list(source.report.notebook_activities_not_linked) == ["pipe.run_notebook"]
+
+
+def test_ids_are_lowercased_and_non_object_type_properties_ignored() -> None:
+    assert resolve_notebook_target({"notebookId": NB.upper()}, WS) == (WS, NB)
+    assert resolve_notebook_target(["not", "a", "mapping"], WS) is None  # type: ignore[arg-type]
+
+
+def test_expression_with_leading_whitespace_and_non_string_names_are_skipped() -> None:
+    assert resolve_notebook_target({"notebookId": "  @pipeline().nb"}, WS) is None
+    content = {
+        "properties": {
+            "activities": [
+                {
+                    "name": 7,
+                    "type": "TridentNotebook",
+                    "typeProperties": {"notebookId": NB},
+                }
+            ]
+        }
+    }
+    assert pipeline_notebook_steps(content, WS, "pl-1") == []
