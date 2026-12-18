@@ -24,4 +24,11 @@ record DataPlatformConnectionConflict {
    * an env typed FabricTypeName is only supported as a top-level aspect field.
    */
   env: optional string
+
+  /**
+   * The server identities that pipeline's run read. When they share none with the claim's
+   * holders, the address reaches a different server, and the claim does not resolve while that
+   * pipeline disagrees. Empty when the run could not read one.
+   */
+  fingerprints: array[string] = []
 }

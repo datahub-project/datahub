@@ -49,6 +49,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionConflictClass,
+    DataPlatformConnectionHolderClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
 )
@@ -293,7 +294,44 @@ def _settle(
     info.established = not any(c.instance != info.instance for c in info.conflicts) or (
         continuing and previous is not None and previous.established
     )
+    # The claim's server is what the pipelines still holding it read; a pipeline that
+    # left takes its identity with it.
+    info.holders = sorted(
+        (h for h in info.holders if h.pipeline in info.claimedBy),
+        key=lambda h: h.pipeline,
+    )
+    identity = {fp for h in info.holders for fp in h.fingerprints}
+    info.fingerprints = sorted(identity)
+    if identity and any(
+        c.instance != info.instance
+        and c.fingerprints
+        and not set(c.fingerprints) & identity
+        for c in info.conflicts
+    ):
+        # A pipeline that disagrees reads a different server behind the same address
+        # (one Athena region endpoint for two AWS accounts, say), not the same server
+        # under another name: the claim's instance is wrong for its tables, so no
+        # recipe wins.
+        info.established = False
     return info
+
+
+def _holder_fingerprints(
+    info: Optional[DataPlatformConnectionInfoClass],
+) -> Dict[str, List[str]]:
+    return {h.pipeline: list(h.fingerprints) for h in info.holders} if info else {}
+
+
+def _holders(
+    claimed_by: Sequence[str], fingerprints: Dict[str, List[str]]
+) -> List[DataPlatformConnectionHolderClass]:
+    return [
+        DataPlatformConnectionHolderClass(
+            pipeline=p, fingerprints=sorted(fingerprints[p])
+        )
+        for p in sorted(claimed_by)
+        if p in fingerprints
+    ]
 
 
 def _is_listed(info: DataPlatformConnectionInfoClass, pipeline_name: str) -> bool:
@@ -310,31 +348,34 @@ def _with_conflict(
     fingerprints: Sequence[str] = (),
 ) -> DataPlatformConnectionInfoClass:
     """The stored claim with this pipeline listed as using another instance (or none)
-    instead of presenting the claim's. What the claim says is unchanged.
-
-    When this pipeline's server fingerprints share none of the claim's, the address
-    reaches a different server (one Athena region endpoint for two AWS accounts, say),
-    not the same server under another name. The claim's instance is then wrong for this
-    pipeline's tables, so it stops being established and no recipe wins."""
+    instead of presenting the claim's. What the claim says is unchanged. The conflict
+    records the server this pipeline read, so a different server behind the same
+    address is told apart from the same server under another name."""
+    known = list(fingerprints) or _holder_fingerprints(existing).get(pipeline_name, [])
+    if not known:
+        known = next(
+            (
+                list(c.fingerprints)
+                for c in existing.conflicts
+                if c.pipeline == pipeline_name
+            ),
+            [],
+        )
     conflicted = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
     conflicted.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
     conflicted.conflicts = sorted(
         [c for c in existing.conflicts if c.pipeline != pipeline_name]
         + [
             DataPlatformConnectionConflictClass(
-                pipeline=pipeline_name, instance=instance_urn, env=env
+                pipeline=pipeline_name,
+                instance=instance_urn,
+                env=env,
+                fingerprints=sorted(known),
             )
         ],
         key=lambda c: c.pipeline,
     )
-    _settle(conflicted, existing)
-    if (
-        fingerprints
-        and existing.fingerprints
-        and not set(fingerprints) & set(existing.fingerprints)
-    ):
-        conflicted.established = False
-    return conflicted
+    return _settle(conflicted, existing)
 
 
 def _describe_conflict(info: DataPlatformConnectionInfoClass) -> str:
@@ -375,36 +416,6 @@ def _noting_conflicts(build: _Build, conflicted: List[str]) -> _Build:
     return noting
 
 
-def _claim_fingerprints(
-    claim: ConnectionClaim,
-    existing: Optional[DataPlatformConnectionInfoClass],
-    pipeline_name: Optional[str],
-    same_instance: bool,
-) -> Set[str]:
-    """The server identity a claim keeps. It stays the identity of the server its
-    holders reach, so a recipe on another server that joins the same instance is still
-    told apart when it later leaves or moves away: merging both into one set would let
-    the departing recipe match its own old fingerprint."""
-    own = set(claim.fingerprints)
-    held = (
-        set(existing.fingerprints) if existing is not None and same_instance else set()
-    )
-    if not own:
-        return held
-    others = (
-        [p for p in existing.claimedBy if p != pipeline_name]
-        if existing is not None and same_instance
-        else []
-    )
-    if not others:
-        # The only holder: its server is the claim's server, even after a replacement.
-        return own
-    if held and not own & held:
-        # Another server joining the instance: warned, never merged.
-        return held
-    return held | own
-
-
 def _desired_claim(
     claim: ConnectionClaim,
     existing: Optional[DataPlatformConnectionInfoClass],
@@ -420,6 +431,8 @@ def _desired_claim(
     claimed_by = set(existing.claimedBy) if existing and same_instance else set()
     if pipeline_name:
         claimed_by.add(pipeline_name)
+    previous_fingerprints = _holder_fingerprints(existing)
+    fingerprints = dict(previous_fingerprints) if same_instance else {}
     conflicts: List[DataPlatformConnectionConflictClass] = []
     # A pipeline that joins the claim on another env, or an env the claim never recorded,
     # disagrees on env: the claim's env is cleared, as for recipes that claim together.
@@ -430,6 +443,7 @@ def _desired_claim(
         if conflict.instance == instance_urn:
             # A pipeline that used the instance this claim moves to now agrees with it.
             claimed_by.add(conflict.pipeline)
+            fingerprints[conflict.pipeline] = list(conflict.fingerprints)
             joined_on_other_env = joined_on_other_env or conflict.env != claim.env
         else:
             conflicts.append(conflict)
@@ -442,10 +456,17 @@ def _desired_claim(
             if holder != pipeline_name and holder not in listed:
                 conflicts.append(
                     DataPlatformConnectionConflictClass(
-                        pipeline=holder, instance=existing.instance, env=existing.env
+                        pipeline=holder,
+                        instance=existing.instance,
+                        env=existing.env,
+                        fingerprints=sorted(previous_fingerprints.get(holder, [])),
                     )
                 )
-    fingerprints = _claim_fingerprints(claim, existing, pipeline_name, same_instance)
+    if pipeline_name:
+        # A run that could not read the server's identity keeps the one it read before.
+        own = list(claim.fingerprints) or previous_fingerprints.get(pipeline_name, [])
+        if own:
+            fingerprints[pipeline_name] = own
     env: Optional[str] = None if joined_on_other_env else claim.env
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
@@ -464,7 +485,7 @@ def _desired_claim(
             conflicts=conflicts,
             origin=origin,
             state=DataPlatformConnectionClaimStateClass.ACTIVE,
-            fingerprints=sorted(fingerprints),
+            holders=_holders(sorted(claimed_by), fingerprints),
             normalizerVersion=NORMALIZER_VERSION,
         ),
         existing,
@@ -839,17 +860,18 @@ def _another_server_on_the_instance(
     desired: DataPlatformConnectionInfoClass,
     pipeline_name: Optional[str],
 ) -> List[str]:
-    """A report entry when this recipe joins a claim that other recipes hold for the
-    same instance from a server whose fingerprints share none of the claim's; none
-    otherwise. The only holder pointing the address at a new server is not a join."""
-    if (
-        existing is None
-        or existing.instance != desired.instance
-        or not [p for p in existing.claimedBy if p != pipeline_name]
-        or not claim.fingerprints
-        or not existing.fingerprints
-        or set(claim.fingerprints) & set(existing.fingerprints)
-    ):
+    """A report entry when this recipe holds a claim with other recipes for the same
+    instance, and its server shares no identity with theirs; none otherwise. The only
+    holder pointing the address at a new server is not a second server."""
+    if existing is None or existing.instance != desired.instance:
+        return []
+    others = {
+        fp
+        for h in existing.holders
+        if h.pipeline != pipeline_name and h.pipeline in existing.claimedBy
+        for fp in h.fingerprints
+    }
+    if not others or not claim.fingerprints or set(claim.fingerprints) & others:
         return []
     return [f"{claim.key.namespace}: {desired.instance or 'no instance'}"]
 
@@ -1023,6 +1045,10 @@ def _withdraw_instance(
                 c for c in existing.conflicts if c.pipeline != pipeline_name
             ]
             agreed.claimedBy = sorted({*existing.claimedBy, pipeline_name})
+            known = _holder_fingerprints(existing)
+            if claim.fingerprints:
+                known[pipeline_name] = list(claim.fingerprints)
+            agreed.holders = _holders(agreed.claimedBy, known)
             _settle(agreed, existing)
             return None if agreed == existing else agreed
         connector = _precedence(DataPlatformConnectionClaimOriginClass.CONNECTOR)
@@ -1043,6 +1069,13 @@ def _withdraw_instance(
                 {*existing.claimedBy}
                 | {c.pipeline for c in existing.conflicts if c.instance is None}
             )
+            known = _holder_fingerprints(existing)
+            for c in existing.conflicts:
+                if c.instance is None:
+                    known[c.pipeline] = list(c.fingerprints)
+            if claim.fingerprints:
+                known[pipeline_name] = list(claim.fingerprints)
+            withdrawn.holders = _holders(withdrawn.claimedBy, known)
             withdrew = True
             return _settle(withdrawn, existing)
         if _precedence(existing.origin) < connector:
