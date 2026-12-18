@@ -55,6 +55,7 @@ from datahub.utilities.urn_aliases.provider import (
 )
 from datahub.utilities.urn_aliases.resolver import (
     UrnAliasResolver,
+    dataset_aliases_backfilled,
     lowercased_urn,
 )
 from datahub.utilities.urns.error import InvalidUrnError
@@ -303,7 +304,7 @@ class AutoResolveLineageUrnsProcessor(
         # Until the backfill succeeds, a dataset it has not reached has no alias, so its
         # stored casing reads as an absence rather than a match.
         try:
-            backfilled = graph.dataset_aliases_ready()
+            backfilled = dataset_aliases_backfilled(graph)
         except Exception as e:
             ctx.source_report.warning(
                 title="Lineage URN casing resolution disabled",
@@ -312,7 +313,7 @@ class AutoResolveLineageUrnsProcessor(
                 exc=e,
             )
             return False
-        if backfilled is not True:
+        if not backfilled:
             ctx.source_report.warning(
                 title="Lineage URN casing resolution disabled",
                 message="The dataset `aliases` backfill has not succeeded on this "

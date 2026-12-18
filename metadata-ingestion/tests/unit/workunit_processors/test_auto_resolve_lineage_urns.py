@@ -14,7 +14,6 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.run.pipeline_config import (
     AutoResolveLineageUrnsConfig,
     UpstreamPlatformCasing,
@@ -28,6 +27,8 @@ from datahub.metadata.schema_classes import (
     ChangeTypeClass,
     ChartInfoClass,
     DashboardInfoClass,
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
     DataJobInputOutputClass,
     DatasetSnapshotClass,
     EdgeClass,
@@ -101,13 +102,10 @@ def _resolver(
 
 def _backfilled(graph: Any) -> Any:
     """Pin `graph` as a server whose dataset `aliases` backfill has succeeded."""
-    graph.dataset_aliases_ready.return_value = True
+    graph.get_aspect.return_value = DataHubUpgradeResultClass(
+        timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+    )
     return graph
-
-
-def _specced_graph() -> mock.NonCallableMagicMock:
-    """A graph mock that rejects methods DataHubGraph does not have."""
-    return mock.create_autospec(DataHubGraph, instance=True)
 
 
 def _schema_fetches(graph: mock.MagicMock) -> int:
@@ -1180,7 +1178,7 @@ def _ctx(
     pipeline_ctx = mock.MagicMock()
     # A server whose backfill has succeeded; the gate on that is exercised on its own below.
     pipeline_ctx.graph = (
-        _backfilled(graph) if isinstance(graph, mock.NonCallableMock) else graph
+        _backfilled(graph) if isinstance(graph, mock.MagicMock) else graph
     )
     pipeline_ctx.flags.auto_resolve_lineage_urns = AutoResolveLineageUrnsConfig(
         enabled=enabled,
@@ -1231,15 +1229,34 @@ def test_widened_scope_needs_no_upstream_platforms():
 
 def test_enabled_when_flag_on_with_graph():
     assert (
-        AutoResolveLineageUrnsProcessor.should_enable(_ctx(True, _specced_graph()))
+        AutoResolveLineageUrnsProcessor.should_enable(_ctx(True, mock.MagicMock()))
         is True
     )
 
 
-def test_disabled_until_the_aliases_backfill_has_succeeded() -> None:
-    # Which marker states count as succeeded is DataHubGraph.dataset_aliases_ready's test.
-    ctx = _ctx(True, _specced_graph())
-    ctx.pipeline_context.graph.dataset_aliases_ready.return_value = False
+@pytest.mark.parametrize(
+    "marker",
+    [
+        pytest.param(None, id="never-run"),
+        pytest.param(
+            DataHubUpgradeResultClass(
+                timestampMs=0, state=DataHubUpgradeStateClass.IN_PROGRESS
+            ),
+            id="mid-backfill",
+        ),
+        pytest.param(
+            DataHubUpgradeResultClass(
+                timestampMs=0, state=DataHubUpgradeStateClass.FAILED
+            ),
+            id="failed",
+        ),
+    ],
+)
+def test_disabled_until_the_aliases_backfill_has_succeeded(
+    marker: Optional[DataHubUpgradeResultClass],
+) -> None:
+    ctx = _ctx(True, mock.MagicMock())
+    ctx.pipeline_context.graph.get_aspect.return_value = marker
 
     assert AutoResolveLineageUrnsProcessor.should_enable(ctx) is False
     assert (
@@ -1251,8 +1268,8 @@ def test_disabled_until_the_aliases_backfill_has_succeeded() -> None:
 def test_a_failed_marker_read_disables_rather_than_aborts() -> None:
     # should_enable is called outside any try/except in the processor chain, so a raising
     # read must be turned into a skip here rather than taking the run down.
-    ctx = _ctx(True, _specced_graph())
-    ctx.pipeline_context.graph.dataset_aliases_ready.side_effect = RuntimeError("boom")
+    ctx = _ctx(True, mock.MagicMock())
+    ctx.pipeline_context.graph.get_aspect.side_effect = RuntimeError("boom")
 
     assert AutoResolveLineageUrnsProcessor.should_enable(ctx) is False
     assert (

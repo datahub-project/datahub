@@ -80,8 +80,6 @@ from datahub.metadata.schema_classes import (
     AspectBag,
     AuditStampClass,
     BrowsePathsClass,
-    DataHubUpgradeResultClass,
-    DataHubUpgradeStateClass,
     DatasetPropertiesClass,
     DatasetUsageStatisticsClass,
     DomainPropertiesClass,
@@ -98,7 +96,6 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import (
     CorpUserUrn,
-    DataHubUpgradeUrn,
     MlFeatureTableUrn,
     MlFeatureUrn,
     MlModelGroupUrn,
@@ -136,10 +133,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Written by the BackfillDatasetAliases upgrade once every dataset has its alias.
-# Tracks AliasesUtils.DATASET_ALIASES_BACKFILL_UPGRADE_ID; the `-vN` suffix is the
-# lowercasing-rule version.
-_DATASET_ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
 _MISSING_SERVER_ID = "missing"
 _GRAPH_DUMMY_RUN_ID = "__datahub-graph-client"
 # Largest finite 32-bit float; AssertionResult.actualAggValue is stored as one.
@@ -278,7 +271,6 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         self._entity_aspect_specs: Optional[
             Tuple[Optional[str], "EntityAspectSpecs"]
         ] = None
-        self._dataset_aliases_ready: Optional[bool] = None
 
     def _graphql_input_type_has_field(self, input_type: str, field_name: str) -> bool:
         if input_type not in self._graphql_input_fields_cache:
@@ -1916,23 +1908,6 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if batch_size is not None:
                 payload_obj["batchSize"] = batch_size
             self._restore_index_call(payload_obj)
-
-    def dataset_aliases_ready(self) -> bool:
-        """Whether the dataset aliases backfill has succeeded on this server.
-
-        Kept after the first successful read, ready or not, so one graph gets one
-        answer; a failed read raises and is retried on the next call.
-        """
-        if self._dataset_aliases_ready is None:
-            # No marker means the backfill never ran: get_aspect answers None on 404.
-            marker = self.get_aspect(
-                _DATASET_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass
-            )
-            self._dataset_aliases_ready = (
-                marker is not None
-                and marker.state == DataHubUpgradeStateClass.SUCCEEDED
-            )
-        return self._dataset_aliases_ready
 
     @functools.lru_cache
     def _make_schema_resolver(

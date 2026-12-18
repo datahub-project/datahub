@@ -12,8 +12,6 @@ from datahub.ingestion.graph.client import (
 from datahub.ingestion.graph.filters import dataset_key_filters
 from datahub.metadata.schema_classes import (
     CorpUserEditableInfoClass,
-    DataHubUpgradeResultClass,
-    DataHubUpgradeStateClass,
     DatasetProfileClass,
 )
 from datahub.sql_parsing.schema_resolver import GraphQLSchemaMetadata
@@ -167,46 +165,6 @@ def test_get_dataset_urns_ignoring_case_dedupes() -> None:
         graph, "get_urns_by_filter", return_value=iter([_STORED, _STORED])
     ):
         assert graph.get_dataset_urns_ignoring_case(_LOWERCASED) == [_STORED]
-
-
-def _marker(state: str) -> DataHubUpgradeResultClass:
-    return DataHubUpgradeResultClass(timestampMs=0, state=state)
-
-
-@pytest.mark.parametrize(
-    "marker, ready",
-    [
-        (_marker(DataHubUpgradeStateClass.SUCCEEDED), True),
-        (_marker(DataHubUpgradeStateClass.IN_PROGRESS), False),
-        (_marker(DataHubUpgradeStateClass.FAILED), False),
-        (_marker(DataHubUpgradeStateClass.ABORTED), False),
-        (None, False),
-    ],
-    ids=["succeeded", "in_progress", "failed", "aborted", "absent"],
-)
-def test_dataset_aliases_ready_reads_the_backfill_marker_once(
-    marker: Optional[DataHubUpgradeResultClass], ready: bool
-) -> None:
-    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
-    with patch.object(graph, "get_aspect", return_value=marker) as get_aspect:
-        assert graph.dataset_aliases_ready() is ready
-        assert graph.dataset_aliases_ready() is ready
-    assert get_aspect.call_count == 1
-    assert get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
-
-
-def test_dataset_aliases_ready_reads_again_after_a_failed_read() -> None:
-    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
-    with patch.object(
-        graph,
-        "get_aspect",
-        side_effect=[ConnectionError("refused"), _marker("SUCCEEDED")],
-    ) as get_aspect:
-        with pytest.raises(ConnectionError):
-            graph.dataset_aliases_ready()
-        assert graph.dataset_aliases_ready()
-        assert graph.dataset_aliases_ready()
-    assert get_aspect.call_count == 2
 
 
 _SCHEMA: GraphQLSchemaMetadata = {

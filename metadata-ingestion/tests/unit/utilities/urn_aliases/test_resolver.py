@@ -3,13 +3,19 @@ from unittest import mock
 
 import pytest
 
+from datahub.metadata.schema_classes import (
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
+)
 from datahub.utilities.urn_aliases.provider import (
     graph_urn_alias_resolver,
     provide_urn_alias_resolver,
 )
 from datahub.utilities.urn_aliases.resolver import (
     UrnAliasResolver,
+    dataset_aliases_backfilled,
     lowercased_urn,
+    register_run_graph,
 )
 
 _LOWER = "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.events,PROD)"
@@ -221,3 +227,87 @@ def test_an_empty_instance_filtered_load_still_loads() -> None:
     resolver = _load(_server(), instance="inst_a")
 
     assert resolver.urn_count() == 0
+
+
+# --- the gate on the whole feature -----------------------------------------------------
+
+
+def _marked_server(marker: object) -> mock.MagicMock:
+    graph = mock.MagicMock()
+    graph.get_aspect.return_value = marker
+    return graph
+
+
+def _result(state: str) -> DataHubUpgradeResultClass:
+    return DataHubUpgradeResultClass(timestampMs=0, state=state)
+
+
+@pytest.mark.parametrize(
+    ("state", "backfilled"),
+    [
+        (DataHubUpgradeStateClass.SUCCEEDED, True),
+        (DataHubUpgradeStateClass.IN_PROGRESS, False),
+        (DataHubUpgradeStateClass.FAILED, False),
+        (DataHubUpgradeStateClass.ABORTED, False),
+    ],
+)
+def test_only_a_succeeded_backfill_opens_the_gate(state: str, backfilled: bool) -> None:
+    graph = _marked_server(_result(state))
+    assert dataset_aliases_backfilled(graph) is backfilled
+    # Read off the upgrade entity the backfill stamps, not off anything inferred.
+    assert (
+        graph.get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
+    )
+
+
+def test_a_backfill_that_never_ran_keeps_the_gate_shut() -> None:
+    # GMS answers 404 for the marker, which get_aspect reports as None.
+    assert dataset_aliases_backfilled(_marked_server(None)) is False
+
+
+def test_a_failed_read_is_left_to_the_caller() -> None:
+    # Not a verdict on the backfill, so it is not turned into one here.
+    graph = mock.MagicMock()
+    graph.get_aspect.side_effect = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        dataset_aliases_backfilled(graph)
+
+
+def _read_twice(graph: mock.MagicMock) -> int:
+    dataset_aliases_backfilled(graph)
+    dataset_aliases_backfilled(graph)
+    return graph.get_aspect.call_count
+
+
+def test_a_succeeded_backfill_is_read_once() -> None:
+    assert _read_twice(_marked_server(_result(DataHubUpgradeStateClass.SUCCEEDED))) == 1
+
+
+def test_an_unfinished_backfill_is_read_again_outside_a_run() -> None:
+    # A graph that outlives one run must see the backfill finish.
+    graph = _marked_server(_result(DataHubUpgradeStateClass.IN_PROGRESS))
+    assert _read_twice(graph) == 2
+    graph.get_aspect.return_value = _result(DataHubUpgradeStateClass.SUCCEEDED)
+    assert dataset_aliases_backfilled(graph) is True
+
+
+def test_a_run_keeps_its_unfinished_answer() -> None:
+    # One answer per run: a backfill finishing mid-run does not switch it.
+    graph = _marked_server(_result(DataHubUpgradeStateClass.IN_PROGRESS))
+    register_run_graph(graph)
+    assert dataset_aliases_backfilled(graph) is False
+    graph.get_aspect.return_value = _result(DataHubUpgradeStateClass.SUCCEEDED)
+    assert dataset_aliases_backfilled(graph) is False
+    assert graph.get_aspect.call_count == 1
+
+
+def test_a_failed_read_is_read_again_in_a_run() -> None:
+    graph = mock.MagicMock()
+    register_run_graph(graph)
+    graph.get_aspect.side_effect = [
+        RuntimeError("boom"),
+        _result(DataHubUpgradeStateClass.SUCCEEDED),
+    ]
+    with pytest.raises(RuntimeError):
+        dataset_aliases_backfilled(graph)
+    assert dataset_aliases_backfilled(graph) is True
