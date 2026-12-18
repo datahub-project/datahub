@@ -15,19 +15,6 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Assertion circuit breakers require every assertion to pass ([#19728](https://github.com/datahub-project/datahub/pull/19728))
-
-The circuit clears only when the latest result for every returned assertion is `SUCCESS` within the
-applicable query window. An `ERROR`, `INIT`, missing result, or missing run history keeps the circuit active.
-
-If the breaker uses its fallback `time_delta` window (one day by default), an assertion scheduled less
-frequently can keep the circuit active between runs. A stopped assertion that the query still returns
-can keep it active indefinitely after its last success falls outside the window.
-
-**Before resuming a protected pipeline**, run or repair the required assertions and review
-retired assertions that the query still returns. If the fallback window applies, set `time_delta` to
-cover the intended assertion schedule.
-
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
@@ -757,6 +744,19 @@ repeat it with the returned `scrollId` until none is returned.
 Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
 
 <!--
+
+### Assertion circuit breakers require every assertion to pass ([#19728](https://github.com/datahub-project/datahub/pull/19728))
+
+The circuit clears only when the latest result for every returned assertion is `SUCCESS` within the
+applicable query window. An `ERROR`, `INIT`, missing result, or missing run history keeps the circuit active.
+
+If the breaker uses its fallback `time_delta` window (one day by default), an assertion scheduled less
+frequently can keep the circuit active between runs. A stopped assertion that the query still returns
+can keep it active indefinitely after its last success falls outside the window.
+
+**Before resuming a protected pipeline**, run or repair the required assertions and review
+retired assertions that the query still returns. If the fallback window applies, set `time_delta` to
+cover the intended assertion schedule.
 
 ## <version number>
 
