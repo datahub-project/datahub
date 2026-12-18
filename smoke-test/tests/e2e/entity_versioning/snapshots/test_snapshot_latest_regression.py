@@ -28,6 +28,7 @@ import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
 from tests.e2e.utils import TestSessionWrapper, with_test_retry
+from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.CATALOG)
@@ -49,6 +50,7 @@ def _version_properties(session: TestSessionWrapper, urn: str) -> Dict[str, Any]
 def _set_removed(session: TestSessionWrapper, urn: str, removed: bool) -> None:
     response = sh.upsert(session, "dataset", urn, {"status": {"removed": removed}})
     assert response.status_code == 200, response.text
+    wait_for_writes_to_sync()
 
 
 def _eventually(check) -> None:
@@ -64,6 +66,9 @@ def test_head_set_latest_regressions(
     version_set = s1["versionSet"]
     assert s2["versionSet"] == version_set
     s1_urn, s2_urn = s1["urn"], s2["urn"]
+    # The latest rule finds the set's other snapshots through search: wait until s1 is
+    # indexed before s2 is deleted.
+    wait_for_writes_to_sync()
 
     def _state(
         latest: str, flagged: Optional[str], snapshots: Tuple[str, ...] = ()

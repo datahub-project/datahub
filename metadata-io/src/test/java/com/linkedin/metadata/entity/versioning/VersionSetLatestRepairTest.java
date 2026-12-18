@@ -597,6 +597,6 @@ public class VersionSetLatestRepairTest {
   public void rejectsNonPositiveBatchSize() {
     expectThrows(
         IllegalArgumentException.class,
-        () -> new VersionSetLatestRepair(mock(EntityService.class), 0));
+        () -> new VersionSetLatestRepair(mock(EntityService.class), 0, 0));
   }
 }
