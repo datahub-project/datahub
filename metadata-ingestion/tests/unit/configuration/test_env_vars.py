@@ -6,10 +6,10 @@ from unittest.mock import patch
 import pytest
 
 from datahub.configuration.env_vars import (
-    SchemaResolverV2Mode,
+    SchemaResolverVersion,
+    get_configured_schema_resolver_version,
     get_debug,
     get_rest_sink_default_tcp_keepalive,
-    get_schema_resolver_v2_mode,
     get_sql_agg_max_queries_per_downstream,
     is_ci,
 )
@@ -129,30 +129,30 @@ def test_get_debug(value: str, expected: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "value, mode",
+    "value, version",
     [
-        (None, "false"),
-        ("", "false"),
-        ("false", "false"),
-        ("TRUE", "true"),
+        (None, "v1"),
+        ("", "v1"),
+        ("false", "v1"),
+        ("TRUE", "v2"),
         ("Shadow", "shadow"),
     ],
 )
-def test_get_schema_resolver_v2_mode(
-    value: Optional[str], mode: SchemaResolverV2Mode
+def test_get_configured_schema_resolver_version(
+    value: Optional[str], version: SchemaResolverVersion
 ) -> None:
     env = {} if value is None else {"DATAHUB_SCHEMA_RESOLVER_V2": value}
     with patch.dict(os.environ, env, clear=True):
-        assert get_schema_resolver_v2_mode() == mode
+        assert get_configured_schema_resolver_version() == version
 
 
 @pytest.mark.parametrize("value", ["on", "1", "shadoww"])
-def test_get_schema_resolver_v2_mode_warns_and_runs_v1_on_other_values(
+def test_get_configured_schema_resolver_version_warns_and_runs_v1_on_other_values(
     value: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with (
         patch.dict(os.environ, {"DATAHUB_SCHEMA_RESOLVER_V2": value}, clear=True),
         caplog.at_level(logging.WARNING),
     ):
-        assert get_schema_resolver_v2_mode() == "false"
+        assert get_configured_schema_resolver_version() == "v1"
     assert "DATAHUB_SCHEMA_RESOLVER_V2" in caplog.text
