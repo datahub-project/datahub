@@ -17,13 +17,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ### Power BI: semantic models and metrics on DataHub Cloud ([#19596](https://github.com/datahub-project/datahub/pull/19596))
 
-**Affected:** Power BI recipes on DataHub Cloud 2.1.0 or later that set `include_workspace_name_in_dataset_urn: true`. The change comes with the CLI upgrade itself: no recipe edit is needed to get it, so read this before you upgrade.
+**Affected:** Power BI recipes on DataHub Cloud 2.1.0 or later that set `include_workspace_name_in_dataset_urn: true` and leave `emit_semantic_model_entities` unset. Unset, the shape follows the server on every run, so upgrading the CLI, upgrading the server to 2.1.0, or turning Metrics on or off can switch it without a recipe change. Read this before you upgrade.
 
-**Before:** each Power BI dataset was a container of `Table` datasets, and measures were fields of those tables.
+**Before:** each Power BI dataset's tables were `Table` datasets, grouped under a dataset container when `extract_datasets_to_containers: true`, and measures were fields of those tables.
 
-**Now:** on those servers each Power BI dataset is a `semanticModel`, its tables are `Semantic Model Dataset`s with the same URNs, and its measures are `metric` entities. When stateful ingestion is enabled, stale-entity removal soft-deletes the old `Semantic Model` containers, and anything you added to them (documentation, owners, glossary terms, tags, domains) is removed with them. Without stateful ingestion the old containers stay in place.
+**Now:** on those servers each Power BI dataset is a `semanticModel`, its tables are `Semantic Model Dataset`s with the same URNs, and its measures are `metric` entities. With a `stateful_ingestion` block in the recipe, stale-entity removal soft-deletes whatever only the previous shape emitted, such as the old dataset containers. Soft-deleted entities are hidden together with what you added to them in DataHub (documentation, owners, glossary terms, tags, domains); restoring the entity brings that back.
 
-**Action:** to keep the previous shape, set `emit_semantic_model_entities: false`. Recipes without `include_workspace_name_in_dataset_urn: true`, and OSS servers, are not affected.
+**Action:** set `emit_semantic_model_entities` explicitly, to `false` to keep the previous shape or `true` to keep the new one, so the shape does not change with the server or a failed server check. Recipes without `include_workspace_name_in_dataset_urn: true`, recipes with no DataHub connection to check the server (for example a file sink), and OSS servers are not affected.
 
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 

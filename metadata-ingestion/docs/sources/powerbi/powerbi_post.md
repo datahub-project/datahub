@@ -197,11 +197,11 @@ Settings:
 
 Switching between the shapes, in either direction:
 
-- **Run with stateful ingestion enabled.** Stale-entity removal then deletes what only the previous shape emitted: the dataset containers when turning it on, the semanticModel and metric entities when turning it off. Without stateful ingestion they stay in place.
+- **Run with a `stateful_ingestion` block enabled in the recipe.** Stale-entity removal then deletes what only the previous shape emitted: the dataset containers (with `extract_datasets_to_containers`) when turning it on, the semanticModel and metric entities when turning it off. Removal is skipped for a run that reports a failure. When more than `fail_safe_threshold` (75% by default) of the previous entities would go, removal is skipped and the run fails, which turning it off can trigger.
 - **Tables keep their URNs.** The first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations stay on the tables, pointing at the removed model, until the tables are deleted.
 
-:::caution Metadata added in DataHub
-Anything added in DataHub to the removed entities (documentation, owners, glossary terms, tags, domains) is soft-deleted with them. On DataHub Cloud 2.1.0 or later with `include_workspace_name_in_dataset_urn: true`, the switch happens on a CLI upgrade, without a recipe change.
+:::caution Pin the setting
+Left unset, the shape is decided on every run from the server version and the Metrics setting, so a server upgrade or a failed server check can switch it. Removed entities are soft-deleted: what you added to them in DataHub (documentation, owners, glossary terms, tags, domains) is hidden with them and comes back if they are restored. Set `emit_semantic_model_entities` to `true` or `false` to keep one shape.
 :::
 
 ```yaml
