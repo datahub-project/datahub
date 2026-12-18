@@ -45,6 +45,7 @@ from datahub.sql_parsing.schema_resolver import (
     _SchemaResolverWithExtras,
 )
 from datahub.sql_parsing.schema_resolver_provider import (
+    make_schema_resolver,
     provide_schema_resolver,
 )
 from datahub.sql_parsing.sql_parsing_common import QueryType, QueryTypeProps
@@ -654,7 +655,7 @@ class SqlParsingAggregator(Closeable):
                     exc_info=True,
                 )
                 self._schema_resolver = self._exit_stack.enter_context(
-                    SchemaResolver(
+                    make_schema_resolver(
                         platform=self.platform.platform_name,
                         platform_instance=self.platform_instance,
                         env=self.env,
@@ -664,7 +665,7 @@ class SqlParsingAggregator(Closeable):
         else:
             # Otherwise, use a lazy-loading schema resolver.
             self._schema_resolver = self._exit_stack.enter_context(
-                SchemaResolver(
+                make_schema_resolver(
                     platform=self.platform.platform_name,
                     platform_instance=self.platform_instance,
                     env=self.env,

@@ -1,18 +1,92 @@
 import functools
 import logging
+import weakref
 from typing import TYPE_CHECKING, List, Optional
 
+from datahub.configuration.common import GraphError
+from datahub.configuration.env_vars import get_schema_resolver_v2_mode
+from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
 from datahub.sql_parsing.schema_resolver import (
+    _GMS_LOOKUP_ERRORS,
     SchemaResolver,
     SchemaResolverReport,
+    SchemaResolverVersion,
 )
 from datahub.utilities.perf_timer import PerfTimer
+from datahub.utilities.urn_aliases.resolver import dataset_aliases_backfilled
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
 
 logger = logging.getLogger(__name__)
+
+# Graphs already warned that v2 is requested but the backfill has not succeeded.
+_warned_not_backfilled: "weakref.WeakSet[DataHubGraph]" = weakref.WeakSet()
+
+
+def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
+    """The version resolvers for `graph` run: DATAHUB_SCHEMA_RESOLVER_V2's, once the
+    aliases backfill has succeeded on `graph`. Without a graph there is no marker to
+    read and nothing to search, so v1.
+
+    The marker is read only when v2 or shadow is requested, and kept for the run (see
+    `dataset_aliases_backfilled`). With v2 on, an unreadable marker raises, so a run
+    never silently switches version; in shadow, where v1 answers either way, it runs v1.
+    """
+    mode = get_schema_resolver_v2_mode()
+    if mode == "false" or graph is None:
+        return "v1"
+    try:
+        backfilled = dataset_aliases_backfilled(graph)
+    except _GMS_LOOKUP_ERRORS as e:
+        if mode == "shadow":
+            logger.warning(
+                "DATAHUB_SCHEMA_RESOLVER_V2 is shadow, but the dataset aliases "
+                f"backfill marker could not be read from DataHub ({e}). Running v1 "
+                "alone: this resolver has no v2 comparison.",
+                exc_info=True,
+            )
+            return "v1"
+        raise GraphError(
+            "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset aliases backfill "
+            f"marker could not be read from DataHub: {e}"
+        ) from e
+    if not backfilled:
+        if graph not in _warned_not_backfilled:
+            _warned_not_backfilled.add(graph)
+            logger.warning(
+                f"DATAHUB_SCHEMA_RESOLVER_V2 is {mode}, but the dataset-aliases-v1 "
+                "backfill has not succeeded on this DataHub. Running SchemaResolver v1."
+            )
+        return "v1"
+    return "shadow" if mode == "shadow" else "v2"
+
+
+def make_schema_resolver(
+    *,
+    platform: str,
+    graph: Optional["DataHubGraph"],
+    platform_instance: Optional[str] = None,
+    env: str = DEFAULT_ENV,
+    report: Optional[SchemaResolverReport] = None,
+    keep_platform_instance_case: bool = False,
+    attach_graph: bool = True,
+) -> SchemaResolver:
+    """A SchemaResolver running the version decided for `graph`.
+
+    `attach_graph=False` builds a resolver that never calls DataHub but still follows
+    the run's version: pass the pipeline's graph for the decision.
+    """
+    return SchemaResolver(
+        platform=platform,
+        platform_instance=platform_instance,
+        env=env,
+        graph=graph if attach_graph else None,
+        report=report,
+        keep_platform_instance_case=keep_platform_instance_case,
+        version=schema_resolver_version(graph),
+    )
 
 
 @functools.lru_cache
@@ -73,11 +147,12 @@ class SchemaResolverProvider:
         needs only a subset of a large platform doesn't load the whole platform. A
         prefix is exact (unlike a free-text query, which over-matches shared prefixes).
         """
-        resolver = SchemaResolver(
+        resolver = make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=None,
+            graph=self._graph,
+            attach_graph=False,
             report=self._report,
         )
         extra_filters: Optional[List[RawSearchFilterRule]] = (

@@ -71,6 +71,7 @@ from datahub.utilities.global_warning_util import (
     get_global_warnings,
 )
 from datahub.utilities.lossy_collections import LossyList
+from datahub.utilities.urn_aliases.resolver import register_run_graph
 
 logger = logging.getLogger(__name__)
 _REPORT_PRINT_INTERVAL_SECONDS = 60
@@ -415,6 +416,8 @@ class Pipeline:
                     if self.graph is not None:
                         self.graph.test_connection()
             self.ctx.graph = self.graph
+            if self.graph is not None:
+                register_run_graph(self.graph)
             telemetry_instance.set_context(server=self.graph)
 
             with set_graph_context(self.graph):

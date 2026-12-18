@@ -17,7 +17,6 @@ from typing import (
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
-from datahub.configuration.env_vars import get_schema_resolver_v2_mode
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -98,43 +97,6 @@ class CasingEntry(TypedDict):
     searched: bool
 
 
-def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
-    """The version a resolver for `graph` runs: the env var's, once the aliases
-    backfill has succeeded on `graph`. Without a graph there is no marker to read,
-    so the env var alone decides.
-
-    An unreadable marker fails the run with v2 on, so a run never silently switches
-    version; in shadow, where v1 answers either way, it runs v1 with a warning.
-    """
-    mode = get_schema_resolver_v2_mode()
-    if mode == "false":
-        return "v1"
-    if graph is None:
-        return "shadow" if mode == "shadow" else "v2"
-    try:
-        ready = graph.dataset_aliases_ready()
-    except _GMS_LOOKUP_ERRORS as e:
-        if mode == "shadow":
-            logger.warning(
-                "DATAHUB_SCHEMA_RESOLVER_V2 is shadow, but the dataset aliases "
-                f"backfill marker could not be read from DataHub ({e}). Running v1 "
-                "alone: this run has no v2 comparison.",
-                exc_info=True,
-            )
-            return "v1"
-        raise GraphError(
-            "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset aliases backfill "
-            f"marker could not be read from DataHub: {e}"
-        ) from e
-    if not ready:
-        logger.warning(
-            f"DATAHUB_SCHEMA_RESOLVER_V2 is {mode}, but the dataset-aliases-v1 "
-            "backfill has not succeeded on this DataHub. Running SchemaResolver v1."
-        )
-        return "v1"
-    return "shadow" if mode == "shadow" else "v2"
-
-
 class GraphQLSchemaField(TypedDict):
     fieldPath: str
     nativeDataType: str
@@ -173,10 +135,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         _cache_filename: Optional[pathlib.Path] = None,
         report: Optional[SchemaResolverReport] = None,
         keep_platform_instance_case: bool = False,
-        version: Optional[SchemaResolverVersion] = None,
+        version: SchemaResolverVersion = "v1",
     ):
-        """`version` lets a graph-less resolver follow the pipeline's graph; None
-        decides from `graph` (see `schema_resolver_version`)."""
+        """Build through `make_schema_resolver`, which decides `version` for the run."""
         # Also supports platform with an urn prefix.
         self._platform = DataPlatformUrn(platform).platform_name
         self.platform_instance = platform_instance
@@ -203,8 +164,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             shared_connection=self._conn, tablename="original_field_paths"
         )
 
-        # Decided once and never changed, so a table gets one answer for the run.
-        self._version = schema_resolver_version(graph) if version is None else version
+        self._version = version
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
         if self._version != "v1":
             self.report.resolver_version = self._version
