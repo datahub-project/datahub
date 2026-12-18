@@ -56,8 +56,10 @@ from datahub.ingestion.source.fabric.data_factory.config import (
     FabricDataFactorySourceConfig,
 )
 from datahub.ingestion.source.fabric.data_factory.lineage import (
+    TRIDENT_NOTEBOOK_ACTIVITY_TYPE,
     CopyActivityLineageExtractor,
     InvokePipelineLineageExtractor,
+    NotebookActivityLineageResolver,
 )
 from datahub.ingestion.source.fabric.data_factory.models import (
     InvokePipelineActivityLineage,
@@ -135,7 +137,7 @@ _ACTIVITY_SUBTYPE_MAP: dict[str, str] = {
     "KustoQueryLanguage": DataJobSubTypes.FABRIC_KQL_ACTIVITY,
     "DataLakeAnalyticsScope": DataJobSubTypes.FABRIC_DATA_LAKE_ANALYTICS,
     "AzureMLExecutePipeline": DataJobSubTypes.FABRIC_AZURE_ML_EXECUTE_PIPELINE,
-    "TridentNotebook": DataJobSubTypes.FABRIC_TRIDENT_NOTEBOOK,
+    TRIDENT_NOTEBOOK_ACTIVITY_TYPE: DataJobSubTypes.FABRIC_TRIDENT_NOTEBOOK,
     "RefreshDataFlow": DataJobSubTypes.FABRIC_REFRESH_DATAFLOW,
     "Office365Email": DataJobSubTypes.FABRIC_OFFICE365_EMAIL,
     "Email": DataJobSubTypes.FABRIC_EMAIL_ACTIVITY,
@@ -176,7 +178,7 @@ def _parse_iso_to_millis(iso_str: str) -> int:
 @capability(SourceCapability.GLOSSARY_TERMS, SENSITIVITY_LABEL_CAPABILITY)
 @capability(
     SourceCapability.LINEAGE_COARSE,
-    "Enabled by default via Copy and InvokePipeline activities",
+    "Enabled by default via Copy and InvokePipeline activities, and notebook activities from the Fabric OneLake source's notebook lineage",
 )
 @capability(
     SourceCapability.DELETION_DETECTION,
@@ -259,6 +261,21 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                     platform_instance=self.config.platform_instance,
                     platform_instance_map=self.config.platform_instance_map,
                 )
+                self._notebook_lineage_resolver = NotebookActivityLineageResolver(
+                    graph=self.ctx.graph,
+                    report=self.report,
+                    env=self.config.env,
+                    platform_instance=self.config.platform_instance,
+                )
+                if self.ctx.graph is None:
+                    self.report.info(
+                        title="Notebook Activity Lineage Needs a DataHub Graph",
+                        message="Notebook activities are linked to their notebook "
+                        "but get no table lineage: it is read from the Fabric "
+                        "OneLake source's output in DataHub, and this run has no "
+                        "connection to DataHub.",
+                        log=False,
+                    )
                 self._invoke_pipeline_extractor = InvokePipelineLineageExtractor(
                     pipeline_activities_cache=self._pipeline_activities_cache,
                     report=self.report,
@@ -550,6 +567,13 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 input_urns, output_urns = self._extract_activity_lineage(
                     activity, pipeline_item
                 )
+                if (
+                    self.config.include_lineage
+                    and activity.type == TRIDENT_NOTEBOOK_ACTIVITY_TYPE
+                ):
+                    input_urns, output_urns = self._link_notebook_activity(
+                        activity, pipeline_item, custom_props
+                    )
 
                 datajob_urn_str = str(activity_urn_map[activity.name])
                 self._merge_cross_pipeline_info(
@@ -636,6 +660,37 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
         if activity.type == "Copy":
             return self._extract_copy_activity_lineage(activity, pipeline_item)
         return [], []
+
+    def _link_notebook_activity(
+        self,
+        activity: PipelineActivity,
+        pipeline_item: FabricItem,
+        custom_props: dict[str, str],
+    ) -> tuple[list[str], list[str]]:
+        activity_key = f"{pipeline_item.name}.{activity.name}"
+        try:
+            lineage = self._notebook_lineage_resolver.resolve(
+                activity, pipeline_item.workspace_id
+            )
+        except Exception as e:
+            self.report.report_notebook_activity_without_lineage(activity_key)
+            self.report.warning(
+                title="Notebook Activity Lineage Not Resolved",
+                message="Could not read the notebook's lineage from DataHub. "
+                "The activity is emitted without it.",
+                context=activity_key,
+                exc=e,
+                log=False,
+            )
+            return [], []
+        if lineage is None:
+            self.report.report_notebook_activity_without_lineage(activity_key)
+            return [], []
+        custom_props.update(lineage.custom_properties)
+        self.report.report_notebook_activity_linked()
+        if not lineage.input_urns and not lineage.output_urns:
+            self.report.report_notebook_activity_without_lineage(activity_key)
+        return lineage.input_urns, lineage.output_urns
 
     def _extract_copy_activity_lineage(
         self,

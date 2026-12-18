@@ -1,6 +1,8 @@
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.azure.constants import ADF_LINKED_SERVICE_PLATFORM_MAP
 from datahub.ingestion.source.fabric.common.constants import (
     FABRIC_CONNECTION_PLATFORM_MAP,
@@ -9,16 +11,20 @@ from datahub.ingestion.source.fabric.common.models import FabricConnection
 from datahub.ingestion.source.fabric.common.urn_generator import (
     FABRIC_ONELAKE_PLATFORM,
     make_activity_job_urn,
+    make_notebook_flow_urn,
+    make_notebook_name,
     make_onelake_urn,
     make_pipeline_flow_urn,
 )
 from datahub.ingestion.source.fabric.data_factory.models import (
     InvokePipelineActivityLineage,
+    NotebookActivityLineage,
     PipelineActivity,
 )
 from datahub.ingestion.source.fabric.data_factory.report import (
     FabricDataFactorySourceReport,
 )
+from datahub.metadata.schema_classes import DataJobInputOutputClass
 from datahub.metadata.urns import DatasetUrn
 
 logger = logging.getLogger(__name__)
@@ -437,3 +443,113 @@ class InvokePipelineLineageExtractor:
                 return activity.name
         # Fallback: all activities have dependencies (circular or malformed)
         return activities[0].name if activities else None
+
+
+TRIDENT_NOTEBOOK_ACTIVITY_TYPE = "TridentNotebook"
+
+# Fabric writes an all-zero workspaceId for a notebook in the pipeline's own
+# workspace.
+_EMPTY_WORKSPACE_ID = "00000000-0000-0000-0000-000000000000"
+_DATA_FLOW_SEARCH_FIELD = "dataFlow"
+_DATA_JOB_ENTITY_TYPE = "dataJob"
+
+
+class NotebookActivityLineageResolver:
+    """Gives a TridentNotebook activity the table lineage of the notebook it runs.
+
+    The Fabric OneLake source models each notebook as a DataFlow whose
+    DataJobs carry the tables the notebook reads and writes, taken from its
+    Spark plans. Fabric Data Factory only sees the notebook's id, so the
+    lineage is read back from DataHub. The OneLake source must run first.
+    """
+
+    def __init__(
+        self,
+        graph: Optional[DataHubGraph],
+        report: FabricDataFactorySourceReport,
+        env: str,
+        platform_instance: Optional[str] = None,
+    ) -> None:
+        self._graph = graph
+        self._report = report
+        self._env = env
+        self._platform_instance = platform_instance
+        self._cache: Dict[Tuple[str, str], Tuple[List[str], List[str]]] = {}
+
+    def resolve(
+        self,
+        activity: PipelineActivity,
+        pipeline_workspace_id: str,
+    ) -> Optional[NotebookActivityLineage]:
+        type_props = activity.type_properties or {}
+        notebook_id = type_props.get("notebookId")
+        # A parameterised reference is an expression object, not an id.
+        if not isinstance(notebook_id, str) or not notebook_id:
+            return None
+        workspace_id = type_props.get("workspaceId")
+        if not isinstance(workspace_id, str) or workspace_id in (
+            "",
+            _EMPTY_WORKSPACE_ID,
+        ):
+            workspace_id = pipeline_workspace_id
+
+        flow_urn = str(
+            make_notebook_flow_urn(
+                workspace_id=workspace_id,
+                notebook_id=notebook_id,
+                platform=FABRIC_ONELAKE_PLATFORM,
+                env=self._env,
+                platform_instance=self._platform_instance,
+            )
+        )
+        notebook_urn = make_dataset_urn_with_platform_instance(
+            platform=FABRIC_ONELAKE_PLATFORM,
+            name=make_notebook_name(workspace_id, notebook_id),
+            platform_instance=self._platform_instance,
+            env=self._env,
+        )
+        inputs, outputs = self._notebook_lineage(workspace_id, notebook_id, flow_urn)
+        return NotebookActivityLineage(
+            input_urns=inputs,
+            output_urns=outputs,
+            custom_properties={
+                "notebook_id": notebook_id,
+                "notebook_workspace_id": workspace_id,
+                "notebook_urn": notebook_urn,
+                "notebook_pipeline_urn": flow_urn,
+            },
+        )
+
+    def _notebook_lineage(
+        self, workspace_id: str, notebook_id: str, flow_urn: str
+    ) -> Tuple[List[str], List[str]]:
+        key = (workspace_id, notebook_id)
+        if key in self._cache:
+            return self._cache[key]
+        inputs: List[str] = []
+        outputs: List[str] = []
+        if self._graph is not None:
+            job_urns = self._graph.get_urns_by_filter(
+                entity_types=[_DATA_JOB_ENTITY_TYPE],
+                extraFilters=[
+                    {
+                        "field": _DATA_FLOW_SEARCH_FIELD,
+                        "values": [flow_urn],
+                        "condition": "EQUAL",
+                    }
+                ],
+            )
+            for job_urn in job_urns:
+                io = self._graph.get_aspect(job_urn, DataJobInputOutputClass)
+                if io is None:
+                    continue
+                for urn in io.inputDatasets or []:
+                    if urn not in inputs:
+                        inputs.append(urn)
+                for urn in io.outputDatasets or []:
+                    if urn not in outputs:
+                        outputs.append(urn)
+        # A table the notebook writes and reads back is an output, not a source.
+        inputs = [urn for urn in inputs if urn not in outputs]
+        self._cache[key] = (sorted(inputs), sorted(outputs))
+        return self._cache[key]

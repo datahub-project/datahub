@@ -128,6 +128,15 @@ class InvokePipelineActivityLineage:
 
 
 @dataclass
+class NotebookActivityLineage:
+    """Resolved lineage for a TridentNotebook activity from the OneLake notebook."""
+
+    input_urns: List[str] = field(default_factory=list)
+    output_urns: List[str] = field(default_factory=list)
+    custom_properties: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class PipelineActivityRun:
     """A single activity run from a pipeline run.
 

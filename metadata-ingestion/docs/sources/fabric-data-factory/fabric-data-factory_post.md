@@ -8,12 +8,25 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 The connector extracts **dataset-level lineage** from these Fabric activity types:
 
-| Activity Type      | Lineage Behavior                                           |
-| ------------------ | ---------------------------------------------------------- |
-| **Copy**           | Creates lineage from input dataset(s) to output dataset    |
-| **InvokePipeline** | Creates pipeline-to-pipeline lineage to the child pipeline |
+| Activity Type      | Lineage Behavior                                                         |
+| ------------------ | ------------------------------------------------------------------------ |
+| **Copy**           | Creates lineage from input dataset(s) to output dataset                  |
+| **InvokePipeline** | Creates pipeline-to-pipeline lineage to the child pipeline               |
+| **Notebook**       | Links the step to its notebook and copies the notebook's table lineage   |
 
 Lineage is enabled by default (`include_lineage: true`).
+
+##### Notebook Activities
+
+A notebook activity (`TridentNotebook`) names the notebook it runs but not the tables it touches. The [Fabric OneLake](./fabric-onelake.md) source reads those from each notebook run's Spark plans when `include_notebooks` and `include_notebook_execution` are on, and models each notebook as its own pipeline. This source looks that pipeline up in DataHub and gives the notebook activity the tables its jobs read and write. A table the notebook writes and then reads is shown as an output only.
+
+The activity also gets `notebook_id`, `notebook_workspace_id`, `notebook_urn` (the notebook dataset) and `notebook_pipeline_urn` custom properties.
+
+For the lineage to appear:
+
+- Run the Fabric OneLake source before this one, with the same `env` and `platform_instance`.
+- Run this source with a connection to DataHub (the default `datahub-rest` sink, or a `datahub_api` block), since the lineage is read from there. Without one, the activity is linked but has no table lineage, and the report says so.
+- A notebook chosen by a pipeline expression is not linked.
 
 ##### How Lineage Resolution Works
 
@@ -120,7 +133,7 @@ urn:li:dataFlow:(fabric-data-factory,{platform_instance}.{workspace_id}.{pipelin
 
 #### Lineage
 
-- **Lineage scope**: Only Copy and InvokePipeline activities produce dataset or pipeline lineage. Other activity types (Lookup, Wait, ForEach, Script, etc.) are ingested as DataJobs without dataset-level lineage.
+- **Lineage scope**: Only Copy, InvokePipeline and notebook activities produce dataset or pipeline lineage. Other activity types (Lookup, Wait, ForEach, Script, etc.) are ingested as DataJobs without dataset-level lineage.
 - **InvokePipeline Activity operation types**: Only the `InvokeFabricPipeline` operation type is supported for cross-pipeline lineage. Other operation types (`InvokeAdfPipeline`, `InvokeExternalPipeline`) are not resolved and will be skipped.
 - **Query-based Copy sources**: When a Copy activity uses `sqlReaderQuery` or `sqlReaderStoredProcedureName` instead of a direct table reference, lineage is **not extracted**.
 - **No column-level lineage**: The connector extracts dataset-level lineage only. Column-to-column mappings from Copy activity translator configurations are not extracted.
