@@ -1,7 +1,9 @@
 """Notebook process emission: per-table jobs, job->job chaining, run DPIs."""
 
-from typing import Optional, Set
+from typing import Optional
 from unittest.mock import MagicMock
+
+import pytest
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -54,11 +56,6 @@ def _ref(table: str, schema: str) -> SparkTableRef:
 
 
 def _emit() -> list:
-    silver_a = _ref("silver_a", "silver")
-    gold_mid = _ref("gold_mid", "gold")
-    gold_final = _ref("gold_final", "gold")
-    known = {ref.to_urn("PROD", None) for ref in (silver_a, gold_mid, gold_final)}
-
     client = MagicMock()
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
@@ -81,7 +78,6 @@ def _emit() -> list:
         execution_history_days=30,
         report=FabricOneLakeSourceReport(),
         client=client,
-        known_table_urns=known,
         normalize_name=lambda name: name,
         owners_fn=lambda _upn: None,
     )
@@ -132,11 +128,6 @@ Location: InMemoryFileIndex[{_onelake("Tables/silver/in_b/_delta_log/0.json")}]
 
 
 def _emit_case_variants() -> list:
-    out = _ref("gold_out", "gold")
-    in_a = _ref("in_a", "silver")
-    in_b = _ref("in_b", "silver")
-    known = {ref.to_urn("PROD", None, str.lower) for ref in (out, in_a, in_b)}
-
     client = MagicMock()
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
@@ -150,7 +141,6 @@ def _emit_case_variants() -> list:
         execution_history_days=30,
         report=FabricOneLakeSourceReport(),
         client=client,
-        known_table_urns=known,
         # Case-insensitive platform: the source lowercases table names.
         normalize_name=str.lower,
         owners_fn=lambda _upn: None,
@@ -198,19 +188,14 @@ def test_run_attaches_as_dpi_to_every_job_not_the_flow() -> None:
     assert str(flow.urn) not in templates
 
 
-def _emit_with(client: MagicMock, known: Optional[Set[str]] = None) -> tuple:
+def _emit_with(client: MagicMock) -> tuple:
     report = FabricOneLakeSourceReport()
-    if known is None:
-        known = {
-            _ref(t, "gold").to_urn("PROD", None) for t in ("gold_mid", "gold_final")
-        }
     emitter = NotebookProcessEmitter(
         platform_instance=None,
         env="PROD",
         execution_history_days=30,
         report=report,
         client=client,
-        known_table_urns=known,
         normalize_name=lambda name: name,
         owners_fn=lambda _upn: None,
     )
@@ -227,9 +212,10 @@ def _emit_with(client: MagicMock, known: Optional[Set[str]] = None) -> tuple:
     return list(emitter.emit([nb])), report
 
 
-def test_output_not_in_catalog_produces_no_job() -> None:
-    # The notebook writes a table that was never ingested (e.g. filtered out by
-    # patterns), so no job/dataset is fabricated for it.
+def test_output_and_input_this_run_did_not_ingest_still_get_a_job() -> None:
+    # Table URNs are built from workspace and item GUIDs, so an edge to a table
+    # this run did not ingest (filtered, unreadable, or another recipe's) joins
+    # up when that table is ingested.
     client = MagicMock()
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
@@ -238,6 +224,31 @@ def test_output_not_in_catalog_produces_no_job() -> None:
         f"""== Physical Plan ==
 (1) SaveIntoDataSourceCommand
 Arguments: [path={_onelake("Tables/gold/orphan")}], Overwrite
+(2) Scan json
+Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}]
+"""
+    ]
+    client.get_notebook_runs.return_value = []
+
+    emitted, _report = _emit_with(client)
+    [job] = [e for e in emitted if isinstance(e, DataJob)]
+    io = job._get_aspect(DataJobInputOutputClass)
+    assert io is not None
+    assert io.outputDatasets == [_ref("orphan", "gold").to_urn("PROD", None)]
+    assert io.inputDatasets == [_ref("gold_mid", "gold").to_urn("PROD", None)]
+
+
+def test_name_form_paths_are_not_linked() -> None:
+    # A lakehouse addressed by name builds a URN no ingested table has.
+    named = f"abfss://{WS}@onelake.dfs.fabric.microsoft.com/my_lakehouse.Lakehouse"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [
+        FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
+    ]
+    client.get_spark_sql_plans.return_value = [
+        f"""== Physical Plan ==
+(1) SaveIntoDataSourceCommand
+Arguments: [path={named}/Tables/gold/orphan], Overwrite
 (2) Scan json
 Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}]
 """
@@ -261,10 +272,6 @@ def test_schemaless_output_job_id_matches_the_dbo_dataset_urn() -> None:
     # URN, so its job id must carry dbo too. Otherwise the same table seen as
     # Tables/orders vs Tables/dbo/orders would split into two jobs with separate
     # run histories.
-    orders = SparkTableRef(workspace_id=WS, item_id=LH, table="orders", schema=None)
-    src = _ref("src", "silver")
-    known = {ref.to_urn("PROD", None) for ref in (orders, src)}
-
     client = MagicMock()
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
@@ -272,7 +279,7 @@ def test_schemaless_output_job_id_matches_the_dbo_dataset_urn() -> None:
     client.get_spark_sql_plans.return_value = [_PLAN_SCHEMALESS]
     client.get_notebook_runs.return_value = []
 
-    emitted, _report = _emit_with(client, known=known)
+    emitted, _report = _emit_with(client)
     jobs = [dj for dj in emitted if isinstance(dj, DataJob)]
     assert len(jobs) == 1
     assert jobs[0].urn.job_id == f"{LH}.dbo.orders"
@@ -367,3 +374,45 @@ def test_runs_fall_back_to_the_dataflow_when_no_lineage_resolves() -> None:
         and isinstance(wu.metadata.aspect, DataProcessInstanceRelationshipsClass)
     }
     assert templates == {str(flow.urn)}
+
+
+def _flow_job_urn(emitted: list) -> str:
+    flow = next(e for e in emitted if isinstance(e, DataFlow))
+    return f"urn:li:dataJob:({flow.urn},{LH}.gold.previous)"
+
+
+@pytest.mark.parametrize(
+    "sessions, plans_error",
+    [
+        pytest.param([], None, id="no_run_in_window"),
+        pytest.param(
+            [FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)],
+            RuntimeError("history expired"),
+            id="plans_unreadable",
+        ),
+    ],
+)
+def test_jobs_from_earlier_runs_are_kept_when_the_window_is_incomplete(
+    sessions: list, plans_error: Optional[Exception]
+) -> None:
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = sessions
+    client.get_spark_sql_plans.side_effect = plans_error
+    client.get_notebook_runs.return_value = []
+
+    emitted, report = _emit_with(client)
+
+    assert report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+
+
+def test_jobs_are_not_kept_when_every_run_was_read() -> None:
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [
+        FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
+    ]
+    client.get_spark_sql_plans.return_value = [_PLAN_MID]
+    client.get_notebook_runs.return_value = []
+
+    emitted, report = _emit_with(client)
+
+    assert not report.is_kept_from_stale_removal(_flow_job_urn(emitted))

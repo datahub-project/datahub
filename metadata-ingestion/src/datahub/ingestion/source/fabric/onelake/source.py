@@ -70,7 +70,6 @@ from datahub.ingestion.source.fabric.common.sensitivity import (
 from datahub.ingestion.source.fabric.common.urn_generator import (
     make_lakehouse_name,
     make_notebook_name,
-    make_onelake_urn,
     make_schema_name,
     make_table_name,
     make_warehouse_name,
@@ -332,11 +331,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # per workspace/item and reused across all shortcuts in the run.
         self._workspace_display_names: Dict[str, Optional[str]] = {}
         self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
-        # Notebook execution lineage: the set of ingested table URNs (so a
-        # notebook's Spark-plan lineage only keeps edges to real datasets) and
-        # notebooks deferred until every workspace is scanned, so cross-workspace
-        # table references resolve against the full set.
-        self._notebook_known_table_urns: set[str] = set()
+        # Notebooks are deferred until every workspace is scanned, so their
+        # process view is emitted after the tables it links to.
         self._pending_notebooks: list[PendingNotebook] = []
         self.report.sql_aggregator = self.aggregator.report
 
@@ -375,28 +371,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _is_usage_table_allowed(self, name: str) -> bool:
         return name.lower() in self._ingested_dataset_names
-
-    def _register_notebook_table(
-        self,
-        workspace_id: str,
-        item_id: str,
-        schema_name: str,
-        table_name: str,
-    ) -> None:
-        # Record the GUID-based URN of every ingested table so a notebook's
-        # Spark-plan lineage can validate its GUID-built URNs against the set and
-        # drop edges to tables not ingested in this run.
-        if not self.config.include_notebook_execution:
-            return
-        urn = make_onelake_urn(
-            workspace_id=workspace_id,
-            item_id=item_id,
-            table_name=self._norm(table_name),
-            schema_name=self._norm(schema_name),
-            env=self.config.env,
-            platform_instance=self.config.platform_instance,
-        )
-        self._notebook_known_table_urns.add(urn)
 
     def _owners(
         self,
@@ -1149,12 +1123,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         shortcut=shortcut,
                         owner_user_principal_name=owner_user_principal_name,
                     )
-                    self._register_notebook_table(
-                        workspace.id,
-                        item_id,
-                        schema_name,
-                        table.name,
-                    )
 
         except Exception as e:
             # warning(), not failure(). A source failure makes stale entity
@@ -1603,7 +1571,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             execution_history_days=self.config.notebook_execution_history_days,
             report=self.report,
             client=self.client,
-            known_table_urns=self._notebook_known_table_urns,
             normalize_name=self._norm,
             owners_fn=self._owners,
         )
@@ -1869,12 +1836,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     parent_container_key,
                     columns,
                     owner_user_principal_name=owner_user_principal_name,
-                )
-                self._register_notebook_table(
-                    workspace.id,
-                    item_id,
-                    schema_name,
-                    view.name,
                 )
 
     def _create_view_dataset(

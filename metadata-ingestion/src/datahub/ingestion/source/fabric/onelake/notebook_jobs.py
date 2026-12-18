@@ -103,7 +103,6 @@ class NotebookProcessEmitter:
         execution_history_days: int,
         report: FabricOneLakeSourceReport,
         client: OneLakeClient,
-        known_table_urns: Set[str],
         normalize_name: Callable[[str], str],
         owners_fn: OwnersFn,
     ) -> None:
@@ -112,9 +111,8 @@ class NotebookProcessEmitter:
         self._execution_history_days = execution_history_days
         self._report = report
         self._client = client
-        self._known_table_urns = known_table_urns
-        # Same name normalization the source applied when registering ingested
-        # tables, so Spark-plan URNs match the known set regardless of case.
+        # Same name normalization the source applies to ingested tables, so
+        # Spark-plan URNs match the table URNs regardless of case.
         self._normalize_name = normalize_name
         # Reuse the source's owner builder so ownership modelling stays identical.
         self._owners_fn = owners_fn
@@ -141,7 +139,9 @@ class NotebookProcessEmitter:
             )
             yield dataflow
 
-            lineage = self._spark_lineage(nb)
+            lineage, complete = self._spark_lineage(nb)
+            if not complete:
+                self._keep_flow_jobs(str(dataflow.urn))
             if lineage:
                 self._report.report_notebook_spark_lineage_extracted()
             # Output-table URN -> the job that writes it, so a job can chain to
@@ -242,13 +242,25 @@ class NotebookProcessEmitter:
         )
         return f"{output.item_id}.{schema}.{table}"
 
-    def _spark_lineage(self, nb: PendingNotebook) -> Dict[SparkTableRef, List[str]]:
+    def _keep_flow_jobs(self, flow_urn: str) -> None:
+        # Jobs come only from Spark plans in the lookback window. A notebook that
+        # did not run in it, or whose plans could not be read, would otherwise
+        # lose the jobs earlier runs emitted.
+        prefix = f"urn:li:dataJob:({flow_urn},"
+        self._report.keep_from_stale_removal(
+            f"notebook-jobs:{flow_urn}", lambda urn: urn.startswith(prefix)
+        )
+
+    def _spark_lineage(
+        self, nb: PendingNotebook
+    ) -> Tuple[Dict[SparkTableRef, List[str]], bool]:
         """Resolve per-output-table lineage from the executed Spark plans.
 
-        Returns each written table (that was itself ingested in this run) mapped
-        to the sorted URNs of its upstream tables. Only edges to tables ingested
-        in this run are kept (no ghost datasets); a GUID-built URN that does not
-        match an ingested table is dropped.
+        Returns each written table mapped to the sorted URNs of its upstream
+        tables, and whether the window was read in full: no run in the window,
+        or a failed session or plan fetch, leaves it incomplete. Edges are kept
+        whether or not this run ingested the tables, as table URNs are built
+        from workspace and item GUIDs and join up when the tables are ingested.
         """
         lookback_start = datetime.now(timezone.utc) - timedelta(
             days=self._execution_history_days
@@ -265,11 +277,12 @@ class NotebookProcessEmitter:
                 exc=e,
                 log=False,
             )
-            return {}
+            return {}, False
 
         # Accumulate output->inputs across every run in the window; each run may
         # execute only some cells, so lineage is the union over all of them.
         raw: Dict[SparkTableRef, Set[SparkTableRef]] = {}
+        complete = bool(sessions)
         for session in sessions:
             self._report.report_notebook_spark_session_scanned()
             try:
@@ -287,11 +300,11 @@ class NotebookProcessEmitter:
                     exc=e,
                     log=False,
                 )
+                complete = False
                 continue
             for output, inputs in extract_spark_lineage(plans).items():
                 raw.setdefault(output, set()).update(inputs)
 
-        known = self._known_table_urns
         # Case/space variants of one output table normalize to a single URN and
         # job id, so merge their input sets by that URN. Otherwise each variant
         # emits the same job and the later emission overwrites the earlier,
@@ -306,14 +319,12 @@ class NotebookProcessEmitter:
 
         lineage: Dict[SparkTableRef, List[str]] = {}
         for output_urn, (output, inputs) in merged.items():
-            if output_urn not in known:
-                continue
             input_urns = {
                 ref.to_urn(self._env, self._platform_instance, self._normalize_name)
                 for ref in inputs
             }
-            lineage[output] = sorted(input_urns & known - {output_urn})
-        return lineage
+            lineage[output] = sorted(input_urns - {output_urn})
+        return lineage, complete
 
     def _emit_runs(
         self,

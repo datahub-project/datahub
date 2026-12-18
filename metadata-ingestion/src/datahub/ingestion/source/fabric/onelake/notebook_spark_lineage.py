@@ -35,6 +35,10 @@ _ABFSS_RE = re.compile(
     r"abfss://(?P<workspace>[0-9a-fA-F-]+)@(?P<host>[^/]+)/(?P<path>[^\s,\]\)]+)"
 )
 
+# A name-form path (`<lakehouse>.Lakehouse/Tables/...`) would build a URN that no
+# ingested table has, so only GUID item ids map to datasets.
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
 # A plan node whose Arguments expose the write target via `path=<abfss...>`.
 # Delta/Parquet/datasource writes all surface the sink this way; reads surface
 # their location through FileScan/Scan nodes without a `path=` key.
@@ -91,6 +95,8 @@ def _ref_from_path(workspace_id: str, path: str) -> Optional[SparkTableRef]:
     if "Tables" not in parts:
         return None
     item_id = parts[0]
+    if not _GUID_RE.match(item_id):
+        return None
     tables_idx = parts.index("Tables")
     # Drop the structural suffix (_delta_log, partition dirs, data files).
     logical = []
