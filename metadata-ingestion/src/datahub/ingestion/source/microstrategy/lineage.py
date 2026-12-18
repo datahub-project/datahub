@@ -238,6 +238,7 @@ _PARSE_FAILED = _ParsedSqlView(status=_SqlViewParseStatus.FAILED)
 class _EvictingSchemaResolver(SchemaResolver):
     # SchemaResolver caches a batch lookup that raised as "no schema" for good.
     # Tracking those urns lets the caller evict them so a later parse retries.
+    # Not thread-safe: the flag and failed set assume SQL is parsed on one thread.
     def __init__(
         self,
         *,
@@ -289,9 +290,10 @@ class _EvictingSchemaResolver(SchemaResolver):
     def evict_failed_lookups(self) -> List[str]:
         failed = sorted(self._failed_lookup_urns)
         self._failed_lookup_urns.clear()
-        for urn in failed:
-            with contextlib.suppress(KeyError):
-                del self._schema_cache[urn]
+        with self._lock:
+            for urn in failed:
+                with contextlib.suppress(KeyError):
+                    del self._schema_cache[urn]
         return failed
 
 
