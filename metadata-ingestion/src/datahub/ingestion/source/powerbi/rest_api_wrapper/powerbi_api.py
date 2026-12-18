@@ -95,6 +95,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser 
     parse_rdl_dataset_binding,
     parse_report_definition,
 )
+from datahub.ingestion.source.powerbi.rest_api_wrapper.scan_parameters import (
+    parse_scan_parameters,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.tmdl_parser import (
     PARTITION_KIND_CALCULATED,
     PARTITION_KIND_ENTITY,
@@ -1061,13 +1064,21 @@ class PowerBiAPI:
             dataset_id = dataset_dict[Constant.ID]
             dataset_instance = new_powerbi_dataset(workspace, dataset_dict)
 
-            # fetch + set dataset parameters
+            # The scan carries parameter values, so they resolve even where the
+            # parameters API is unavailable (admin_apis_only); the API's values
+            # win where it answers.
+            dataset_instance.parameters = parse_scan_parameters(
+                dataset_dict.get(Constant.EXPRESSIONS) or []
+            )
             try:
-                dataset_parameters = self._get_resolver().get_dataset_parameters(
+                api_parameters = self._get_resolver().get_dataset_parameters(
                     workspace_id=workspace.id,
                     dataset_id=dataset_id,
                 )
-                dataset_instance.parameters = dataset_parameters
+                # A parameter with no current value must not hide the scan's.
+                dataset_instance.parameters.update(
+                    {k: v for k, v in api_parameters.items() if v is not None}
+                )
             except Exception as e:
                 logger.info(f"Unable to fetch dataset parameters for {dataset_id}: {e}")
 
