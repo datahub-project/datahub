@@ -5,7 +5,7 @@ SchemaResolver, which builds the one its version needs."""
 import contextlib
 import logging
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Literal, Optional, Protocol, Set, Tuple
+from typing import Callable, Dict, List, Optional, Protocol, Set, Tuple
 
 from datahub.configuration.env_vars import SchemaResolverVersion
 from datahub.ingestion.graph.filters import dataset_key_filters
@@ -14,6 +14,7 @@ from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import (
     _CASINGS_CACHE_SIZE,
     _GMS_LOOKUP_ERRORS,
+    CasingRule,
     SchemaInfo,
     SchemaResolver,
     _graphql_schema_info_and_original_paths,
@@ -22,16 +23,6 @@ from datahub.utilities.file_backed_collections import FileBackedDict
 from datahub.utilities.urns.urn import lowercased_urn
 
 logger = logging.getLogger(__name__)
-
-
-# The rule that decided a v2 answer, as named in the report.
-CasingRule = Literal[
-    "exact_casing_with_schema",
-    "only_casing",
-    "only_casing_with_schema",
-    "lowercase_casing",
-    "no_casing_chosen",
-]
 
 
 @dataclass(frozen=True)
