@@ -368,28 +368,26 @@ public class PlatformInstanceRegistryController {
     StringBuilder canonical =
         new StringBuilder().append(NORMALIZER_VERSION).append(complete ? "" : "|partial");
     for (Entry e : entries) {
-      canonical
-          .append('\n')
-          .append(e.getPlatform())
-          .append('|')
-          .append(e.getKey())
-          .append('|')
-          .append(e.getInstance() == null ? "" : e.getInstance())
-          .append('|')
-          .append(e.getEnv() == null ? "" : e.getEnv())
-          .append('|')
-          .append(e.getState())
-          .append('|')
-          .append(e.getNormalizerVersion() == null ? "" : e.getNormalizerVersion());
+      canonical.append("\nE");
+      appendField(canonical, e.getPlatform());
+      appendField(canonical, e.getKey());
+      appendField(canonical, e.getInstance());
+      appendField(canonical, e.getEnv());
+      appendField(canonical, e.getState());
+      appendField(
+          canonical,
+          e.getNormalizerVersion() == null ? null : String.valueOf(e.getNormalizerVersion()));
       if (e.getConflicts() != null) {
-        canonical.append("|~");
+        canonical.append('~');
         appendConflicts(canonical, e.getConflicts());
       }
     }
     for (ConflictedEntry c : conflicted) {
-      canonical.append("\n!").append(c.getPlatform()).append('|').append(c.getKey()).append('|');
+      canonical.append("\nC");
+      appendField(canonical, c.getPlatform());
+      appendField(canonical, c.getKey());
       appendField(canonical, c.getInstance());
-      canonical.append(c.getClaimedBy().size());
+      appendCount(canonical, c.getClaimedBy().size());
       for (String pipeline : c.getClaimedBy()) {
         appendField(canonical, pipeline);
       }
@@ -408,6 +406,14 @@ public class PlatformInstanceRegistryController {
    * Pipeline names and instances are free text, so each is written with its length: two different
    * lists of pipelines can then never hash alike, as ["a,b"] and ["a", "b"] would when joined.
    */
+  /**
+   * A count ends in '#', which no length or count contains, so it cannot run into the length of the
+   * field after it: one 111-character name and eleven names must not hash alike.
+   */
+  private static void appendCount(@Nonnull StringBuilder canonical, int count) {
+    canonical.append(count).append('#');
+  }
+
   private static void appendField(@Nonnull StringBuilder canonical, @Nullable String value) {
     if (value == null) {
       canonical.append('-');
@@ -419,7 +425,7 @@ public class PlatformInstanceRegistryController {
   private static void appendConflicts(
       @Nonnull StringBuilder canonical,
       @Nonnull List<PlatformInstanceRegistryCache.Conflict> conflicts) {
-    canonical.append(conflicts.size());
+    appendCount(canonical, conflicts.size());
     for (PlatformInstanceRegistryCache.Conflict other : conflicts) {
       appendField(canonical, other.getPipeline());
       appendField(canonical, other.getInstance());
