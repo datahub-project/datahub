@@ -97,6 +97,7 @@ class AasColumnRow(AasRow):
     explicit_data_type: Optional[int] = Field(default=None, alias="ExplicitDataType")
     inferred_data_type: Optional[int] = Field(default=None, alias="InferredDataType")
     column_type: Optional[int] = Field(default=None, alias="Type")
+    source_column: Optional[str] = Field(default=None, alias="SourceColumn")
     expression: Optional[str] = Field(default=None, alias="Expression")
     description: Optional[str] = Field(default=None, alias="Description")
     is_hidden: bool = Field(default=False, alias="IsHidden")
@@ -192,6 +193,9 @@ class AasColumn(BaseModel):
     description: Optional[str] = None
     is_hidden: bool = False
     display_folder: Optional[str] = None
+    # The column's name in the partition query output (TMSCHEMA_COLUMNS
+    # SourceColumn); only kept for data columns.
+    source_column: Optional[str] = None
 
     # Aliases required by the shared M-Query engine's MQueryColumn protocol.
     @property
