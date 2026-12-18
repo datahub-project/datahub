@@ -452,6 +452,7 @@ def _athena_source(
     role_arn: Optional[str] = None,
     region: str = "eu-west-1",
     catalog_name: str = "awsdatacatalog",
+    platform_instance: Optional[str] = "analytics",
 ) -> AthenaSource:
     config = AthenaConfig(
         aws_region=region,
@@ -459,7 +460,7 @@ def _athena_source(
         aws_role_arn=role_arn,
         query_result_location="s3://results/",
         work_group="primary",
-        platform_instance="analytics",
+        platform_instance=platform_instance,
     )
     source = AthenaSource(
         config=config, ctx=PipelineContext(run_id="t", pipeline_name="athena-analytics")
@@ -571,7 +572,10 @@ def test_athena_with_an_s3_tables_recipe_catalog_claims_nothing_on_another() -> 
     # The recipe's S3 Tables catalog became its platform_instance; connect_args then
     # points the queries at the account's Glue catalog. That instance names a bucket,
     # so it must not be claimed for the account.
-    source = _athena_source(catalog_name="s3tablescatalog/my-bucket")
+    source = _athena_source(
+        catalog_name="s3tablescatalog/my-bucket", platform_instance=None
+    )
+    assert source.config.platform_instance == "s3tablescatalog/my-bucket"
 
     stored = _athena_claims(
         source, _athena_inspector("123456789012", catalog_name="AwsDataCatalog")
