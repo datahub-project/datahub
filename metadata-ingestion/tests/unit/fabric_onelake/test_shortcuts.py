@@ -20,6 +20,8 @@ from datahub.ingestion.source.fabric.onelake.source import (
     LakehouseKey,
 )
 from datahub.metadata.schema_classes import DatasetLineageTypeClass
+from datahub.sdk.dataset import Dataset
+from tests.unit.fabric_onelake.conftest import LH_ID, WS, OneLakeSourceFactory
 
 ONELAKE_SHORTCUT = {
     "path": "Tables/dbo",
@@ -530,3 +532,44 @@ def test_schema_shortcut_to_a_whole_tables_folder_targets_dbo() -> None:
     table = shortcut.table_shortcut("orders")
     assert (table.upstream_schema_name, table.upstream_table_name) == ("dbo", "orders")
     assert table.origin_path == "Tables/orders"
+
+
+def test_listing_fallback_decides_how_a_root_shortcut_is_read(
+    make_onelake_source: OneLakeSourceFactory,
+) -> None:
+    source = make_onelake_source()
+    client = source.client
+    listed: List[bool] = []
+
+    def list_tables(*_: object, **__: object) -> Iterator[FabricTable]:
+        # The 400 fallback flips the cached setting from False to True.
+        listed.append(True)
+        yield FabricTable(
+            name="orders",
+            schema_name="shared_silver",
+            item_id=LH_ID,
+            workspace_id=WS.id,
+        )
+
+    client.list_lakehouse_tables.side_effect = list_tables  # type: ignore[attr-defined]
+    client.is_lakehouse_schemas_enabled.side_effect = lambda *_: bool(listed)  # type: ignore[attr-defined]
+    shortcuts = LakehouseShortcuts()
+    shortcuts.add(SCHEMA_SHORTCUT)
+
+    emitted = list(
+        source._process_item_tables(
+            WS,
+            LH_ID,
+            "Lakehouse",
+            LakehouseKey(workspace_id=WS.id, lakehouse_id=LH_ID),
+            item_display_name="lh",
+            schema_map={},
+            emitted_schemas=set(),
+            profile_targets=[],
+            shortcuts=shortcuts,
+        )
+    )
+
+    [dataset] = [e for e in emitted if isinstance(e, Dataset)]
+    assert dataset.tags is not None
+    assert [tag.tag for tag in dataset.tags] == [make_tag_urn("shortcut")]

@@ -99,7 +99,7 @@ class LakehouseShortcuts(BaseModel):
         return schema.table_shortcut(table_name) if schema is not None else None
 
     def counts(self) -> Tuple[int, int]:
-        return len(self.tables) + len(self.root_tables), len(self.schemas)
+        return len(self.tables), len(self.schemas)
 
 
 def _add_table(into: Dict[Tuple[str, str], LakehouseTableShortcut], raw: dict) -> None:

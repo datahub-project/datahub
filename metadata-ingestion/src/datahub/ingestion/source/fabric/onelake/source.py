@@ -1049,10 +1049,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             )
             return LakehouseShortcuts()
 
-        table_count, schema_count = shortcuts.counts()
+        table_count, root_count = shortcuts.counts()
         logger.info(
-            f"Found {table_count} table and {schema_count} possible schema "
-            f"shortcut(s) in lakehouse {lakehouse_id}"
+            f"Found {table_count} table shortcut(s) and {root_count} directly "
+            f"under Tables in lakehouse {lakehouse_id}"
         )
         return shortcuts
 
