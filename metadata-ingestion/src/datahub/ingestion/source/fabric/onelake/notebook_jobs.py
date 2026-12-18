@@ -28,6 +28,7 @@ from datahub.ingestion.source.fabric.common.utils import (
 )
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
+    CatalogResolver,
     SparkTableRef,
     extract_spark_lineage,
 )
@@ -87,6 +88,7 @@ class NotebookProcessEmitter:
         normalize_name: Callable[[str], str],
         owners_fn: OwnersFn,
         keep_earlier_jobs: bool = False,
+        resolve_catalog: Optional[CatalogResolver] = None,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -101,6 +103,8 @@ class NotebookProcessEmitter:
         # Incremental lineage adds to what earlier runs wrote instead of
         # replacing it, so a job not seen in this window still holds valid edges.
         self._keep_earlier_jobs = keep_earlier_jobs
+        # Maps a Spark catalog write's workspace and item names to their ids.
+        self._resolve_catalog = resolve_catalog
 
     def emit(
         self, pending: List[PendingNotebook]
@@ -330,7 +334,9 @@ class NotebookProcessEmitter:
                     log=False,
                 )
                 complete = False
-            for output, inputs in extract_spark_lineage(plans.plans).items():
+            for output, inputs in extract_spark_lineage(
+                plans.plans, self._resolve_catalog
+            ).items():
                 raw.setdefault(output, set()).update(inputs)
 
         # Case/space variants of one output table normalize to a single URN and

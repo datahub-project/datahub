@@ -1,7 +1,9 @@
+import base64
+import binascii
 import logging
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, Optional, Set
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from datahub.ingestion.source.fabric.common.urn_generator import make_onelake_urn
 
@@ -30,12 +32,29 @@ _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 _WRITE_PATH_RE = re.compile(r"path=(?P<path>abfss://[^\s,\]\)]+)")
 
 # Spark write nodes that target a catalog table rather than a `path=` sink.
+# Physical plans prefix and suffix the logical names (AtomicReplaceTableAsSelect,
+# OverwriteByExpressionExecV1), so the match allows both.
 _CATALOG_WRITE_RE = re.compile(
-    r"\b(InsertIntoHadoopFsRelationCommand|CreateDataSourceTableAsSelectCommand"
+    r"\b(?:Atomic)?(InsertIntoHadoopFsRelationCommand"
+    r"|CreateDataSourceTableAsSelectCommand"
     r"|CreateTableAsSelect|ReplaceTableAsSelect|AppendData|OverwriteByExpression"
     r"|OverwritePartitionsDynamic|MergeIntoCommand|MergeIntoTable"
-    r"|InsertIntoStatement|WriteToDataSourceV2)\b"
+    r"|InsertIntoStatement|WriteToDataSourceV2)(?:Exec(?:V\d+)?)?\b"
 )
+
+# A plan node header, `(3) AtomicReplaceTableAsSelect`, and its arguments line.
+_PLAN_NODE_RE = re.compile(r"^\((?P<num>\d+)\) (?P<node>\S+)")
+_PLAN_ARGUMENTS_PREFIX = "Arguments: "
+
+# Fabric names a catalog table `<namespace>.<table>`, where the namespace is the
+# base32hex of `<catalog>%<workspace>%<item>[%<schema>]` (lowercase, unpadded).
+_CATALOG_IDENT_RE = re.compile(
+    r"(?<![\w.@])(?P<namespace>[0-9a-v]{16,})\.`?(?P<table>[A-Za-z0-9_]+)`?"
+)
+_NAMESPACE_SEPARATOR = "%"
+
+# (workspace name, item name) -> (workspace id, item id), or None if unknown.
+CatalogResolver = Callable[[str, str], Optional[Tuple[str, str]]]
 
 # Structural suffixes that are not part of the logical table name.
 _NON_TABLE_SEGMENT_RE = re.compile(
@@ -112,9 +131,65 @@ def _ref_from_path(workspace_id: str, path: str) -> Optional[SparkTableRef]:
     )
 
 
-def _plan_outputs(plan: str) -> Set[SparkTableRef]:
-    """OneLake tables written by a plan, via the ``path=<abfss...>`` sink arg."""
+def _decode_catalog_namespace(namespace: str) -> Optional[List[str]]:
+    padded = namespace.upper() + "=" * (-len(namespace) % 8)
+    try:
+        text = base64.b32hexdecode(padded).decode("utf-8")
+    except (binascii.Error, ValueError):
+        return None
+    parts = text.split(_NAMESPACE_SEPARATOR)
+    # catalog, workspace, item and, in a schema-enabled lakehouse, schema.
+    return parts if len(parts) in (3, 4) and all(parts) else None
+
+
+def _write_node_arguments(plan: str) -> Iterable[str]:
+    """The ``Arguments:`` line of each catalog write node in a formatted plan."""
+    node: Optional[str] = None
+    for line in plan.splitlines():
+        header = _PLAN_NODE_RE.match(line)
+        if header:
+            node = header.group("node")
+        elif node and line.startswith(_PLAN_ARGUMENTS_PREFIX):
+            if _CATALOG_WRITE_RE.fullmatch(node):
+                yield line[len(_PLAN_ARGUMENTS_PREFIX) :]
+            node = None
+
+
+def _catalog_outputs(plan: str, resolve: CatalogResolver) -> Set[SparkTableRef]:
+    """OneLake tables a catalog write (``saveAsTable``) names in its arguments."""
     outputs: Set[SparkTableRef] = set()
+    for arguments in _write_node_arguments(plan):
+        for m in _CATALOG_IDENT_RE.finditer(arguments):
+            parts = _decode_catalog_namespace(m.group("namespace"))
+            if parts is None:
+                continue
+            ids = resolve(parts[1], parts[2])
+            if ids is None:
+                logger.debug(
+                    "Spark catalog write to %s.%s does not match a scanned item",
+                    parts[1],
+                    parts[2],
+                )
+                continue
+            outputs.add(
+                SparkTableRef(
+                    workspace_id=ids[0],
+                    item_id=ids[1],
+                    table=m.group("table"),
+                    schema=parts[3] if len(parts) == 4 else None,
+                )
+            )
+    return outputs
+
+
+def _plan_outputs(
+    plan: str, resolve_catalog: Optional[CatalogResolver] = None
+) -> Set[SparkTableRef]:
+    """OneLake tables written by a plan, via a ``path=<abfss...>`` sink or a
+    catalog table name."""
+    outputs: Set[SparkTableRef] = (
+        _catalog_outputs(plan, resolve_catalog) if resolve_catalog else set()
+    )
     for m in _WRITE_PATH_RE.finditer(plan):
         abfss = _ABFSS_RE.match(m.group("path"))
         if abfss is None or abfss.group("host") != _ONELAKE_HOST:
@@ -139,6 +214,7 @@ def _plan_table_refs(plan: str) -> Set[SparkTableRef]:
 
 def extract_spark_lineage(
     plan_descriptions: Iterable[str],
+    resolve_catalog: Optional[CatalogResolver] = None,
 ) -> Dict[SparkTableRef, Set[SparkTableRef]]:
     """Map each written OneLake table to the tables that fed it, within a run.
 
@@ -156,16 +232,16 @@ def extract_spark_lineage(
     A table both read and written by the same write (a delta write reads its own
     transaction log) is treated as an output only, never its own input. Writes
     are identified by the ``path=<abfss...>`` argument that datasource write
-    commands emit; every other OneLake ``/Tables/`` path is a read. Writes that
-    do not expose their sink via ``path=`` (e.g. catalog-table writes) are
-    therefore not detected as outputs.
+    commands emit, or by the table a catalog write (``saveAsTable``) names,
+    resolved to workspace and item ids by ``resolve_catalog``. Every other
+    OneLake ``/Tables/`` path is a read.
     """
     lineage: Dict[SparkTableRef, Set[SparkTableRef]] = {}
     pending_reads: Set[SparkTableRef] = set()
     for plan in plan_descriptions:
         if not plan:
             continue
-        outputs = _plan_outputs(plan)
+        outputs = _plan_outputs(plan, resolve_catalog)
         reads = _plan_table_refs(plan) - outputs
         if not outputs:
             if _CATALOG_WRITE_RE.search(plan):
