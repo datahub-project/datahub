@@ -11,7 +11,7 @@ This connector extracts metadata from Microsoft Fabric OneLake including:
 
 import logging
 from collections import defaultdict
-from typing import TYPE_CHECKING, Iterable, Literal, Optional, Union
+from typing import TYPE_CHECKING, Callable, Iterable, Literal, Optional, Union
 
 from typing_extensions import assert_never
 
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         SchemaExtractionClient,
     )
 
+from datahub.emitter.mce_builder import make_data_platform_urn
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -68,10 +69,12 @@ from datahub.ingestion.source.state.redundant_run_skip_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
+from datahub.metadata.urns import DatasetUrn
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
+from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
@@ -564,7 +567,15 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         try:
             # List tables
             if item_type == "Lakehouse":
-                tables = list(self.client.list_lakehouse_tables(workspace.id, item_id))
+                tables = list(
+                    self.client.list_lakehouse_tables(
+                        workspace.id,
+                        item_id,
+                        on_schema_refused=lambda schema_name: self._skip_refused_schema(
+                            workspace.id, item_id, schema_name
+                        ),
+                    )
+                )
             else:
                 tables = list(self.client.list_warehouse_tables(workspace.id, item_id))
 
@@ -635,6 +646,51 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 exc=e,
                 log=False,
             )
+
+    def _skip_refused_schema(
+        self, workspace_id: str, lakehouse_id: str, schema_name: str
+    ) -> None:
+        scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
+        self.report.warning(
+            title="Lakehouse Schema Not Accessible",
+            message=(
+                "Listing the tables of this schema was refused, so they were skipped "
+                "and kept from stale-entity removal. A schema shortcut to a workspace "
+                "the ingestion identity is not a member of causes this: add the "
+                "identity to that workspace, or deny the schema with schema_pattern."
+            ),
+            context=f"schema={scope}",
+            log=False,
+        )
+        self.report.keep_from_stale_removal(
+            scope,
+            self._schema_scope_matcher(
+                scope,
+                self._make_schema_key(
+                    workspace_id, lakehouse_id, "Lakehouse", self._norm(schema_name)
+                ).as_urn(),
+            ),
+        )
+
+    def _schema_scope_matcher(
+        self, schema_qualified_name: str, schema_container_urn: str
+    ) -> Callable[[str], bool]:
+        instance_prefix = (
+            f"{self.config.platform_instance}." if self.config.platform_instance else ""
+        )
+        table_prefix = f"{instance_prefix}{schema_qualified_name}."
+
+        def matches(urn: str) -> bool:
+            if urn == schema_container_urn:
+                return True
+            if guess_entity_type(urn) != "dataset":
+                return False
+            dataset_urn = DatasetUrn.from_string(urn)
+            return dataset_urn.platform == make_data_platform_urn(
+                PLATFORM
+            ) and dataset_urn.name.startswith(table_prefix)
+
+        return matches
 
     def _get_columns(
         self,
