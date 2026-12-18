@@ -14,12 +14,10 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import (
+    _aliases_backfilled,
     make_schema_resolver,
-    schema_resolver_marker_read_failed,
     schema_resolver_version,
-    schema_resolver_version_used,
 )
-from datahub.utilities.urn_aliases.resolver import register_run_graph
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
 
@@ -28,6 +26,7 @@ _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
 def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(_ENV_VAR, raising=False)
     yield
+    _aliases_backfilled.cache_clear()
 
 
 def _graph() -> DataHubGraph:
@@ -96,8 +95,7 @@ def test_readable_marker_states(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, mode)
     graph = _graph()
-    # A pipeline's graph: the marker is read once for the run, whatever it says.
-    register_run_graph(graph)
+    # Read once per graph, whatever it says: a pipeline's graph lives for one run.
     with patch.object(graph, "get_aspect", return_value=marker) as get_aspect:
         resolver = make_schema_resolver(platform="snowflake", graph=graph)
         version = schema_resolver_version(graph)
@@ -185,22 +183,6 @@ def test_direct_construction_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
         resolver = SchemaResolver(platform="snowflake", graph=graph)
     get_aspect.assert_not_called()
     assert resolver.version == "v1"
-
-
-def test_factory_records_the_version_and_failed_reads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(_ENV_VAR, "true")
-    graph = _graph()
-    with patch.object(graph, "get_aspect", side_effect=_http_error(500)):
-        with pytest.raises(GraphError):
-            make_schema_resolver(platform="snowflake", graph=graph)
-    assert schema_resolver_marker_read_failed(graph)
-    assert schema_resolver_version_used(graph) is None
-
-    with patch.object(graph, "get_aspect", return_value=None):
-        make_schema_resolver(platform="snowflake", graph=graph)
-    assert schema_resolver_version_used(graph) == "v1"
 
 
 def test_factory_builds_the_given_class(monkeypatch: pytest.MonkeyPatch) -> None:

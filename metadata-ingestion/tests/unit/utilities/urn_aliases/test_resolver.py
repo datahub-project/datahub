@@ -14,7 +14,6 @@ from datahub.utilities.urn_aliases.provider import (
 from datahub.utilities.urn_aliases.resolver import (
     UrnAliasResolver,
     dataset_aliases_backfilled,
-    register_run_graph,
 )
 from datahub.utilities.urns.urn import lowercased_urn
 
@@ -271,43 +270,3 @@ def test_a_failed_read_is_left_to_the_caller() -> None:
     graph.get_aspect.side_effect = RuntimeError("boom")
     with pytest.raises(RuntimeError):
         dataset_aliases_backfilled(graph)
-
-
-def _read_twice(graph: mock.MagicMock) -> int:
-    dataset_aliases_backfilled(graph)
-    dataset_aliases_backfilled(graph)
-    return graph.get_aspect.call_count
-
-
-def test_a_succeeded_backfill_is_read_once() -> None:
-    assert _read_twice(_marked_server(_result(DataHubUpgradeStateClass.SUCCEEDED))) == 1
-
-
-def test_an_unfinished_backfill_is_read_again_outside_a_run() -> None:
-    # A graph that outlives one run must see the backfill finish.
-    graph = _marked_server(_result(DataHubUpgradeStateClass.IN_PROGRESS))
-    assert _read_twice(graph) == 2
-    graph.get_aspect.return_value = _result(DataHubUpgradeStateClass.SUCCEEDED)
-    assert dataset_aliases_backfilled(graph) is True
-
-
-def test_a_run_keeps_its_unfinished_answer() -> None:
-    # One answer per run: a backfill finishing mid-run does not switch it.
-    graph = _marked_server(_result(DataHubUpgradeStateClass.IN_PROGRESS))
-    register_run_graph(graph)
-    assert dataset_aliases_backfilled(graph) is False
-    graph.get_aspect.return_value = _result(DataHubUpgradeStateClass.SUCCEEDED)
-    assert dataset_aliases_backfilled(graph) is False
-    assert graph.get_aspect.call_count == 1
-
-
-def test_a_failed_read_is_read_again_in_a_run() -> None:
-    graph = mock.MagicMock()
-    register_run_graph(graph)
-    graph.get_aspect.side_effect = [
-        RuntimeError("boom"),
-        _result(DataHubUpgradeStateClass.SUCCEEDED),
-    ]
-    with pytest.raises(RuntimeError):
-        dataset_aliases_backfilled(graph)
-    assert dataset_aliases_backfilled(graph) is True

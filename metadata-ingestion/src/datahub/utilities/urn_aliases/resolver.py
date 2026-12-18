@@ -1,6 +1,4 @@
 import logging
-import threading
-import weakref
 from typing import TYPE_CHECKING, List, Optional
 
 from datahub.metadata.schema_classes import (
@@ -21,15 +19,6 @@ _TABLE = "urn_aliases"
 # Tracks AliasesUtils.DATASET_ALIASES_BACKFILL_UPGRADE_ID; the `-vN` suffix is the
 # lowercasing-rule version.
 _ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
-
-# Graphs a pipeline created for one run: a "not backfilled" answer is kept on them, so
-# a run never switches from v1 to v2 partway. Other graphs (SDK, orchestrator plugins)
-# may live across many runs, so only a "backfilled" answer is kept on them.
-_run_graphs: "weakref.WeakSet[DataHubGraph]" = weakref.WeakSet()
-_backfilled: "weakref.WeakKeyDictionary[DataHubGraph, bool]" = (
-    weakref.WeakKeyDictionary()
-)
-_backfilled_lock = threading.Lock()
 
 
 class UrnAliasResolver:
@@ -87,27 +76,8 @@ class UrnAliasResolver:
         self._urns_by_key.close()
 
 
-def register_run_graph(graph: "DataHubGraph") -> None:
-    """Mark `graph` as created for one pipeline run, so `dataset_aliases_backfilled`
-    keeps its answer for the run, backfilled or not."""
-    _run_graphs.add(graph)
-
-
 def dataset_aliases_backfilled(graph: "DataHubGraph") -> bool:
-    """Whether the dataset `aliases` backfill has succeeded, so a stored casing is findable.
-
-    Read once per run graph (see `register_run_graph`); on other graphs only a
-    succeeded backfill is kept. A failed read raises and is read again next call.
-    """
-    # The lock makes concurrent first calls share one read.
-    with _backfilled_lock:
-        if graph in _backfilled:
-            return _backfilled[graph]
-        # No marker means never run: get_aspect answers None on the 404.
-        result = graph.get_aspect(_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass)
-        backfilled = (
-            result is not None and result.state == DataHubUpgradeStateClass.SUCCEEDED
-        )
-        if backfilled or graph in _run_graphs:
-            _backfilled[graph] = backfilled
-        return backfilled
+    """Whether the dataset `aliases` backfill has succeeded, so a stored casing is findable."""
+    # No marker means never run: get_aspect answers None on the 404.
+    result = graph.get_aspect(_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass)
+    return result is not None and result.state == DataHubUpgradeStateClass.SUCCEEDED
