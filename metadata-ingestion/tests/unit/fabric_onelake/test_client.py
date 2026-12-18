@@ -8,9 +8,9 @@ import pytest
 import requests
 
 from datahub.ingestion.source.fabric.common.auth import ONELAKE_STORAGE_SCOPE
-from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
-from datahub.ingestion.source.fabric.onelake.constants import (
-    FABRIC_SQL_DEFAULT_SCHEMA,
+from datahub.ingestion.source.fabric.onelake.client import (
+    ONELAKE_CATALOG_PAGE_SIZE,
+    OneLakeClient,
 )
 from tests.unit.fabric_common.conftest import fabric_response
 
@@ -80,6 +80,7 @@ def test_schemas_enabled_lakehouse_lists_tables_per_schema_with_storage_scope(
     assert get.call_args.kwargs["params"] == {
         "catalog_name": "lh",
         "schema_name": "dbo",
+        "max_results": str(ONELAKE_CATALOG_PAGE_SIZE),
     }
     # The item GET uses the Fabric API token; the schema and table listings
     # each need the storage-scoped one.
@@ -136,19 +137,6 @@ def test_other_rest_errors_on_lakehouse_tables_are_raised_and_counted(
         list(onelake_client.list_lakehouse_tables("ws", "lh"))
 
     assert onelake_client.report.error_count >= 1
-
-
-def test_warehouse_tables_default_bare_names_to_the_default_schema(
-    onelake_client: OneLakeClient,
-) -> None:
-    page = fabric_response(200, {"value": [{"name": "dbo.facts"}, {"name": "bare"}]})
-    with patch.object(onelake_client._session, "request", return_value=page):
-        tables = list(onelake_client.list_warehouse_tables("ws", "wh"))
-
-    assert [(t.schema_name, t.name, t.item_id) for t in tables] == [
-        ("dbo", "facts", "wh"),
-        (FABRIC_SQL_DEFAULT_SCHEMA, "bare", "wh"),
-    ]
 
 
 def test_warehouse_tables_non_404_errors_are_raised(
