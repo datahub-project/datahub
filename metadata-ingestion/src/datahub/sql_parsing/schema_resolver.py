@@ -18,7 +18,7 @@ from requests.models import HTTPError
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
-from datahub.configuration.env_vars import SchemaResolverVersion
+from datahub.configuration.env_vars import LookupVersion
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -93,7 +93,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         _cache_filename: Optional[pathlib.Path] = None,
         report: Optional[SchemaResolverReport] = None,
         keep_platform_instance_case: bool = False,
-        version: SchemaResolverVersion = "v1",
+        lookup_version: LookupVersion = "v1",
     ):
         """Build through `make_schema_resolver`, which decides `version` for the run."""
         # Also supports platform with an urn prefix.
@@ -122,15 +122,15 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             shared_connection=self._conn, tablename="original_field_paths"
         )
 
-        self._version = version
+        self._lookup_version = lookup_version
 
     @property
     def platform(self) -> str:
         return self._platform
 
     @property
-    def version(self) -> SchemaResolverVersion:
-        return self._version
+    def lookup_version(self) -> LookupVersion:
+        return self._lookup_version
 
     def includes_temp_tables(self) -> bool:
         return False

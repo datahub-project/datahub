@@ -14,11 +14,11 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import (
+    lookup_version_for,
     make_schema_resolver,
-    schema_resolver_version,
 )
 
-_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_V2"
+_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 
 
 @pytest.fixture(autouse=True)
@@ -48,7 +48,7 @@ def test_unfinished_backfill_runs_v1_with_a_warning(
         patch.object(graph, "get_aspect", return_value=None),
         caplog.at_level(logging.WARNING),
     ):
-        assert schema_resolver_version(graph) == "v1"
+        assert lookup_version_for(graph) == "v1"
     assert "dataset-aliases-v1" in caplog.text
 
 
@@ -60,9 +60,9 @@ def test_flag_off_never_reads_the_marker(
     graph = _graph()
     with patch.object(graph, "get_aspect") as get_aspect:
         resolver = make_schema_resolver(platform="snowflake", graph=graph)
-        assert schema_resolver_version(graph) == "v1"
+        assert lookup_version_for(graph) == "v1"
     get_aspect.assert_not_called()
-    assert resolver.version == "v1"
+    assert resolver.lookup_version == "v1"
 
 
 @pytest.mark.parametrize(
@@ -95,10 +95,10 @@ def test_readable_marker_states(
     graph = _graph()
     with patch.object(graph, "get_aspect", return_value=marker) as get_aspect:
         resolver = make_schema_resolver(platform="snowflake", graph=graph)
-        version = schema_resolver_version(graph)
+        version = lookup_version_for(graph)
     if expected == "v2" and mode == "shadow":
         expected = "shadow"
-    assert version == resolver.version == expected
+    assert version == resolver.lookup_version == expected
     # Read once per graph, whatever it says.
     assert get_aspect.call_count == 1
     assert get_aspect.call_args.args[0] == "urn:li:dataHubUpgrade:dataset-aliases-v1"
@@ -116,7 +116,7 @@ def test_unreadable_marker_fails_rather_than_falling_back(
     graph = _graph()
     with patch.object(graph, "get_aspect", side_effect=error) as get_aspect:
         for _ in range(2):
-            with pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_V2"):
+            with pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"):
                 make_schema_resolver(platform="snowflake", graph=graph)
     # Every caller fails; none falls back to v1 on the cached answer of another.
     assert get_aspect.call_count == 2
@@ -134,8 +134,8 @@ def test_unreadable_marker_in_shadow_runs_v1(
     graph = _graph()
     with patch.object(graph, "get_aspect", side_effect=error):
         resolver = make_schema_resolver(platform="snowflake", graph=graph)
-        assert schema_resolver_version(graph) == "v1"
-    assert resolver.version == "v1"
+        assert lookup_version_for(graph) == "v1"
+    assert resolver.lookup_version == "v1"
 
 
 @pytest.mark.parametrize(
@@ -147,7 +147,7 @@ def test_no_graph_runs_the_configured_version(
     # Without a graph nothing is searched, so there is no backfill to wait for.
     monkeypatch.setenv(_ENV_VAR, mode)
     resolver = make_schema_resolver(platform="snowflake", graph=None)
-    assert resolver.version == expected
+    assert resolver.lookup_version == expected
 
 
 @pytest.mark.parametrize(
@@ -174,7 +174,7 @@ def test_detached_resolver_follows_the_graph_without_calling_it(
         resolver = make_schema_resolver(
             platform="snowflake", graph=graph, attach_graph=False
         )
-    assert resolver.version == expected
+    assert resolver.lookup_version == expected
     assert resolver.graph is None
 
 
@@ -185,7 +185,7 @@ def test_direct_construction_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
     with patch.object(graph, "get_aspect") as get_aspect:
         resolver = SchemaResolver(platform="snowflake", graph=graph)
     get_aspect.assert_not_called()
-    assert resolver.version == "v1"
+    assert resolver.lookup_version == "v1"
 
 
 def test_factory_builds_the_given_class(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,4 +205,4 @@ def test_factory_builds_the_given_class(monkeypatch: pytest.MonkeyPatch) -> None
             platform="snowflake", graph=graph, resolver_cls=_Custom
         )
     assert isinstance(resolver, _Custom)
-    assert resolver.version == "v2"
+    assert resolver.lookup_version == "v2"

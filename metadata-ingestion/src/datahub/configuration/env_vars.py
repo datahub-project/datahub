@@ -509,26 +509,28 @@ def get_sql_agg_query_log() -> str:
 
 
 # "shadow": v2 runs alongside v1, and v1 answers.
-SchemaResolverVersion = Literal["v1", "v2", "shadow"]
+LookupVersion = Literal["v1", "v2", "shadow"]
 
 
-def get_configured_schema_resolver_version() -> SchemaResolverVersion:
-    """The SchemaResolver version DATAHUB_SCHEMA_RESOLVER_V2 asks for: "true" is v2,
-    "shadow" is shadow, "false" or unset is v1. Any other value is v1 with a warning."""
-    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_V2", "").strip().lower()
+def get_configured_lookup_version() -> LookupVersion:
+    """The SchemaResolver lookup version DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 asks for:
+    "true" is v2, "shadow" is shadow, "false" or unset is v1. Any other value is v1
+    with a warning."""
+    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", "").strip().lower()
     if value == "true":
         return "v2"
     if value == "shadow":
         return "shadow"
     if value not in ("", "false"):
-        _warn_unrecognized_schema_resolver_v2(value)
+        _warn_unrecognized_lookup_version(value)
     return "v1"
 
 
 @functools.lru_cache(maxsize=None)
-def _warn_unrecognized_schema_resolver_v2(value: str) -> None:
+def _warn_unrecognized_lookup_version(value: str) -> None:
     logger.warning(
-        "Unrecognized DATAHUB_SCHEMA_RESOLVER_V2=%r; running SchemaResolver v1. "
+        "Unrecognized DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2=%r; running SchemaResolver "
+        "lookup v1. "
         "Accepted values: true, false, shadow.",
         value,
     )
