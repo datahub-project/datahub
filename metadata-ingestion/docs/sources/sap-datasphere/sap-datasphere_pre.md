@@ -35,9 +35,13 @@ The connector supports three authentication methods (in priority order):
 5. Note the generated `client_id`, `client_secret`, and the OAuth Token URL (this is your `xsuaa_url`).
 
 An **API Access** client gets a token but acts as no user, so every catalog and
-dwaas-core call returns **HTTP 403** _"Authenticated user is not permitted to
-perform the requested operation"_. If ingestion fails with that error on the
-space listing, recreate the client with the **Technical User** purpose.
+dwaas-core call returns **HTTP 403** (the API's response body reads
+_"Authenticated user is not permitted to perform the requested operation"_).
+In DataHub this shows as a **Failed to list spaces** failure whose context is
+`403 Client Error: Forbidden` on the `.../catalog/spaces` URL, or as Test
+Connection passing authentication but failing **Containers** with
+`Could not list spaces`. If you see either, recreate the client with the
+**Technical User** purpose.
 
 #### Space membership
 
