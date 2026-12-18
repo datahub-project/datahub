@@ -13,7 +13,7 @@ export const SHARED_COPY_ORIGIN_TABLE_KEY = 'shared_copy_origin_table';
 export type SharedCopyOrigin = {
     urn?: string;
     account?: string;
-    /** Never empty: the origin's database.table, else its table, URN or account. */
+    /** Never empty: the origin's database.table, else its table, URN, account or database. */
     displayName: string;
 };
 
@@ -22,13 +22,14 @@ export function getSharedCopyOrigin(customProperties?: Maybe<CustomPropertiesEnt
 
     const urn = getValue(SHARED_COPY_ORIGIN_URN_KEY);
     const account = getValue(SHARED_COPY_ORIGIN_ACCOUNT_KEY);
-    const fallbackName = urn || account;
-    if (!fallbackName) {
-        return undefined;
-    }
-
     const database = getValue(SHARED_COPY_ORIGIN_DATABASE_KEY);
     const table = getValue(SHARED_COPY_ORIGIN_TABLE_KEY);
+    // Any origin key marks a shared copy, as ingestion writes them only on one, so the badge agrees
+    // with the Shared Copy subtype even when the owning account is unknown.
     const name = database && table ? `${database}.${table}` : table;
-    return { urn, account, displayName: name || fallbackName };
+    const displayName = name || urn || account || database;
+    if (!displayName) {
+        return undefined;
+    }
+    return { urn, account, displayName };
 }

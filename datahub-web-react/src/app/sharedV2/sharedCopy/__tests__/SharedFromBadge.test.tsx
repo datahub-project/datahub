@@ -71,6 +71,17 @@ describe('SharedFromBadge', () => {
         expect(details.firstElementChild).toHaveTextContent('111122223333');
     });
 
+    it('still marks a shared copy whose owning account is unknown', async () => {
+        const { getByTestId, findByTestId } = renderBadge(
+            properties({ shared_copy_origin_database: 'db', shared_copy_origin_table: 'orders' }),
+        );
+
+        fireEvent.mouseEnter(getByTestId('shared-from-badge'));
+        const details = await findByTestId('shared-copy-origin');
+        expect(details.firstElementChild).toHaveTextContent('db.orders');
+        expect(details.querySelector('a')).toBeNull();
+    });
+
     it('renders nothing for a dataset that is not a shared copy', () => {
         const { queryByTestId } = renderBadge(properties({ classification: 'parquet' }));
 

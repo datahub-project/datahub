@@ -31,13 +31,22 @@ describe('getSharedCopyOrigin', () => {
         expect(origin?.displayName).toBe('111122223333');
     });
 
+    it('names the origin by its table when the owning account is unknown', () => {
+        expect(
+            getSharedCopyOrigin(
+                properties({ [SHARED_COPY_ORIGIN_DATABASE_KEY]: 'db', [SHARED_COPY_ORIGIN_TABLE_KEY]: 'orders' }),
+            ),
+        ).toEqual({ urn: undefined, account: undefined, displayName: 'db.orders' });
+    });
+
     it('treats empty values as missing', () => {
         expect(
             getSharedCopyOrigin(
                 properties({
                     [SHARED_COPY_ORIGIN_URN_KEY]: '',
                     [SHARED_COPY_ORIGIN_ACCOUNT_KEY]: '',
-                    [SHARED_COPY_ORIGIN_TABLE_KEY]: 'orders',
+                    [SHARED_COPY_ORIGIN_DATABASE_KEY]: '',
+                    [SHARED_COPY_ORIGIN_TABLE_KEY]: '',
                 }),
             ),
         ).toBeUndefined();
