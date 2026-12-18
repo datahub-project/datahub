@@ -66,7 +66,7 @@ CasingRule = Literal[
 
 @dataclass(frozen=True)
 class CasingAnswer:
-    """How `_KeyLookup` resolved a table."""
+    """How `_AliasLookup` resolved a table."""
 
     urn: str
     schema: Optional[SchemaInfo]
@@ -87,7 +87,7 @@ class SchemaResolverReport(Report):
     num_schema_cache_misses: int = 0
 
     resolver_version: SchemaResolverVersion = "v1"
-    # How each v2 answer was decided, by rule name (see `_KeyLookup._pick`).
+    # How each v2 answer was decided, by rule name (see `_AliasLookup._pick`).
     v2_rule_counts: TopKDict[CasingRule, int] = field(
         default_factory=lambda: TopKDict(int)
     )
@@ -185,7 +185,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
         if self._version != "v1":
             self.report.resolver_version = self._version
-        # {lowercased_urn: URNs registered in this run}; only the key lookup reads it.
+        # {lowercased_urn: URNs registered in this run}; only the alias lookup reads it.
         self._registered: Optional[FileBackedDict[List[str]]] = (
             FileBackedDict(
                 shared_connection=self._conn,
@@ -543,10 +543,10 @@ class _UrnLookup:
         return failed
 
 
-class _KeyLookup:
-    """v2: searches DataHub once for every dataset stored under a table's lowercased
-    key, then picks one of those casings, or one registered in this run, by the
-    casing rules (see `_pick`)."""
+class _AliasLookup:
+    """v2: searches DataHub's dataset aliases once for every dataset stored under a
+    table's lowercased URN, then picks one of those casings, or one registered in
+    this run, by the casing rules (see `_pick`)."""
 
     def __init__(self, store: SchemaResolver, keep_schemas_private: bool = False):
         self._store = store
@@ -741,20 +741,20 @@ class _KeyLookup:
 
 
 class _ShadowLookup:
-    """Answers with `_UrnLookup` and runs `_KeyLookup` alongside, only to fill the
+    """Answers with `_UrnLookup` and runs `_AliasLookup` alongside, only to fill the
     report."""
 
     def __init__(self, store: SchemaResolver) -> None:
         self._report = store.report
         self._urns = _UrnLookup(store)
-        self._keys = _KeyLookup(store, keep_schemas_private=True)
+        self._aliases = _AliasLookup(store, keep_schemas_private=True)
 
     def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
         answer = self._urns.resolve_table(table)
         # Broad on purpose: the SQL parser turns an exception here into a parse
         # error, which would drop v1's lineage.
         try:
-            v2 = self._keys.choose(table)
+            v2 = self._aliases.choose(table)
             if v2.newly_counted:
                 self._report_difference(*answer, v2)
         except Exception as e:
@@ -785,13 +785,13 @@ class _ShadowLookup:
     def evict_failed_lookups(self) -> List[str]:
         # v1 answered, so its failures are the ones to report; v2's failed keys
         # are searched again too.
-        self._keys.evict_failed_lookups()
+        self._aliases.evict_failed_lookups()
         return self._urns.evict_failed_lookups()
 
 
 _LOOKUPS: Dict[SchemaResolverVersion, Callable[[SchemaResolver], _TableLookup]] = {
     "v1": _UrnLookup,
-    "v2": _KeyLookup,
+    "v2": _AliasLookup,
     "shadow": _ShadowLookup,
 }
 
