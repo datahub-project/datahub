@@ -1,5 +1,5 @@
-import { GenericEntityProperties } from '@app/entity/shared/types';
 import { EntityTabPath } from '@app/entityV2/shared/constants';
+import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { PageRoutes } from '@conf/Global';
 
 import { useDeleteApplicationMutation } from '@graphql/application.generated';
@@ -41,7 +41,7 @@ export const getEntityProfileDeleteRedirectPath = (type: EntityType, entityData:
             if (domain) {
                 return `/domain/${domain.urn}/${EntityTabPath.DATA_PRODUCTS}`;
             }
-            return '/';
+            return PageRoutes.MARKETPLACE;
         case EntityType.BusinessAttribute:
             return `${PageRoutes.BUSINESS_ATTRIBUTE}`;
         default:

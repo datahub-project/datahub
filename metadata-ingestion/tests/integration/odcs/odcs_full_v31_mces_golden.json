@@ -20,7 +20,7 @@
                 "odcs.tenant": "acme"
             },
             "name": "customers_full \u2014 customers",
-            "description": "Master table of customers.",
+            "description": "Master table of customers.\n\n**purpose**: Customer master records used by the CDP.\n\n**usage**: Joinable to orders and events on customer_id.\n\n**limitations**: Non-PII columns only available outside the data perimeter.",
             "tags": []
         }
     },
@@ -85,6 +85,17 @@
                                 "tag": "urn:li:tag:pii"
                             }
                         ]
+                    },
+                    "glossaryTerms": {
+                        "terms": [
+                            {
+                                "urn": "urn:li:glossaryTerm:classification-confidential"
+                            }
+                        ],
+                        "auditStamp": {
+                            "time": 0,
+                            "actor": "urn:li:corpuser:datahub"
+                        }
                     },
                     "isPartOfKey": false
                 },
@@ -1108,6 +1119,17 @@
                                     }
                                 ]
                             },
+                            "glossaryTerms": {
+                                "terms": [
+                                    {
+                                        "urn": "urn:li:glossaryTerm:classification-confidential"
+                                    }
+                                ],
+                                "auditStamp": {
+                                    "time": 0,
+                                    "actor": "urn:li:corpuser:datahub"
+                                }
+                            },
                             "isPartOfKey": false
                         },
                         {
@@ -1199,6 +1221,24 @@
     "aspect": {
         "json": {
             "platform": "urn:li:dataPlatform:odcs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_full_v31_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,customers_db.public.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.customers,PROD)"
+            }
         }
     },
     "systemMetadata": {
@@ -1304,24 +1344,6 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,customers_db.public.customers,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.customers,PROD)"
-            }
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000002.orders,PROD)",
     "changeType": "UPSERT",
     "aspectName": "datasetProperties",
@@ -1341,7 +1363,7 @@
                 "odcs.tenant": "acme"
             },
             "name": "customers_full \u2014 orders",
-            "description": "Order events.",
+            "description": "Order events.\n\n**purpose**: Customer master records used by the CDP.\n\n**usage**: Joinable to orders and events on customer_id.\n\n**limitations**: Non-PII columns only available outside the data perimeter.",
             "tags": []
         }
     },
@@ -1668,22 +1690,6 @@
     }
 },
 {
-    "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:116f7d99f61dcf9105f375072a577de2",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_full_v31_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
     "entityType": "dataContract",
     "entityUrn": "urn:li:dataContract:7cc495869a413116a9bf6ac22d0b4db8",
     "changeType": "UPSERT",
@@ -1734,6 +1740,22 @@
         "json": {
             "customProperties": {},
             "state": "ACTIVE"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_full_v31_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:116f7d99f61dcf9105f375072a577de2",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
         }
     },
     "systemMetadata": {

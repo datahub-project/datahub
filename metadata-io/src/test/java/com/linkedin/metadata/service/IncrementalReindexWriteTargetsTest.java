@@ -13,6 +13,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultStore;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
@@ -127,7 +129,7 @@ public class IncrementalReindexWriteTargetsTest {
             Map.of(V2_INDEX, v2Target(), V3_INDEX, v3Target()),
             Map.of(),
             null,
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             true);
 
     targets.pollState();
@@ -148,7 +150,7 @@ public class IncrementalReindexWriteTargetsTest {
             Map.of(),
             Map.of(),
             null,
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             true);
     assertFalse(targets.hasRollbackTargets(EntityIndexVersion.V3));
 
@@ -176,7 +178,7 @@ public class IncrementalReindexWriteTargetsTest {
             Map.of(),
             Map.of(),
             null,
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             true);
 
     // Nothing to dual-write yet, but the fill is in flight: live deletes reach the next index.
@@ -205,7 +207,7 @@ public class IncrementalReindexWriteTargetsTest {
 
     IncrementalReindexWriteTargets targets =
         IncrementalReindexWriteTargets.fromUpgradeResult(
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             null,
             true);
 
@@ -214,16 +216,33 @@ public class IncrementalReindexWriteTargetsTest {
   }
 
   @Test
-  public void testFillTargetsInSelectsRebuildsInFlight() {
+  public void testFillTargetsInSelectsFillsInFlight() {
     Map<String, String> state =
         IncrementalReindexState.setBackfillPending(null, V3_INDEX, V3_INDEX + "_next", 100L);
-    // A fill writing the alias itself is already reached by every live write.
     state = IncrementalReindexState.setBackfillPending(state, "tagindex_v3", "tagindex_v3", 100L);
     // A swapped index is a rollback target, not a fill target.
     state = phase1(state, V2_INDEX, V2_OLD_BACKING, IncrementalReindexState.Status.COMPLETED);
 
     assertEquals(
-        IncrementalReindexWriteTargets.fillTargetsIn(state), Map.of(V3_INDEX, V3_INDEX + "_next"));
+        IncrementalReindexWriteTargets.fillTargetsIn(state),
+        Map.of(V3_INDEX, V3_INDEX + "_next", "tagindex_v3", "tagindex_v3"));
+  }
+
+  @Test
+  public void testAFillInPlaceIsNotMirroredButIsReportedAsAnActiveTarget() {
+    IncrementalReindexWriteTargets targets =
+        new IncrementalReindexWriteTargets(
+            Map.of(),
+            Map.of(V3_INDEX, V3_INDEX + "_next", "tagindex_v3", "tagindex_v3"),
+            null,
+            null,
+            true);
+
+    // A live write already reaches the alias, so a fill in place has no copy to mirror into.
+    assertEquals(targets.fillTargetFor("tagindex_v3"), Optional.empty());
+    assertEquals(targets.activeFillTargetFor("tagindex_v3"), Optional.of("tagindex_v3"));
+    assertEquals(targets.fillTargetFor(V3_INDEX), Optional.of(V3_INDEX + "_next"));
+    assertEquals(targets.activeFillTargetFor(V3_INDEX), Optional.of(V3_INDEX + "_next"));
   }
 
   @Test
@@ -240,7 +259,7 @@ public class IncrementalReindexWriteTargetsTest {
             Map.of(),
             Map.of(),
             null,
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             true);
 
     targets.pollState();
@@ -262,7 +281,7 @@ public class IncrementalReindexWriteTargetsTest {
 
     IncrementalReindexWriteTargets targets =
         IncrementalReindexWriteTargets.fromUpgradeResult(
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             null,
             false);
 
@@ -289,7 +308,7 @@ public class IncrementalReindexWriteTargetsTest {
             Map.of(),
             Map.of(),
             null,
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             true);
 
     targets.pollState();
@@ -340,7 +359,7 @@ public class IncrementalReindexWriteTargetsTest {
             Map.of(),
             Map.of(),
             null,
-            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn),
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, null),
             true);
 
     long beforeAnyRead = targets.nextPollDelaySeconds();
@@ -364,6 +383,42 @@ public class IncrementalReindexWriteTargetsTest {
     assertTrue(idle > beforeAnyRead, "a state with nothing in flight slows the poll down");
     assertEquals(rebuilding, beforeAnyRead);
     assertEquals(afterSwap, idle);
+  }
+
+  @Test
+  public void testFillTargetsSkipsDisabledV3VersionAndPollsAtIdleCadence() throws Exception {
+    EntityIndexConfiguration v2Only =
+        EntityIndexConfiguration.builder()
+            .v2(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .v3(EntityIndexVersionConfiguration.builder().enabled(false).build())
+            .build();
+    Map<String, String> v3Backfilling =
+        IncrementalReindexState.setBackfillPending(null, V3_INDEX, V3_INDEX + "_next", 100L);
+    v3Backfilling =
+        IncrementalReindexState.setIndexVersion(v3Backfilling, V3_INDEX, EntityIndexVersion.V3);
+
+    assertEquals(IncrementalReindexWriteTargets.fillTargetsIn(v3Backfilling, v2Only), Map.of());
+
+    DataHubUpgradeResultStore store = mock(DataHubUpgradeResultStore.class);
+    when(store.readLatest(any(), eq(upgradeIdUrn))).thenReturn(enveloped(v3Backfilling));
+    IncrementalReindexWriteTargets targets =
+        IncrementalReindexWriteTargets.fromUpgradeResult(
+            new IncrementalReindexWriteTargets.StateSource(opContext, store, upgradeIdUrn, v2Only),
+            null,
+            false);
+    try {
+      assertEquals(targets.fillTargetFor(V3_INDEX), Optional.empty());
+      long beforePoll = targets.nextPollDelaySeconds();
+      targets.pollState();
+      long afterPoll = targets.nextPollDelaySeconds();
+      assertEquals(targets.fillTargetFor(V3_INDEX), Optional.empty());
+      assertTrue(
+          afterPoll > beforePoll,
+          "disabled-version fills must not hold the poller at the watchful interval");
+      assertEquals(afterPoll, 300L);
+    } finally {
+      targets.close();
+    }
   }
 
   private static IncrementalReindexWriteTargets targets(

@@ -17,6 +17,7 @@ import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.graph.GraphFilters;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
@@ -33,6 +34,7 @@ import io.datahubproject.openapi.v3.models.ScrollRelationshipsRequestBody;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -243,6 +245,208 @@ public class RelationshipControllerTest extends AbstractTestNGSpringContextTests
     // Verify that slice options were not set (both parameters are required)
     OperationContext capturedOpContext = opContextCaptor.getValue();
     assertNull(capturedOpContext.getSearchContext().getSearchFlags().getSliceOptions());
+  }
+
+  private void stubEntitySpec(String lookup, String registeredName) {
+    EntitySpec spec = mock(EntitySpec.class);
+    when(spec.getName()).thenReturn(registeredName);
+    when(entityRegistry.findEntitySpec(lookup)).thenReturn(Optional.of(spec));
+  }
+
+  @Test
+  public void testGetRelationshipsByTypeWithEntityTypeFilters() throws Exception {
+    stubEntitySpec("glossaryTerm", "glossaryTerm");
+    stubEntitySpec("glossaryNode", "glossaryNode");
+    stubEntitySpec("container", "container");
+    RelatedEntitiesScrollResult expectedResult =
+        new RelatedEntitiesScrollResult(0, 10, null, Arrays.asList());
+
+    when(mockGraphService.scrollRelatedEntities(
+            any(OperationContext.class),
+            eq(Set.of("glossaryTerm")),
+            any(),
+            eq(Set.of("glossaryNode", "container")),
+            any(),
+            eq(Set.of("IsPartOf")),
+            any(),
+            any(),
+            isNull(),
+            anyString(),
+            anyInt(),
+            isNull(),
+            isNull()))
+        .thenReturn(expectedResult);
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("sourceTypes", "glossaryTerm")
+                .param("destinationTypes", "glossaryNode", "container")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().is2xxSuccessful());
+
+    verify(mockGraphService)
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            eq(Set.of("glossaryTerm")),
+            any(),
+            eq(Set.of("glossaryNode", "container")),
+            any(),
+            eq(Set.of("IsPartOf")),
+            argThat(
+                (RelationshipFilter filter) ->
+                    filter.getDirection() == RelationshipDirection.OUTGOING),
+            any(),
+            isNull(),
+            anyString(),
+            anyInt(),
+            isNull(),
+            isNull());
+  }
+
+  @Test
+  public void testGetRelationshipsByTypeRejectsUnknownEntityType() throws Exception {
+    clearInvocations(mockGraphService);
+    when(entityRegistry.findEntitySpec("notAnEntity")).thenReturn(Optional.empty());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("sourceTypes", "notAnEntity")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    verify(mockGraphService, never())
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            any(),
+            any(),
+            any(),
+            any(),
+            anySet(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
+  }
+
+  @Test
+  public void testGetRelationshipsByTypePassesRegisteredEntityTypeCasing() throws Exception {
+    clearInvocations(mockGraphService);
+    stubEntitySpec("glossarynode", "glossaryNode");
+    when(mockGraphService.scrollRelatedEntities(
+            any(OperationContext.class),
+            any(),
+            any(),
+            any(),
+            any(),
+            anySet(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any()))
+        .thenReturn(new RelatedEntitiesScrollResult(0, 10, null, List.of()));
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("destinationTypes", "glossarynode")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().is2xxSuccessful());
+
+    verify(mockGraphService)
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            isNull(),
+            any(),
+            eq(Set.of("glossaryNode")),
+            any(),
+            eq(Set.of("IsPartOf")),
+            any(),
+            any(),
+            isNull(),
+            anyString(),
+            anyInt(),
+            isNull(),
+            isNull());
+  }
+
+  @Test
+  public void testGetRelationshipsByTypeTreatsEmptyEntityTypesAsNoFilter() throws Exception {
+    clearInvocations(mockGraphService);
+    when(mockGraphService.scrollRelatedEntities(
+            any(OperationContext.class),
+            any(),
+            any(),
+            any(),
+            any(),
+            anySet(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any()))
+        .thenReturn(new RelatedEntitiesScrollResult(0, 10, null, List.of()));
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("sourceTypes", "")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().is2xxSuccessful());
+
+    verify(mockGraphService)
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            isNull(),
+            any(),
+            isNull(),
+            any(),
+            eq(Set.of("IsPartOf")),
+            any(),
+            any(),
+            isNull(),
+            anyString(),
+            anyInt(),
+            isNull(),
+            isNull());
+  }
+
+  @Test
+  public void testGetRelationshipsByTypeRejectsUnknownDestinationType() throws Exception {
+    clearInvocations(mockGraphService);
+    when(entityRegistry.findEntitySpec("notAnEntity")).thenReturn(Optional.empty());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("destinationTypes", "notAnEntity")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    verify(mockGraphService, never())
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            any(),
+            any(),
+            any(),
+            any(),
+            anySet(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
   }
 
   @Test

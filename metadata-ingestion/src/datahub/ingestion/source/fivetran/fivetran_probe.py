@@ -1,4 +1,5 @@
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, ClassVar, Dict, List, Optional, Tuple, TypeVar
 
@@ -94,6 +95,8 @@ class FivetranMetadataProbe(ProbeProviderBase):
     ) -> None:
         self._config = config
         self._report = _ProbeReport()
+        # Both readers write into _report; see FivetranSource._build_log_reader.
+        self._report_lock = threading.Lock()
         self._api_client = api_client
         if api_client is not None:
             self._on_exit(api_client._session.close)
@@ -143,6 +146,8 @@ class FivetranMetadataProbe(ProbeProviderBase):
                 max_jobs_per_connector=self._config.max_jobs_per_connector,
                 max_table_lineage_per_connector=self._config.max_table_lineage_per_connector,
                 max_column_lineage_per_connector=self._config.max_column_lineage_per_connector,
+                include_column_lineage=self._config.include_column_lineage,
+                report_lock=self._report_lock,
             )
         except DEFECT_TYPES:
             # Our code failing (config drift between this and the reader's
@@ -339,6 +344,7 @@ class FivetranMetadataProbe(ProbeProviderBase):
                 db_lineage_reader=(
                     self._db() if self._config.fivetran_log_config is not None else None
                 ),
+                report_lock=self._report_lock,
             ),
         )
 
@@ -438,22 +444,15 @@ class FivetranMetadataProbe(ProbeProviderBase):
         /columns request, as it does in ingestion."""
         target = self._resolve(connector)
         if self._uses_rest:
-            fetched = self._rest_reader().fetch_lineage_with_source(target.connector_id)
+            fetched = self._rest_reader().fetch_lineage_with_source(
+                target.connector_id, target.connector_name
+            )
             lineage, lineage_source = fetched.lineage, fetched.source
         else:
             # The same call get_allowed_connectors_list makes, so the Google
             # Sheets column-lineage opt-out applies as it does in ingestion.
             self._db()._fill_connectors_lineage([target])
             lineage, lineage_source = target.lineage, LINEAGE_FROM_DB_LOG
-        cap = self._config.max_table_lineage_per_connector
-        if lineage_source == LINEAGE_FROM_DB_LOG and len(lineage) >= cap:
-            # The REST path records its own truncation warning; the log query
-            # caps silently in SQL (QUALIFY ... <= max_table_lineage), so say it.
-            self._warn(
-                f"this connector reached max_table_lineage_per_connector ({cap}); "
-                f"ingestion stops at the same point, so tables past it get no "
-                f"lineage"
-            )
         emits_columns = self._config.include_column_lineage
         if not emits_columns:
             self._warn(

@@ -42,6 +42,7 @@ export default function LoginForm({ form }: Props) {
                     setValue={(value) => form.setFieldValue('username', value)}
                     error={form.errors.username}
                     placeholder={t('usernamePlaceholder')}
+                    id="username"
                     inputTestId="username"
                 />
             </ItemContainer>
@@ -54,6 +55,7 @@ export default function LoginForm({ form }: Props) {
                     error={form.errors.password}
                     placeholder="********"
                     type="password"
+                    id="password"
                     inputTestId="password"
                 />
             </ItemContainer>

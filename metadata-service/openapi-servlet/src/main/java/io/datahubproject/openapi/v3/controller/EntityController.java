@@ -219,8 +219,10 @@ public class EntityController
       @RequestBody @Nonnull GenericEntityAspectsBodyV3 entityAspectsBody)
       throws URISyntaxException {
 
-    final Collection<String> resolvedEntityNames =
-        RequestInputUtil.resolveEntityNames(entityRegistry, entityAspectsBody.getEntities());
+    final boolean namesEntityTypes = !CollectionUtils.isEmpty(entityAspectsBody.getEntities());
+    final Collection<String> requestedEntityNames =
+        RequestInputUtil.resolveEntityNames(
+            entityRegistry, namesEntityTypes ? entityAspectsBody.getEntities() : null);
     Authentication authentication = AuthenticationContext.getAuthentication();
 
     OperationContext opContext =
@@ -231,11 +233,20 @@ public class EntityController
                     authentication.getActor().toUrnStr(),
                     request,
                     "scrollEntities",
-                    resolvedEntityNames)
+                    requestedEntityNames)
                 .withUsageOperation(UsageOperation.SEARCH_QUERY),
             authorizationChain,
             authentication,
             true);
+
+    // With no types named, scroll the types the caller may read rather than denying the request
+    // because one type in the registry (a secret, say) is restricted. Named types are kept, so an
+    // unreadable one is still denied below.
+    final Collection<String> resolvedEntityNames =
+        namesEntityTypes
+            ? requestedEntityNames
+            : EntityAuthorizationUtils.filterAPIAuthorizedSearchEntityTypes(
+                opContext, requestedEntityNames);
 
     if (!EntityAuthorizationUtils.isAPIAuthorizedSearchEntityTypes(
         opContext, resolvedEntityNames)) {
@@ -268,33 +279,36 @@ public class EntityController
           Collections.singletonList(SearchUtil.sortBy(sortField, SortOrder.valueOf(sortOrder)));
     }
 
+    // An empty type list means "every type" to the search service.
     ScrollResult result =
-        searchService.scrollAcrossEntities(
-            opContext
-                .withSearchFlags(flags -> DEFAULT_SEARCH_FLAGS)
-                .withSearchFlags(
-                    flags ->
-                        SearchTemplateFlags.apply(
-                            flags
-                                .setSkipCache(skipCache)
-                                .setSkipAggregates(skipAggregation)
-                                .setIncludeSoftDeleted(includeSoftDelete)
-                                .setSliceOptions(
-                                    sliceId != null && sliceMax != null
-                                        ? new SliceOptions().setId(sliceId).setMax(sliceMax)
-                                        : null,
-                                    SetMode.IGNORE_NULL),
-                            searchTemplate,
-                            includeExplain)),
-            resolvedEntityNames,
-            query,
-            Optional.ofNullable(entityAspectsBody.getFilter())
-                .map(Filter::toRecordTemplate)
-                .orElse(null),
-            sortCriteria,
-            scrollId,
-            pitKeepAlive != null && pitKeepAlive.isEmpty() ? null : pitKeepAlive,
-            count);
+        resolvedEntityNames.isEmpty()
+            ? searchService.emptyScrollResult(count)
+            : searchService.scrollAcrossEntities(
+                opContext
+                    .withSearchFlags(flags -> DEFAULT_SEARCH_FLAGS)
+                    .withSearchFlags(
+                        flags ->
+                            SearchTemplateFlags.apply(
+                                flags
+                                    .setSkipCache(skipCache)
+                                    .setSkipAggregates(skipAggregation)
+                                    .setIncludeSoftDeleted(includeSoftDelete)
+                                    .setSliceOptions(
+                                        sliceId != null && sliceMax != null
+                                            ? new SliceOptions().setId(sliceId).setMax(sliceMax)
+                                            : null,
+                                        SetMode.IGNORE_NULL),
+                                searchTemplate,
+                                includeExplain)),
+                resolvedEntityNames,
+                query,
+                Optional.ofNullable(entityAspectsBody.getFilter())
+                    .map(Filter::toRecordTemplate)
+                    .orElse(null),
+                sortCriteria,
+                scrollId,
+                pitKeepAlive != null && pitKeepAlive.isEmpty() ? null : pitKeepAlive,
+                count);
 
     // This endpoint can scroll across multiple entity types at once, unlike
     // GenericEntitiesController's single-type getEntities — so a result page can mix query and

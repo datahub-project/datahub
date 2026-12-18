@@ -1,9 +1,12 @@
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Optional, Protocol
+
+from typing_extensions import LiteralString
 
 from datahub.configuration.common import GraphError
+from datahub.ingestion.api.source import StructuredLogCategory
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.utilities.server_config_util import ServiceFeature
 
@@ -19,6 +22,13 @@ class _MetricsProbe(Enum):
     FIELD_ABSENT = "field_absent"
     # Operational failure (auth/transport/unexpected) -> fail closed.
     PROBE_FAILED = "probe_failed"
+
+
+@dataclass(frozen=True)
+class _MetricsProbeResult:
+    outcome: _MetricsProbe
+    # Why the probe failed, set only for PROBE_FAILED.
+    error: Optional[str] = None
 
 
 _METRICS_ENABLED_OPERATION = "getMetricsEnabled"
@@ -67,7 +77,7 @@ class ResolvedEmitDecision:
     metrics_probe_failed: bool = False
 
 
-def _probe_metrics_enabled(graph: DataHubGraph) -> _MetricsProbe:
+def _probe_metrics_enabled(graph: DataHubGraph) -> _MetricsProbeResult:
     """Probe the server's metricsEnabled kill-switch.
 
     Distinguishes a positively-absent field (older server, FIELD_ABSENT -> fail
@@ -89,29 +99,34 @@ def _probe_metrics_enabled(graph: DataHubGraph) -> _MetricsProbe:
         # (auth, permission, malformed query) is an operational failure.
         message = str(e)
         if _FIELD_UNDEFINED_MARKER in message and _METRICS_ENABLED_FIELD in message:
-            return _MetricsProbe.FIELD_ABSENT
-        logger.warning(
+            return _MetricsProbeResult(_MetricsProbe.FIELD_ABSENT)
+        # The caller reports this as a warning; the traceback goes to debug.
+        logger.debug(
             "metricsEnabled probe failed with a GraphQL error; failing closed to "
             "legacy dataset mode.",
             exc_info=True,
         )
-        return _MetricsProbe.PROBE_FAILED
-    except Exception:
+        return _MetricsProbeResult(_MetricsProbe.PROBE_FAILED, error=message)
+    except Exception as e:
         # Transport/auth/unexpected failure - cannot verify the kill-switch.
-        logger.warning(
+        logger.debug(
             "metricsEnabled probe failed; failing closed to legacy dataset mode.",
             exc_info=True,
         )
-        return _MetricsProbe.PROBE_FAILED
+        return _MetricsProbeResult(
+            _MetricsProbe.PROBE_FAILED, error=f"{type(e).__name__}: {e}"
+        )
 
     feature_flags = (response.get("appConfig") or {}).get("featureFlags")
     if not feature_flags:
         # Successful response with the field stripped/absent: older server (allow).
-        return _MetricsProbe.FIELD_ABSENT
+        return _MetricsProbeResult(_MetricsProbe.FIELD_ABSENT)
     value = feature_flags.get(_METRICS_ENABLED_FIELD)
     if value is None:
-        return _MetricsProbe.FIELD_ABSENT
-    return _MetricsProbe.ENABLED if value else _MetricsProbe.DISABLED
+        return _MetricsProbeResult(_MetricsProbe.FIELD_ABSENT)
+    return _MetricsProbeResult(
+        _MetricsProbe.ENABLED if value else _MetricsProbe.DISABLED
+    )
 
 
 def resolve_emit_semantic_model_entities(
@@ -162,17 +177,19 @@ def resolve_emit_semantic_model_entities(
     # against the same server (no definition flap). Managed server: version only;
     # OSS: recipe.
     version_unparseable = False
+    version_error: Optional[str] = None
     if is_saas:
         try:
             entity_types_capable = server_config.supports_feature(
                 ServiceFeature.SEMANTIC_MODEL_ENTITIES
             )
-        except ValueError:
+        except ValueError as e:
             # supports_feature parses service_version, which raises on a non-semver
             # value (git-sha tag, two-part version, unexpected suffix). This resolver
             # runs by default on a managed server, so an unparseable version must not
             # abort the whole ingestion run - fail closed (feature off) instead.
-            logger.warning(
+            # The caller reports this as a warning; the traceback goes to debug.
+            logger.debug(
                 "Could not parse DataHub server version %r for the semanticModel/"
                 "metric capability check; treating the server as unsupported and "
                 "keeping the feature off.",
@@ -181,6 +198,7 @@ def resolve_emit_semantic_model_entities(
             )
             entity_types_capable = False
             version_unparseable = True
+            version_error = str(e)
     else:
         entity_types_capable = bool(recipe_value)
 
@@ -220,8 +238,9 @@ def resolve_emit_semantic_model_entities(
         return ResolvedEmitDecision(
             enabled=False,
             reason=(
-                f"DataHub server version {version!r} could not be parsed; treating "
-                "the server as not supporting semanticModel/metric entities"
+                f"DataHub server version {version!r} could not be parsed "
+                f"({version_error}); treating the server as not supporting "
+                "semanticModel/metric entities"
                 if version_unparseable
                 else f"DataHub server version {version} does not support "
                 "semanticModel/metric entities"
@@ -233,7 +252,8 @@ def resolve_emit_semantic_model_entities(
             version_unparseable=version_unparseable,
         )
 
-    probe = _probe_metrics_enabled(graph)
+    probe_result = _probe_metrics_enabled(graph)
+    probe = probe_result.outcome
 
     # Kill-switch: an explicit metricsEnabled=false vetoes.
     if probe is _MetricsProbe.DISABLED:
@@ -254,7 +274,8 @@ def resolve_emit_semantic_model_entities(
             enabled=False,
             reason=(
                 "Could not verify the server's metricsEnabled kill-switch "
-                "(probe failed); staying in legacy dataset mode"
+                f"(probe failed: {probe_result.error}); staying in legacy "
+                "dataset mode"
             ),
             is_saas=True,
             version=version,
@@ -277,3 +298,96 @@ def resolve_emit_semantic_model_entities(
         metrics_enabled=metrics_enabled,
         entity_types_capable=entity_types_capable,
     )
+
+
+@dataclass
+class SemanticModelEmissionReport:
+    """Report fields for the resolved semantic model emission decision.
+
+    Mixed into the report of every source that runs this gate.
+    """
+
+    semantic_model_emission_effective: Optional[bool] = None
+    semantic_model_emission_reason: Optional[str] = None
+    semantic_model_emission_is_saas: Optional[bool] = None
+    semantic_model_emission_metrics_enabled: Optional[bool] = None
+
+
+class SourceReportWithEmission(Protocol):
+    """A SourceReport that also has the SemanticModelEmissionReport fields."""
+
+    semantic_model_emission_effective: Optional[bool]
+    semantic_model_emission_reason: Optional[str]
+    semantic_model_emission_is_saas: Optional[bool]
+    semantic_model_emission_metrics_enabled: Optional[bool]
+
+    def warning(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+        exc: Optional[BaseException] = None,
+        log: bool = True,
+        log_category: Optional[StructuredLogCategory] = None,
+    ) -> None: ...
+
+
+def resolve_and_report_emission(
+    graph: Optional[DataHubGraph],
+    recipe_value: Optional[bool],
+    report: SourceReportWithEmission,
+    *,
+    setting_name: str,
+    fallback_description: str,
+) -> ResolvedEmitDecision:
+    """Resolve the decision, record it on the report and warn where it fell back.
+
+    ``setting_name`` names the recipe setting in titles and messages, and
+    ``fallback_description`` says what the source emitted instead (e.g. "metric
+    views were emitted as datasets").
+    """
+    decision = resolve_emit_semantic_model_entities(graph, recipe_value)
+    report.semantic_model_emission_effective = decision.enabled
+    report.semantic_model_emission_reason = decision.reason
+    report.semantic_model_emission_is_saas = decision.is_saas
+    report.semantic_model_emission_metrics_enabled = decision.metrics_enabled
+    logger.info(
+        "Resolved %s: effective=%s (recipe=%s, managed_server=%s, version=%s, "
+        "metricsEnabled=%s, reason=%s)",
+        setting_name,
+        decision.enabled,
+        recipe_value,
+        decision.is_saas,
+        decision.version,
+        decision.metrics_enabled,
+        decision.reason,
+    )
+
+    # These two fail closed. On the default managed-server path (recipe_value
+    # None) the refused-request warning below cannot fire, so without them the
+    # source would drop to its fallback silently.
+    if decision.version_unparseable:
+        report.warning(
+            title="Could not parse DataHub server version",
+            message="The DataHub server version string could not be parsed, so "
+            f"{fallback_description}.",
+            context=decision.reason,
+        )
+    elif decision.metrics_probe_failed:
+        report.warning(
+            title="Could not verify Metrics kill-switch",
+            message="The metricsEnabled feature-flag probe failed, so "
+            f"{fallback_description}.",
+            context=decision.reason,
+        )
+    # An unset setting resolving to off is the documented default, so only an
+    # explicit request that was refused is a warning, and only once: the two
+    # warnings above already say why it was refused.
+    elif recipe_value is True and not decision.enabled:
+        report.warning(
+            title=f"{setting_name} forced off",
+            message=f"{setting_name} was requested but could not be enabled, so "
+            f"{fallback_description}.",
+            context=decision.reason,
+        )
+    return decision

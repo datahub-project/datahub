@@ -6,27 +6,46 @@ import { useTranslation } from 'react-i18next';
 
 import { EmptyContainer } from '@app/govern/structuredProperties/styledComponents';
 
+export type EmptySourcesReason = 'search' | 'lastRunFilter';
+
 interface Props {
     sourceType?: string;
-    isEmptySearchResult?: boolean;
+    emptyReason?: EmptySourcesReason;
 }
 
-const EmptySources = ({ sourceType, isEmptySearchResult }: Props) => {
+const EmptySources = ({ sourceType, emptyReason }: Props) => {
     const { t } = useTranslation('ingestion');
-    return (
-        <EmptyContainer>
-            {isEmptySearchResult ? (
+
+    if (emptyReason === 'search') {
+        return (
+            <EmptyContainer>
                 <EmptyState
                     icon={MagnifyingGlass}
                     title={t('source.emptySearchTitle')}
                     description={t('source.emptySearchSubtitle')}
                 />
-            ) : (
+            </EmptyContainer>
+        );
+    }
+    if (emptyReason === 'lastRunFilter') {
+        // Latest-run fields are filled in after an upgrade and as runs are recorded, so a source that
+        // has run can be missing from the results for a while.
+        return (
+            <EmptyContainer>
                 <EmptyState
-                    icon={Plugs}
-                    title={t('source.emptyTitle', { sourceType: sourceType || t('source.sourcesNoun') })}
+                    icon={MagnifyingGlass}
+                    title={t('source.emptyLastRunFilterTitle')}
+                    description={t('source.emptyLastRunFilterSubtitle')}
                 />
-            )}
+            </EmptyContainer>
+        );
+    }
+    return (
+        <EmptyContainer>
+            <EmptyState
+                icon={Plugs}
+                title={t('source.emptyTitle', { sourceType: sourceType || t('source.sourcesNoun') })}
+            />
         </EmptyContainer>
     );
 };

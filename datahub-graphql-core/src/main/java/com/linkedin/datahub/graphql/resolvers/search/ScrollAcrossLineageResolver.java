@@ -51,7 +51,7 @@ public class ScrollAcrossLineageResolver
     final LineageDirection lineageDirection = input.getDirection();
 
     List<String> entityNames =
-        SearchUtils.getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        SearchUtils.getSearchEntityNames(context.getOperationContext(), input.getTypes(), null);
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery =
@@ -73,7 +73,8 @@ public class ScrollAcrossLineageResolver
     Long startTimeMillis = input.getStartTimeMillis() == null ? null : input.getStartTimeMillis();
     @Nullable
     Long endTimeMillis =
-        ResolverUtils.getLineageEndTimeMillis(input.getStartTimeMillis(), input.getEndTimeMillis());
+        ResolverUtils.getLineageEndTimeMillis(
+            context.getOperationContext(), input.getStartTimeMillis(), input.getEndTimeMillis());
 
     final LineageFlags lineageFlags = LineageFlagsInputMapper.map(context, input.getLineageFlags());
     if (lineageFlags.getStartTimeMillis() == null && startTimeMillis != null) {

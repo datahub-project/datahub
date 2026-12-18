@@ -17,6 +17,7 @@
 import { test, expect } from '../../fixtures/base-test';
 import { LineageV3Page } from '../../pages/lineage-v3.page';
 import { TIMEOUTS } from '../../utils/constants';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'column-lineage-hidden' });
 
@@ -62,7 +63,7 @@ test.describe('column lineage counts with hidden chart consumers', () => {
     }).toPass({ timeout: TIMEOUTS.EXTRA_LONG });
   }
 
-  test('counts every chart reading the column, drawn or not', async () => {
+  test('counts every chart reading the column, drawn or not', { tag: [TestTag.P0, DomainTag.Catalog] }, async () => {
     // 4 charts are on the graph; the total has to come from the counts query, which sees all 6
     await hoverUntilReadout(FAN_OUT_COLUMN, /4 \/ 6/);
     for (const id of CHART_IDS) {
@@ -74,15 +75,19 @@ test.describe('column lineage counts with hidden chart consumers', () => {
     }
   });
 
-  test('reads 0 / 1 for a column whose only chart is hidden, and 1 / 1 once it is drawn', async () => {
-    let hiddenColumns = 0;
-    for (const id of CHART_IDS) {
-      const column = `field_${id}`;
-      const chartShown = await lineagePage.getReactFlowNode(chartUrn(id)).isVisible();
-      await hoverUntilReadout(column, chartShown ? /1 \/ 1/ : /0 \/ 1/);
-      if (!chartShown) hiddenColumns += 1;
-      await lineagePage.unhoverColumn(EXPLORE_URN, column);
-    }
-    expect(hiddenColumns).toBe(2);
-  });
+  test(
+    'reads 0 / 1 for a column whose only chart is hidden, and 1 / 1 once it is drawn',
+    { tag: [DomainTag.Catalog] },
+    async () => {
+      let hiddenColumns = 0;
+      for (const id of CHART_IDS) {
+        const column = `field_${id}`;
+        const chartShown = await lineagePage.getReactFlowNode(chartUrn(id)).isVisible();
+        await hoverUntilReadout(column, chartShown ? /1 \/ 1/ : /0 \/ 1/);
+        if (!chartShown) hiddenColumns += 1;
+        await lineagePage.unhoverColumn(EXPLORE_URN, column);
+      }
+      expect(hiddenColumns).toBe(2);
+    },
+  );
 });

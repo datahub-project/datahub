@@ -8,7 +8,7 @@ Tests focus on:
 - Comparison between explicit and auto-discovery modes
 """
 
-from typing import Any, Dict
+from typing import Any, Callable, Dict, List, Optional
 from unittest import mock
 
 import pytest
@@ -24,6 +24,8 @@ from datahub.ingestion.source.dbt.dbt_cloud_models import (
     DBTCloudEnvironment,
     DBTCloudJob,
 )
+from datahub.ingestion.source.dbt.dbt_semantic_model import DbtSemanticModelMapper
+from datahub.ingestion.source.dbt.dbt_tests import select_test_results_to_emit
 
 
 @pytest.fixture
@@ -53,6 +55,7 @@ def mock_graphql_response() -> Dict[str, Any]:
                     "error": None,
                     "skip": False,
                     "dependsOn": [],
+                    "environmentId": 1,
                 }
             ],
             "sources": [],
@@ -60,45 +63,130 @@ def mock_graphql_response() -> Dict[str, Any]:
             "snapshots": [],
             "tests": [],
             "exposures": [],
-            "semanticModels": [
-                {
-                    "uniqueId": "semantic_model.test_project.test_metrics",
-                    "name": "test_metrics",
-                    "description": "Test semantic model",
-                    "resourceType": "semantic_model",
-                    "packageName": "test_project",
-                    "meta": {},
-                    "tags": [],
-                    "dependsOn": ["model.test_project.test_model"],
-                    "entities": [
+        },
+        "environment": {
+            "definition": {
+                "semanticModels": {
+                    "edges": [
                         {
-                            "name": "id",
-                            "type": "primary",
-                            "description": "",
-                            "expr": "id",
+                            "node": {
+                                "uniqueId": "semantic_model.test_project.test_metrics",
+                                "name": "test_metrics",
+                                "description": "Test semantic model",
+                                "packageName": "test_project",
+                                "meta": {},
+                                "tags": [],
+                                "parents": [
+                                    {
+                                        "uniqueId": "model.test_project.test_model",
+                                        "resourceType": "model",
+                                    }
+                                ],
+                                "entities": [
+                                    {
+                                        "name": "id",
+                                        "type": "primary",
+                                        "description": "",
+                                        "expr": "id",
+                                    }
+                                ],
+                                "dimensions": [
+                                    {
+                                        "name": "created_at",
+                                        "type": "time",
+                                        "description": "",
+                                        "expr": "created_at",
+                                        "typeParams": {"timeGranularity": "day"},
+                                    }
+                                ],
+                                "measures": [
+                                    {
+                                        "name": "count",
+                                        "agg": "count",
+                                        "description": "",
+                                        "expr": "*",
+                                        "createMetric": False,
+                                    },
+                                    {
+                                        "name": "order_count",
+                                        "agg": "count",
+                                        "description": "",
+                                        "expr": "id",
+                                        "createMetric": True,
+                                    },
+                                ],
+                            }
                         }
                     ],
-                    "dimensions": [
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
+                "metrics": {
+                    "edges": [
                         {
-                            "name": "created_at",
-                            "type": "time",
-                            "description": "",
-                            "expr": "created_at",
-                            "typeParams": {},
-                        }
-                    ],
-                    "measures": [
+                            "node": {
+                                "uniqueId": "metric.test_project.revenue",
+                                "name": "revenue",
+                                "packageName": "test_project",
+                                "label": "Revenue (Booked)",
+                                "description": "Revenue",
+                                "type": "SIMPLE",
+                                "typeParams": {
+                                    "measure": {"name": "revenue"},
+                                    "expr": "sum(revenue)",
+                                },
+                                "formula": "sum(revenue)",
+                                "filter": {
+                                    "where_filters": [
+                                        {"where_sql_template": "amount > 0"}
+                                    ]
+                                },
+                                "meta": {},
+                                "tags": ["finance"],
+                                "parents": [
+                                    {
+                                        "name": "test_metrics",
+                                        "resourceType": "semantic_model",
+                                    }
+                                ],
+                            }
+                        },
                         {
-                            "name": "count",
-                            "agg": "count",
-                            "description": "",
-                            "expr": "*",
-                            "createMetric": False,
-                        }
+                            # dbt's echo of the create_metric measure, as current
+                            # dbt versions return it: no measure, no formula, and
+                            # the aggregation in metric_aggregation_params.
+                            "node": {
+                                "uniqueId": "metric.test_project.order_count",
+                                "name": "order_count",
+                                "packageName": "test_project",
+                                "label": "order_count",
+                                "description": "",
+                                "type": "SIMPLE",
+                                "typeParams": {
+                                    "measure": None,
+                                    "expr": "id",
+                                    "metric_aggregation_params": {
+                                        "semantic_model": "test_metrics",
+                                        "agg": "count",
+                                        "expr": "id",
+                                    },
+                                },
+                                "formula": None,
+                                "filter": None,
+                                "meta": {},
+                                "tags": [],
+                                "parents": [
+                                    {
+                                        "name": "test_metrics",
+                                        "resourceType": "semantic_model",
+                                    }
+                                ],
+                            }
+                        },
                     ],
-                }
-            ],
-        }
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                },
+            }
+        },
     }
 
 
@@ -177,6 +265,130 @@ def mock_graphql_response_with_sources() -> Dict[str, Any]:
     }
 
 
+_EMPTY_JOB: Dict[str, List[Dict[str, Any]]] = {
+    "models": [],
+    "sources": [],
+    "seeds": [],
+    "snapshots": [],
+    "tests": [],
+    "exposures": [],
+    "semanticModels": [],
+}
+
+
+def _model_row(
+    *,
+    job_id: int,
+    run_id: int,
+    owner: str,
+    built: bool,
+    completed_at: Optional[str] = "2025-01-01T00:00:00Z",
+) -> Dict[str, Any]:
+    """A model as the job-scoped Discovery query returns it.
+
+    ``built=False`` gives the padding shape of a node the run did not
+    execute: no status, no timings, no compiled code.
+    """
+    return {
+        "uniqueId": "model.test_project.test_model",
+        "name": "test_model",
+        "description": "",
+        "resourceType": "model",
+        "database": "test_db",
+        "schema": "test_schema",
+        "alias": None,
+        "packageName": "test_project",
+        "columns": [],
+        "meta": {"owner": owner},
+        "tags": [],
+        "rawCode": "SELECT 1",
+        "rawSql": None,
+        "compiledCode": "SELECT 1" if built else None,
+        "compiledSql": None,
+        "materializedType": "table",
+        "status": "success" if built else None,
+        "error": None,
+        "skip": False,
+        "executeStartedAt": completed_at if built else None,
+        "executeCompletedAt": completed_at if built else None,
+        "runGeneratedAt": completed_at if built else None,
+        "dependsOn": [],
+        "jobId": job_id,
+        "runId": run_id,
+    }
+
+
+def _test_row(
+    *, job_id: int, run_id: int, status: str, completed_at: str
+) -> Dict[str, Any]:
+    return {
+        "uniqueId": "test.test_project.not_null_test_model_id",
+        "name": "not_null_test_model_id",
+        "description": "",
+        "resourceType": "test",
+        "meta": {},
+        "tags": [],
+        "state": None,
+        "columnName": "id",
+        "status": status,
+        "error": None,
+        "dependsOn": ["model.test_project.test_model", "macro.dbt.test_not_null"],
+        "fail": status == "fail",
+        "warn": False,
+        "skip": False,
+        "rawSql": None,
+        "rawCode": None,
+        "compiledSql": None,
+        "compiledCode": None,
+        "executeStartedAt": completed_at,
+        "executeCompletedAt": completed_at,
+        "runGeneratedAt": completed_at,
+        "jobId": job_id,
+        "runId": run_id,
+    }
+
+
+def _graphql_by_job(
+    responses: Dict[int, Dict[str, List[Dict[str, Any]]]],
+) -> Callable[..., Dict[str, Any]]:
+    """A ``_send_graphql_query`` stand-in answering per job and node type."""
+
+    empty_connection: Dict[str, Any] = {
+        "edges": [],
+        "pageInfo": {"hasNextPage": False, "endCursor": None},
+    }
+
+    def side_effect(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+        variables = kwargs["variables"]
+        if "jobId" not in variables:
+            # Environment-scoped semantic model and metric queries.
+            return {
+                "environment": {
+                    "definition": {
+                        "semanticModels": empty_connection,
+                        "metrics": empty_connection,
+                    }
+                }
+            }
+        node_type = kwargs["query"].split("DatahubMetadataQuery_", 1)[1].split("(")[0]
+        return {"job": {node_type: responses[variables["jobId"]].get(node_type, [])}}
+
+    return side_effect
+
+
+def _auto_discovery_source(**auto_discovery: Any) -> DBTCloudSource:
+    config = DBTCloudConfig(
+        access_url="https://test.getdbt.com",
+        token="dummy_token",
+        account_id=123456,
+        project_id=1234567,
+        auto_discovery=AutoDiscoveryConfig(enabled=True, **auto_discovery),
+        target_platform="snowflake",
+    )
+    ctx = PipelineContext(run_id="test-run-id", pipeline_name="test-pipeline")
+    return DBTCloudSource(config, ctx)
+
+
 class TestAutoDiscoveryEndToEnd:
     """End-to-end tests for auto-discovery workflow."""
 
@@ -219,27 +431,68 @@ class TestAutoDiscoveryEndToEnd:
         nodes = project.nodes
 
         # Assertions
-        # Should have called GraphQL for both jobs (models, sources, seeds, snapshots, tests, exposures, semanticModels = 7 calls per job)
-        assert mock_graphql.call_count == 14  # 2 jobs * 7 node types
+        # Job queries no longer include semanticModels (6 types x 2 jobs).
+        # Semantic models are one environment.definition query.
+        job_calls = [
+            call
+            for call in mock_graphql.call_args_list
+            if "jobId" in call[1]["variables"]
+        ]
+        assert len(job_calls) == 12
 
         # Verify both job IDs were queried
-        job_ids_queried = {
-            call[1]["variables"]["jobId"] for call in mock_graphql.call_args_list
-        }
+        job_ids_queried = {call[1]["variables"]["jobId"] for call in job_calls}
         assert job_ids_queried == {100, 200}
 
         # Verify run_id is None (always use latest in auto-discovery)
-        for call in mock_graphql.call_args_list:
+        for call in job_calls:
             assert call[1]["variables"]["runId"] is None
 
-        # Verify nodes were collected (2 models + 2 semantic models from 2 jobs)
-        assert len(nodes) == 4
+        environment_calls = [
+            call
+            for call in mock_graphql.call_args_list
+            if "environmentId" in call[1]["variables"]
+        ]
+        assert len(environment_calls) == 2
+        assert {
+            call[1]["variables"]["environmentId"] for call in environment_calls
+        } == {1}
+
+        # Both jobs return the same model, ingested once, plus the
+        # environment's semantic model once.
+        assert len(nodes) == 2
 
         # Verify semantic models were parsed correctly
         semantic_models = [n for n in nodes if n.node_type == "semantic_model"]
-        assert len(semantic_models) == 2
+        assert len(semantic_models) == 1
+        assert [m.name for m in project.metrics.metrics] == [
+            "revenue",
+            "order_count",
+        ]
+        assert project.metrics.metrics[0].name == "revenue"
+        assert project.metrics.metrics[0].label == "Revenue (Booked)"
+        assert project.metrics.metrics[0].type == "simple"
+        assert project.metrics.metrics[0].expr == "sum(revenue)"
+        assert project.metrics.metrics[0].unique_id == "metric.test_project.revenue"
+        assert project.metrics.metrics[0].filter == "amount > 0"
+        assert [m.name for m in project.metrics.metrics[0].measures] == ["revenue"]
+        assert project.metrics.metrics[0].depends_on == [
+            "semantic_model.test_project.test_metrics"
+        ]
+        # The create_metric echo is pointed at its measure, so it renders the
+        # measure's aggregation and is not reported as shadowing the measure.
+        echo = project.metrics.metrics[1]
+        assert [m.name for m in echo.measures] == ["order_count"]
+        assert echo.expr is None
+        assert DbtSemanticModelMapper._is_dbt_generated_measure_metric(echo)
+        assert not [
+            warning
+            for warning in source.report.warnings
+            if warning.title and "metric" in warning.title.lower()
+        ]
 
         for sm in semantic_models:
+            assert sm.upstream_nodes == ["model.test_project.test_model"]
             assert len(sm.columns) > 0
             column_types = {c.data_type for c in sm.columns}
             assert (
@@ -274,6 +527,8 @@ class TestAutoDiscoveryEndToEnd:
 
         # Job 200 fails, others succeed
         def graphql_side_effect(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            if "environmentId" in kwargs["variables"]:
+                return mock_graphql_response
             job_id = kwargs["variables"]["jobId"]
             if job_id == 200:
                 raise ValueError("GraphQL error for job 200")
@@ -295,8 +550,9 @@ class TestAutoDiscoveryEndToEnd:
         # Execute
         nodes = next(source.load_projects()).nodes
 
-        # Should have nodes from jobs 100 and 300 only (2 models + 2 semantic models)
-        assert len(nodes) == 4
+        # Jobs 100 and 300 return the same model, ingested once, plus the
+        # environment semantic model once.
+        assert len(nodes) == 2
 
         # Verify warning was logged for job 200 failure
         # (This is implicit - the source continues without raising)
@@ -335,13 +591,15 @@ class TestAutoDiscoveryEndToEnd:
         project = next(source.load_projects())
         nodes = project.nodes
 
-        # mock_graphql_response fixture returns 1 model + 1 semantic model per job
+        # One model from the job, plus the environment's semantic model.
         assert len(nodes) == 2
         assert {n.node_type for n in nodes} == {"model", "semantic_model"}
         assert project.artifact_props["account_id"] == "123456"
 
         job_ids_queried = {
-            call[1]["variables"]["jobId"] for call in mock_graphql.call_args_list
+            call[1]["variables"]["jobId"]
+            for call in mock_graphql.call_args_list
+            if "jobId" in call[1]["variables"]
         }
         assert 100 in job_ids_queried
 
@@ -410,8 +668,14 @@ class TestExplicitModeComparison:
         # Execute
         next(source.load_projects())
 
-        # Verify run_id=999 was used in all GraphQL calls
-        for call in mock_graphql.call_args_list:
+        # Verify run_id=999 was used in the job GraphQL calls.
+        job_calls = [
+            call
+            for call in mock_graphql.call_args_list
+            if "jobId" in call[1]["variables"]
+        ]
+        assert job_calls
+        for call in job_calls:
             assert call[1]["variables"]["runId"] == 999
 
     @mock.patch.object(DBTCloudSource, "_send_graphql_query")
@@ -448,8 +712,14 @@ class TestExplicitModeComparison:
         # Execute
         next(source.load_projects())
 
-        # Verify run_id=None was used (latest run)
-        for call in mock_graphql.call_args_list:
+        # Verify run_id=None was used on job queries (latest run).
+        job_calls = [
+            call
+            for call in mock_graphql.call_args_list
+            if "jobId" in call[1]["variables"]
+        ]
+        assert job_calls
+        for call in job_calls:
             assert call[1]["variables"]["runId"] is None
 
     @mock.patch.object(DBTCloudSource, "_send_graphql_query")
@@ -639,7 +909,9 @@ class TestAutoDiscoveryWithPatterns:
 
         # Should only query jobs 1001 and 1002
         job_ids_queried = {
-            call[1]["variables"]["jobId"] for call in mock_graphql.call_args_list
+            call[1]["variables"]["jobId"]
+            for call in mock_graphql.call_args_list
+            if "jobId" in call[1]["variables"]
         }
         assert 1001 in job_ids_queried
         assert 1002 in job_ids_queried
@@ -687,7 +959,9 @@ class TestAutoDiscoveryWithPatterns:
 
         # Should query jobs 100 and 300, but not 200
         job_ids_queried = {
-            call[1]["variables"]["jobId"] for call in mock_graphql.call_args_list
+            call[1]["variables"]["jobId"]
+            for call in mock_graphql.call_args_list
+            if "jobId" in call[1]["variables"]
         }
         assert 100 in job_ids_queried
         assert 300 in job_ids_queried
@@ -859,3 +1133,234 @@ class TestSourceFreshnessExtraction:
         source_nodes = [n for n in nodes if n.node_type == "source"]
         assert len(source_nodes) == 2
         assert all(n.freshness_info is not None for n in source_nodes)
+
+
+class TestAutoDiscoveryNodeMerge:
+    """Reconciling copies of one node returned by several discovered jobs."""
+
+    @mock.patch.object(DBTCloudSource, "_send_graphql_query")
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_metadata_comes_from_the_job_that_built_the_node(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+        mock_graphql: mock.Mock,
+    ) -> None:
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        # The job that merely saw the model is listed last and has the newer
+        # run: with last-wins its stale owner replaced the real one.
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True),
+            DBTCloudJob(id=200, generate_docs=True),
+        ]
+        mock_graphql.side_effect = _graphql_by_job(
+            {
+                100: {
+                    **_EMPTY_JOB,
+                    "models": [
+                        _model_row(job_id=100, run_id=10, owner="team_a", built=True)
+                    ],
+                },
+                200: {
+                    **_EMPTY_JOB,
+                    "models": [
+                        _model_row(job_id=200, run_id=20, owner="stale", built=False)
+                    ],
+                },
+            }
+        )
+        source = _auto_discovery_source()
+
+        (node,) = next(source.load_projects()).nodes
+
+        assert node.meta == {"owner": "team_a"}
+        assert source.report.auto_discovery_node_copies_seen == 2
+        assert source.report.auto_discovery_nodes_merged == 1
+        assert source.report.auto_discovery_padding_rows_dropped == 1
+
+    @mock.patch.object(DBTCloudSource, "_send_graphql_query")
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_node_built_by_no_job_is_kept_and_reported(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+        mock_graphql: mock.Mock,
+    ) -> None:
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True),
+            DBTCloudJob(id=200, generate_docs=True),
+        ]
+        exposure = {
+            "uniqueId": "exposure.test_project.weekly_report",
+            "name": "weekly_report",
+            "resourceType": "exposure",
+            "exposureType": "dashboard",
+            "dependsOn": ["model.test_project.test_model"],
+        }
+        mock_graphql.side_effect = _graphql_by_job(
+            {
+                100: {
+                    **_EMPTY_JOB,
+                    "models": [
+                        _model_row(job_id=100, run_id=10, owner="old", built=False)
+                    ],
+                    "exposures": [{**exposure, "jobId": 100, "runId": 10}],
+                },
+                200: {
+                    **_EMPTY_JOB,
+                    "models": [
+                        _model_row(job_id=200, run_id=20, owner="newer", built=False)
+                    ],
+                    "exposures": [{**exposure, "jobId": 200, "runId": 20}],
+                },
+            }
+        )
+        source = _auto_discovery_source()
+
+        project = next(source.load_projects())
+
+        (node,) = project.nodes
+        assert node.meta == {"owner": "newer"}
+        assert source.report.auto_discovery_nodes_not_built_by_any_job == 1
+        assert list(source.report.auto_discovery_nodes_not_built_by_any_job_list) == [
+            "model.test_project.test_model"
+        ]
+        assert any(
+            w.title == "dbt Cloud node not built by any discovered job"
+            for w in source.report.warnings
+        )
+        assert [e.unique_id for e in project.exposures] == [
+            "exposure.test_project.weekly_report"
+        ]
+        assert source.report.auto_discovery_exposures_deduplicated == 1
+
+    @mock.patch.object(DBTCloudSource, "_send_graphql_query")
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_unbuilt_seeds_are_listed_but_not_warned_about(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+        mock_graphql: mock.Mock,
+    ) -> None:
+        """Seeds and snapshots are routinely built by no job; only a model
+        that no job builds is unusual enough for a warning."""
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True),
+            DBTCloudJob(id=200, generate_docs=True),
+        ]
+        seed = {
+            **_model_row(job_id=100, run_id=10, owner="x", built=False),
+            "uniqueId": "seed.test_project.countries",
+            "name": "countries",
+            "resourceType": "seed",
+        }
+        mock_graphql.side_effect = _graphql_by_job(
+            {
+                100: {**_EMPTY_JOB, "seeds": [seed]},
+                200: {**_EMPTY_JOB, "seeds": [{**seed, "jobId": 200, "runId": 20}]},
+            }
+        )
+        source = _auto_discovery_source()
+
+        (node,) = next(source.load_projects()).nodes
+
+        assert node.node_type == "seed"
+        assert list(source.report.auto_discovery_nodes_not_built_by_any_job_list) == [
+            "seed.test_project.countries"
+        ]
+        assert not any(
+            w.title == "dbt Cloud node not built by any discovered job"
+            for w in source.report.warnings
+        )
+
+    @mock.patch.object(DBTCloudSource, "_send_graphql_query")
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_test_results_from_every_job_are_kept(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+        mock_graphql: mock.Mock,
+    ) -> None:
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True),
+            DBTCloudJob(id=200, generate_docs=True),
+        ]
+        mock_graphql.side_effect = _graphql_by_job(
+            {
+                100: {
+                    **_EMPTY_JOB,
+                    "tests": [
+                        _test_row(
+                            job_id=100,
+                            run_id=10,
+                            status="fail",
+                            completed_at="2025-01-02T00:00:00Z",
+                        )
+                    ],
+                },
+                200: {
+                    **_EMPTY_JOB,
+                    "tests": [
+                        _test_row(
+                            job_id=200,
+                            run_id=20,
+                            status="pass",
+                            completed_at="2025-01-01T00:00:00Z",
+                        )
+                    ],
+                },
+            }
+        )
+        source = _auto_discovery_source()
+
+        (node,) = next(source.load_projects()).nodes
+
+        assert {r.invocation_id for r in node.test_results} == {
+            "job100-run10",
+            "job200-run20",
+        }
+        (latest,) = select_test_results_to_emit(node.test_results, latest_only=True)
+        assert latest.invocation_id == "job100-run10"
+        assert source.report.auto_discovery_test_results_merged == 1
+
+    @mock.patch.object(DBTCloudSource, "_send_graphql_query")
+    @mock.patch.object(DBTCloudSource, "_get_jobs_for_project")
+    @mock.patch.object(DBTCloudSource, "_get_environments_for_project")
+    def test_last_job_wins_restores_the_previous_behaviour(
+        self,
+        mock_get_envs: mock.Mock,
+        mock_get_jobs: mock.Mock,
+        mock_graphql: mock.Mock,
+        mock_graphql_response: Dict[str, Any],
+    ) -> None:
+        mock_get_envs.return_value = [
+            DBTCloudEnvironment(id=1, deployment_type=DBTCloudDeploymentType.PRODUCTION)
+        ]
+        mock_get_jobs.return_value = [
+            DBTCloudJob(id=100, generate_docs=True),
+            DBTCloudJob(id=200, generate_docs=True),
+        ]
+        mock_graphql.return_value = mock_graphql_response
+        source = _auto_discovery_source(node_merge_strategy="last_job_wins")
+
+        nodes = next(source.load_projects()).nodes
+
+        # Every job's copy of the model is passed through (the shared dbt code
+        # then keeps the last one), plus the environment's semantic model once.
+        assert len(nodes) == 3
+        assert source.report.auto_discovery_node_copies_seen == 0

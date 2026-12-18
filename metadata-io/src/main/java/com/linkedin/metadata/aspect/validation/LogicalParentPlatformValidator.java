@@ -11,6 +11,7 @@ import com.linkedin.logical.LogicalParent;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
@@ -22,7 +23,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -139,6 +142,27 @@ public class LogicalParentPlatformValidator extends AspectPayloadValidator {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.empty();
+    // A PATCH carries no aspect at proposal time, so its parent is checked on the patched result.
+    // An unchanged stored parent is not re-checked: its platform may have changed since it was
+    // written, and that must not block a patch to another field.
+    List<ChangeMCP> patched =
+        changeMCPs.stream()
+            .filter(PatchOperationUtils::isAppliedPatch)
+            .filter(
+                item ->
+                    !Objects.equals(
+                        parentUrn(item.getAspect(LogicalParent.class)),
+                        parentUrn(item.getPreviousAspect(LogicalParent.class))))
+            .collect(Collectors.toList());
+    return patched.isEmpty()
+        ? Stream.empty()
+        : validateProposedAspects(operationContext, patched, retrieverContext);
+  }
+
+  @Nullable
+  private static Urn parentUrn(@Nullable LogicalParent logicalParent) {
+    return logicalParent == null || logicalParent.getParent() == null
+        ? null
+        : logicalParent.getParent().getDestinationUrn();
   }
 }
