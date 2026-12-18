@@ -259,22 +259,29 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         the table was not found in DataHub; in v2 it may also be a stored table
         without a schema.
         """
-        aliases = self._aliases
-        if aliases is not None and self._version == "v2":
-            return aliases.resolve_table(table)
+        if self._version == "v1":
+            return self._resolve_table_v1(table)
+        assert self._aliases is not None
+        if self._version == "v2":
+            return self._aliases.resolve_table(table)
+        return self._resolve_table_shadow(self._aliases, table)
+
+    def _resolve_table_shadow(
+        self, aliases: "_AliasLookup", table: _TableName
+    ) -> Tuple[str, Optional[SchemaInfo]]:
+        """v1's answer; v2 runs alongside only to fill the report."""
         answer = self._resolve_table_v1(table)
-        if aliases is not None:
-            # Broad on purpose: the SQL parser turns an exception here into a parse
-            # error, which would drop v1's lineage.
-            try:
-                aliases.resolve_table(table, v1_answer=answer)
-            except Exception as e:
-                logger.warning(
-                    f"SchemaResolver v2 failed for {answer[0]} in shadow mode "
-                    f"({type(e).__name__}): {e}. Keeping v1's answer.",
-                    exc_info=True,
-                )
-                self.report.num_v2_errors += 1
+        # Broad on purpose: the SQL parser turns an exception here into a parse
+        # error, which would drop v1's lineage.
+        try:
+            aliases.resolve_table(table, v1_answer=answer)
+        except Exception as e:
+            logger.warning(
+                f"SchemaResolver v2 failed for {answer[0]} in shadow mode "
+                f"({type(e).__name__}): {e}. Keeping v1's answer.",
+                exc_info=True,
+            )
+            self.report.num_v2_errors += 1
         return answer
 
     def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
