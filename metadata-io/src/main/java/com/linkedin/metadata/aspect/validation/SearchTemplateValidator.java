@@ -385,7 +385,7 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
               operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
           retrieverContext);
       return true;
-    } catch (RuntimeException e) {
+    } catch (SearchTemplateException e) {
       return false;
     }
   }
