@@ -78,6 +78,7 @@ def _source(client: MagicMock) -> FabricOneLakeSource:
     source.report = FabricOneLakeSourceReport()
     source.client = client
     source._pipeline_notebook_steps = {}
+    source._pipeline_notebook_steps_complete = True
     return source
 
 
@@ -99,6 +100,7 @@ def test_source_maps_each_notebook_to_the_activity_urn_data_factory_emits() -> N
         )
     )
     assert source._pipeline_notebook_steps == {(NB_WS, NB): [expected]}
+    assert source._pipeline_notebook_steps_complete is True
     assert source.report.pipeline_notebook_steps_found == 1
 
 
@@ -113,6 +115,7 @@ def test_an_unreadable_pipeline_is_reported_and_skipped() -> None:
     )
 
     assert source._pipeline_notebook_steps == {}
+    assert source._pipeline_notebook_steps_complete is False
     assert any(
         w.title == "Failed to Get Data Pipeline Definition"
         for w in source.report.warnings

@@ -352,6 +352,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self._lakehouse_names: Dict[Tuple[str, str], Optional[str]] = {}
         # (workspace id, notebook id) -> Data Factory activity URNs that run it.
         self._pipeline_notebook_steps: Dict[Tuple[str, str], List[str]] = {}
+        self._pipeline_notebook_steps_complete = True
         # Notebooks are deferred until every workspace is scanned, so their
         # process view is emitted after the tables it links to.
         self._pending_notebooks: list[PendingNotebook] = []
@@ -756,29 +757,34 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         except Exception as e:
             self.report.warning(
                 title="Failed to List Data Pipelines",
-                message="Notebook jobs in this run are not linked to the "
-                "pipeline activities in this workspace that run them.",
+                message="Notebook jobs keep the pipeline links an earlier run "
+                "wrote; new links in this workspace are missed.",
                 context=f"workspace={workspace.name}",
                 exc=e,
                 log=False,
             )
+            self._pipeline_notebook_steps_complete = False
             return
         for pipeline_id, pipeline_name in pipelines:
             try:
                 content = self.client.get_data_pipeline_content(
                     workspace.id, pipeline_id
                 )
+                steps = (
+                    pipeline_notebook_steps(content, workspace.id, pipeline_id)
+                    if content is not None
+                    else []
+                )
             except Exception as e:
                 self.report.warning(
                     title="Failed to Get Data Pipeline Definition",
-                    message="Notebook jobs are not linked to this pipeline's "
-                    "activities.",
+                    message="Notebook jobs keep the links an earlier run wrote to "
+                    "this pipeline's activities; new ones are missed.",
                     context=f"workspace={workspace.name}, pipeline={pipeline_name}",
                     exc=e,
                     log=False,
                 )
-                continue
-            if content is None:
+                self._pipeline_notebook_steps_complete = False
                 continue
             flow_urn = make_pipeline_flow_urn(
                 workspace_id=workspace.id,
@@ -787,7 +793,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 env=self.config.env,
                 platform_instance=self.config.platform_instance,
             )
-            for step in pipeline_notebook_steps(content, workspace.id, pipeline_id):
+            for step in steps:
                 self.report.report_pipeline_notebook_step_found()
                 self._pipeline_notebook_steps.setdefault(
                     (step.notebook_workspace_id, step.notebook_id), []
@@ -1684,6 +1690,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             keep_earlier_jobs=self.config.incremental_lineage,
             resolve_catalog=self._catalog_item_resolver(),
             pipeline_steps=self._pipeline_notebook_steps,
+            pipeline_steps_complete=self._pipeline_notebook_steps_complete,
         )
         yield from emitter.emit(self._pending_notebooks)
 

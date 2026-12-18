@@ -52,6 +52,7 @@ from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 from datahub.sdk.entity import Entity
+from datahub.specific.datajob import DataJobPatchBuilder
 
 OwnersFn = Callable[[Optional[str]], Optional[List[Tuple[CorpUserUrn, str]]]]
 
@@ -101,6 +102,7 @@ class NotebookProcessEmitter:
         keep_earlier_jobs: bool = False,
         resolve_catalog: Optional[CatalogResolver] = None,
         pipeline_steps: Optional[Mapping[Tuple[str, str], Sequence[str]]] = None,
+        pipeline_steps_complete: bool = True,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -119,6 +121,9 @@ class NotebookProcessEmitter:
         self._resolve_catalog = resolve_catalog
         # (workspace id, notebook id) -> Fabric Data Factory steps that run it.
         self._pipeline_steps = pipeline_steps or {}
+        # When a pipeline could not be read, replacing a job's lineage would
+        # drop the links an earlier run wrote to that pipeline's steps.
+        self._pipeline_steps_complete = pipeline_steps_complete
 
     def emit(
         self, pending: List[PendingNotebook]
@@ -233,6 +238,7 @@ class NotebookProcessEmitter:
             outputDatasets=[output_urn],
             inputDatajobs=input_datajobs or None,
         )
+        extra_aspects = [io_aspect] if self._pipeline_steps_complete else []
 
         external_url = (
             f"{FABRIC_APP_BASE_URL}/groups/{nb.workspace_id}"
@@ -250,13 +256,24 @@ class NotebookProcessEmitter:
             subtype=DataJobSubTypes.FABRIC_SPARK_JOB,
             external_url=external_url,
             custom_properties=custom_properties,
-            extra_aspects=[io_aspect],
+            extra_aspects=extra_aspects,
             # The SDK coerces (userPrincipalName, ownershipType) string tuples
             # into owner URNs at runtime; its stub only advertises urn inputs.
             owners=self._owners_fn(nb.owner_user_principal_name),
         )
         datajob._set_container(workspace_key)
         yield datajob
+        if not self._pipeline_steps_complete:
+            patch = DataJobPatchBuilder(str(datajob.urn))
+            for in_urn in input_urns:
+                patch.add_input_dataset(in_urn)
+            patch.add_output_dataset(output_urn)
+            for job_urn in input_datajobs:
+                patch.add_input_datajob(job_urn)
+            for mcp in patch.build():
+                yield MetadataWorkUnit(
+                    id=f"{datajob.urn}-{mcp.aspectName}-patch", mcp_raw=mcp
+                )
 
     @staticmethod
     def _output_label(output: SparkTableRef) -> str:

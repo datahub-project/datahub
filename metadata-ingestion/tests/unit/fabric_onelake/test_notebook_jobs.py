@@ -201,6 +201,7 @@ def _emit_with(
     pending: Optional[List[PendingNotebook]] = None,
     resolve_catalog: Optional[CatalogResolver] = None,
     pipeline_steps: Optional[Dict[Tuple[str, str], List[str]]] = None,
+    pipeline_steps_complete: bool = True,
 ) -> tuple:
     report = FabricOneLakeSourceReport()
     emitter = NotebookProcessEmitter(
@@ -214,6 +215,7 @@ def _emit_with(
         keep_earlier_jobs=keep_earlier_jobs,
         resolve_catalog=resolve_catalog,
         pipeline_steps=pipeline_steps,
+        pipeline_steps_complete=pipeline_steps_complete,
     )
     nb = PendingNotebook(
         workspace_id=WS,
@@ -542,3 +544,28 @@ def test_notebook_jobs_take_the_pipeline_steps_that_run_them_as_upstreams() -> N
     for job in jobs:
         io = job._get_aspect(DataJobInputOutputClass)
         assert io is not None and step in (io.inputDatajobs or [])
+
+
+def test_unread_pipelines_add_job_lineage_instead_of_replacing_it() -> None:
+    step = "urn:li:dataJob:(urn:li:dataFlow:(fabric-data-factory,ws.pl,PROD),run)"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
+    client.get_notebook_runs.return_value = []
+
+    emitted, _ = _emit_with(
+        client, pipeline_steps={(WS, NB): [step]}, pipeline_steps_complete=False
+    )
+
+    jobs = [e for e in emitted if isinstance(e, DataJob)]
+    assert jobs
+    assert all(job._get_aspect(DataJobInputOutputClass) is None for job in jobs)
+    patches = [
+        e.metadata
+        for e in emitted
+        if isinstance(e, MetadataWorkUnit)
+        and getattr(e.metadata, "changeType", None) == "PATCH"
+        and e.metadata.entityUrn in {str(job.urn) for job in jobs}
+    ]
+    assert len(patches) == len(jobs)
+    assert all(step in p.aspect.value.decode() for p in patches)

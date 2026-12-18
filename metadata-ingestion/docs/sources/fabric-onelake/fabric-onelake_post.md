@@ -400,6 +400,8 @@ A Fabric Data Factory pipeline runs a notebook through a notebook activity (`Tri
 
 The activity URNs are built the way the [Fabric Data Factory](./fabric-data-factory.md) source builds them, from this recipe's `env` and `platform_instance`, so run that source with the same values. Each source still works on its own: without the Data Factory source the links point at activities DataHub does not have, and without this option the Data Factory activity still carries the notebook's URNs as custom properties. Only literal notebook ids in top-level activities are linked: a notebook chosen by a pipeline expression, or run inside a ForEach, If Condition or Until activity, is not.
 
+Every pipeline in the workspaces this recipe scans is read, whatever the Data Factory recipe's `workspace_pattern` and `pipeline_pattern`, so keep the two recipes' scope the same, or links point at activities the Data Factory source does not ingest. A pipeline in a workspace this recipe does not scan is never read. Reading a pipeline definition needs read and write permission on the pipeline, so a Viewer gets a warning per pipeline. When a pipeline cannot be read, the run warns and adds its notebook lineage to what is there instead of replacing it, so links from earlier runs stay.
+
 ```yaml
 source:
   type: fabric-onelake
