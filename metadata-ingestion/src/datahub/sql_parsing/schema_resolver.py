@@ -190,6 +190,10 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
     def platform(self) -> str:
         return self._platform
 
+    @property
+    def version(self) -> SchemaResolverVersion:
+        return self._version
+
     def includes_temp_tables(self) -> bool:
         return False
 

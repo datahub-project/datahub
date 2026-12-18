@@ -1,7 +1,7 @@
 import functools
 import logging
 import weakref
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Type
 
 from datahub.configuration.common import GraphError
 from datahub.configuration.env_vars import get_schema_resolver_v2_mode
@@ -23,6 +23,25 @@ logger = logging.getLogger(__name__)
 
 # Graphs already warned that v2 is requested but the backfill has not succeeded.
 _warned_not_backfilled: "weakref.WeakSet[DataHubGraph]" = weakref.WeakSet()
+# What a graph's resolvers ran, and graphs whose marker read failed with v2 on, for
+# the pipeline to report and to fail a run whose source caught the error.
+_versions_used: "weakref.WeakKeyDictionary[DataHubGraph, SchemaResolverVersion]" = (
+    weakref.WeakKeyDictionary()
+)
+_failed_marker_reads: "weakref.WeakSet[DataHubGraph]" = weakref.WeakSet()
+
+
+def schema_resolver_version_used(
+    graph: "DataHubGraph",
+) -> Optional[SchemaResolverVersion]:
+    """The version the factory last built a resolver with for `graph`; None if none."""
+    return _versions_used.get(graph)
+
+
+def schema_resolver_marker_read_failed(graph: "DataHubGraph") -> bool:
+    """Whether a resolver for `graph` failed to start because v2 was on and the
+    backfill marker could not be read."""
+    return graph in _failed_marker_reads
 
 
 def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
@@ -48,6 +67,7 @@ def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVe
                 exc_info=True,
             )
             return "v1"
+        _failed_marker_reads.add(graph)
         raise GraphError(
             "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset aliases backfill "
             f"marker could not be read from DataHub: {e}"
@@ -72,20 +92,24 @@ def make_schema_resolver(
     report: Optional[SchemaResolverReport] = None,
     keep_platform_instance_case: bool = False,
     attach_graph: bool = True,
+    resolver_cls: Type[SchemaResolver] = SchemaResolver,
 ) -> SchemaResolver:
     """A SchemaResolver running the version decided for `graph`.
 
     `attach_graph=False` builds a resolver that never calls DataHub but still follows
     the run's version: pass the pipeline's graph for the decision.
     """
-    return SchemaResolver(
+    version = schema_resolver_version(graph)
+    if graph is not None:
+        _versions_used[graph] = version
+    return resolver_cls(
         platform=platform,
         platform_instance=platform_instance,
         env=env,
         graph=graph if attach_graph else None,
         report=report,
         keep_platform_instance_case=keep_platform_instance_case,
-        version=schema_resolver_version(graph),
+        version=version,
     )
 
 
@@ -147,12 +171,11 @@ class SchemaResolverProvider:
         needs only a subset of a large platform doesn't load the whole platform. A
         prefix is exact (unlike a free-text query, which over-matches shared prefixes).
         """
-        resolver = make_schema_resolver(
+        resolver = SchemaResolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=self._graph,
-            attach_graph=False,
+            graph=None,
             report=self._report,
         )
         extra_filters: Optional[List[RawSearchFilterRule]] = (
