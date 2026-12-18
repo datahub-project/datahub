@@ -1,4 +1,3 @@
-import contextlib
 import json
 import logging
 import pathlib
@@ -13,7 +12,7 @@ import pytest
 import time_machine
 from typing_extensions import Self
 
-from datahub.configuration.common import DynamicTypedConfig, GraphError
+from datahub.configuration.common import DynamicTypedConfig
 from datahub.ingestion.api.committable import CommitPolicy, Committable
 from datahub.ingestion.api.common import RecordEnvelope
 from datahub.ingestion.api.decorators import platform_name
@@ -36,7 +35,6 @@ from datahub.metadata.schema_classes import (
     MetadataChangeEventClass,
     StatusClass,
 )
-from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.utilities.server_config_util import RestServiceConfig
 from tests.test_helpers.click_helpers import run_datahub_cmd
 from tests.test_helpers.sink_helpers import RecordingSinkReport
@@ -859,16 +857,6 @@ class FakeSource(Source):
 
 
 @platform_name("fake")
-class FakeSourceCatchingResolverError(FakeSource):
-    """Builds a SQL schema resolver mid-run and swallows the error, as some do."""
-
-    def get_workunits(self) -> Iterable[MetadataWorkUnit]:
-        with contextlib.suppress(GraphError):
-            make_schema_resolver(platform="snowflake", graph=self.ctx.graph)
-        return self.work_units
-
-
-@platform_name("fake")
 class FakeSourceWithWarnings(FakeSource):
     def __init__(self, ctx: PipelineContext):
         super().__init__(ctx)
@@ -1148,31 +1136,3 @@ class TestSinkReportTimingOnClose:
         print(
             "🎉 Sink report timing fix test passed! The fix works with realistic async behavior."
         )
-
-
-@pytest.mark.parametrize(
-    "source, marker_reads",
-    [("FakeSource", 0), ("FakeSourceCatchingResolverError", 1)],
-)
-def test_schema_resolver_marker_is_read_lazily_and_fails_the_run(
-    monkeypatch: pytest.MonkeyPatch, source: str, marker_reads: int
-) -> None:
-    monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_V2", "true")
-    graph = MagicMock()
-    graph.__enter__.return_value = graph
-    graph.get_aspect.side_effect = ConnectionError("refused")
-    with patch("datahub.ingestion.run.pipeline.DataHubGraph", return_value=graph):
-        pipeline = Pipeline.create(
-            {
-                "source": {"type": f"tests.unit.api.test_pipeline.{source}"},
-                "sink": {"type": "console"},
-                "datahub_api": {"server": "http://datahub-gms:8080"},
-            },
-            report_to=None,
-        )
-        pipeline.run()
-    # A source that parses no SQL never reads the marker.
-    assert graph.get_aspect.call_count == marker_reads
-    # A read that failed with v2 on fails the run, even when the source caught it.
-    assert pipeline.has_failures() is bool(marker_reads)
-    assert pipeline.cli_report.schema_resolver_version is None

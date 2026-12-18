@@ -9,7 +9,10 @@ import yaml
 
 from datahub.configuration.config_loader import EnvResolver
 from datahub.ingestion.run.pipeline import Pipeline, PipelineInitError
-from datahub.ingestion.source.sql_queries import SqlQueriesSource
+from datahub.ingestion.source.sql_queries import (
+    SqlQueriesSource,
+    SqlQueriesSourceReport,
+)
 from datahub.testing import mce_helpers
 from tests.test_helpers import fs_helpers
 from tests.test_helpers.docker_helpers import wait_for_port
@@ -374,7 +377,10 @@ def test_schema_resolver_v2_lineage(
     pipeline = _run_v2_recipe(pytestconfig, monkeypatch, mode, golden_file)
     # The pipeline and the source share one graph, so the marker is read once.
     assert mock_gms.calls().marker_reads == (0 if mode == "false" else 1)
-    assert pipeline.cli_report.schema_resolver_version == version
+    report = pipeline.source.get_report()
+    assert isinstance(report, SqlQueriesSourceReport)
+    assert report.schema_resolver_report is not None
+    assert report.schema_resolver_report.resolver_version == version
 
 
 def test_schema_resolver_v2_unreadable_marker_fails_the_run(
