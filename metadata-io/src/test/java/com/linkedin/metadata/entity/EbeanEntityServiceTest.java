@@ -1801,7 +1801,7 @@ public class EbeanEntityServiceTest
             versioningRegistry(_testEntityRegistry, entitySnapshotting, List.of()),
             versionSetIndex(index));
     final com.linkedin.metadata.entity.versioning.VersionSetLatestRepair repair =
-        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100);
+        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100, 0);
     final Map<String, RepairedSet> results = new java.util.LinkedHashMap<>();
     seeded.forEach(
         (state, set) ->
@@ -1881,7 +1881,7 @@ public class EbeanEntityServiceTest
     final EnvelopedAspect s2Before = service.getLatestEnvelopedAspect(ctx, "versionSet", s2, VSP);
 
     final com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Result result =
-        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100)
+        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100, 0)
             .repair(ctx, s1);
 
     assertEquals(
@@ -1958,7 +1958,7 @@ public class EbeanEntityServiceTest
     before.put(set, service.getLatestEnvelopedAspect(ctx, "versionSet", set, VSP));
 
     final com.linkedin.metadata.entity.versioning.VersionSetLatestRepair.Result result =
-        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100)
+        new com.linkedin.metadata.entity.versioning.VersionSetLatestRepair(service, 100, 0)
             .repair(ctx, set);
 
     assertEquals(
