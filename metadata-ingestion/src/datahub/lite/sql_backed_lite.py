@@ -723,6 +723,7 @@ class SqlBackedLite(DataHubLiteLocal[LiteConfig]):
                 "mysql",
                 "snowflake",
                 "postgres",
+                "alloydb",
                 "bigquery",
                 "redshift",
                 "clickhouse",

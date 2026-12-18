@@ -213,7 +213,7 @@
         "displayName": "AlloyDB",
         "description": "Import Tables, Views, Databases, Schemas, and statistics from AlloyDB.",
         "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/alloydb/",
-        "recipe": "source: \n    type: alloydb\n    config:\n        # Coordinates\n        host_port: # The AlloyDB Auth Proxy's local host and port, e.g. localhost:5432\n\n        # Credentials\n        # Add secret in Secrets Tab with relevant names for each variable\n        username: null # Your AlloyDB username, e.g. datahub\n\n        # Options\n        include_tables: true\n        include_views: true\n\n        # Profiling\n        profiling:\n            enabled: true\n            profile_table_level_only: true\n        stateful_ingestion:\n            enabled: true",
+        "recipe": "source: \n    type: alloydb\n    config:\n        # Coordinates\n        host_port: # Your AlloyDB instance's IP and port, or an AlloyDB Auth Proxy the executor can reach, e.g. 10.0.0.5:5432\n\n        # Credentials\n        # Add secret in Secrets Tab with relevant names for each variable\n        username: null # Your AlloyDB username, e.g. datahub\n\n        # Options\n        include_tables: true\n        include_views: true\n\n        # Profiling\n        profiling:\n            enabled: true\n            profile_table_level_only: true\n        stateful_ingestion:\n            enabled: true",
         "category": "Database",
         "isPopular": false
     },
