@@ -1013,8 +1013,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             else None
         )
         if upstream_name is not None:
-            # Hold the dataset until the origin table may have been ingested.
-            # Lineage is set then, and only if it was.
+            # Hold the dataset until the origin table may have been ingested,
+            # so column lineage can use its schema.
             self._deferred_shortcut_datasets.append(
                 (dataset, field_paths, upstream_name)
             )
@@ -1151,11 +1151,11 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
     def _emit_deferred_shortcut_datasets(self) -> Iterable[Dataset]:
         """Yield shortcut datasets once their origin table may have been ingested.
 
-        Lineage is added only when this run ingested the origin, matching the
-        SQL aggregator's rule of linking only datasets this run ingested. An
-        origin in a filtered or inaccessible workspace, or one ingested by
-        another recipe, would otherwise be a dangling upstream. Column lineage
-        also needs both tables to have schema.
+        The table-level upstream is always emitted, as other connectors link to
+        tables they do not ingest: the origin's URN is fully determined by its
+        workspace and item GUIDs, so the edge joins up when another recipe or a
+        later run ingests it. Column lineage needs both schemas, so it is added
+        only when this run ingested the origin.
         """
         column_lineage_count = 0
         for (
@@ -1177,6 +1177,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 if pairs:
                     column_lineage_count += 1
             else:
+                dataset.set_upstreams(self._copy_lineage(upstream_name, None))
                 self.report.shortcut_upstreams_not_ingested.append(upstream_name)
             yield dataset
         if column_lineage_count:
