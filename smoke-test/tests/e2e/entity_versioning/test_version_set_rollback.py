@@ -59,6 +59,11 @@ def _emit(graph_client: DataHubGraph, urn: str, aspect, run_id: str) -> None:
     )
 
 
+def _sort_id(i: int) -> str:
+    """Generated-scheme sortId for version i: 8 upper-case letters, ordered by i."""
+    return "AAAAAAA" + chr(ord("A") + i)
+
+
 def _version(version_set_urn: str, sort_id: str, tag: str) -> VersionPropertiesClass:
     return VersionPropertiesClass(
         versionSet=version_set_urn,
@@ -133,7 +138,7 @@ class TestVersionSetRollback:
         return f"smoke-rollback-{self.suffix}-{run_id}"
 
     def _add_version(self, i: int, run_id: str, stage: Optional[str] = None) -> None:
-        """Adds version i (sortId ...i) in one run; a stage is written before the version."""
+        """Adds version i (sortId `_sort_id(i)`) in one run; a stage is written before the version."""
         _emit(
             self.graph_client,
             self.urns[i],
@@ -154,7 +159,7 @@ class TestVersionSetRollback:
         _emit(
             self.graph_client,
             self.urns[i],
-            _version(self.vs_urn, f"AAAAAAA{i}", f"v{i}"),
+            _version(self.vs_urn, _sort_id(i), f"v{i}"),
             run_id,
         )
         wait_for_writes_to_sync()
@@ -221,7 +226,7 @@ class TestVersionSetRollback:
             [
                 MetadataChangeProposalWrapper(
                     entityUrn=self.urns[i],
-                    aspect=_version(self.vs_urn, f"AAAAAAA{i}", f"v{i}"),
+                    aspect=_version(self.vs_urn, _sort_id(i), f"v{i}"),
                     systemMetadata=SystemMetadataClass(runId=self._run("E")),
                 )
                 for i in (3, 4)
@@ -299,7 +304,7 @@ class TestVersionSetRollback:
         _emit(
             self.graph_client,
             self.urns[2],
-            _version(self.vs_urn, "AAAAAAA2", "v2"),
+            _version(self.vs_urn, _sort_id(2), "v2"),
             self._run("B"),
         )
         wait_for_writes_to_sync()
