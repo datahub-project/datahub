@@ -1,6 +1,6 @@
 """Lakehouse shortcut parsing, origin properties, and upstream lineage."""
 
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Union
 from unittest.mock import MagicMock
 
 from datahub.emitter.mce_builder import make_tag_urn
@@ -158,9 +158,11 @@ def test_dataverse_origin_is_table_name() -> None:
     assert shortcut.upstream_item_id is None
 
 
-def _source(include_lineage: bool = True) -> FabricOneLakeSource:
+def _source(
+    include_lineage: bool = True, **config: Union[str, bool]
+) -> FabricOneLakeSource:
     src = FabricOneLakeSource.create(
-        {"shortcuts": {"include_lineage": include_lineage}},
+        {"shortcuts": {"include_lineage": include_lineage}, **config},
         PipelineContext(run_id="shortcuts"),
     )
     client = MagicMock()
@@ -327,7 +329,7 @@ def test_copy_lineage_with_columns_when_origin_was_ingested() -> None:
     assert src.report.shortcut_upstreams_not_ingested == []
 
 
-def test_no_lineage_when_origin_was_not_ingested() -> None:
+def test_table_lineage_without_columns_when_origin_was_not_ingested() -> None:
     src = _source()
     _table_dataset(
         src,
@@ -340,9 +342,52 @@ def test_no_lineage_when_origin_was_not_ingested() -> None:
 
     [dataset] = list(src._emit_deferred_shortcut_datasets())
 
-    assert dataset.upstreams is None
+    lineage = dataset.upstreams
+    assert lineage is not None
+    assert [u.dataset for u in lineage.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,ws-1.lh-2.sales.orders,PROD)"
+    ]
+    assert lineage.upstreams[0].type == DatasetLineageTypeClass.COPY
+    assert lineage.fineGrainedLineages is None
     assert list(src.report.shortcut_upstreams_not_ingested) == [
         "ws-1.lh-2.sales.orders"
+    ]
+
+
+def test_origin_not_ingested_uses_the_recipe_urn_settings() -> None:
+    # The edge only joins the origin's own dataset if the URN is built the way
+    # the recipe that ingests it builds it: same instance, env and casing.
+    src = _source(platform_instance="my_instance", convert_urns_to_lowercase=True)
+    shortcut = parse_table_shortcut(
+        {
+            **ONELAKE_SHORTCUT,
+            "target": {
+                "type": "OneLake",
+                "oneLake": {
+                    "workspaceId": "ws-1",
+                    "itemId": "lh-2",
+                    "path": "Tables/Sales/Orders",
+                },
+            },
+        }
+    )
+    assert shortcut is not None
+    _table_dataset(
+        src,
+        item_id="lh-1",
+        schema_name="dbo",
+        table_name="customers",
+        columns=[_column("orderid")],
+        shortcut=shortcut,
+    )
+
+    [dataset] = list(src._emit_deferred_shortcut_datasets())
+
+    lineage = dataset.upstreams
+    assert lineage is not None
+    assert [u.dataset for u in lineage.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,"
+        "my_instance.ws-1.lh-2.sales.orders,PROD)"
     ]
 
 
