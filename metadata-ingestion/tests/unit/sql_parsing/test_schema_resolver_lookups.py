@@ -721,7 +721,6 @@ def test_registering_without_a_schema_leaves_v1_unchanged() -> None:
     resolver = SchemaResolver(platform="snowflake", graph=gms.graph())
     resolver.register_urn(_urn("db.s.orders"))
 
-    assert resolver.registered_urns(_urn("db.s.orders")) == []
     assert resolver.resolve_table(_table("db.s.orders")) == (
         _urn("db.s.orders"),
         {"a": "INT"},
