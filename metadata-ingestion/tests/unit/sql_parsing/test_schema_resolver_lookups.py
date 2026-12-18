@@ -161,10 +161,10 @@ def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(_ENV_VAR, raising=False)
 
 
-# Section 7 examples: SQL says db.s.Orders on Snowflake.
+# Examples: SQL says db.s.Orders on Snowflake.
 # (stored, v1 urn name, v1 has schema, v2 urn name, v2 column, v2 rule)
-_Section7Row = Tuple[Dict[str, Optional[str]], str, bool, str, Optional[str], str]
-_SECTION_7_ROWS: List[_Section7Row] = [
+_CasingExample = Tuple[Dict[str, Optional[str]], str, bool, str, Optional[str], str]
+_CASING_EXAMPLES: List[_CasingExample] = [
     ({"ORDERS": "a"}, "db.s.orders", False, "db.s.ORDERS", "a", "only_casing"),
     ({"ORDERS": None}, "db.s.orders", False, "db.s.ORDERS", None, "only_casing"),
     (
@@ -226,9 +226,9 @@ def _gms_for(stored: Dict[str, Optional[str]]) -> _FakeGms:
 
 @pytest.mark.parametrize("mode", ["lazy", "preloaded"])
 @pytest.mark.parametrize(
-    "stored, v1_name, v1_has_schema, v2_name, v2_column, rule", _SECTION_7_ROWS
+    "stored, v1_name, v1_has_schema, v2_name, v2_column, rule", _CASING_EXAMPLES
 )
-def test_section_7_v2_answers(
+def test_casing_examples(
     mode: str,
     stored: Dict[str, Optional[str]],
     v1_name: str,
@@ -554,7 +554,7 @@ def test_temp_tables_are_answered_before_any_search() -> None:
 def _all_rows_gms() -> Tuple[_FakeGms, List[_TableName]]:
     stored: Dict[str, Optional[str]] = {}
     tables = []
-    for i, (row, *_) in enumerate(_SECTION_7_ROWS):
+    for i, (row, *_) in enumerate(_CASING_EXAMPLES):
         for table, column in row.items():
             stored[_urn(f"db.s{i}.{table}")] = column
         tables.append(_table(f"db.s{i}.Orders"))
