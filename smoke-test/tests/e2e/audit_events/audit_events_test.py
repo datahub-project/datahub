@@ -9,6 +9,7 @@ from datahub.cli import cli_utils
 from tests.e2e.tokens.token_utils import (
     assert_graphql_mutation_succeeded,
     removeUser,
+    revoke_access_token,
     revoke_tokens_matching,
     token_name_filter,
     wait_for_no_tokens_matching,
@@ -151,7 +152,7 @@ def test_audit_token_events(auth_session, token_audit_user):
     )
 
     revoke_started_ms = audit_action_started_ms()
-    res_data = revokeAccessToken(user_session, user_token_id)
+    res_data = revoke_access_token(user_session, user_token_id)
     assert res_data
     assert res_data["data"]
     assert res_data["data"]["revokeAccessToken"]
@@ -551,52 +552,6 @@ def generateAccessToken_v2(session, actorUrn, token_name: str):
 
     response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
     response.raise_for_status()
-    return response.json()
-
-
-def listAccessTokens(session, filters):
-    if filters is None:
-        filters = []
-    # Get count of existing tokens
-    input = {"start": 0, "count": 20}
-
-    if filters:
-        input["filters"] = filters
-
-    json = {
-        "query": """query listAccessTokens($input: ListAccessTokenInput!) {
-            listAccessTokens(input: $input) {
-              start
-              count
-              total
-              tokens {
-                urn
-                id
-                actorUrn
-                ownerUrn
-              }
-            }
-        }""",
-        "variables": {"input": input},
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-    return response.json()
-
-
-def revokeAccessToken(session, tokenId):
-    # Revoke token
-    json = {
-        "query": """mutation revokeAccessToken($tokenId: String!) {
-            revokeAccessToken(tokenId: $tokenId)
-        }""",
-        "variables": {"tokenId": tokenId},
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-
     return response.json()
 
 

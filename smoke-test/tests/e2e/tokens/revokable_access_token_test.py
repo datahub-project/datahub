@@ -12,8 +12,10 @@ from utilities.domains import Domain
 
 from .token_utils import (
     assert_graphql_mutation_succeeded,
+    list_access_tokens as listAccessTokens,
     listUsers,
     removeUser,
+    revoke_access_token as revokeAccessToken,
     token_name_filter,
     wait_for_no_tokens_matching,
     wait_for_tokens_matching,
@@ -413,52 +415,6 @@ def generateAccessToken_v2(session, actorUrn):
 
     response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
     response.raise_for_status()
-    return response.json()
-
-
-def listAccessTokens(session, filters):
-    if filters is None:
-        filters = []
-    # Get count of existing tokens
-    input = {"start": 0, "count": 20}
-
-    if filters:
-        input["filters"] = filters
-
-    json = {
-        "query": """query listAccessTokens($input: ListAccessTokenInput!) {
-            listAccessTokens(input: $input) {
-              start
-              count
-              total
-              tokens {
-                urn
-                id
-                actorUrn
-                ownerUrn
-              }
-            }
-        }""",
-        "variables": {"input": input},
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-    return response.json()
-
-
-def revokeAccessToken(session, tokenId):
-    # Revoke token
-    json = {
-        "query": """mutation revokeAccessToken($tokenId: String!) {
-            revokeAccessToken(tokenId: $tokenId)
-        }""",
-        "variables": {"tokenId": tokenId},
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-
     return response.json()
 
 
