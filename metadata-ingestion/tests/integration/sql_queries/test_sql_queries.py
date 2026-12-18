@@ -137,7 +137,7 @@ def _run_recipe(
     return pipeline
 
 
-# --- SchemaResolver v2 --------------------------------------------------------
+# --- SchemaResolver lookup v2 --------------------------------------------------------
 # Each test adds its own expectations to the running MockServer: what GMS stores
 # for the casing search, the batch get and the dataset aliases backfill marker.
 
@@ -345,12 +345,12 @@ def _run_v2_recipe(
     mode: str,
     golden_file: Optional[str],
 ) -> Pipeline:
-    monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_V2", mode)
-    return _run_recipe(pytestconfig, "input/schema-resolver-v2.yml", golden_file)
+    monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", mode)
+    return _run_recipe(pytestconfig, "input/schema-resolver-lookup-v2.yml", golden_file)
 
 
-_V1_GOLDEN = "golden/schema-resolver-v2-off.json"
-_V2_GOLDEN = "golden/schema-resolver-v2-on.json"
+_V1_GOLDEN = "golden/schema-resolver-lookup-v2-off.json"
+_V2_GOLDEN = "golden/schema-resolver-lookup-v2-on.json"
 
 
 @pytest.mark.parametrize(
@@ -363,7 +363,7 @@ _V2_GOLDEN = "golden/schema-resolver-v2-on.json"
         ("shadow", "succeeded", _V1_GOLDEN, "shadow"),
     ],
 )
-def test_schema_resolver_v2_lineage(
+def test_schema_resolver_lookup_v2_lineage(
     pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,
@@ -380,10 +380,10 @@ def test_schema_resolver_v2_lineage(
     report = pipeline.source.get_report()
     assert isinstance(report, SqlQueriesSourceReport)
     assert report.schema_resolver_report is not None
-    assert report.schema_resolver_report.resolver_version == version
+    assert report.schema_resolver_report.lookup_version == version
 
 
-def test_schema_resolver_v2_unreadable_marker_fails_the_run(
+def test_schema_resolver_lookup_v2_unreadable_marker_fails_the_run(
     pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,
@@ -391,11 +391,11 @@ def test_schema_resolver_v2_unreadable_marker_fails_the_run(
     mock_gms.store("unreadable")
     with pytest.raises(PipelineInitError) as error:
         _run_v2_recipe(pytestconfig, monkeypatch, "true", golden_file=None)
-    assert "DATAHUB_SCHEMA_RESOLVER_V2" in repr(error.value.__cause__)
+    assert "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2" in repr(error.value.__cause__)
     assert mock_gms.calls().searches == 0
 
 
-def test_schema_resolver_v2_unreadable_marker_in_shadow_runs_v1(
+def test_schema_resolver_lookup_v2_unreadable_marker_in_shadow_runs_v1(
     pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,
@@ -405,7 +405,7 @@ def test_schema_resolver_v2_unreadable_marker_in_shadow_runs_v1(
     assert mock_gms.calls().searches == 0
 
 
-def test_schema_resolver_v2_shadow_gms_calls(
+def test_schema_resolver_lookup_v2_shadow_gms_calls(
     pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,

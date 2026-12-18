@@ -20,7 +20,7 @@ from requests.models import HTTPError
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
-from datahub.configuration.env_vars import SchemaResolverVersion
+from datahub.configuration.env_vars import LookupVersion
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -72,7 +72,7 @@ class SchemaResolverReport(Report):
     num_schema_cache_hits: int = 0
     num_schema_cache_misses: int = 0
 
-    resolver_version: SchemaResolverVersion = "v1"
+    lookup_version: LookupVersion = "v1"
     # How each v2 answer was decided, by rule name (see `_AliasLookup._pick`).
     v2_rule_counts: TopKDict[CasingRule, int] = field(
         default_factory=lambda: TopKDict(int)
@@ -137,7 +137,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         _cache_filename: Optional[pathlib.Path] = None,
         report: Optional[SchemaResolverReport] = None,
         keep_platform_instance_case: bool = False,
-        version: SchemaResolverVersion = "v1",
+        lookup_version: LookupVersion = "v1",
     ):
         """Build through `make_schema_resolver`, which decides `version` for the run."""
         # Also supports platform with an urn prefix.
@@ -166,19 +166,19 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             shared_connection=self._conn, tablename="original_field_paths"
         )
 
-        self._version = version
+        self._lookup_version = lookup_version
         # A v1 resolver leaves a report shared with v2 resolvers as they set it.
-        if self._version != "v1":
-            self.report.resolver_version = self._version
-        self._aliases = _AliasLookup(self) if self._version != "v1" else None
+        if self._lookup_version != "v1":
+            self.report.lookup_version = self._lookup_version
+        self._aliases = _AliasLookup(self) if self._lookup_version != "v1" else None
 
     @property
     def platform(self) -> str:
         return self._platform
 
     @property
-    def version(self) -> SchemaResolverVersion:
-        return self._version
+    def lookup_version(self) -> LookupVersion:
+        return self._lookup_version
 
     def includes_temp_tables(self) -> bool:
         return False
@@ -259,10 +259,10 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         the table was not found in DataHub; in v2 it may also be a stored table
         without a schema.
         """
-        if self._version == "v1":
+        if self._lookup_version == "v1":
             return self._resolve_table_v1(table)
         assert self._aliases is not None
-        if self._version == "v2":
+        if self._lookup_version == "v2":
             return self._aliases.resolve_table(table)
         return self._resolve_table_shadow(self._aliases, table)
 
@@ -277,7 +277,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             aliases.resolve_table(table, v1_answer=answer)
         except Exception as e:
             logger.warning(
-                f"SchemaResolver v2 failed for {answer[0]} in shadow mode "
+                f"SchemaResolver lookup v2 failed for {answer[0]} in shadow mode "
                 f"({type(e).__name__}): {e}. Keeping v1's answer.",
                 exc_info=True,
             )
@@ -537,7 +537,7 @@ class _AliasLookup:
         # and fetches as it would with v2 off.
         self._shadow_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
             FileBackedDict(shared_connection=store._conn, tablename="shadow_schemas")
-            if store.version == "shadow"
+            if store.lookup_version == "shadow"
             else None
         )
 

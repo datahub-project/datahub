@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING, List, Optional, Type
 
 from datahub.configuration.common import GraphError
 from datahub.configuration.env_vars import (
-    SchemaResolverVersion,
-    get_configured_schema_resolver_version,
+    LookupVersion,
+    get_configured_lookup_version,
 )
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
+def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
     """The version resolvers for `graph` run: the configured one, unless v2 needs the
     aliases backfill on `graph` and it has not succeeded.
 
@@ -31,7 +31,7 @@ def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVe
     on the run's own tables. With v2 on, an unreadable marker raises, so a run never
     silently switches version; in shadow, where v1 answers either way, it runs v1.
     """
-    configured_version = get_configured_schema_resolver_version()
+    configured_version = get_configured_lookup_version()
     if configured_version == "v1" or graph is None:
         return configured_version
     try:
@@ -39,20 +39,20 @@ def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVe
     except _GMS_LOOKUP_ERRORS as e:
         if configured_version == "shadow":
             logger.warning(
-                "DATAHUB_SCHEMA_RESOLVER_V2 is shadow, but the dataset aliases "
+                "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is shadow, but the dataset aliases "
                 f"backfill marker could not be read from DataHub ({e}). Running v1 "
                 "alone: this resolver has no v2 comparison.",
                 exc_info=True,
             )
             return "v1"
         raise GraphError(
-            "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset aliases backfill "
+            "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset aliases backfill "
             f"marker could not be read from DataHub: {e}"
         ) from e
     if not backfilled:
         logger.warning(
-            "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset-aliases-v1 backfill "
-            "has not succeeded on this DataHub. Running SchemaResolver v1."
+            "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset-aliases-v1 backfill "
+            "has not succeeded on this DataHub. Running SchemaResolver lookup v1."
         )
         return "v1"
     return configured_version
@@ -81,7 +81,7 @@ def make_schema_resolver(
         graph=graph if attach_graph else None,
         report=report,
         keep_platform_instance_case=keep_platform_instance_case,
-        version=schema_resolver_version(graph),
+        lookup_version=lookup_version_for(graph),
     )
 
 
@@ -168,7 +168,7 @@ class SchemaResolverProvider:
             # schema cache.
             fetch = (
                 self._graph._bulk_fetch_dataset_schemas
-                if resolver.version != "v1"
+                if resolver.lookup_version != "v1"
                 else self._graph._bulk_fetch_schema_info_by_filter
             )
             for urn, schema_info in fetch(
