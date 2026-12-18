@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
+import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -142,8 +143,20 @@ public final class PlatformInstanceRegistryLoader {
   private static final class Entry {
     private final RestEmitterConfig config;
     private final AtomicBoolean refreshing = new AtomicBoolean();
+    // Forwards every lookup to the current snapshot, including why a connection does not
+    // resolve: a lambda would only forward get() and drop the conflict the snapshot reports.
     final PlatformInstanceRegistry view =
-        (platform, connectionId) -> current().get(platform, connectionId);
+        new PlatformInstanceRegistry() {
+          @Override
+          public Claim get(@Nonnull String platform, @Nonnull String connectionId) {
+            return current().get(platform, connectionId);
+          }
+
+          @Override
+          public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
+            return current().conflict(platform, connectionId);
+          }
+        };
     // Closed when the entry is evicted; its HTTP client runs on daemon threads, so it does not
     // keep a finished driver alive. An application can still hold an evicted entry's view, so a
     // refresh after eviction fetches with a client it closes at once: no map entry is left to

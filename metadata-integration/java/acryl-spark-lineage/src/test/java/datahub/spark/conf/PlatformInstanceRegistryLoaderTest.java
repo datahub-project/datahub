@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 class PlatformInstanceRegistryLoaderTest {
 
   private static final String PG = "postgres://pg.internal:5432";
+  private static final String SPLIT = "postgres://pg-split.internal:5432";
   private static final String ETAG = "\"v1\"";
 
   private HttpServer server;
@@ -43,10 +44,15 @@ class PlatformInstanceRegistryLoaderTest {
   void start() throws IOException {
     PlatformInstanceRegistryLoader.clearForTesting();
     String key = ConnectionKeys.connectionKey(PG, null).id();
+    String splitKey = ConnectionKeys.connectionKey(SPLIT, null).id();
     byte[] snapshot =
         ("{\"normalizerVersion\":1,\"entries\":[{\"platform\":\"postgres\",\"key\":\""
                 + key
-                + "\",\"instance\":\"pg_core\",\"env\":\"PROD\"}]}")
+                + "\",\"instance\":\"pg_core\",\"env\":\"PROD\"}],"
+                + "\"conflicted\":[{\"platform\":\"postgres\",\"key\":\""
+                + splitKey
+                + "\",\"instance\":\"pg_a\",\"claimedBy\":[\"recipe_a\"],"
+                + "\"conflicts\":[{\"pipeline\":\"recipe_b\",\"instance\":\"pg_b\"}]}]}")
             .getBytes(StandardCharsets.UTF_8);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
@@ -100,6 +106,16 @@ class PlatformInstanceRegistryLoaderTest {
     assertEquals(first, second);
     assertEquals(1, requests.get());
     assertEquals("Bearer secret", authorization.get());
+  }
+
+  @Test
+  void theLoadedRegistrySaysWhyAConflictedConnectionDoesNotResolve() {
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+    String splitKey = ConnectionKeys.connectionKey(SPLIT, null).id();
+
+    assertTrue(registry.lookup(SPLIT, "postgres").isEmpty());
+    String conflict = registry.conflict("postgres", splitKey);
+    assertTrue(conflict != null && conflict.contains("recipe_b"), String.valueOf(conflict));
   }
 
   @Test
