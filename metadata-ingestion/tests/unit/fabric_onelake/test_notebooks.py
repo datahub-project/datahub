@@ -1,7 +1,10 @@
 """Notebook path, fabricGitSource decoding, and dataset emission."""
 
 import base64
+from typing import cast
 from unittest.mock import MagicMock
+
+import pytest
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
@@ -14,6 +17,7 @@ from datahub.ingestion.source.fabric.onelake.notebooks import (
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 from datahub.metadata.schema_classes import SubTypesClass
+from tests.unit.fabric_onelake.conftest import OneLakeSourceFactory
 
 
 def _definition(path: str, source: str) -> dict:
@@ -170,3 +174,24 @@ def test_definition_failure_still_emits_notebook() -> None:
     assert len(datasets) == 1
     assert datasets[0].custom_properties == {"path": "/Shared/analysis"}
     assert source.report.notebooks_scanned == 1
+
+
+@pytest.mark.parametrize("failing_call", ["list_notebooks", "list_folders"])
+def test_failed_notebook_listing_keeps_the_workspace_notebooks(
+    make_onelake_source: OneLakeSourceFactory, failing_call: str
+) -> None:
+    source = make_onelake_source(include_notebooks=True)
+    client = cast(MagicMock, source.client)
+    client.list_folders.return_value = {}
+    client.list_notebooks.return_value = iter([])
+    getattr(client, failing_call).side_effect = RuntimeError("throttled")
+
+    list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
+
+    def urn(name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
+
+    assert source.report.is_kept_from_stale_removal(urn("ws-1.nb-1"))
+    # Tables and other workspaces' notebooks keep normal stale-entity removal.
+    assert not source.report.is_kept_from_stale_removal(urn("ws-1.lh-1.dbo.orders"))
+    assert not source.report.is_kept_from_stale_removal(urn("ws-2.nb-1"))

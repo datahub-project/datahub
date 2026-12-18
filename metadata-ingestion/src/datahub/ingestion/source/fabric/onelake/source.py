@@ -523,17 +523,24 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 exc=e,
                 log=False,
             )
+            # Paths fall back to /<name>, so a folder-based notebook_pattern can
+            # drop notebooks that still exist.
+            self._keep_workspace_notebooks(workspace.id)
 
         try:
             notebooks = list(self.client.list_notebooks(workspace.id))
         except Exception as e:
             self.report.warning(
                 title="Failed to List Notebooks",
-                message="Unable to retrieve notebooks from workspace.",
+                message=(
+                    "Unable to retrieve notebooks from workspace. Notebooks from "
+                    "the last run are kept from stale-entity removal."
+                ),
                 context=f"workspace={workspace.name}",
                 exc=e,
                 log=False,
             )
+            self._keep_workspace_notebooks(workspace.id)
             return
 
         for notebook in notebooks:
@@ -1083,6 +1090,34 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 ).as_urn(),
             ),
         )
+
+    def _keep_workspace_notebooks(self, workspace_id: str) -> None:
+        self.report.keep_from_stale_removal(
+            f"notebooks:{workspace_id}",
+            self._workspace_notebooks_matcher(workspace_id),
+        )
+
+    def _workspace_notebooks_matcher(self, workspace_id: str) -> Callable[[str], bool]:
+        instance_prefix = (
+            f"{self.config.platform_instance}." if self.config.platform_instance else ""
+        )
+        notebook_prefix = f"{instance_prefix}{workspace_id}."
+        platform_urn = make_data_platform_urn(PLATFORM)
+
+        def matches(urn: str) -> bool:
+            if guess_entity_type(urn) != "dataset":
+                return False
+            dataset_urn = DatasetUrn.from_string(urn)
+            if dataset_urn.platform != platform_urn:
+                return False
+            name = dataset_urn.name
+            # A notebook is <workspace>.<notebook>; tables have more parts.
+            return (
+                name.startswith(notebook_prefix)
+                and "." not in name[len(notebook_prefix) :]
+            )
+
+        return matches
 
     def _schema_scope_matcher(
         self, schema_qualified_name: str, schema_container_urn: str
