@@ -1,5 +1,9 @@
+import functools
 import logging
-from typing import Iterable, List, Optional, Tuple
+from typing import Callable, Iterable, List, Optional, Tuple
+from urllib.parse import unquote
+
+from pydantic import BaseModel, ConfigDict
 
 from datahub.emitter.mcp_builder import (
     BucketKey,
@@ -30,11 +34,17 @@ from datahub.ingestion.source.gcs.gcs_utils import (
     get_gcs_prefix,
     is_gcs_uri,
 )
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalSourceReport,
+)
 from datahub.metadata.schema_classes import (
     SchemaFieldClass,
     SchemaFieldDataTypeClass,
     StringTypeClass,
 )
+from datahub.metadata.urns import DatasetUrn
+from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import guess_entity_type
 
 # hide annoying debug errors from py4j
 logging.getLogger("py4j").setLevel(logging.ERROR)
@@ -281,3 +291,85 @@ class ContainerWUCreator:
 
         chain_wus, _ = self._emit_folder_chain(parent_key, base_full_path.split("/"))
         yield from chain_wus
+
+
+# URN names percent-encode `,`, `(` and `)`, and the recipe or the server may
+# lowercase them, so paths are compared decoded and case-folded. Folding can only
+# keep more datasets, never remove more.
+def _comparable_name(name: str) -> str:
+    return unquote(name).casefold()
+
+
+class _ComparableDataset(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    platform: str
+    name: str
+
+
+# The stale-removal handler asks every keep about one URN before moving on, so a
+# small cache parses each URN once.
+@functools.lru_cache(maxsize=1024)
+def _comparable_dataset(urn: str) -> Optional[_ComparableDataset]:
+    try:
+        dataset = DatasetUrn.from_string(urn)
+    except InvalidUrnError:
+        return None
+    return _ComparableDataset(
+        platform=dataset.get_data_platform_urn().platform_name,
+        name=_comparable_name(dataset.name),
+    )
+
+
+def skipped_path_matcher(
+    platform: str, platform_instance: Optional[str], dataset_name_prefix: str
+) -> Callable[[str], bool]:
+    instance_prefix = (
+        _comparable_name(f"{platform_instance}.") if platform_instance else ""
+    )
+    name_prefix = instance_prefix + _comparable_name(dataset_name_prefix)
+
+    def matches(urn: str) -> bool:
+        entity_type = guess_entity_type(urn)
+        if entity_type == "container":
+            # Container URNs hash their path, so they cannot be told apart by path;
+            # all are kept so the skipped datasets keep their browse path.
+            return True
+        if entity_type != "dataset":
+            return False
+        dataset = _comparable_dataset(urn)
+        if dataset is None or dataset.platform != platform:
+            return False
+        if not dataset_name_prefix:
+            return dataset.name.startswith(instance_prefix)
+        return (
+            dataset.name == name_prefix
+            or dataset.name.startswith(name_prefix + "/")
+            # A table named above the skipped folder, as with `{table}/{dept}/` where
+            # the folder skipped is a `{dept}` one, had files there that were not seen.
+            or name_prefix.startswith(dataset.name + "/")
+        )
+
+    return matches
+
+
+def report_skipped_listing(
+    report: StaleEntityRemovalSourceReport,
+    *,
+    title: str,
+    message: str,
+    scope: str,
+    platform: str,
+    platform_instance: Optional[str],
+    dataset_name_prefix: str,
+    exc: Optional[Exception] = None,
+) -> None:
+    report.warning(
+        title=title,
+        message=message,
+        context=scope,
+        exc=exc,
+    )
+    report.keep_from_stale_removal(
+        scope, skipped_path_matcher(platform, platform_instance, dataset_name_prefix)
+    )

@@ -26,11 +26,13 @@ import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.CorpuserUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.container.Container;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataset.DatasetLineageType;
 import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.Upstream;
@@ -42,6 +44,7 @@ import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.entity.TestEntityRegistry;
 import com.linkedin.metadata.graph.GraphFilters;
+import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
 import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
@@ -65,10 +68,13 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.structured.StructuredPropertyDefinition;
+import com.linkedin.structured.StructuredPropertySettings;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.SearchTestUtils;
 import java.net.URISyntaxException;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -942,5 +948,92 @@ public class UpdateGraphIndicesServiceTest {
             ImmutableList.of(new ConjunctiveCriterion().setAnd(criterionArray))));
 
     return filter;
+  }
+
+  private static final Urn RELATIONSHIP_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:governedBy");
+
+  private static void handleRelationshipPropertyEvent(
+      UpdateGraphIndicesService service,
+      ChangeType changeType,
+      String aspectName,
+      RecordTemplate previous,
+      RecordTemplate current) {
+    MetadataChangeLog event =
+        new MetadataChangeLog()
+            .setChangeType(changeType)
+            .setEntityType(Constants.STRUCTURED_PROPERTY_ENTITY_NAME)
+            .setEntityUrn(RELATIONSHIP_PROPERTY_URN)
+            .setAspectName(aspectName);
+    if (previous != null) {
+      event.setPreviousAspectValue(GenericRecordUtils.serializeAspect(previous));
+    }
+    if (current != null) {
+      event.setAspect(GenericRecordUtils.serializeAspect(current));
+    }
+    service.handleChangeEvent(TEST_OP_CONTEXT, event);
+  }
+
+  @Test
+  public void testNoReapWhenFlagDisabled() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        new UpdateGraphIndicesService(mockGraph, true, true, false, Collections.emptyList()),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        urnDefinition(),
+        urnDefinition().setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
+
+    verify(mockGraph, never()).removeEdgesByLifecycleOwner(any(), any());
+  }
+
+  @Test
+  public void testReapOnValueTypeChangedAwayFromUrn() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        urnDefinition(),
+        urnDefinition().setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
+
+    verify(mockGraph, times(1))
+        .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  private static StructuredPropertyDefinition urnDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName("governedBy")
+        .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")))
+        .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn"));
+  }
+
+  @Test
+  public void testPropertyDeleteRemovesItsNode() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.DELETE,
+        Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME,
+        null,
+        null);
+
+    verify(mockGraph, times(1)).removeNode(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  @Test
+  public void testReapOnSettingsDelete() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.DELETE,
+        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+        new StructuredPropertySettings()
+            .setIsRelationship(true)
+            .setRelationshipType(UrnUtils.getUrn("urn:li:relationshipType:custom")),
+        null);
+
+    verify(mockGraph, times(1))
+        .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
   }
 }

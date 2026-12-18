@@ -537,7 +537,7 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
                             ACTION_SEARCH_ACROSS_ENTITIES, entities).withUsageOperation(UsageOperation.SEARCH_QUERY), authorizer, auth, true)
             .withSearchFlags(flags -> searchFlags != null ? searchFlags : new SearchFlags().setFulltext(true));
 
-    List<String> entityList = searchService.getEntitiesToSearch(opContext, entities == null ? Collections.emptyList() : Arrays.asList(entities), count);
+    List<String> entityList = entitiesToSearch(opContext, entities, count);
     if (!EntityAuthorizationUtils.isAPIAuthorizedSearchEntityTypes(opContext, entityList)) {
       throw new RestLiServiceException(
               HttpStatus.S_403_FORBIDDEN, "User is unauthorized to search.");
@@ -546,6 +546,13 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
     List<SortCriterion> sortCriterionList = getSortCriteria(sortCriteria, sortCriterion);
 
     log.debug("GET SEARCH RESULTS ACROSS ENTITIES for {} with query {}", entityList, input);
+    if (entityList.isEmpty() && !namesEntityTypes(entities)) {
+      // The caller may read none of the default types; an empty list would search every type.
+      return RestliUtils.toTask(
+          opContext,
+          () -> searchService.emptySearchResult(start, count),
+          "searchAcrossEntities");
+    }
     if (onlyUnknownEntityTypes(entities, entityList)) {
       // Every requested type is unknown to the registry (e.g. named by a client built for a newer
       // version, after a rollback). An empty list would otherwise mean "search every type".
@@ -640,7 +647,7 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
                             ACTION_SCROLL_ACROSS_ENTITIES, entities).withUsageOperation(UsageOperation.SEARCH_QUERY), authorizer, auth, true)
             .withSearchFlags(flags -> searchFlags != null ? searchFlags : new SearchFlags().setFulltext(true));
 
-    List<String> entityList = searchService.getEntitiesToSearch(opContext, entities == null ? Collections.emptyList() : Arrays.asList(entities), count);
+    List<String> entityList = entitiesToSearch(opContext, entities, count);
     if (!EntityAuthorizationUtils.isAPIAuthorizedSearchEntityTypes(opContext, entityList)) {
       throw new RestLiServiceException(
               HttpStatus.S_403_FORBIDDEN, "User is unauthorized to search.");
@@ -653,6 +660,12 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
         entityList,
         input,
         scrollId);
+    if (entityList.isEmpty() && !namesEntityTypes(entities)) {
+      return RestliUtils.toTask(
+          opContext,
+          () -> searchService.emptyScrollResult(count),
+          "scrollAcrossEntities");
+    }
     if (onlyUnknownEntityTypes(entities, entityList)) {
       // See searchAcrossEntities: never widen a request for unknown types to every type.
       return RestliUtils.toTask(
@@ -1541,8 +1554,30 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
   private static boolean onlyUnknownEntityTypes(
       @Nullable final String[] requested, @Nonnull final List<String> known) {
     return handling().toleratesUnknownEntityAspect()
-        && requested != null
-        && requested.length > 0
+        && namesEntityTypes(requested)
         && known.isEmpty();
+  }
+
+  private static boolean namesEntityTypes(@Nullable final String[] requested) {
+    return requested != null && requested.length > 0;
+  }
+
+  /**
+   * The entity types a cross-entity search or scroll runs over. Types the caller names are kept as
+   * they are, so the type gate still denies an unreadable one. With none named, the default (every
+   * non-empty type) is narrowed to the types the caller may read: one restricted type must not deny
+   * the whole request.
+   */
+  private List<String> entitiesToSearch(
+      @Nonnull final OperationContext opContext,
+      @Nullable final String[] entities,
+      @Nullable final Integer count) {
+    List<String> entityList =
+        searchService.getEntitiesToSearch(
+            opContext, entities == null ? Collections.emptyList() : Arrays.asList(entities), count);
+    if (namesEntityTypes(entities)) {
+      return entityList;
+    }
+    return EntityAuthorizationUtils.filterAPIAuthorizedSearchEntityTypes(opContext, entityList);
   }
 }

@@ -33,7 +33,7 @@ test.describe.skip('add_user', () => {
     await page.getByText('Invite Users').click();
 
     // Get the signup invite link from the dialog
-    const inviteLinkLocator = page.getByText(/signup\?invite_token=\w{32}/);
+    const inviteLinkLocator = page.getByText(/signup#invite_token=\w{32}/);
     await expect(inviteLinkLocator).toBeVisible({ timeout: 15000 });
     const inviteLink = (await inviteLinkLocator.textContent()) ?? '';
 
@@ -100,7 +100,7 @@ test.describe.skip('add_user', () => {
     // eslint-disable-next-line playwright/no-raw-locators -- Ant Design modal close button class; no data-testid on this element
     await page.locator('.ant-modal-close').click();
 
-    const resetLinkLocator = page.getByText(/reset\?reset_token=\w{32}/);
+    const resetLinkLocator = page.getByText(/reset#reset_token=\w{32}/);
     await expect(resetLinkLocator).toBeVisible({ timeout: 15000 });
     const resetLink = (await resetLinkLocator.textContent()) ?? '';
 
