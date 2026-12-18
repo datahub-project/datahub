@@ -306,9 +306,6 @@ jobs:
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
 
-      - name: Report new smoke test duplicates
-        uses: ./.github/actions/jscpd-dup-check
-
       # Ahead of the venv install on purpose: the check is stdlib-only, so it
       # still runs when the install breaks, and it fails in seconds rather
       # than after it.
@@ -339,6 +336,14 @@ jobs:
         run: |
           python ./.github/scripts/check_python_package.py
           ./gradlew :smoke-test:pythonLint
+
+      - name: Report new smoke test duplicates
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/jscpd-dup-check
+
+      - name: Test smoke duplication reporting
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test_smoke_duplicates.sh
 
   python-lint:
     name: python-lint

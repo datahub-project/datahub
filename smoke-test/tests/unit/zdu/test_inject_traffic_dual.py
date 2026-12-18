@@ -6,17 +6,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tests.unit.zdu import traffic_helpers
-from tests.unit.zdu.traffic_helpers import _ctx_with_distinct_indices
+from tests.unit.zdu.traffic_helpers import (
+    ctx_with_distinct_indices as _ctx_with_distinct_indices,
+    traffic_datahub,  # noqa: F401
+    traffic_es,  # noqa: F401
+    traffic_mysql,  # noqa: F401
+)
 from tests.zdu.framework.context import IndexState, TestContext, UpgradeBlockingResult
 from tests.zdu.framework.mysql_client import EbeanAspectV2Row
 from tests.zdu.framework.phases.inject_traffic_dual import InjectTrafficDualPhase
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
-datahub = traffic_helpers.traffic_datahub
-mysql = traffic_helpers.traffic_mysql
-es = traffic_helpers.traffic_es
 
 
 @pytest.fixture

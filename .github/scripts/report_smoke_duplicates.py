@@ -21,8 +21,15 @@ def main():
     pairs = report["duplicates"]
     if totals["sources"] < 1 or len(pairs) != totals["newClones"]:
         raise ValueError("Incomplete jscpd comparison")
+    ranges = []
     for pair in pairs:
         a, b = location(pair["firstFile"]), location(pair["secondFile"])
+        labels = []
+        for (name, start), key in ((a, "firstFile"), (b, "secondFile")):
+            end = int(pair[key]["end"])
+            name = name.replace("`", "%60")
+            labels.append(f"`{name}:L{start}-L{end}`")
+        ranges.append(f"- {labels[0]} ↔ {labels[1]}")
         for (path, line), (other, start) in ((a, b), (b, a)):
             path = path.replace(":", "%3A").replace(",", "%2C")
             print(f"::warning file={path},line={line}::New duplicate with {other}:{start}")
@@ -38,6 +45,8 @@ def main():
     if os.getenv("GITHUB_ACTIONS") == "true":
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
             output.write(summary)
+            if ranges:
+                output.write("\n" + "\n".join(ranges) + "\n")
 
 
 if __name__ == "__main__":

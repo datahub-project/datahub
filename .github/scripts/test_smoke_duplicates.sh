@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Integration test with a real scanner and disposable history.
+# Run from the repository root. Integration test with a real scanner and disposable history.
 set -euo pipefail
 repo=$(mktemp -d)
-trap 'find "$repo" -depth -delete' EXIT
+trap 'rm -rf -- "$repo"' EXIT
 mkdir -p "$repo/.github/scripts" "$repo/smoke-test/venv"
 cp .jscpd.json .github/actions/jscpd-dup-check/check.sh "$repo/"
 cp .github/scripts/{check_smoke_duplicates.sh,report_smoke_duplicates.py} "$repo/.github/scripts/"
@@ -31,6 +31,21 @@ bash check.sh > log
 test "$(grep -c '^::warning file=smoke-test/' log)" = 2
 grep -q 'b%2Cc.py,line=1' log
 grep -q 'New pairs: 1' summary
+grep -Eq 'a.py:L1-L[0-9]+.*↔.*b,c.py:L1-L[0-9]+|b,c.py:L1-L[0-9]+.*↔.*a.py:L1-L[0-9]+' summary
+bash .github/scripts/check_smoke_duplicates.sh --inventory > inventory.json
+python3 -c 'import json; assert len(json.load(open("inventory.json"))["duplicates"]) == 1'
+# Six pairs exceed the per-step allowance of ten annotations.
+python3 - <<'PYTHON'
+import json
+with open("inventory.json") as source:
+    report = json.load(source)
+report["duplicates"] *= 6
+report["statistics"]["total"].update(clones=6, newClones=6)
+with open("many.json", "w") as output:
+    json.dump(report, output)
+PYTHON
+GITHUB_STEP_SUMMARY="$repo/many" python3 .github/scripts/report_smoke_duplicates.py many.json "$PR_BASE" > log
+test "$(grep -c '↔' many)" = 6
 git add 'smoke-test/b,c.py'
 git commit -qm copy
 git switch -q main
@@ -38,7 +53,7 @@ git commit --allow-empty -qm advance
 parent=$(git rev-parse HEAD)
 git merge -q --no-ff topic -m merge
 bash check.sh > log
-grep -q '^::warning::PR base differs' log
+grep -q '^PR base differs' log
 grep -q "BASE=$parent " log
 BASE=HEAD bash .github/scripts/check_smoke_duplicates.sh | grep -q 'New pairs: 0'
 sed -i '15s/transform/replace/' smoke-test/a.py

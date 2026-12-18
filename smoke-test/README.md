@@ -372,7 +372,7 @@ From the repository root with Git, Python 3 and [uv](https://docs.astral.sh/uv/)
 
 ```bash
 bash .github/scripts/check_smoke_duplicates.sh
-BASE=origin/master bash .github/scripts/check_smoke_duplicates.sh
+BASE=$(git merge-base origin/master HEAD) bash .github/scripts/check_smoke_duplicates.sh
 bash .github/scripts/check_smoke_duplicates.sh --inventory > /tmp/smoke-clones.json
 ```
 

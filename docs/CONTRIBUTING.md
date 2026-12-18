@@ -2,8 +2,6 @@
 
 We always welcome contributions to help make DataHub better. Take a moment to read this document if you would like to contribute.
 
-For smoke test Python changes, run `bash .github/scripts/check_smoke_duplicates.sh` from the root with uv installed. Set `BASE=origin/master` for a branch comparison or pass `--inventory` for all pairs. See the [smoke test guide](https://github.com/datahub-project/datahub/blob/master/smoke-test/README.md#check-for-duplicated-python-code) for details.
-
 ## Setting Up Your Development Environment
 
 To build DataHub from source and run your local changes:

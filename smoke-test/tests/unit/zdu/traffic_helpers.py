@@ -6,7 +6,7 @@ from tests.zdu.framework.context import IndexState, TestContext, UpgradeBlocking
 from tests.zdu.framework.mysql_client import EbeanAspectV2Row
 
 
-def _ctx_with_distinct_indices() -> TestContext:
+def ctx_with_distinct_indices() -> TestContext:
     ctx = TestContext()
     ctx.upgrade_blocking = UpgradeBlockingResult(
         indices=[
@@ -22,12 +22,12 @@ def _ctx_with_distinct_indices() -> TestContext:
     return ctx
 
 
-@pytest.fixture
+@pytest.fixture(name="datahub")
 def traffic_datahub() -> MagicMock:
     return MagicMock()
 
 
-@pytest.fixture
+@pytest.fixture(name="mysql")
 def traffic_mysql() -> MagicMock:
     m = MagicMock()
     m.get_aspect_raw.return_value = EbeanAspectV2Row(
@@ -42,7 +42,7 @@ def traffic_mysql() -> MagicMock:
     return m
 
 
-@pytest.fixture
+@pytest.fixture(name="es")
 def traffic_es() -> MagicMock:
     m = MagicMock()
     m.get_doc.return_value = {"urn": "placeholder"}

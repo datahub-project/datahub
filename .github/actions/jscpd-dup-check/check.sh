@@ -9,7 +9,7 @@ BASE=$PR_BASE
 if [[ $(wc -w <<< "$parents") == 2 ]]; then
   BASE=$first
   if [[ "$BASE" != "$PR_BASE" ]]; then
-    echo "::warning::PR base differs from merge parent. Using the checked-out merge's first parent."
+    echo "PR base differs from merge parent. Using the checked-out merge's first parent."
   fi
 fi
 if [[ ! $BASE =~ ^[0-9a-f]{40}$ || "$BASE" == "$(git rev-parse HEAD)" ]]; then
