@@ -40,6 +40,10 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     lakehouses_scanned: int = 0
     warehouses_scanned: int = 0
     schemas_scanned: int = 0
+    shortcuts_found: int = 0
+    # Shortcut origins linked at table level only: this run did not ingest
+    # them, so their columns are unknown.
+    shortcut_upstreams_not_ingested: LossyList[str] = field(default_factory=LossyList)
 
     # Filtered entities
     filtered_workspaces: LossyList[str] = field(default_factory=LossyList)

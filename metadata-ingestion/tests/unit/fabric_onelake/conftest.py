@@ -135,6 +135,10 @@ class FakeOneLakeClient:
             ]
         )
 
+    def list_shortcuts(self, workspace_id: str, item_id: str) -> Iterator[dict]:
+        self.calls.append("shortcuts")
+        return iter([])
+
     def get(self, endpoint: str) -> requests.Response:
         self.calls.append(f"get {endpoint}")
         if self.item_error is not None:
