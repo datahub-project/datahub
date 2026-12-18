@@ -1,0 +1,169 @@
+package com.linkedin.metadata.entity.versioning.snapshot;
+
+import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+/**
+ * Shared lookup: "is this URN a version snapshot (or a snapshot's column copy), and whose HEAD is
+ * it?", answered from the marker on the stored KEY row's system metadata (see {@link
+ * VersionSnapshotMarker}). Static so that any caller holding an {@link OperationContext} (the
+ * retriever context of a validator, a listener, a resolver) can use it without wiring a bean.
+ *
+ * <p>Cost control, in order:
+ *
+ * <ol>
+ *   <li>Cheap pre-filter, no I/O: only URNs whose string contains {@link
+ *       VersionSnapshotMarker#URN_SEPARATOR} and whose entity type is snapshottable (its registry
+ *       spec has {@code versionProperties}, or it is a {@code schemaField} whose parent URN
+ *       contains the separator) are ever looked up. The separator is only a pre-filter; the marker
+ *       decides. A live entity whose name happens to contain it costs one lookup per call and is
+ *       never cached as a snapshot.
+ *   <li>Positive cache, forever: snapshots are immutable, so a URN once seen marked stays marked.
+ *       Bounded to {@value #MAX_CACHE_ENTRIES} entries (least recently used are evicted). The cache
+ *       is per JVM and is cleared for a URN only by {@link #forget}, which the hard-delete path
+ *       calls on the pod that deletes. A hard delete on another pod leaves a stale positive here
+ *       until eviction or restart, for reads as well as writes: if a live entity is later created
+ *       at the same URN, this pod still reports it as a snapshot. Correctness of writes relies on
+ *       the write validator, not on this cache. Negative results are NOT cached across calls (a
+ *       snapshot may be created right after); within one {@code snapshotsAmong} call each URN is
+ *       read once.
+ *   <li>Misses go to primary storage in one batched read per entity type.
+ * </ol>
+ *
+ * <p>Failure mode: a URN that cannot be read is reported as not a snapshot (callers that need the
+ * strict answer for writes must also rely on the write validator).
+ */
+public final class VersionSnapshotMarkers {
+
+  /** Upper bound of the positive cache. */
+  public static final int MAX_CACHE_ENTRIES = 100_000;
+
+  /** snapshot URN -> HEAD URN string, or "" when the key row carries no HEAD pointer. */
+  private static final Cache<Urn, String> POSITIVE =
+      Caffeine.newBuilder().maximumSize(MAX_CACHE_ENTRIES).build();
+
+  private VersionSnapshotMarkers() {}
+
+  /** True when {@code urn} is a snapshot or snapshot column copy. */
+  public static boolean isSnapshot(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
+    return !snapshotsAmong(ctx, Set.of(urn)).isEmpty();
+  }
+
+  /**
+   * The subset of {@code urns} that are snapshots or snapshot column copies. Reads at most one
+   * batch per entity type, only for URNs that pass the pre-filter and miss the cache.
+   */
+  @Nonnull
+  public static Set<Urn> snapshotsAmong(
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+    return lookup(ctx, urns).keySet();
+  }
+
+  /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */
+  @Nonnull
+  private static Map<Urn, String> lookup(
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+    final Map<Urn, String> result = new HashMap<>();
+    final Map<String, Set<Urn>> toRead = new HashMap<>();
+    final EntityRegistry registry = ctx.getEntityRegistry();
+    for (Urn urn : urns) {
+      if (!mightBeSnapshot(registry, urn)) {
+        continue;
+      }
+      final String cached = POSITIVE.getIfPresent(urn);
+      if (cached != null) {
+        result.put(urn, cached);
+      } else {
+        toRead.computeIfAbsent(urn.getEntityType(), k -> new HashSet<>()).add(urn);
+      }
+    }
+    if (toRead.isEmpty()) {
+      return result;
+    }
+    final OperationContext primary = ctx.withReadPreference(ReadPreference.PRIMARY);
+    for (Map.Entry<String, Set<Urn>> entry : toRead.entrySet()) {
+      final String keyAspect = registry.getEntitySpec(entry.getKey()).getKeyAspectName();
+      final Map<Urn, Set<String>> request = new HashMap<>();
+      entry.getValue().forEach(urn -> request.put(urn, Set.of(keyAspect)));
+      final Map<Urn, Map<String, SystemAspect>> stored =
+          ctx.getAspectRetriever().getLatestSystemAspects(primary, request);
+      for (Urn urn : entry.getValue()) {
+        final SystemAspect key = stored.getOrDefault(urn, Map.of()).get(keyAspect);
+        if (key != null && VersionSnapshotMarker.hasMarker(key.getSystemMetadata())) {
+          final Urn head = VersionSnapshotMarker.headOf(key.getSystemMetadata());
+          remember(urn, head);
+          result.put(urn, head == null ? "" : head.toString());
+        }
+      }
+    }
+    return result;
+  }
+
+  /** {@code urns} without the snapshots and column copies among them. */
+  @Nonnull
+  public static Set<Urn> dropSnapshots(
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+    final Set<Urn> snapshots = snapshotsAmong(ctx, urns);
+    final Set<Urn> kept = new HashSet<>(urns);
+    kept.removeAll(snapshots);
+    return kept;
+  }
+
+  /**
+   * The HEAD of a snapshot (for a column copy, HEAD's column URN), from the key row's {@code
+   * versionSnapshotHead}. Empty for a non-snapshot or a marked row without a HEAD pointer.
+   */
+  @Nonnull
+  public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
+    final String head = lookup(ctx, Set.of(urn)).get(urn);
+    return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
+  }
+
+  /** Pre-filter only: false means certainly not a snapshot, true means "look it up". */
+  public static boolean mightBeSnapshot(@Nonnull EntityRegistry registry, @Nonnull Urn urn) {
+    if (!urn.toString().contains(VersionSnapshotMarker.URN_SEPARATOR)) {
+      return false;
+    }
+    if (SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType())) {
+      return urn.getEntityKey().size() > 0
+          && urn.getEntityKey().get(0).contains(VersionSnapshotMarker.URN_SEPARATOR);
+    }
+    return registry
+        .findEntitySpec(urn.getEntityType())
+        .map(spec -> spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME))
+        .orElse(false);
+  }
+
+  /** Records a URN just written as a snapshot (the create path may call this to warm the cache). */
+  public static void remember(@Nonnull Urn snapshotUrn, @Nullable Urn head) {
+    POSITIVE.put(snapshotUrn, head == null ? "" : head.toString());
+  }
+
+  /** Drops a URN from the positive cache (its key row was hard-deleted). */
+  public static void forget(@Nonnull Urn urn) {
+    POSITIVE.invalidate(urn);
+  }
+
+  /** Test hook: forget everything cached. */
+  public static void clearCache() {
+    POSITIVE.invalidateAll();
+  }
+}

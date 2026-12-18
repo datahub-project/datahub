@@ -1,6 +1,7 @@
 package io.datahubproject.metadata.context;
 
 import java.util.Optional;
+import javax.annotation.Nullable;
 import lombok.Builder;
 import lombok.Getter;
 
@@ -19,11 +20,16 @@ public class ValidationContext implements ContextInterface {
   // deletes, since a rollback removes rows in no particular order)
   private final boolean isRollbackDeletion;
 
+  // Name of the server component whose writes may touch version snapshots.
+  // Set only by server code through VersionSnapshotWriters.markExempt; never from a request.
+  @Nullable private final String snapshotWriterExemption;
+
   @Override
   public Optional<Integer> getCacheKeyComponent() {
     return Optional.of(
         (alternateValidation ? 1 : 0)
             + (isRemediationDeletion ? 2 : 0)
-            + (isRollbackDeletion ? 4 : 0));
+            + (isRollbackDeletion ? 4 : 0)
+            + (snapshotWriterExemption != null ? 8 : 0));
   }
 }
