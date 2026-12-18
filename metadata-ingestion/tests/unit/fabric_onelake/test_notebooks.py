@@ -633,3 +633,18 @@ SELECT 1
     assert logic is not None
     assert "-- # Daily load" in logic
     assert "-- -- # Daily load" not in logic
+
+
+def test_indented_first_line_of_a_cell_keeps_its_indentation() -> None:
+    source = """# CELL ********************
+
+for table in tables:
+
+# CELL ********************
+
+    spark.read.table(table).show()
+    print(table)
+"""
+    logic = notebook_view_logic(source, "python")
+    assert logic is not None
+    assert "\n    spark.read.table(table).show()\n    print(table)" in logic
