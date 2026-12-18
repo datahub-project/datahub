@@ -23,6 +23,7 @@ from sqlglot import exp
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
+from datahub.configuration.env_vars import SchemaResolverVersion
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -83,7 +84,6 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
     SchemaResolverReport,
-    SchemaResolverVersion,
 )
 from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.split_statements import split_statements
