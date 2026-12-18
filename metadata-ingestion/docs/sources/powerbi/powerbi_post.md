@@ -146,6 +146,8 @@ In `workspace_apis` mode, anything that would leave entities missing from a run 
 - A dataflow mashup member that cannot be split out of the mashup (`Dataflow Query Not Parsed`), since it may define a load-enabled entity. A query whose M expression does not parse is only a warning.
 - Every semantic-model definition in the run failing (`No Item Definitions Fetched`).
 
+In `admin_scan` mode, a workspace scan that fails or times out is a failure (`Incomplete Scan Metadata`), since the scan is where the batch's datasets come from. Without admin API access it is a warning, and so is a workspace the scan leaves out.
+
 Other problems, such as a report definition that cannot be fetched (outside the visuals case above), a DAX reference or Fabric endpoint that does not resolve, or a dataflow outside `workspace_id_pattern`, are warnings in the ingestion report, each with a title naming the cause. With `enrich_from_item_definitions`, definition failures are warnings too, since the scan already provided the entities; only the visuals case above stays a failure.
 
 #### Lineage
@@ -476,7 +478,8 @@ Personal workspaces are named after their owner. Unless `workspace_type_filter` 
 
 - Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
 - Lineage quality depends on available model metadata and supported query/source patterns.
-- Large tenants with many workspaces can require longer extraction windows.
+- PowerBI limits admin scans per tenant: 500 scans started and 500 results fetched an hour, with at most 100 workspaces per scan. The default `scan_batch_size` of 100 keeps a 10,000-workspace tenant at about 100 scans a run. Other tools that use the scanner API, such as Microsoft Purview, share the same hourly limit, so schedule ingestion away from them. Raise `scan_timeout` if large batches time out.
+- Without `admin_apis_only`, only workspaces the service principal is a member of are listed, and a service principal can be a member of at most 1,000 workspaces. Use `admin_apis_only` to ingest every workspace in a larger tenant.
 
 ### Troubleshooting
 

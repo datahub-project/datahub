@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### PowerBI: scans 100 workspaces at a time by default ([#22346](https://github.com/datahub-project/datahub/pull/22346))
+
+**Before:** the PowerBI source scanned one workspace per admin scan (`scan_batch_size: 1`) and waited 60 seconds for each scan (`scan_timeout: 60`).
+
+**Now:** it scans 100 workspaces per scan, PowerBI's maximum, and waits up to 300 seconds. PowerBI allows 500 scans an hour per tenant, so tenants with more than about 500 workspaces no longer hit that limit. A scan that fails or times out now affects every workspace in its batch. A scan that fails or times out is now reported as a failure rather than a warning, so that run doesn't remove stale entities. A service principal without admin API access, or a workspace the scan leaves out, still gets a warning.
+
+**Action:** none for most recipes. To keep the old behaviour, set `scan_batch_size: 1` and `scan_timeout: 60`. If scans time out, raise `scan_timeout`.
+
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 
 **Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance

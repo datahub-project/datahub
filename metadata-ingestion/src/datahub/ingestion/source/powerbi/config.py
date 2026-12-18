@@ -816,15 +816,18 @@ class PowerBiDashboardSourceConfig(
     )
     # timeout for meta-data scanning
     scan_timeout: int = pydantic.Field(
-        default=60,
+        default=300,
         description="Seconds to wait for a PowerBI admin scan to complete, and, with "
         "`metadata_api_mode: workspace_apis`, for each Fabric getDefinition operation.",
     )
     scan_batch_size: int = pydantic.Field(
-        default=1,
+        default=100,
         gt=0,
         le=100,
-        description="batch size for sending workspace_ids to PBI, 100 is the limit",
+        description="Number of workspaces sent to each PowerBI admin scan. PowerBI accepts "
+        "at most 100 and allows 500 scans an hour per tenant, so smaller batches hit that "
+        "limit on large tenants. Raise `scan_timeout` with larger batches, since they "
+        "take longer to complete.",
     )
     workspace_id_as_urn_part: bool = pydantic.Field(
         default=False,

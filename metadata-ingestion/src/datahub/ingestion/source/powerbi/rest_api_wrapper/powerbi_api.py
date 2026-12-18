@@ -122,6 +122,7 @@ from datahub.utilities.file_backed_collections import (
 # Logger instance
 logger = logging.getLogger(__name__)
 
+
 VISUALS_LOST_NOT_FETCHED = "definition not fetched"
 VISUALS_LOST_NOT_PARSED = "definition not parsed"
 VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
@@ -912,13 +913,17 @@ class PowerBiAPI:
             scan_id = self.__admin_api_resolver.create_scan_job(
                 workspace_ids=workspace_ids
             )
-        except Exception:
-            e = self.log_http_error(message="Unable to fetch get scan result.")
-            if data_resolver.is_permission_error(cast(Exception, e)):
-                logger.warning(
-                    "Dataset lineage can not be ingestion because this user does not have access to the PowerBI Admin "
-                    "API. "
-                )
+        except Exception as e:
+            self.log_http_error(message="Unable to fetch get scan result.")
+            # Denied admin access is how the recipe is set up, so it returns no
+            # result like an empty scan; any other error is raised so the
+            # Phase 1 handler reports it as a failure.
+            if not data_resolver.is_permission_error(e):
+                raise
+            logger.warning(
+                "Dataset lineage can not be ingestion because this user does not have access to the PowerBI Admin "
+                "API. "
+            )
             return None
 
         logger.debug("Waiting for scan to complete")
@@ -2631,22 +2636,18 @@ class PowerBiAPI:
         scan_result = self._get_scan_result(list(workspaces_by_id))
         excluded_ids: Set[str] = set()
         if not scan_result:
-            # _get_scan_result returns None when create_scan_job raises any
-            # exception (HTTP/permission/network/etc., logged via
-            # log_http_error) and may also return an empty payload from the
-            # admin API. We cannot distinguish these here, so surface a
-            # cause-neutral per-workspace warning. Scan timeouts and
-            # result-fetch failures propagate as exceptions instead and are
-            # handled by the Phase 1 try/except in get_workunits_internal.
+            # Denied admin access, or a scan that succeeded without returning
+            # these workspaces. Like a workspace left out of a larger scan this
+            # is a warning, since it can hold on every run; scan errors and
+            # timeouts raise to the Phase 1 handler as failures instead.
             for ws in workspaces:
                 self.__reporter.warning(
                     title="Incomplete Scan Metadata",
                     message=(
                         "Scan returned no metadata for this workspace; it "
-                        "will be ingested without scan-derived metadata "
-                        "(endorsements, app, fabric artifacts, "
-                        "cross-workspace dataset lineage). Check logs for "
-                        "any underlying HTTP or scan error."
+                        "will be ingested without its datasets, schema or "
+                        "lineage. Check logs for any underlying HTTP or "
+                        "scan error."
                     ),
                     context=f"workspace={ws.name} id={ws.id}",
                 )
@@ -2715,10 +2716,9 @@ class PowerBiAPI:
                 }
             )
 
-        # Surface workspaces the scan API silently omitted. They still reach
-        # Phase 2 with empty scan metadata, but ingesters need visibility into
-        # the gap so they can investigate (typically an admin API permissions
-        # issue or a transient scan failure).
+        # A warning, unlike a failed scan: a workspace the scanner always leaves
+        # out would otherwise fail every run and stop stale-entity removal for
+        # the whole tenant.
         missing_ids = set(workspaces_by_id) - returned_ids - excluded_ids
         for missing_id in missing_ids:
             missing_ws = workspaces_by_id[missing_id]
@@ -2726,8 +2726,8 @@ class PowerBiAPI:
                 title="Incomplete Scan Metadata",
                 message=(
                     "Workspace was requested but not present in the scan "
-                    "response; downstream metadata (endorsements, app, "
-                    "dataset lineage) may be incomplete for this workspace."
+                    "response; it will be ingested without its datasets, "
+                    "schema or lineage."
                 ),
                 context=f"workspace={missing_ws.name} id={missing_id}",
             )

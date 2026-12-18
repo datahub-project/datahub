@@ -805,7 +805,7 @@ class AdminAPIResolver(DataResolverBase):
 
         res = self._request_session.post(
             scan_create_endpoint,
-            data=request_body,
+            json=request_body,
             params={
                 "datasetExpressions": True,
                 "datasetSchema": True,
