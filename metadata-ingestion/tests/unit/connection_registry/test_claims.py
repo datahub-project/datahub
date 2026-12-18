@@ -518,6 +518,57 @@ def test_two_servers_that_end_up_on_one_instance_are_warned_about() -> None:
     assert list(same_server.claims_shared_instance) == []
 
 
+def _converged_on_two_servers() -> _FakeGraph:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
+    _run(graph, _claim("prod_b", ("snowflake:account:two",)), pipeline="second")
+    _run(graph, _claim("prod_b", ("snowflake:account:one",)), pipeline="first")
+    _run(graph, _claim("prod_b", ("snowflake:account:two",)), pipeline="second")
+    return graph
+
+
+def test_the_joining_server_is_warned_on_every_run() -> None:
+    graph = _converged_on_two_servers()
+
+    report = _run(
+        graph, _claim("prod_b", ("snowflake:account:two",)), pipeline="second"
+    )
+
+    assert len(report.claims_shared_instance) == 1
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert list(stored.fingerprints) == ["snowflake:account:one"]
+
+
+def test_a_server_that_split_off_after_joining_turns_the_claim_off() -> None:
+    graph = _converged_on_two_servers()
+
+    _run(graph, _claim("prod_c", ("snowflake:account:two",)), pipeline="second")
+
+    stored = graph.store[_claim("prod_b").key.urn][0]
+    assert stored.instance is not None and stored.instance.endswith(",prod_b)")
+    assert is_conflicted(stored)
+
+
+def test_a_server_that_dropped_its_instance_after_joining_turns_the_claim_off() -> None:
+    graph = _converged_on_two_servers()
+
+    _run(graph, _claim(None, ("snowflake:account:two",)), pipeline="second")
+
+    assert is_conflicted(graph.store[_claim("prod_b").key.urn][0])
+
+
+def test_the_only_holder_pointing_at_a_new_server_is_not_warned() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
+
+    report = _run(graph, _claim("prod_a", ("snowflake:account:two",)), pipeline="first")
+
+    assert list(report.claims_shared_instance) == []
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert list(stored.fingerprints) == ["snowflake:account:two"]
+    assert not is_disputed(stored)
+
+
 def test_the_same_server_under_another_instance_keeps_the_claim() -> None:
     graph = _FakeGraph()
     _run(graph, _claim("prod_a", ("snowflake:account:one",)), pipeline="first")
