@@ -231,6 +231,23 @@ When a request meets a server error, a timeout, a dropped connection or a failed
 
 - **(Python SDK / Ingestion)** The REST and Kafka emitters now reject an `entityUrn` that `Urn.from_string` cannot parse, raising `InvalidUrnError` before the write is sent. Previously such a URN was accepted by GMS — which only rejects reserved characters inside URN components when `STRICT_URN_VALIDATION_ENABLED` is enabled, and that defaults to false — then persisted, after which every typed-URN read of that entity failed forever with nothing surfaced at write time. The guard parses with `Urn.from_string`, so it accepts exactly what a reader accepts and can only reject URNs that were already unreadable. Two shapes are affected in practice: reserved characters (`(`, `)`, `,`, `␟`) left unencoded inside an id, and structurally malformed URNs such as a dataset URN whose platform component is not a `dataPlatform` URN. Reading an already-persisted bad URN, constructing a `MetadataChangeProposalWrapper` from it, and soft-deleting it (a `Status(removed=True)` write) are deliberately unaffected, so migration tooling, `datahub delete` and stateful ingestion's stale-entity removal can still handle existing entities. The pgQueue emitter applies the same check. **Action:** build URNs with the typed classes (`DatasetUrn(...)`, `DashboardUrn(...)`) or the `make_*_urn` builders, which URL-encode reserved characters for you, rather than assembling URN strings by hand.
 
+### Trino: column lineage to connector sources uses the source's column casing ([#17664](https://github.com/datahub-project/datahub/pull/17664))
+
+Trino reports column names in lowercase. Column-level lineage from a Trino dataset to its
+connector source (for example Iceberg) reused those names, so for a source with mixed-case
+columns the lineage pointed at columns that do not exist there. Trino ingestion now reads the
+source dataset's schema from DataHub and uses its column names. A field nested in a `ROW`,
+`ARRAY` or `MAP` column takes the casing of its column; the nested part of its name stays
+lowercase, as before.
+
+This needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) and the source
+dataset already ingested. Otherwise the Trino column name is used, as before. A Trino column
+with no single matching column on the source gets no column-level lineage, and the ingestion
+report lists it in a warning.
+
+**Action:** none. Ingest the connector source before or alongside Trino. Re-running Trino
+ingestion after the upgrade replaces the column lineage emitted earlier.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
