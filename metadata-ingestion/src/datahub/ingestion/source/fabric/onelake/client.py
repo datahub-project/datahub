@@ -379,7 +379,13 @@ class OneLakeClient(BaseFabricClient):
         runs: List[FabricJobInstance] = []
         for job_instance in self.list_item_job_instances(workspace_id, notebook_id):
             if job_instance.start_time_utc:
-                run_start = parse_iso_datetime(job_instance.start_time_utc)
+                try:
+                    run_start = parse_iso_datetime(job_instance.start_time_utc)
+                except (AttributeError, TypeError, ValueError):
+                    # Keep the run so later runs of the notebook are not lost;
+                    # the caller skips it and reports the bad timestamp.
+                    runs.append(job_instance)
+                    continue
                 if run_start < lookback_window_start:
                     break
             runs.append(job_instance)

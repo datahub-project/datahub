@@ -5,6 +5,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from datahub.ingestion.source.fabric.common.models import (
+    FabricJobInstance,
+    ItemJobStatus,
+)
 from datahub.ingestion.source.fabric.common.urn_generator import make_onelake_urn
 from datahub.ingestion.source.fabric.onelake.client import (
     _SPARK_SQL_MAX_PAGES,
@@ -483,3 +487,33 @@ Location: InMemoryFileIndex[{_onelake("Tables/orders/" + internal)}]
             SparkTableRef(workspace_id=WS, item_id=LH, table="orders", schema=None)
         }
     }
+
+
+def test_notebook_runs_keep_going_past_an_unreadable_start_time() -> None:
+    def run(run_id: str, start: str) -> FabricJobInstance:
+        return FabricJobInstance(
+            id=run_id,
+            item_id="nb-1",
+            workspace_id="ws-1",
+            status=ItemJobStatus.COMPLETED,
+            start_time_utc=start,
+        )
+
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.list_item_job_instances = MagicMock(  # type: ignore[method-assign]
+        return_value=iter(
+            [
+                run("bad", "not-a-timestamp"),
+                # The API returns JSON as-is, so a non-string start can reach here.
+                run("number", 1760252400),  # type: ignore[arg-type]
+                run("recent", "2026-10-12T07:00:00Z"),
+                run("old", "2026-01-01T00:00:00Z"),
+            ]
+        )
+    )
+
+    runs = client.get_notebook_runs(
+        "ws-1", "nb-1", datetime(2026, 10, 1, tzinfo=timezone.utc)
+    )
+
+    assert [r.id for r in runs] == ["bad", "number", "recent"]
