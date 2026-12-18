@@ -2428,19 +2428,23 @@ def test_tag_prefix_reaches_schema_assertion_field_tags(
     src = _make_source(tmp_path, path=str(contract_file), tag_prefix="odcs.")
     workunits = list(src.get_workunits_internal())
 
-    schema_assertions = [
+    def field_tags(schema: SchemaMetadataClass) -> Dict[str, Set[str]]:
+        return {
+            f.fieldPath: {t.tag for t in (f.globalTags.tags if f.globalTags else [])}
+            for f in schema.fields
+        }
+
+    [dataset_schema] = _aspects_of(workunits, SchemaMetadataClass)
+    [schema_assertion] = [
         info.schemaAssertion
         for info in _aspects_of(workunits, AssertionInfoClass)
         if info.schemaAssertion is not None
     ]
-    assert schema_assertions
-    tags = {
-        t.tag
-        for sa in schema_assertions
-        for f in sa.schema.fields
-        for t in (f.globalTags.tags if f.globalTags else [])
-    }
-    assert tags == {"urn:li:tag:odcs.uid"}
+    column_tags = field_tags(dataset_schema)
+    # The assertion pins the dataset's columns, so its tags must be the same
+    # entities; the prefixed urn guards against both sides losing the prefix.
+    assert field_tags(schema_assertion.schema) == column_tags
+    assert set().union(*column_tags.values()) == {"urn:li:tag:odcs.uid"}
 
 
 def _field_assertion_paths(workunits: List) -> Set[str]:
