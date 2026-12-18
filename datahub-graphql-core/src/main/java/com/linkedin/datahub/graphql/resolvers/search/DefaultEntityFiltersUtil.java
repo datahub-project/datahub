@@ -1,6 +1,8 @@
 package com.linkedin.datahub.graphql.resolvers.search;
 
 import static com.linkedin.metadata.Constants.DOCUMENT_ENTITY_NAME;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
+import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -17,6 +19,7 @@ import com.linkedin.metadata.search.AggregationMetadataArray;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,14 +37,8 @@ import javax.annotation.Nullable;
  * entity types may have default filters that should be applied. This utility ensures those filters
  * only affect the target entity types without excluding other entities from search results.
  *
- * <p>Currently supports default filters for: - DOCUMENT: Shows only published documents using a
- * two-clause OR filter consistent with the MCP tool's anchor filter pattern:
- *
- * <ol>
- *   <li>lifecycleStage = PUBLISHED (new field present and published)
- *   <li>lifecycleStage IS_NULL AND state != UNPUBLISHED (legacy fallback; non-document entities
- *       also pass through this clause)
- * </ol>
+ * <p>Document publication and placement rules only apply to documents. Other types, such as
+ * metrics, can have their own visible lifecycle stages.
  */
 public class DefaultEntityFiltersUtil {
 
@@ -143,9 +140,9 @@ public class DefaultEntityFiltersUtil {
       return baseFilter;
     }
 
-    // Build default filter for documents (uses negated conditions so non-documents pass through)
+    ConjunctiveCriterion otherEntities = otherEntityBranch(entityTypes);
     Filter documentDefaults =
-        buildDocumentDefaultFilter(applyShowInGlobalContext, canManageDocuments);
+        buildDefaultFilter(applyShowInGlobalContext, canManageDocuments, otherEntities);
 
     if (baseFilter == null || !baseFilter.hasOr() || baseFilter.getOr().isEmpty()) {
       return documentDefaults;
@@ -154,7 +151,7 @@ public class DefaultEntityFiltersUtil {
     // Placement is not an access rule, so a caller branch that filters on showInGlobalContext gets
     // the defaults without the placement clause. A filter on state or lifecycleStage lifts nothing,
     // since the published-document default controls who sees unpublished documents.
-    Filter withoutPlacement = buildDocumentDefaultFilter(false, canManageDocuments);
+    Filter withoutPlacement = buildDefaultFilter(false, canManageDocuments, otherEntities);
     List<ConjunctiveCriterion> combined = new ArrayList<>();
     for (ConjunctiveCriterion branch : baseFilter.getOr()) {
       combined.addAll(
@@ -252,20 +249,29 @@ public class DefaultEntityFiltersUtil {
     return Set.copyOf(fields);
   }
 
-  /**
-   * Builds default filter for documents in cross-entity search. Mirrors the MCP tool's anchor
-   * filter pattern: {@code lifecycleStage = PUBLISHED OR (lifecycleStage IS NULL AND state !=
-   * UNPUBLISHED)}.
-   *
-   * <p>Clause 1 matches documents with the new lifecycleStage field set to PUBLISHED. Clause 2
-   * handles legacy documents (no lifecycleStage) and non-document entities (both fields absent —
-   * negated EQUAL and IS_NULL both succeed when the field does not exist).
-   *
-   * @param applyShowInGlobalContext Whether to filter out showInGlobalContext=false documents
-   * @return Filter with document defaults
-   */
-  private static Filter buildDocumentDefaultFilter(
-      boolean applyShowInGlobalContext, boolean canManageDocuments) {
+  @Nullable
+  private static ConjunctiveCriterion otherEntityBranch(List<String> entityTypes) {
+    List<String> others =
+        entityTypes.stream().filter(type -> !DOCUMENT_ENTITY_NAME.equals(type)).toList();
+    if (others.isEmpty()) {
+      return null;
+    }
+
+    CriterionArray criteria =
+        new CriterionArray(buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, others));
+    // ES skips its hidden-stage default when any branch filters on lifecycleStage, including
+    // the publication clauses below. Keep the same exclusions as a search without documents.
+    Set<String> hidden = ESUtils.resolveHiddenStageUrns(others);
+    if (!hidden.isEmpty()) {
+      criteria.add(buildCriterion("lifecycleStage", Condition.EQUAL, true, hidden));
+    }
+    return new ConjunctiveCriterion().setAnd(criteria);
+  }
+
+  private static Filter buildDefaultFilter(
+      boolean applyShowInGlobalContext,
+      boolean canManageDocuments,
+      @Nullable ConjunctiveCriterion otherEntities) {
     List<ConjunctiveCriterion> orClauses = new ArrayList<>();
 
     // Clause 1: lifecycleStage = PUBLISHED
@@ -277,7 +283,6 @@ public class DefaultEntityFiltersUtil {
     orClauses.add(new ConjunctiveCriterion().setAnd(new CriterionArray(publishedCriteria)));
 
     // Clause 2: lifecycleStage IS_NULL AND state != UNPUBLISHED (legacy fallback).
-    // Non-document entities also match this clause (both fields absent).
     // When canManageDocuments is true, skip the state != UNPUBLISHED filter so
     // privileged users can see unpublished documents.
     List<Criterion> legacyCriteria = new ArrayList<>();
@@ -289,6 +294,15 @@ public class DefaultEntityFiltersUtil {
       legacyCriteria.add(buildNegatedCriterion("showInGlobalContext", "false"));
     }
     orClauses.add(new ConjunctiveCriterion().setAnd(new CriterionArray(legacyCriteria)));
+
+    if (otherEntities != null) {
+      for (ConjunctiveCriterion clause : orClauses) {
+        clause
+            .getAnd()
+            .add(buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, DOCUMENT_ENTITY_NAME));
+      }
+      orClauses.add(otherEntities);
+    }
 
     return new Filter().setOr(new ConjunctiveCriterionArray(orClauses));
   }

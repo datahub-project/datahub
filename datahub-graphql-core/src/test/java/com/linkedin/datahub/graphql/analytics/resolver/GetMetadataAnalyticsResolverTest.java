@@ -1,6 +1,9 @@
 package com.linkedin.datahub.graphql.analytics.resolver;
 
 import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContext;
+import static com.linkedin.metadata.Constants.DOCUMENT_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.METRIC_ENTITY_NAME;
+import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -107,8 +110,16 @@ public class GetMetadataAnalyticsResolverTest {
     Filter filter = filterCaptor.getValue();
     assertNotNull(filter, "Expected default document filters to be applied");
     assertNotNull(filter.getOr());
-    assertEquals(filter.getOr().size(), 2);
+    assertEquals(filter.getOr().size(), 3);
     assertTrue(hasFieldWithCondition(filter.getOr().get(0), "lifecycleStage", Condition.EQUAL));
     assertTrue(hasFieldWithCondition(filter.getOr().get(1), "lifecycleStage", Condition.IS_NULL));
+    ConjunctiveCriterion others = filter.getOr().get(2);
+    assertTrue(
+        others.getAnd().stream()
+            .anyMatch(
+                c ->
+                    INDEX_VIRTUAL_FIELD.equals(c.getField())
+                        && c.getValues().contains(METRIC_ENTITY_NAME)
+                        && !c.getValues().contains(DOCUMENT_ENTITY_NAME)));
   }
 }
