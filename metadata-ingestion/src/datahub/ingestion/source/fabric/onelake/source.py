@@ -739,9 +739,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
     ) -> Dataset:
         """Create a notebook dataset carrying its code as a view definition.
 
-        The notebook is dual-subtyped View + Notebook (mirroring how Tableau
-        models Custom SQL): the decoded source is stored as the view definition
-        so the UI renders it in the first-class "View Definition" tab. Lineage
+        The notebook is dual-subtyped Notebook + View: the decoded source is
+        stored as the view definition so the UI renders it in the first-class
+        "View Definition" tab. Lineage
         is NOT attached here — it lives on the notebook's DataJob, where it can
         accumulate across partial runs. ``parse_view_lineage`` is therefore off.
         """
@@ -754,10 +754,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         view_logic = notebook_view_logic(content, language)
 
         # A View with no logic would be misleading; only dual-subtype as a View
-        # when the source was actually decoded.
+        # when the source was actually decoded. Notebook comes first because the
+        # UI labels an entity with its first subtype; the View Definition tab is
+        # driven by viewProperties, not by the subtype order.
         subtypes: list[str]
         if view_logic:
-            subtypes = [DatasetSubTypes.VIEW, DatasetSubTypes.NOTEBOOK]
+            subtypes = [DatasetSubTypes.NOTEBOOK, DatasetSubTypes.VIEW]
             view_definition: Optional[ViewPropertiesClass] = ViewPropertiesClass(
                 materialized=False,
                 viewLanguage=language.upper() if language else "UNKNOWN",

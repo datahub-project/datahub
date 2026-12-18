@@ -478,7 +478,7 @@ def test_process_notebooks_emits_dataset_with_contents() -> None:
     }
     subtypes = dataset._get_aspect(SubTypesClass)
     assert subtypes is not None
-    assert subtypes.typeNames == ["View", "Notebook"]
+    assert subtypes.typeNames == ["Notebook", "View"]
     view_properties = dataset._get_aspect(ViewPropertiesClass)
     assert view_properties is not None
     # A bare single-cell export has no cell structure to annotate.
