@@ -9,8 +9,10 @@ from sqlalchemy.sql.elements import TextClause
 # database_pattern -- template databases can't be connected to (see
 # https://www.postgresql.org/docs/current/manage-ag-templatedbs.html) and
 # rdsadmin is AWS RDS's internal administrative database, as alloydbadmin and
-# alloydbmetadata are Google AlloyDB's (users cannot connect to either). Single source of
-# truth for PostgresQuery.list_databases() below and the agent probe
+# alloydbmetadata are Google AlloyDB's (users cannot connect to either). The
+# AlloyDB names are here rather than only in the alloydb source because AlloyDB
+# keeps postgres URNs, so `type: postgres` recipes point at it too. Single
+# source of truth for PostgresQuery.list_databases() below and the agent probe
 # (PostgresConfig.default_databases()).
 POSTGRES_SYSTEM_DATABASES = (
     "template0",

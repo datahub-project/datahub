@@ -3,7 +3,6 @@ from typing import Annotated
 from pydantic.fields import Field
 
 from datahub.configuration.common import AllowDenyPattern, Filters
-from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -22,12 +21,17 @@ from datahub.ingestion.source.sql.postgres import PostgresConfig, PostgresSource
 # (columnar engine, index advisor, ML integration, hypothetical indexes) and
 # its snapshot-based performance reports (pgsnap, perfsnap, helpobj). All are
 # owned by the alloydbadmin role; `ai` belongs to google_ml_integration.
+# Exact names, not a `google_` prefix: ELT tools land user data in schemas
+# such as google_ads and google_sheets, and those must still be ingested.
 ALLOYDB_SYSTEM_SCHEMA_DENY = [
     "^information_schema$",
     "^pgsnap$",
     "^perfsnap$",
     "^helpobj$",
-    "^google_[a-z_]+$",
+    "^google_columnar_engine$",
+    "^google_db_advisor$",
+    "^google_hypopg$",
+    "^google_ml$",
     "^ai$",
 ]
 
@@ -87,12 +91,7 @@ class AlloyDBSource(PostgresSource):
     source and the PowerBI platform mapping), so a separate platform would
     split that lineage from the tables it points at."""
 
+    # No create() override: @config_class generates one bound to AlloyDBConfig,
+    # where PostgresSource.create would validate against PostgresConfig and drop
+    # the AlloyDB defaults.
     config: AlloyDBConfig
-
-    def __init__(self, config: AlloyDBConfig, ctx: PipelineContext):
-        super().__init__(config, ctx)
-
-    @classmethod
-    def create(cls, config_dict, ctx):
-        config = AlloyDBConfig.model_validate(config_dict)
-        return cls(config, ctx)

@@ -68,6 +68,9 @@ _NOT_UI_SOURCES: Set[str] = {
     "presto-on-hive",
     # Reads dlt's local pipeline state directory; there is no remote storage option.
     "dlt",
+    # The Postgres source with AlloyDB defaults, emitting postgres URNs; the
+    # Postgres tile ingests AlloyDB until an AlloyDB tile is added.
+    "alloydb",
 }
 
 

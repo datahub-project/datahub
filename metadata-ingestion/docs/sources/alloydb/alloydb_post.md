@@ -1,6 +1,6 @@
 ### Capabilities
 
-Use the **Important Capabilities** table above as the source of truth for supported features. Everything the [Postgres source](../postgres/README.md) supports applies here, configured the same way.
+Use the **Important Capabilities** table above as the source of truth for supported features. Everything the [Postgres source](postgres.md) supports applies here, configured the same way.
 
 ### Limitations
 
@@ -11,5 +11,6 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 ### Troubleshooting
 
 - **Hundreds of `google_*`, `pgsnap` or `g_columnar_*` datasets appear.** A pattern override dropped the AlloyDB deny entries; add them back.
+- **A schema of your own named `ai` is missing.** The default `schema_pattern` denies `ai` because AlloyDB's ML integration (`google_ml_integration`) creates a schema of that name. To ingest your own `ai` schema, set `schema_pattern` without the `^ai$` entry, keeping the others.
 - **A recipe that sets only `table_pattern` also filters views.** That is inherited Postgres behavior: `view_pattern` defaults to `table_pattern` when a recipe sets only the latter. Include the extension-view deny entry in `table_pattern`, or set `view_pattern` as well.
 - **Connection refused or timeouts.** Check that the Auth Proxy is running for this instance and that the recipe's `host_port` points at the proxy's local port.

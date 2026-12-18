@@ -17,4 +17,4 @@ CREATE ROLE datahub LOGIN PASSWORD '<password>';
 GRANT CONNECT ON DATABASE <database> TO datahub;  -- once per database
 ```
 
-Profiling, usage and query-based lineage need more (`SELECT` on tables, `pg_read_all_stats`); see the [Postgres source](../postgres/README.md).
+Profiling, usage and query-based lineage need more (`SELECT` on tables, `pg_read_all_stats`); see the [Postgres source](postgres.md).

@@ -11,10 +11,26 @@ def _config(**kwargs: object) -> AlloyDBConfig:
     )
 
 
-def test_datasets_keep_the_postgres_platform() -> None:
+def test_create_applies_the_alloydb_defaults_and_keeps_the_postgres_platform() -> None:
+    # `datahub ingest` builds the source through create(). PostgresSource.create
+    # validates against PostgresConfig, so a create() bound to the wrong config
+    # would silently ingest AlloyDB's system schemas and extension views.
+    source = AlloyDBSource.create(
+        {"host_port": "localhost:5432", "username": "u"},
+        PipelineContext(run_id="alloydb-test"),
+    )
+    assert isinstance(source.config, AlloyDBConfig)
+    assert not source.config.schema_pattern.allowed("google_ml")
+    assert not source.config.view_pattern.allowed("sales.public.g_columnar_jobs")
     # Lineage from tools that reach AlloyDB as Postgres points at postgres URNs.
-    source = AlloyDBSource(_config(), PipelineContext(run_id="alloydb-test"))
     assert source.get_platform() == "postgres"
+
+
+def test_a_recipe_table_pattern_replaces_the_extension_view_defaults() -> None:
+    # Inherited Postgres behavior, documented in alloydb_post.md: a recipe's
+    # table_pattern replaces the default and is copied to view_pattern.
+    config = _config(table_pattern={"allow": ["sales\\..*"]})
+    assert config.view_pattern.allowed("sales.public.g_columnar_jobs")
 
 
 @pytest.mark.parametrize(
@@ -23,10 +39,15 @@ def test_datasets_keep_the_postgres_platform() -> None:
         ("app", True),
         ("public", True),
         ("ai_features", True),
+        # ELT tools land user data in google_* schemas; only AlloyDB's own are denied.
+        ("google_ads", True),
+        ("google_sheets", True),
+        ("google_analytics_4", True),
         ("information_schema", False),
         ("google_ml", False),
         ("google_columnar_engine", False),
         ("google_db_advisor", False),
+        ("google_hypopg", False),
         ("pgsnap", False),
         ("perfsnap", False),
         ("helpobj", False),
@@ -48,6 +69,9 @@ def test_default_schema_pattern_drops_alloydb_schemas(
         ("sales.public.g_columnar_jobs", False),
         ("sales.public.google_db_advisor_recommended_indexes", False),
         ("sales.public.hypopg_list_indexes", False),
+        ("sales.public.g_agg_jobs", False),
+        ("sales.public.g_lap_stats", False),
+        ("sales.public.google_columnar_engine_recommendations", False),
     ],
 )
 def test_default_patterns_drop_extension_objects_in_public(
