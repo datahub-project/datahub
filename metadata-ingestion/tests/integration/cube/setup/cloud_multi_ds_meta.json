@@ -1,0 +1,70 @@
+{
+  "cubes": [
+    {
+      "name": "orders",
+      "title": "Orders",
+      "type": "cube",
+      "fileName": "model/cubes/orders.yml",
+      "measures": [
+        {
+          "name": "orders.count",
+          "title": "Count",
+          "type": "count",
+          "aggType": "count"
+        }
+      ],
+      "dimensions": [
+        {
+          "name": "orders.id",
+          "title": "Id",
+          "type": "number",
+          "primaryKey": true
+        }
+      ]
+    },
+    {
+      "name": "campaigns",
+      "title": "Campaigns",
+      "type": "cube",
+      "fileName": "model/cubes/campaigns.yml",
+      "measures": [
+        {
+          "name": "campaigns.count",
+          "title": "Count",
+          "type": "count",
+          "aggType": "count"
+        }
+      ],
+      "dimensions": [
+        {
+          "name": "campaigns.id",
+          "title": "Id",
+          "type": "number",
+          "primaryKey": true
+        }
+      ]
+    },
+    {
+      "name": "leads",
+      "title": "Leads",
+      "type": "cube",
+      "fileName": "model/cubes/leads.yml",
+      "measures": [
+        {
+          "name": "leads.count",
+          "title": "Count",
+          "type": "count",
+          "aggType": "count"
+        }
+      ],
+      "dimensions": [
+        {
+          "name": "leads.id",
+          "title": "Id",
+          "type": "number",
+          "primaryKey": true
+        }
+      ]
+    }
+  ]
+}

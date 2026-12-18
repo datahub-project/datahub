@@ -87,6 +87,18 @@ class MQueryLineageConfig(Protocol):
         self, platform_pair: DataPlatformPair
     ) -> bool: ...
 
+    # Whether Power BI dataflows are ingested this run. A dataflow navigation
+    # with no literal dataflowId/entity step is only worth a warning then; a
+    # connector that never ingests dataflows returns False.
+    @property
+    def extract_dataflows(self) -> bool: ...
+
+    # Whether M sources over a Fabric SQL analytics endpoint host are mapped
+    # to the OneLake table behind it; a connector without Fabric items to
+    # resolve them against returns False.
+    @property
+    def extract_fabric_endpoint_lineage(self) -> bool: ...
+
 
 class MQueryColumn(Protocol):
     name: str
@@ -99,6 +111,16 @@ class MQueryColumn(Protocol):
 
     @property
     def datahubDataType(self) -> DataHubFieldType: ...
+
+    # The column's name in the M query output when the model renamed it
+    # (TMDL ``sourceColumn``); None when it is the display name.
+    @property
+    def source_column(self) -> Optional[str]: ...
+
+    # Computed by DAX inside the model, so it has no column in the source and
+    # gets no column-level lineage from the M query.
+    @property
+    def is_calculated(self) -> bool: ...
 
 
 class MQueryTable(Protocol):
