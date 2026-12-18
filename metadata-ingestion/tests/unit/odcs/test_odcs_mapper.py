@@ -1351,6 +1351,31 @@ def test_schema_assertion_pins_contract_schema_on_logical_dataset() -> None:
     assert any(isinstance(m.aspect, DataPlatformInstanceClass) for m in mcps)
 
 
+def test_schema_assertion_field_tags_use_tag_prefix() -> None:
+    contract = _make_contract(
+        schema=[
+            {
+                "name": "t",
+                "properties": [
+                    {"name": "id", "logicalType": "number", "tags": ["uid"]}
+                ],
+            }
+        ]
+    )
+    _, mcps = odcs_to_schema_assertion_mcps(
+        contract=contract,
+        schema_entry=_first_schema(contract),
+        entity_urn=LOGICAL_URN,
+        compatibility=SchemaAssertionCompatibility.SUPERSET,
+        tag_prefix="odcs:",
+    )
+    sa = _single_info(mcps).schemaAssertion
+    assert sa is not None
+    (field,) = sa.schema.fields
+    assert field.globalTags is not None
+    assert [t.tag for t in field.globalTags.tags] == ["urn:li:tag:odcs:uid"]
+
+
 def test_schema_assertion_skipped_without_properties() -> None:
     contract = _make_contract(schema=[{"name": "t"}])
     urn, mcps = odcs_to_schema_assertion_mcps(
