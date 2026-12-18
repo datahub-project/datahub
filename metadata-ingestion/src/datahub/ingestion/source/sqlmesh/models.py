@@ -149,6 +149,8 @@ def _probe_capabilities(
     sqlmesh_ctx: "SqlmeshContextType",
     graph: Optional["DataHubGraph"],
     report: SqlmeshSourceReport,
+    *,
+    probe_warehouse: bool = True,
 ) -> _CapabilityProbes:
     """Probe each signal once. Failures degrade gracefully, but each one silently
     removes an emission, so a failed probe is reported as a warning rather than
@@ -171,15 +173,17 @@ def _probe_capabilities(
 
     # Warehouse-query probe: ping the engine adapter. We use a no-op
     # `SELECT 1` rather than schema introspection so the probe stays
-    # uniform across dialects.
-    try:
-        sqlmesh_ctx.engine_adapter.fetchone("SELECT 1")
-        probes.has_warehouse_query = True
-    except Exception as e:
-        report.warning(
-            title="Data warehouse unreachable via SQLMesh engine adapter",
-            message="Row-count dataset profiles are skipped for this run. Check the gateway connection and SELECT grants on the SQLMesh physical tables.",
-            exc=e,
-        )
+    # uniform across dialects. Skipped when profiling is disabled so
+    # metadata-only runs issue zero warehouse queries and warnings.
+    if probe_warehouse:
+        try:
+            sqlmesh_ctx.engine_adapter.fetchone("SELECT 1")
+            probes.has_warehouse_query = True
+        except Exception as e:
+            report.warning(
+                title="Data warehouse unreachable via SQLMesh engine adapter",
+                message="Row-count dataset profiles are skipped for this run. Check the gateway connection and SELECT grants on the SQLMesh physical tables.",
+                exc=e,
+            )
 
     return probes

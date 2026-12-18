@@ -74,7 +74,9 @@ Instead it emits the timeseries signals users can point monitors at:
 - **`OperationAspect`** with `customOperationType=SQLMESH_FINGERPRINT_REBUILD`
   from `snapshot.updated_ts` (when the SQLMesh state store is reachable)
 - **`DatasetProfile.rowCount`** from a warehouse `COUNT(*)` against the
-  physical fingerprint table (when the gateway engine adapter is reachable)
+  physical fingerprint table (when `include_profiling` is enabled and the
+  gateway engine adapter is reachable; set `include_profiling: false` to skip
+  row-count queries and the warehouse connectivity probe)
 
 `sqlmesh.cron` / `interval_unit` are still ingested as dataset custom
 properties for reference; they are **not** mapped into a freshness SLA.
