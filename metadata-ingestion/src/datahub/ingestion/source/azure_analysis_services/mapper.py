@@ -993,8 +993,6 @@ class AasMapper:
     def _map_metrics(
         self, model: AasTabularModel, dataset_urn_by_table: Dict[str, str]
     ) -> Iterable[MetadataWorkUnit]:
-        if not self._emit_semantic_model:
-            return
         model_urn = self._semantic_model_urn(model.catalog)
         path, model_id = self._semantic_model_path_and_id(model.catalog)
         hidden_metrics = self.config.emit_semantic_model.ingest_hidden_metrics
