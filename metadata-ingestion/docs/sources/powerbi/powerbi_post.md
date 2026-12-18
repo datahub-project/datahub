@@ -76,29 +76,77 @@ When the fallback engages, the ingestion report includes a **Report Scan Fallbac
 | Paginated report to dataset binding    | `/reports/{id}/datasources`                         | The report's `.rdl` definition, falling back to `/reports/{id}/datasources`                          |
 | Endorsements, apps, `modified_since`   | Supported                                           | Not available; the options are rejected                                                              |
 
-`getDefinition` is a long-running operation: the connector polls it and gives up after `scan_timeout` seconds per item. A semantic model whose definition is not fetched is reported as a failure under **Semantic Model Definition Not Fetched** (or **Fabric API Permission Denied** when it was refused); a report as a warning under **Report Definition Not Fetched** (or **Report Definition Permission Denied**). Push and streaming semantic models have no definition to fetch: they are ingested without tables, schema or lineage, reported as a warning under **Semantic Model Definition Not Supported**, and counted in `semantic_model_definitions_unsupported`. The report also carries `fabric_definitions_fetched`, `fabric_definitions_failed`, `semantic_model_definitions_fetched` and `semantic_model_definitions_failed` (the run fails as **No Item Definitions Fetched** when every semantic model definition failed, that is when the second is non-zero and the first is zero), `fabric_lro_timeouts`, `tmdl_tables_parsed` and related counters.
-
 Call volume replaces one scan per `scan_batch_size` workspaces with per-item requests:
 
-- per workspace: the Fabric item listing and the Power BI dataset listing, the report and dashboard listings when `extract_reports` and `extract_dashboards` are enabled, and the workspace users when `extract_ownership` is enabled;
-- per semantic model: one `getDefinition` (a long-running operation, so also its status polls and result fetch) and its parameters, plus its refresh history when `extract_refresh_history` is enabled;
-- per report: its pages, plus one `getDefinition` when `extract_report_field_usage` is enabled; a paginated report instead fetches its `.rdl` definition, and its data sources when that definition yields no dataset binding;
-- per dashboard: its tiles.
+- **Per workspace:** the item and dataset listings, plus the report, dashboard and user listings when `extract_reports`, `extract_dashboards` and `extract_ownership` are on.
+- **Per semantic model:** one `getDefinition` (a long-running operation, polled for up to `scan_timeout` seconds) and its parameters, plus its refresh history and schedule with `extract_refresh_history`.
+- **Per report:** its pages, plus its definition with `extract_report_field_usage`. A paginated report fetches its `.rdl` definition instead, and its data sources when that gives no binding.
+- **Per dashboard:** its tiles.
+- **Per Lakehouse:** one call to resolve its SQL analytics endpoint (with `extract_fabric_endpoint_lineage`, also a Warehouse call when no host is found).
+- **Per dataflow:** one `getDefinition`, with `extract_dataflows`.
 
 Fabric throttles at 500 calls per minute per principal; throttled calls are retried.
 
-##### Enrichment from item definitions
+Push and streaming semantic models have no definition: they are ingested without tables, schema or lineage, with a warning.
 
-These options are off by default and, except for `extract_refresh_history`, require `workspace_apis` mode:
+##### Options that read item definitions
 
-- `extract_model_relationships`: semantic-model relationships become foreign-key constraints on the `from` table's schema, pointing at the `to` table and column. Inactive relationships are included and marked `(inactive)` in the constraint name.
-- `extract_report_field_usage`: each report's definition is read to find the columns and measures its visuals use. Every report page chart gets an `inputFields` aspect pointing at those schema fields, and the `visualCount` and `visualTypes` custom properties. Fields that reference tables outside the report's dataset are counted under `report_field_references_unresolved`.
-- `extract_refresh_history` (refresh history): the dataset's recent refreshes (`GET /groups/{id}/datasets/{id}/refreshes`) are read and the latest completed and the latest failed one are each emitted as an `Operation` aspect (`customOperationType: REFRESH`) on each of its tables, stamped with the refresh's own end time. A failed refresh carries `status: Failed` plus the `errorCode` and `errorDescription` from Power BI's service exception (or the raw `serviceException` text when it is not JSON), so freshness and failed-run checks can see it; it never counts as a data update, so a dataset whose history holds only failures shows no last-updated time (counted under `refresh_failed_without_completed_baseline`). Note that the error description is Power BI's own error text and can include data-source host names and login names. System datasets that cannot be refreshed (such as the workspace usage-metrics model) are counted under `datasets_not_refreshable`. Works in both modes. Power BI requires write permission on the dataset for the refresh-history call, so the principal needs a role that can write to it (for example `Contributor` on the workspace); `Viewer` alone gets a 403 and a `Refresh History Not Fetched` warning.
-- `extract_refresh_history` (refresh schedule): the configured import refresh schedule (`GET /groups/{id}/datasets/{id}/refreshSchedule`) is emitted on the same tables as the `refreshSchedule.days`, `refreshSchedule.times`, `refreshSchedule.localTimeZoneId` and `refreshSchedule.enabled` custom properties. Datasets without a schedule are counted under `refresh_schedule_not_configured`; DirectQuery, live-connection and push datasets have no import schedule and are counted under `refresh_schedule_not_supported`. The DirectQuery `directQueryRefreshSchedule` is not fetched.
+These options are off by default. Unless noted, they need `metadata_api_mode: workspace_apis` or `enrich_from_item_definitions: true`.
 
-In `workspace_apis` mode the connector also emits lineage inside a semantic model: DAX calculated tables depend on the model tables they read, and, when `extract_column_level_lineage` is enabled, each measure gets fine-grained lineage from the columns of _other_ model tables its DAX references. By default, references to columns of the measure's own table and to other measures (`[Total Premium]`) are not emitted as edges; the measure's DAX is kept in its schema-field description instead. Set `extract_dax_reference_lineage: true` (which requires `extract_column_level_lineage: true`) to also emit measure-to-measure edges and edges into calculated columns; references to columns of the measure's own table stay omitted.
+| Option                            | What it adds                                                                                                                                                                                                          |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extract_model_relationships`     | Semantic-model relationships as foreign-key constraints on the `from` table. Inactive relationships are marked `(inactive)`.                                                                                          |
+| `extract_report_field_usage`      | On each report page chart, `inputFields` for the columns and measures its visuals and filters read, plus `visualCount` and `visualTypes`. Charts and tiles list only the tables they read as inputs.                  |
+| `extract_report_filters`          | Report- and page-level filters as `filters` / `filterCount` properties (a truncated summary). Requires `extract_report_field_usage`.                                                                                  |
+| `extract_report_visuals`          | Each visual on a report page as its own chart (subtype `PowerBI Visual`) with its own `inputFields`. Requires `extract_report_field_usage`.                                                                           |
+| `extract_dax_reference_lineage`   | Lineage from DAX references: into calculated columns, and between measures. Requires `extract_column_level_lineage`.                                                                                                  |
+| `extract_model_properties`        | Column and measure properties (key, nullable, hidden, format, display folder) and table properties (storage mode, partitions, incremental refresh, RLS roles, dataset parameters). Requires `extract_dataset_schema`. |
+| `extract_composite_model_lineage` | Lineage from a composite model's remote tables to the source semantic model's tables, when that model is ingested in the same run. Requires `extract_lineage`.                                                        |
+| `extract_dataflows`               | Dataflow Gen2 items as containers, their load-enabled queries as datasets with lineage, and edges from semantic-model tables that read them. `workspace_apis` only.                                                   |
 
-Permission problems are reported as failures rather than warnings, because the missing entities would otherwise be soft-deleted by stale-entity removal on a green run: a `401`/`403` from a semantic model's `getDefinition` removes that model's tables and lineage from the run, and a `401`/`403` from the dataset listing (`GET /groups/{id}/datasets`) removes the tables and lineage of every semantic model in that workspace.
+Paginated reports get neither field usage, filters nor visuals.
+
+Without any of these options, `workspace_apis` mode (or enrichment) still follows each column's TMDL `sourceColumn` for column lineage, gives calculated tables lineage from the model tables their DAX reads, and, with `extract_column_level_lineage`, gives measures lineage from the columns of other tables they reference.
+
+:::caution Sensitive values
+`extract_report_filters` records the literal values filters compare against, and `extract_model_properties` records RLS filters exactly as authored, which can contain user names or emails. Dataset parameters whose names look like secrets are masked as `***`, and role members are never ingested.
+:::
+
+Things to know before enabling them:
+
+- **`extract_report_visuals` adds one chart per visual**, keyed by the visual's name in the report definition. With `patch_metadata: true` a removed visual stays listed on its report; run once with `patch_metadata: false` to rewrite the list.
+- **`extract_dax_reference_lineage` writes `upstreamLineage` on tables that had none** (for example a measures-only table), replacing upstreams authored for them in the UI.
+- **`extract_dataflows` lineage is table-level only.** Dataflow datasets have no schema. Mashup parameters are not resolved, so a source that takes its server or database from a parameter gets no upstream edge, or one that skips `server_to_platform_instance`.
+- **Lineage is withheld, not wiped, on partial failures.** When a table's M source or composite-model source does not resolve in a run, or its upstream dataflow failed for a reason other than a 401/403, the connector writes no `upstreamLineage` for it, so the lineage stored by earlier runs is kept. With `enrich_from_item_definitions`, the same applies when a model's definition fetch fails for a reason other than a 401/403; a 401/403 there keeps emitting the scan's lineage.
+
+##### Other options
+
+These work in both metadata modes:
+
+- `extract_refresh_history`: the latest completed and the latest failed refresh of each dataset as `Operation` aspects (`customOperationType: REFRESH`) on its tables, and its import refresh schedule as `refreshSchedule.*` custom properties. A failed refresh carries Power BI's error code and description, which can include data-source host and login names. The refresh-history call needs write permission on the dataset (for example `Contributor`).
+- `extract_report_page_urls`: each page chart links to its URL in the Power BI service.
+- `name_untitled_tiles`: a tile without a title is named `Tile <n>` after its position on the dashboard. The name can change when tiles are reordered; the URN does not.
+- `extract_fabric_endpoint_lineage`: see below.
+
+##### Fabric Lakehouse and Warehouse lineage
+
+A semantic-model table that reads a Fabric Lakehouse or Warehouse in DirectLake mode always gets lineage to the OneLake table. With `extract_fabric_endpoint_lineage: true`, a table that reads one through its SQL analytics endpoint (`Sql.Database`, `Value.NativeQuery` or ODBC against a `*.datawarehouse.fabric.microsoft.com` host) also gets lineage to the OneLake table (`fabric-onelake` platform) instead of a generic `mssql` one. Map the workspace id in `server_to_platform_instance` to set the OneLake `platform_instance` and `env`.
+
+Power BI lowercases lineage URNs while the OneLake connector keeps the source casing, so mixed-case names only join once the casing is reconciled. Set the pipeline-level `flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` in this recipe (see [Lineage URN casing](https://docs.datahub.com/docs/metadata-ingestion/docs/dev_guides/lineage_urn_casing), which also covers the lowercasing alternatives and their trade-offs).
+
+An endpoint that is not among the ingested workspaces' items keeps the generic `mssql` edge, with a warning. Datamarts, mirrored databases and SQL databases are never mapped to OneLake, because the OneLake connector does not ingest their tables; they keep the generic `mssql` edge too.
+
+##### Failures
+
+In `workspace_apis` mode, anything that would leave entities missing from a run is a failure rather than a warning, because stale-entity removal would otherwise soft-delete them on a green run. The main cases:
+
+- A semantic model's or dataflow's `getDefinition` failing for any reason: refused (`Fabric API Permission Denied`), timed out or a server error (`Semantic Model Definition Not Fetched`, `Dataflow Definition Not Fetched`). Increase `scan_timeout` if the long-running operation times out.
+- A dataset listing that fails (`GET /groups/{id}/datasets`), refused or otherwise, which removes the tables and lineage of every semantic model in that workspace.
+- A report's pages that cannot be fetched (`Report Pages Not Fetched`), or, with `extract_report_visuals`, visual charts that cannot be built (`Report Visuals Not Emitted`), including when the report definition cannot be fetched.
+- A dataflow mashup member that cannot be split out of the mashup (`Dataflow Query Not Parsed`), since it may define a load-enabled entity. A query whose M expression does not parse is only a warning.
+- Every semantic-model definition in the run failing (`No Item Definitions Fetched`).
+
+Other problems, such as a report definition that cannot be fetched (outside the visuals case above), a DAX reference or Fabric endpoint that does not resolve, or a dataflow outside `workspace_id_pattern`, are warnings in the ingestion report, each with a title naming the cause. With `enrich_from_item_definitions`, definition failures are warnings too, since the scan already provided the entities; only the visuals case above stays a failure.
 
 #### Lineage
 
@@ -143,13 +191,20 @@ Hidden measures are not emitted as metrics; set `include_hidden_measures_as_metr
 
 Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical table`.
 
-When it is on:
+Settings:
 
-- `emit_semantic_model_entities` defaults to following the server: it is on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, and off for OSS and older Cloud servers. Set it to `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
-- It needs `include_workspace_name_in_dataset_urn: true`, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
-- `extract_datasets_to_containers` has no effect: the semanticModel replaces the dataset container.
+- **The default follows the server:** on for DataHub Cloud >= 2.1.0 unless the Metrics feature is disabled, off for OSS and older Cloud servers. Set `true` to request it (OSS needs `METRICS_ENABLED=true`), or `false` to keep the classic shape.
+- **It needs `include_workspace_name_in_dataset_urn: true`**, so tables of same-named datasets in different workspaces get their own URNs. An explicit `true` without it fails the recipe; when the server would turn it on by default, the run keeps the classic shape and reports why. Turning `include_workspace_name_in_dataset_urn` on changes the URN of every table: see the breaking-changes note linked from its description.
+- **`extract_datasets_to_containers` has no effect:** the semanticModel replaces the dataset container.
 
-To switch between the shapes, in either direction, run with stateful ingestion enabled. Stale-entity removal then deletes what only the previous shape emitted: the dataset containers when turning it on, the semanticModel and metric entities when turning it off. The tables keep their URNs, and the first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations they had stay on the tables, pointing at the removed model, until the tables are deleted.
+Switching between the shapes, in either direction:
+
+- **Run with stateful ingestion enabled.** Stale-entity removal then deletes what only the previous shape emitted: the dataset containers when turning it on, the semanticModel and metric entities when turning it off. Without stateful ingestion they stay in place.
+- **Tables keep their URNs.** The first run in the classic shape rewrites their subtype and browse path. The `semanticModelProperties` and field annotations stay on the tables, pointing at the removed model, until the tables are deleted.
+
+:::caution Metadata added in DataHub
+Anything added in DataHub to the removed entities (documentation, owners, glossary terms, tags, domains) is soft-deleted with them. On DataHub Cloud 2.1.0 or later with `include_workspace_name_in_dataset_urn: true`, the switch happens on a CLI upgrade, without a recipe change.
+:::
 
 ```yaml
 source:
