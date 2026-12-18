@@ -6,6 +6,7 @@ import pytest
 from requests import HTTPError, Response
 
 from datahub.configuration.common import GraphError
+from datahub.configuration.env_vars import SchemaResolverVersion
 from datahub.ingestion.graph.client import DatahubClientConfig, DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilter
 from datahub.ingestion.source.microstrategy.lineage import _EvictingSchemaResolver
@@ -24,7 +25,6 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
     SchemaResolverReport,
-    SchemaResolverVersion,
     _SchemaResolverWithExtras,
 )
 from datahub.sql_parsing.schema_resolver_provider import (
