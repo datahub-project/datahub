@@ -1,6 +1,5 @@
 import {
     EdgeId,
-    LineageAuditStamp,
     LineageEdge,
     LineageEntity,
     NodeContext,
@@ -12,6 +11,8 @@ import {
     parseEdgeId,
     setDefault,
 } from '@app/lineageV3/common';
+import combineSiblings, { SiblingRepresentatives } from '@app/lineageV3/useComputeGraph/combineSiblings';
+import { getLatestTimestamp, mergeEdges } from '@app/lineageV3/useComputeGraph/lineageGraph.utils';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { EntityType, LineageDirection } from '@types';
@@ -21,6 +22,8 @@ export interface HideNodesConfig {
     hideDataProcessInstances: boolean;
     hideGhostEntities: boolean;
     ignoreSchemaFieldStatus: boolean;
+    /** If set, each group of sibling datasets is drawn as its representative alone. */
+    siblingRepresentatives?: SiblingRepresentatives;
 }
 
 type ContextSubset = Pick<NodeContext, 'nodes' | 'edges' | 'adjacencyList'>;
@@ -32,7 +35,13 @@ export default function hideNodes(
     rootUrn: string,
     rootType: EntityType,
     entityRegistry: EntityRegistry,
-    { hideTransformations, hideDataProcessInstances, hideGhostEntities, ignoreSchemaFieldStatus }: HideNodesConfig,
+    {
+        hideTransformations,
+        hideDataProcessInstances,
+        hideGhostEntities,
+        ignoreSchemaFieldStatus,
+        siblingRepresentatives,
+    }: HideNodesConfig,
     { nodes, edges, adjacencyList }: ContextSubset,
     filter?: (node: LineageEntity) => boolean,
 ): ContextSubset {
@@ -40,8 +49,17 @@ export default function hideNodes(
     let newEdges = edges;
     let newAdjacencyList = adjacencyList;
 
+    if (siblingRepresentatives?.size) {
+        // First, so that every other rule sees a combined node as one node, e.g. a ghost member hides
+        // only its own edges and a sibling's transformation is hidden only if it is still a node.
+        ({
+            nodes: newNodes,
+            edges: newEdges,
+            adjacencyList: newAdjacencyList,
+        } = combineSiblings({ nodes, edges, adjacencyList }, siblingRepresentatives));
+    }
     if (filter) {
-        newNodes = new Map(Array.from(nodes).filter(([_urn, node]) => filter(node)));
+        newNodes = new Map(Array.from(newNodes).filter(([_urn, node]) => filter(node)));
         ({ newEdges, newAdjacencyList } = pruneEdges({
             nodes: newNodes,
             edges: newEdges,
@@ -191,23 +209,6 @@ function connectEdges(rootUrn: string, entityRegistry: EntityRegistry, { nodes, 
     return { newAdjacencyList, newEdges };
 }
 
-/** Merge two edges, each representing a different path between two nodes. */
-function mergeEdges(
-    edgeA: LineageEdge | undefined,
-    edgeB: LineageEdge | undefined,
-    nodes: Map<string, any>,
-): LineageEdge {
-    const viaA = edgeA?.via && nodes.has(edgeA.via) ? edgeA.via : undefined;
-    const viaB = edgeB?.via && nodes.has(edgeB.via) ? edgeB.via : undefined;
-    return {
-        isManual: edgeA?.isManual && edgeB?.isManual,
-        created: getLatestTimestamp(edgeA?.created, edgeB?.created),
-        updated: getLatestTimestamp(edgeA?.updated, edgeB?.updated),
-        isDisplayed: (edgeA?.isDisplayed || edgeB?.isDisplayed) ?? false,
-        via: viaA || viaB,
-    };
-}
-
 /**
  * Remove edges from the graph that have `isDisplayed: false`
  */
@@ -230,14 +231,4 @@ function removeHiddenEdges({ edges }: ContextSubset) {
         }
     });
     return { newEdges, newAdjacencyList };
-}
-
-function getLatestTimestamp(
-    a: LineageAuditStamp | undefined,
-    b: LineageAuditStamp | undefined,
-): LineageAuditStamp | undefined {
-    if (a?.timestamp && b?.timestamp) {
-        return a.timestamp > b.timestamp ? a : b;
-    }
-    return a ?? b;
 }

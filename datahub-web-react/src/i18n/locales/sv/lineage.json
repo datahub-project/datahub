@@ -19,6 +19,8 @@
     "controls.contractView.label": "Avsluta helskärm",
     "controls.expandView.label": "Helskärm",
     "controls.filter.label": "Filter",
+    "controls.filters.combineSiblings.description": "Visar syskondatamängder, som en dbt-modell och dess lagertabell, som en enda nod.",
+    "controls.filters.combineSiblings.label": "Kombinera syskondatamängder",
     "controls.filters.description": "Dölj eller visa tillgångar i grafen.",
     "controls.filters.hideProcessInstances.label": "Dölj processinstanser",
     "controls.filters.hideProcessInstances.tooltip": "Döljer task-körningar. Döljer inte hem-noden.",

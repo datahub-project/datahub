@@ -7,6 +7,7 @@ import {
     buildHighlightAdjacencyList,
 } from '@app/lineageV3/common';
 import NodeBuilder from '@app/lineageV3/useComputeGraph/NodeBuilder';
+import { SiblingRepresentatives } from '@app/lineageV3/useComputeGraph/combineSiblings';
 import computeLineageGraph from '@app/lineageV3/useComputeGraph/computeLineageGraph';
 import { limitNodesPerLevel } from '@app/lineageV3/useComputeGraph/limitNodes/limitNodesPerLevel';
 import { LevelsInfo } from '@app/lineageV3/useComputeGraph/limitNodes/limitNodesUtils';
@@ -48,7 +49,8 @@ export function getModuleViewMaxPerLevel(nodes: NodeContext['nodes'], rootUrn: s
  *
  * @param urn The focused or "home" entity's urn
  * @param type The type of the home entity
- * @param context LineageNodesContext that represents the current state of the graph
+ * @param context LineageNodesContext that represents the current state of the graph, and optionally
+ *        `siblingRepresentatives` to draw each group of sibling datasets as one node
  * @param entityRegistry Resolves urns to entity types, to identify transformations and queries
  * @param ignoreSchemaFieldStatus Whether to ignore schema field status when computing the graph
  * @param prevHideTransformations Previous value of `hideTransformations` to determine if the graph should be reset
@@ -66,7 +68,9 @@ export function getModuleViewMaxPerLevel(nodes: NodeContext['nodes'], rootUrn: s
 export default function computeImpactAnalysisGraph(
     urn: string,
     type: EntityType,
-    context: Pick<NodeContext, GraphStoreFields | LineageToggles | 'rootType'>,
+    context: Pick<NodeContext, GraphStoreFields | LineageToggles | 'rootType'> & {
+        siblingRepresentatives?: SiblingRepresentatives;
+    },
     entityRegistry: EntityRegistry,
     ignoreSchemaFieldStatus: boolean,
     prevHideTransformations?: boolean,
@@ -75,7 +79,7 @@ export default function computeImpactAnalysisGraph(
     isModuleView?: boolean,
     showFilterNodes = true,
 ) {
-    const { adjacencyList, rootType, hideTransformations, nodes } = context;
+    const { adjacencyList, rootType, hideTransformations, nodes, siblingRepresentatives } = context;
 
     let levelsInfo: LevelsInfo = {};
     let levelsMap = new Map<string, number>();
@@ -101,7 +105,7 @@ export default function computeImpactAnalysisGraph(
         context,
         entityRegistry,
         ignoreSchemaFieldStatus,
-        { nodeFilter, transformDisplayedNodes, createFilterNodes: showFilterNodes },
+        { nodeFilter, transformDisplayedNodes, createFilterNodes: showFilterNodes, siblingRepresentatives },
     );
 
     const builder = new NodeBuilder(urn, type, roots, displayedNodes, parents);

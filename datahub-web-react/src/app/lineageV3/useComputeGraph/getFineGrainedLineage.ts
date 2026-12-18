@@ -12,6 +12,7 @@ import {
     parseColumnRef,
     setDefault,
 } from '@app/lineageV3/common';
+import { SiblingRepresentatives } from '@app/lineageV3/useComputeGraph/combineSiblings';
 import { downgradeV2FieldPath } from '@app/lineageV3/utils/downgradeV2FieldPath';
 import { getV1FieldPathFromSchemaFieldUrn } from '@app/lineageV3/utils/lineageUtils';
 import { FineGrainedOperation } from '@app/sharedV2/EntitySidebarContext';
@@ -52,20 +53,32 @@ export function schemaFieldExists(datasetUrn: string, fieldPath: string, nodes: 
  * Piece together column-level lineage directly from aspects,
  * e.g. dataset upstreamLineage, chart inputFields, datajob dataJobInputOutput, and metric metricUpstreams
  *
- * @param context Node context
+ * @param context Node context. With `siblingRepresentatives`, a column of a combined sibling is attributed to the
+ *        same column of its representative, as the sibling is not drawn; edges between the two are dropped.
  * @param entityRegistry Resolves urns to entity types, to find paths through transformations
  * @return A map of column -> column edges, enhanced with information about the query for each edge.
  */
 export default function getFineGrainedLineage(
-    context: Pick<NodeContext, 'nodes' | 'edges' | 'rootType'>,
+    context: Pick<NodeContext, 'nodes' | 'edges' | 'rootType'> & { siblingRepresentatives?: SiblingRepresentatives },
     entityRegistry: EntityRegistry,
 ): FineGrainedLineageData {
-    const { nodes, edges, rootType } = context;
+    const { nodes, edges, rootType, siblingRepresentatives } = context;
 
     const indirect: FineGrainedLineage = { downstream: new Map(), upstream: new Map() };
     const fineGrainedOperations: Map<FineGrainedOperationRef, FineGrainedOperation> = new Map();
     // CLL that may be deduplicated, if there exists a column-level path through transformational nodes
     const tentativeEdges: TentativeEdge[] = [];
+
+    /** The column on the group's representative that stands for this column, or the column itself if none does. */
+    function toRepresentativeRef(urn: string, field: string): ColumnRef {
+        const representativeUrn = siblingRepresentatives?.get(urn);
+        if (!representativeUrn || representativeUrn === urn) return createColumnRef(urn, field);
+        if (field === ENTITY_LEVEL_FIELD) return createColumnRef(representativeUrn, field);
+        const representativeField = findMatchingField(representativeUrn, field, nodes);
+        return representativeField === undefined
+            ? createColumnRef(urn, field)
+            : createColumnRef(representativeUrn, representativeField);
+    }
 
     function processEdge(
         upstreamUrn: string,
@@ -76,13 +89,16 @@ export default function getFineGrainedLineage(
         intermediateRef?: ColumnRef,
         operationRef?: FineGrainedOperationRef,
     ) {
-        const upstreamRef = createColumnRef(upstreamUrn, upstreamField);
-        const downstreamRef = createColumnRef(downstreamUrn, downstreamField);
-
         // Drop ghost edges and self edges. Edges between the same column on two siblings are kept:
         // siblings are drawn as separate nodes (e.g. a dbt model as a transformation node), so the
         // edge is drawable, and it lets column lineage pass through a hidden sibling.
-        if (!nodes.has(upstreamUrn) || !nodes.has(downstreamUrn) || upstreamRef === downstreamRef) return;
+        if (
+            !nodes.has(upstreamUrn) ||
+            !nodes.has(downstreamUrn) ||
+            createColumnRef(upstreamUrn, upstreamField) === createColumnRef(downstreamUrn, downstreamField)
+        ) {
+            return;
+        }
 
         // Validate that both upstream and downstream schema fields actually exist in their datasets
         // This prevents phantom lineage connections when fine-grained lineage references non-existent fields
@@ -94,10 +110,14 @@ export default function getFineGrainedLineage(
             return;
         }
 
-        if (
-            edges.get(createEdgeId(upstreamUrn, downstreamUrn))?.isDisplayed ||
-            (!intermediateIsQuery && intermediateRef)
-        ) {
+        const isEdgeDisplayed = !!edges.get(createEdgeId(upstreamUrn, downstreamUrn))?.isDisplayed;
+        const upstreamRef = toRepresentativeRef(upstreamUrn, upstreamField);
+        const downstreamRef = toRepresentativeRef(downstreamUrn, downstreamField);
+        // The same column on two combined siblings is one column now, e.g. a dbt model's column and the
+        // warehouse table column it is copied to
+        if (upstreamRef === downstreamRef) return;
+
+        if (isEdgeDisplayed || (!intermediateIsQuery && intermediateRef)) {
             addFineGrainedEdges(indirect, upstreamRef, downstreamRef, intermediateRef, operationRef);
         } else {
             tentativeEdges.push({ upstreamRef, downstreamRef, queryRef: intermediateRef, operationRef });
@@ -163,6 +183,19 @@ export default function getFineGrainedLineage(
         indirect,
         fineGrainedOperations,
     };
+}
+
+/**
+ * The field of a dataset that is the same column as `field` on its sibling. Warehouses and dbt can disagree on
+ * the case of a column name, so an exact match is preferred but any case-insensitive match is taken.
+ */
+function findMatchingField(datasetUrn: string, field: string, nodes: NodeContext['nodes']): string | undefined {
+    const assets = nodes.get(datasetUrn)?.entity?.lineageAssets;
+    if (!assets) return undefined;
+    const downgraded = downgradeV2FieldPath(field);
+    if (assets.has(downgraded)) return downgraded;
+    const lowerCased = downgraded.toLowerCase();
+    return Array.from(assets.keys()).find((key) => key.toLowerCase() === lowerCased);
 }
 
 function addFineGrainedEdges(

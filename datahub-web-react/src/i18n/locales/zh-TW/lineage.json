@@ -19,6 +19,8 @@
     "controls.contractView.label": "結束全螢幕",
     "controls.expandView.label": "全螢幕",
     "controls.filter.label": "篩選",
+    "controls.filters.combineSiblings.description": "將同級資料集（例如 dbt 模型及其資料倉儲資料表）顯示為一個節點。",
+    "controls.filters.combineSiblings.label": "合併同級資料集",
     "controls.filters.description": "隱藏或顯示圖表上的資料資產。",
     "controls.filters.hideProcessInstances.label": "隱藏處理程序執行個體",
     "controls.filters.hideProcessInstances.tooltip": "隱藏工作執行紀錄。不會隱藏主節點。",

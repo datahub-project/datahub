@@ -19,6 +19,8 @@
     "controls.contractView.label": "退出全屏",
     "controls.expandView.label": "全屏",
     "controls.filter.label": "筛选",
+    "controls.filters.combineSiblings.description": "将同级数据集（例如 dbt 模型及其数据仓库表）显示为一个节点。",
+    "controls.filters.combineSiblings.label": "合并同级数据集",
     "controls.filters.description": "隐藏或显示图中的数据资产。",
     "controls.filters.hideProcessInstances.label": "隐藏流程实例",
     "controls.filters.hideProcessInstances.tooltip": "隐藏任务运行记录。不会隐藏主节点。",

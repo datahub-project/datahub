@@ -1,4 +1,12 @@
-import { FetchStatus, LINEAGE_FILTER_TYPE, LineageEntity, LineageNode, NodeContext } from '@app/lineageV3/common';
+import {
+    FetchStatus,
+    LINEAGE_FILTER_TYPE,
+    LineageAuditStamp,
+    LineageEdge,
+    LineageEntity,
+    LineageNode,
+    NodeContext,
+} from '@app/lineageV3/common';
 
 import { LineageDirection } from '@types';
 
@@ -36,4 +44,31 @@ export function isLineageKnown(node: LineageEntity | undefined): boolean {
         node.fetchStatus[LineageDirection.Upstream] !== FetchStatus.LOADING &&
         node.fetchStatus[LineageDirection.Downstream] !== FetchStatus.LOADING
     );
+}
+
+/** Merge two edges, each representing a different path between two nodes. */
+export function mergeEdges(
+    edgeA: LineageEdge | undefined,
+    edgeB: LineageEdge | undefined,
+    nodes: NodeContext['nodes'],
+): LineageEdge {
+    const viaA = edgeA?.via && nodes.has(edgeA.via) ? edgeA.via : undefined;
+    const viaB = edgeB?.via && nodes.has(edgeB.via) ? edgeB.via : undefined;
+    return {
+        isManual: edgeA?.isManual && edgeB?.isManual,
+        created: getLatestTimestamp(edgeA?.created, edgeB?.created),
+        updated: getLatestTimestamp(edgeA?.updated, edgeB?.updated),
+        isDisplayed: (edgeA?.isDisplayed || edgeB?.isDisplayed) ?? false,
+        via: viaA || viaB,
+    };
+}
+
+export function getLatestTimestamp(
+    a: LineageAuditStamp | undefined,
+    b: LineageAuditStamp | undefined,
+): LineageAuditStamp | undefined {
+    if (a?.timestamp && b?.timestamp) {
+        return a.timestamp > b.timestamp ? a : b;
+    }
+    return a ?? b;
 }

@@ -12,6 +12,7 @@ import {
     getEdgeId,
     isQuery,
     isTransformational,
+    supportsCombineSiblings,
     useIgnoreSchemaFieldStatus,
 } from '@app/lineageV3/common';
 import pruneAllDuplicateEdges from '@app/lineageV3/queries/pruneAllDuplicateEdges';
@@ -22,16 +23,24 @@ import {
     setEntityNodeDefault,
 } from '@app/lineageV3/queries/useSearchAcrossLineage';
 import { FetchedEntityV2Relationship } from '@app/lineageV3/types';
+import { SiblingRepresentatives, computeSiblingRepresentatives } from '@app/lineageV3/useComputeGraph/combineSiblings';
 import { useGetLineageTimeParams } from '@app/lineageV3/utils/useGetLineageTimeParams';
 import usePrevious from '@app/sharedV2/usePrevious';
 import { useAppConfig } from '@app/useAppConfig';
 import { useEntityRegistry } from '@app/useEntityRegistry';
+import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { useGetBulkEntityLineageV2Query } from '@graphql/lineage.generated';
 import { EntityType, LineageDirection } from '@types';
 
 const BATCH_SIZE = 10;
 
+/**
+ * Fetches the entities, and their one-hop lineage, of the nodes to show.
+ * When siblings are combined, a member's neighbors are added in every direction its group's representative needs,
+ * as the group is drawn as one node with the lineage of all its members.
+ * @param shownUrns Urns of the nodes to fetch, including combined siblings that are not drawn
+ */
 export default function useBulkEntityLineage(shownUrns: string[]): {
     refetchUrn: (urn: string) => void;
     loading: boolean;
@@ -40,12 +49,14 @@ export default function useBulkEntityLineage(shownUrns: string[]): {
     const entityRegistry = useEntityRegistry();
     const ignoreSchemaFieldStatus = useIgnoreSchemaFieldStatus();
     const {
+        rootUrn,
         rootType,
         nodes,
         edges,
         adjacencyList,
         hideTransformations,
         showGhostEntities,
+        combineSiblings,
         dataVersion,
         setDataVersion,
         setDisplayVersion,
@@ -99,7 +110,7 @@ export default function useBulkEntityLineage(shownUrns: string[]): {
         },
         onCompleted: (data) => {
             const smallContext = { nodes, edges, adjacencyList, setDisplayVersion, rootType };
-            let changed = false;
+            const loadedNodes: LineageEntity[] = [];
             // Results are positional & 1:1 with the requested urns. A neighbor the user
             // can't view returns as a Restricted placeholder with a re-encrypted urn that
             // won't match its node key, so match those back by request position.
@@ -114,20 +125,29 @@ export default function useBulkEntityLineage(shownUrns: string[]): {
                 if (node) {
                     node.entity = entity;
                     node.rawEntity = rawEntity;
-                    changed = true;
-
-                    // TODO: Remove once using bulk edges query
-                    if (!isQuery(node)) {
-                        entity.downstreamRelationships?.forEach((relationship) =>
-                            processEdge(node, relationship, LineageDirection.Downstream, smallContext),
-                        );
-                        entity.upstreamRelationships?.forEach((relationship) => {
-                            processEdge(node, relationship, LineageDirection.Upstream, smallContext);
-                        });
-                        pruneAllDuplicateEdges(node.urn, null, smallContext, entityRegistry);
-                    }
+                    loadedNodes.push(node);
                 }
             });
+
+            // Found only now, as a batch can hold both a node and the sibling links that group it
+            const representatives =
+                combineSiblings && supportsCombineSiblings(rootType)
+                    ? computeSiblingRepresentatives(nodes, rootUrn)
+                    : undefined;
+            const nodesToProcess = new Set(loadedNodes);
+            if (representatives) {
+                // Siblings that loaded in an earlier batch, before they were known to be a group
+                const loadedGroups = new Set(loadedNodes.map((node) => representatives.get(node.urn)));
+                representatives.forEach((representative, urn) => {
+                    const member = nodes.get(urn);
+                    if (member?.entity && loadedGroups.has(representative)) {
+                        nodesToProcess.add(member);
+                    }
+                });
+            }
+            // TODO: Remove once using bulk edges query
+            nodesToProcess.forEach((node) => processNodeLineage(node, representatives, smallContext, entityRegistry));
+            const changed = loadedNodes.length > 0;
             if (changed) {
                 setDataVersion((version) => version + 1);
                 setDisplayVersion(([version, n]) => [version + 1, n]); // TODO: Also remove with above todo
@@ -169,6 +189,7 @@ export default function useBulkEntityLineage(shownUrns: string[]): {
         dataVersion,
         memoizedShownUrns,
         showGhostEntities,
+        combineSiblings,
         rootType,
         ignoreSchemaFieldStatus,
         hideTransformations,
@@ -192,16 +213,47 @@ export default function useBulkEntityLineage(shownUrns: string[]): {
     return { refetchUrn, loading };
 }
 
+function processNodeLineage(
+    node: LineageEntity,
+    representatives: SiblingRepresentatives | undefined,
+    context: Pick<NodeContext, 'adjacencyList' | 'nodes' | 'edges' | 'setDisplayVersion' | 'rootType'>,
+    entityRegistry: EntityRegistry,
+): void {
+    const { entity } = node;
+    if (!entity || isQuery(node)) return;
+
+    const representativeUrn = representatives?.get(node.urn);
+    const representative = representativeUrn ? context.nodes.get(representativeUrn) : undefined;
+    const needsNeighbors = (direction: LineageDirection) =>
+        node.fetchStatus[direction] !== FetchStatus.UNNEEDED ||
+        (!!representative && representative.fetchStatus[direction] !== FetchStatus.UNNEEDED);
+
+    entity.downstreamRelationships?.forEach((relationship) =>
+        processEdge(
+            node,
+            relationship,
+            LineageDirection.Downstream,
+            needsNeighbors(LineageDirection.Downstream),
+            context,
+        ),
+    );
+    entity.upstreamRelationships?.forEach((relationship) =>
+        processEdge(node, relationship, LineageDirection.Upstream, needsNeighbors(LineageDirection.Upstream), context),
+    );
+    pruneAllDuplicateEdges(node.urn, null, context, entityRegistry);
+}
+
 function processEdge(
     node: LineageEntity,
     relationship: FetchedEntityV2Relationship,
     direction: LineageDirection,
+    isDirectionNeeded: boolean,
     context: Pick<NodeContext, 'adjacencyList' | 'nodes' | 'edges' | 'rootType'>,
 ): void {
     const { adjacencyList, nodes, edges } = context;
 
     if (relationship.entity && !isQuery(relationship.entity)) {
-        if (node.fetchStatus[direction] !== FetchStatus.UNNEEDED) {
+        if (isDirectionNeeded) {
             // Add nodes that should be in the graph
             // TODO: Bust search across lineage cache?
             setEntityNodeDefault(relationship.urn, relationship.entity.type, direction, context);
