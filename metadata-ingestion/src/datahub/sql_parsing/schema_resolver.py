@@ -50,11 +50,9 @@ SchemaInfo = Dict[str, str]
 # OSError covers timeouts, connection and HTTP errors; ValueError covers JSON errors.
 _GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 
-# Keys whose casings a resolver keeps in memory before spilling to SQLite.
 _CASINGS_CACHE_SIZE = 10_000
 
 
-# The rule that decided a v2 answer, as named in the report.
 CasingRule = Literal[
     "exact_casing_with_schema",
     "only_casing",
@@ -172,7 +170,6 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             self.report.resolver_version = self._version
         # v1 URNs whose batch fetch raised, cached as None meanwhile.
         self._failed_urns: Set[str] = set()
-        # v2 answers; in shadow it runs beside v1 only to fill the report.
         self._aliases = _AliasLookup(self) if self._version != "v1" else None
 
     @property
@@ -523,7 +520,6 @@ class _AliasLookup:
 
     def __init__(self, store: SchemaResolver) -> None:
         self._store = store
-        # {lowercased_urn: _TableCasings}
         self._table_casings: FileBackedDict[_TableCasings] = FileBackedDict(
             shared_connection=store._conn,
             tablename="table_casings",
