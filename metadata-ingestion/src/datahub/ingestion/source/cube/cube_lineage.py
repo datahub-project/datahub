@@ -127,9 +127,21 @@ class CubeLineageBuilder:
                 # their URNs match.
                 platform = primary.platform
             if platform is None and not (override and override.platform):
-                # Without a data source list (Core, or the list could not be fetched)
-                # an unconfigured data source silently keeps today's settings.
+                # Without a data source list (Core, or the list could not be
+                # fetched) an unconfigured data source keeps the primary's
+                # settings, which may be the wrong warehouse.
                 if not self._data_sources and override is None:
+                    self.report.warning(
+                        title="Unknown warehouse for Cube data source",
+                        message=(
+                            "Cubes name this data source, but Cube's data source "
+                            "list was not available, so their lineage uses the "
+                            "default data source's warehouse settings. If it is "
+                            "a different warehouse, set its `platform` under "
+                            "`data_source_warehouses`."
+                        ),
+                        context=data_source,
+                    )
                     return primary
                 self.report.warning(
                     title="No warehouse platform for Cube data source",
