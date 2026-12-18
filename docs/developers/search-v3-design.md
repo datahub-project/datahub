@@ -136,6 +136,7 @@ These are the sections on `searchTemplateProperties`. The bodies behind the boot
 | `normalization`           | Wildcard, synonym, fuzzy, and broad-query limits, and `synonymLists`, the word lists that add query synonyms. A child replaces the fields it sets; an explicitly empty section drops every inherited setting, `synonymLists` included. | [Word lists](#word-lists)                                                        |
 | `created`                 | When the template was first written. Callers omit it.                                                                                                                                                                                  | [Stamps](#stamps)                                                                |
 | `lastModified`            | When the template was last written. Callers omit it. Part of the result cache key.                                                                                                                                                     | [Stamps](#stamps)                                                                |
+
 ### Inheritance
 
 A child sets `parent` and replaces only the sections it includes. Leaving a section unset keeps the parent.
