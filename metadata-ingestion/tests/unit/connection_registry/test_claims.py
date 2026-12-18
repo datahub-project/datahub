@@ -536,7 +536,11 @@ def test_the_joining_server_is_warned_on_every_run() -> None:
 
     assert len(report.claims_shared_instance) == 1
     stored = graph.store[_claim("prod_b").key.urn][0]
-    assert list(stored.fingerprints) == ["snowflake:account:one"]
+    assert {h.pipeline: list(h.fingerprints) for h in stored.holders} == {
+        "first": ["snowflake:account:one"],
+        "second": ["snowflake:account:two"],
+    }
+    assert not is_disputed(stored)
 
 
 def test_a_server_that_split_off_after_joining_turns_the_claim_off() -> None:
@@ -555,6 +559,52 @@ def test_a_server_that_dropped_its_instance_after_joining_turns_the_claim_off() 
     _run(graph, _claim(None, ("snowflake:account:two",)), pipeline="second")
 
     assert is_conflicted(graph.store[_claim("prod_b").key.urn][0])
+
+
+def test_the_remaining_holder_is_compared_when_the_other_one_leaves() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("marketing", ("aws:account:x",)), pipeline="first")
+    _run(graph, _claim("marketing", ("aws:account:x",)), pipeline="second")
+    # The second recipe is pointed at another account but keeps the instance.
+    _run(graph, _claim("marketing", ("aws:account:y",)), pipeline="second")
+
+    _run(graph, _claim("sales", ("aws:account:x",)), pipeline="first")
+
+    # Only the second recipe holds marketing now, and it reads account y: the first
+    # recipe's account x is another server, so no recipe wins.
+    stored = graph.store[_claim("marketing").key.urn][0]
+    assert list(stored.claimedBy) == ["second"]
+    assert list(stored.fingerprints) == ["aws:account:y"]
+    assert is_conflicted(stored)
+
+
+def test_a_released_holder_takes_its_server_identity_with_it() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("marketing", ("aws:account:x",)), pipeline="first")
+    _run(graph, _claim("marketing", ("aws:account:y",)), pipeline="second")
+    claim_connections(graph, [], ConnectionClaimReport(), pipeline_name="first")
+
+    _run(graph, _claim("sales", ("aws:account:y",)), pipeline="third")
+
+    # Both live recipes read account y: an ordinary dispute, and the established claim
+    # keeps resolving.
+    stored = graph.store[_claim("marketing").key.urn][0]
+    assert list(stored.fingerprints) == ["aws:account:y"]
+    assert is_disputed(stored) and not is_conflicted(stored)
+
+
+def test_recipes_on_two_servers_that_agree_resolve_after_a_mismatch() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("marketing", ("aws:account:x",)), pipeline="first")
+    _run(graph, _claim("sales", ("aws:account:y",)), pipeline="second")
+    assert is_conflicted(graph.store[_claim("marketing").key.urn][0])
+
+    _run(graph, _claim("sales", ("aws:account:x",)), pipeline="first")
+
+    stored = graph.store[_claim("sales").key.urn][0]
+    assert sorted(stored.claimedBy) == ["first", "second"]
+    assert sorted(stored.fingerprints) == ["aws:account:x", "aws:account:y"]
+    assert not is_conflicted(stored)
 
 
 def test_the_only_holder_pointing_at_a_new_server_is_not_warned() -> None:

@@ -202,8 +202,10 @@ the producing and consuming pipelines with the same CLI version to clear it.
   instance, which both recipes' tables already use, and the joining recipe's run reports
   `Two servers use the same platform instance` on every run. Tables with the same name and env
   on the two servers overwrite each other in DataHub; give each server its own
-  `platform_instance`. A recipe that later leaves or moves away turns the claim off, as it is
-  still told apart from the server the claim names.
+  `platform_instance`. The claim records each recipe's server, so if one of them still ingests
+  the address but changes or drops its instance, the claim turns off: the recipes now disagree
+  and read different servers. A recipe that stops ingesting the address is released and takes
+  its server with it.
 - **Two recipes, same server, different instances.** A server should have one platform instance.
   The claim lists the second recipe as a conflict, and every run of either recipe reports
   `Platform instance differs between recipes`. Ingestion is not affected. A claim that has already

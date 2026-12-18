@@ -1,0 +1,17 @@
+namespace com.linkedin.dataplatformconnection
+
+/**
+ * The server identity one pipeline reported when it presented a claimed connection.
+ */
+record DataPlatformConnectionHolder {
+  /**
+   * The pipeline name of the recipe that holds the claim.
+   */
+  pipeline: string
+
+  /**
+   * The server identities that pipeline's run read, e.g. "aws:account:123456789012". Empty
+   * when the run could not read one.
+   */
+  fingerprints: array[string] = []
+}
