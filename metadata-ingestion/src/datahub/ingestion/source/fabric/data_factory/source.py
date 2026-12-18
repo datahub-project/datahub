@@ -623,9 +623,9 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                     patch = DataJobPatchBuilder(datajob_urn_str)
                     for edge in upstream_edges:
                         patch.add_input_datajob(edge)
-                    for mcp in patch.build():
+                    for i, mcp in enumerate(patch.build()):
                         yield MetadataWorkUnit(
-                            id=f"{datajob_urn_str}-depends-on-patch", mcp_raw=mcp
+                            id=f"{datajob_urn_str}-depends-on-patch-{i}", mcp_raw=mcp
                         )
                 self.report.report_activity_scanned()
             except Exception as e:
