@@ -375,6 +375,36 @@ def _noting_conflicts(build: _Build, conflicted: List[str]) -> _Build:
     return noting
 
 
+def _claim_fingerprints(
+    claim: ConnectionClaim,
+    existing: Optional[DataPlatformConnectionInfoClass],
+    pipeline_name: Optional[str],
+    same_instance: bool,
+) -> Set[str]:
+    """The server identity a claim keeps. It stays the identity of the server its
+    holders reach, so a recipe on another server that joins the same instance is still
+    told apart when it later leaves or moves away: merging both into one set would let
+    the departing recipe match its own old fingerprint."""
+    own = set(claim.fingerprints)
+    held = (
+        set(existing.fingerprints) if existing is not None and same_instance else set()
+    )
+    if not own:
+        return held
+    others = (
+        [p for p in existing.claimedBy if p != pipeline_name]
+        if existing is not None and same_instance
+        else []
+    )
+    if not others:
+        # The only holder: its server is the claim's server, even after a replacement.
+        return own
+    if held and not own & held:
+        # Another server joining the instance: warned, never merged.
+        return held
+    return held | own
+
+
 def _desired_claim(
     claim: ConnectionClaim,
     existing: Optional[DataPlatformConnectionInfoClass],
@@ -415,8 +445,7 @@ def _desired_claim(
                         pipeline=holder, instance=existing.instance, env=existing.env
                     )
                 )
-    fingerprints = set(existing.fingerprints) if existing and same_instance else set()
-    fingerprints.update(claim.fingerprints)
+    fingerprints = _claim_fingerprints(claim, existing, pipeline_name, same_instance)
     env: Optional[str] = None if joined_on_other_env else claim.env
     if existing is not None and same_instance:
         if env != existing.env and not _may_replace(existing, pipeline_name, origin):
@@ -648,9 +677,10 @@ def _claim_and_report(
     if claims_report.claims_shared_instance:
         report.warning(
             title="Two servers use the same platform instance",
-            message="This connection's claim was made by a recipe whose server has a "
-            "different identity, for the same platform instance. Both servers' tables "
-            "share that instance, so tables with the same name overwrite each other. "
+            message="This connection's claim is held by another recipe whose server has "
+            "a different identity, for the same platform instance. Both servers' tables "
+            "share that instance, so tables with the same name and env overwrite each "
+            "other. "
             "Give each server its own platform_instance. See "
             "https://docs.datahub.com/docs/platform-instances/",
             context=str(list(claims_report.claims_shared_instance)),
@@ -807,12 +837,15 @@ def _another_server_on_the_instance(
     claim: ConnectionClaim,
     existing: Optional[DataPlatformConnectionInfoClass],
     desired: DataPlatformConnectionInfoClass,
+    pipeline_name: Optional[str],
 ) -> List[str]:
-    """A report entry when this recipe joins a claim for the same instance from a
-    server whose fingerprints share none of the claim's; none otherwise."""
+    """A report entry when this recipe joins a claim that other recipes hold for the
+    same instance from a server whose fingerprints share none of the claim's; none
+    otherwise. The only holder pointing the address at a new server is not a join."""
     if (
         existing is None
         or existing.instance != desired.instance
+        or not [p for p in existing.claimedBy if p != pipeline_name]
         or not claim.fingerprints
         or not existing.fingerprints
         or set(claim.fingerprints) & set(existing.fingerprints)
@@ -862,7 +895,7 @@ def _claim_one(
         # Resolving is unchanged: consumers get the instance both recipes emit. The
         # recipes' own tables already collide under it, which only they can fix.
         shared_instance.extend(
-            _another_server_on_the_instance(claim, existing, desired)
+            _another_server_on_the_instance(claim, existing, desired, pipeline_name)
         )
         if (
             existing is not None
