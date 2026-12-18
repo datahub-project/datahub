@@ -31,6 +31,15 @@ public class HdfsPathDataset extends SparkDataset {
     this.datasetPath = datasetPath;
   }
 
+  /**
+   * @param env a FabricType value or the id of a registered customFabricType
+   */
+  public HdfsPathDataset(
+      String platform, String name, String platformInstance, String env, String datasetPath) {
+    super(platform, platformInstance, name, env);
+    this.datasetPath = datasetPath;
+  }
+
   public HdfsPathDataset(String pathUri, String platformInstance, FabricType fabricType) {
     super("hdfs", platformInstance, pathUri, fabricType);
     this.datasetPath = pathUri;
@@ -70,9 +79,11 @@ public class HdfsPathDataset extends SparkDataset {
           String rawName = getRawNameFromUri(pathUri, pathSpec.getPathSpecList());
           if (rawName != null) {
             String platformInstance = pathSpec.platformInstance.orElse(null);
-            FabricType fabricType = datahubConf.getFabricType();
+            // The matched spec's env wins, the same way its platform instance does; otherwise a
+            // path spec could place a dataset on an instance but never in its environment.
+            String env = pathSpec.envAsFabricType().map(Enum::name).orElse(datahubConf.getEnv());
             return new HdfsPathDataset(
-                platform, getDatasetName(rawName), platformInstance, fabricType, rawName);
+                platform, getDatasetName(rawName), platformInstance, env, rawName);
           }
         }
       }

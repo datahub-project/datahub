@@ -9,6 +9,14 @@ from utils.datetime_utils import parse_dt
 POSTHOG_HOST = "https://us.i.posthog.com"
 
 
+def lane_from_job_name(name: str | None) -> str:
+    """E2E Tests lane from the called-workflow prefix of a job name; empty outside a lane."""
+    for lane in ("docker-free", "docker"):
+        if (name or "").startswith(f"{lane} / "):
+            return lane
+    return ""
+
+
 class PostHogCIReporter:
     def __init__(self, api_key: str) -> None:
         posthog.api_key = api_key
@@ -85,6 +93,7 @@ class PostHogCIReporter:
         return {
             "job_id": job.get("id"),
             "job_name": job.get("name"),
+            "lane": lane_from_job_name(job.get("name")),
             "job_full_name": job.get("full_name"),
             "job_matrix_values": job.get("matrix_values"),
             "job_conclusion": job.get("conclusion"),

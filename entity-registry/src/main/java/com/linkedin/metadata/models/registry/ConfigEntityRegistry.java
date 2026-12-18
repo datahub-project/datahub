@@ -62,6 +62,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
   private final List<EntitySpec> entitySpecs;
   private final String identifier;
   private final Map<String, AspectSpec> _aspectNameToSpec;
+  private final List<DeclaredUrnFieldReference> urnFieldReferences;
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
 
@@ -207,6 +208,11 @@ public class ConfigEntityRegistry implements EntityRegistry {
     } else {
       identifier = "Unknown";
     }
+    try {
+      this.urnFieldReferences = DeclaredUrnFieldReference.read(entities.getEntities());
+    } catch (UrnFieldReferenceException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    }
 
     // Build Entity Specs
     entityNameToSpec = new HashMap<>();
@@ -261,6 +267,12 @@ public class ConfigEntityRegistry implements EntityRegistry {
     return this.identifier;
   }
 
+  @Nonnull
+  @Override
+  public List<DeclaredUrnFieldReference> getUrnFieldReferences() {
+    return urnFieldReferences;
+  }
+
   private AspectSpec buildAspectSpec(String aspectName, EntitySpecBuilder entitySpecBuilder) {
     Optional<DataSchema> aspectSchema = dataSchemaFactory.getAspectSchema(aspectName);
     Optional<Class> aspectClass = dataSchemaFactory.getAspectClass(aspectName);
@@ -287,6 +299,13 @@ public class ConfigEntityRegistry implements EntityRegistry {
           String.format("Failed to find entity with name %s in EntityRegistry", entityName));
     }
     return entityNameToSpec.get(lowercaseEntityName);
+  }
+
+  /** Looks the name up in this registry's map, so a miss doesn't build an exception. */
+  @Nonnull
+  @Override
+  public Optional<EntitySpec> findEntitySpec(@Nonnull final String entityName) {
+    return Optional.ofNullable(entityNameToSpec.get(entityName.toLowerCase()));
   }
 
   @Nonnull

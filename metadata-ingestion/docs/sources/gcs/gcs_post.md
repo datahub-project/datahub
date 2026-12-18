@@ -113,7 +113,7 @@ path_specs:
 
 ```python
 gs://my-bucket/foo/tests/bar.avro # single file table
-gs://my-bucket/foo/tests/*.* # mulitple file level tables
+gs://my-bucket/foo/tests/*.* # multiple file level tables
 gs://my-bucket/foo/tests/{table}/*.avro #table without partition
 gs://my-bucket/foo/tests/{table}/*/*.avro #table where partitions are not specified
 gs://my-bucket/foo/tests/{table}/*.* # table where no partitions as well as data type specified
@@ -194,11 +194,10 @@ datahub recipe probe filter --recipe gcs.yml --kind Folder --from-run folders.js
 - `folders` lists the folders one level under a bucket and prefix, to write an include against.
   For an `emit_folders_only` path_spec, `datasets` lists nothing: list its folders with
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
-- A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
-  wildcards, or listing its table folders) is reported as a failure, at any depth: ingestion
-  stops the whole run on it, so later path_specs are not ingested either. The rows listed
-  before the denial are still returned. A missing bucket under a `{table}` path_spec is only a
-  warning, because ingestion warns "Missing bucket" and skips that path_spec.
+- A listing that is denied or dropped while `datasets` or `path_spec_folders` walks a path_spec
+  is listed in the probe's failures, and the walk carries on with the next bucket or folder.
+  Ingestion warns on the same listing and carries on too. See [When a bucket or folder cannot be listed](#when-a-bucket-or-folder-cannot-be-listed)
+  for what ingestion does in each case.
 - A credential that is rejected (a wrong HMAC secret, or WIF / ADC credentials that cannot be
   loaded or refreshed) is reported as a connection error. The error names the failure type
   only, never the credential material, token file paths or the token endpoint's response.
@@ -262,3 +261,20 @@ Enabling profiling will slow down ingestion runs.
 ### Troubleshooting
 
 If ingestion fails, validate credentials, permissions, connectivity, and scope filters first. Then review ingestion logs for source-specific errors and adjust configuration accordingly.
+
+#### When a bucket or folder cannot be listed
+
+One path spec can cover many buckets and folders. If one of them cannot be listed, ingestion skips only that one and carries on with the rest. GCS is read through its S3-compatible API, so the report titles name S3.
+
+| What happened                                                                                                                                                                                         | Result                                                          | Stale-metadata removal                                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| One bucket or folder could not be listed (access denied, dropped connection, TLS error)                                                                                                               | Warning `Failed to list S3 path`. Everything else is ingested.  | That bucket's or folder's datasets from the last run are kept, and so are all folder and bucket containers. |
+| A bucket does not exist, while another named bucket was read or a path spec has a bucket wildcard                                                                                                     | Warning `Missing bucket`. Everything else is ingested.          | Its datasets from the last run are soft-deleted, within the usual `fail_safe_threshold`.                    |
+| No bucket the path specs name could be read: each one is missing, or its listings failed before returning anything. This usually means the endpoint, region or credentials point at a different store | Failure `None of the named buckets could be read`.              | Nothing is soft-deleted.                                                                                    |
+| No path spec ingested anything, and each one had a failed listing                                                                                                                                     | Failure `Nothing ingested after failed listings`.               | Nothing is soft-deleted.                                                                                    |
+| The bucket list for a wildcard bucket such as `gs://*/data/` could not be read                                                                                                                        | Failure `Failed to list S3 buckets`. That path spec is skipped. | Nothing is soft-deleted.                                                                                    |
+| Credentials were rejected (a wrong HMAC secret, or WIF / ADC credentials that cannot be loaded), or a request was invalid (such as a malformed bucket name)                                           | The run stops.                                                  | Nothing is soft-deleted.                                                                                    |
+
+Datasets in a skipped bucket or folder were not seen in this run. They are kept so that stale-metadata removal does not soft-delete them. They are removed only after a later run lists that bucket or folder and no longer finds them. Stale-metadata removal only runs with `stateful_ingestion.remove_stale_metadata` enabled.
+
+Folder and bucket containers are named by a hash of their path, so a skipped one cannot be told apart from the rest. In a run with any skipped listing, no stale container is soft-deleted, even under paths that were read. They are cleaned up by the next run without a skipped listing.

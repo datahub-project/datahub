@@ -24,13 +24,14 @@ export default function EditDataProductModal({ dataProduct, onUpdateDataProduct,
         parentDataProductName: dataProduct.properties?.parentDataProduct?.properties?.name || undefined,
     });
     const [updateDataProductMutation] = useUpdateDataProductMutation();
+    const name = builderState.name.trim();
 
     function updateDataProduct() {
         updateDataProductMutation({
             variables: {
                 urn: dataProduct.urn,
                 input: {
-                    name: builderState.name,
+                    name,
                     description: builderState.description || undefined,
                     parentDataProduct: builderState.parentDataProductUrn || undefined,
                 },
@@ -69,7 +70,7 @@ export default function EditDataProductModal({ dataProduct, onUpdateDataProduct,
                     text: tc('update'),
                     onClick: updateDataProduct,
                     variant: 'filled',
-                    disabled: !builderState.name,
+                    disabled: !name,
                 },
             ]}
         >

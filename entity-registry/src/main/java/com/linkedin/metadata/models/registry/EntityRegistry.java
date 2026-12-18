@@ -14,6 +14,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
@@ -107,6 +108,15 @@ public interface EntityRegistry {
   AspectTemplateEngine getAspectTemplateEngine();
 
   /**
+   * {@code referenceableFrom} declarations of this registry: URN fields of existing aspects that
+   * should also accept an entity type this registry defines. Empty when there are none.
+   */
+  @Nonnull
+  default List<DeclaredUrnFieldReference> getUrnFieldReferences() {
+    return List.of();
+  }
+
+  /**
    * Prefer {@link com.linkedin.metadata.aspect.batch.AspectsBatch} instead of using this method
    * directly.
    *
@@ -186,5 +196,33 @@ public interface EntityRegistry {
   default BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory>
       getPluginFactoryProvider() {
     return null;
+  }
+
+  /**
+   * Safe lookup: returns the {@link AspectSpec} for the given entity/aspect pair, or empty if
+   * either the entity type or the aspect name is not in this registry. Handles both implementations
+   * that throw on unknown entities and those that return null.
+   */
+  @Nonnull
+  default Optional<AspectSpec> findAspectSpec(
+      @Nonnull String entityName, @Nonnull String aspectName) {
+    return findEntitySpec(entityName).map(entitySpec -> entitySpec.getAspectSpec(aspectName));
+  }
+
+  /**
+   * Safe lookup: returns the {@link EntitySpec} for the given entity name, or empty if the entity
+   * type is not in this registry. The production registries override it to look the name up without
+   * an exception; this default serves the others (e.g. test and mock registries), mapping only "not
+   * found" to empty so any other failure still propagates. An empty result means "not registered
+   * now": plugins can add entity types later, so callers must not cache a miss.
+   */
+  @Nonnull
+  default Optional<EntitySpec> findEntitySpec(@Nonnull String entityName) {
+    try {
+      return Optional.ofNullable(getEntitySpec(entityName));
+    } catch (IllegalArgumentException e) {
+      // Registries throw IllegalArgumentException for entity names they don't know.
+      return Optional.empty();
+    }
   }
 }

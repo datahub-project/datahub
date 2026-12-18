@@ -27,6 +27,7 @@
 import { test, expect } from '../../fixtures/base-test';
 import { SearchPage } from '../../pages/search.page';
 import { BrowseV2Page } from '../../pages/browse-v2.page';
+import { DatasetPage } from '../../pages/dataset.page';
 import { TIMEOUTS, LOAD_STATES } from '../../utils/constants';
 import { GLOBAL_FEATURE_FLAGS } from '../../utils/test-feature-flags';
 import { DomainTag, TestTag } from '../../utils/test-tags';
@@ -52,10 +53,13 @@ const CONTAINER_URNS = {
   SCHEMA: 'urn:li:container:playwright_browse_entity_schema_container',
 };
 
+const DATASET_URNS = {
+  CUSTOMERS: 'urn:li:dataset:(urn:li:dataPlatform:bigquery,PlaywrightBrowseEntity.test_schema.customers,PROD)',
+};
+
 const SEARCH_QUERIES = {
   WILDCARD: '*',
   ENTITY_TYPE: 'dataset',
-  CUSTOMERS: 'customers',
 };
 
 const URL_PATTERNS = {
@@ -84,35 +88,43 @@ test.describe('Browse V2 - Platform Browse Mode', () => {
     await searchPage.navigateToHome();
   });
 
-  test('Browse V2 sidebar is visible when feature flags are enabled', async ({ page, logger }) => {
-    logger?.step('perform wildcard search to load browse sidebar');
-    await searchPage.search(SEARCH_QUERIES.WILDCARD);
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+  test(
+    'Browse V2 sidebar is visible when feature flags are enabled',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.step('perform wildcard search to load browse sidebar');
+      await searchPage.search(SEARCH_QUERIES.WILDCARD);
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('verify browse v2 sidebar is visible');
-    await browseV2Page.expectBrowseV2Visible();
-  });
+      logger?.step('verify browse v2 sidebar is visible');
+      await browseV2Page.expectBrowseV2Visible();
+    },
+  );
 
-  test('Browse V2 sidebar is hidden when feature flags are disabled', async ({ page, apiMock, logger }) => {
-    // Disable Browse V2
-    await apiMock.setFeatureFlags({
-      showBrowseV2: false,
-      showSearchFiltersV2: false,
-    });
+  test(
+    'Browse V2 sidebar is hidden when feature flags are disabled',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, apiMock, logger }) => {
+      // Disable Browse V2
+      await apiMock.setFeatureFlags({
+        showBrowseV2: false,
+        showSearchFiltersV2: false,
+      });
 
-    logger?.step('reload page with flags disabled');
-    await page.reload();
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+      logger?.step('reload page with flags disabled');
+      await page.reload();
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('perform wildcard search');
-    await searchPage.search(SEARCH_QUERIES.WILDCARD);
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+      logger?.step('perform wildcard search');
+      await searchPage.search(SEARCH_QUERIES.WILDCARD);
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('verify browse v2 sidebar is not visible');
-    await browseV2Page.expectBrowseV2NotVisible();
-  });
+      logger?.step('verify browse v2 sidebar is not visible');
+      await browseV2Page.expectBrowseV2NotVisible();
+    },
+  );
 
-  test('Sidebar toggle collapses and expands', async ({ page, logger }) => {
+  test('Sidebar toggle collapses and expands', { tag: [DomainTag.Catalog] }, async ({ page, logger }) => {
     logger?.step('perform wildcard search');
     await searchPage.search(SEARCH_QUERIES.WILDCARD);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
@@ -138,81 +150,91 @@ test.describe('Browse V2 - Platform Browse Mode', () => {
     await browseV2Page.expectSidebarExpanded();
   });
 
-  test('Wildcard search discovers multiple platforms in browse sidebar', async ({ page, logger }) => {
-    logger?.step('perform wildcard search');
-    await searchPage.search(SEARCH_QUERIES.WILDCARD);
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+  test(
+    'Wildcard search discovers multiple platforms in browse sidebar',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.step('perform wildcard search');
+      await searchPage.search(SEARCH_QUERIES.WILDCARD);
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('verify browse v2 sidebar is visible');
-    await browseV2Page.expectBrowseV2Visible();
+      logger?.step('verify browse v2 sidebar is visible');
+      await browseV2Page.expectBrowseV2Visible();
 
-    logger?.step('verify BigQuery platform is discoverable');
-    await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
-  });
+      logger?.step('verify BigQuery platform is discoverable');
+      await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
+    },
+  );
 
-  test('Platform navigation: expand/collapse keeps sidebar visible', async ({ page, logger }) => {
-    logger?.step('perform wildcard search');
-    await searchPage.search(SEARCH_QUERIES.WILDCARD);
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+  test(
+    'Platform navigation: expand/collapse keeps sidebar visible',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.step('perform wildcard search');
+      await searchPage.search(SEARCH_QUERIES.WILDCARD);
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('expand BigQuery platform');
-    await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
-    await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(TIMEOUTS.QUICK);
+      logger?.step('expand BigQuery platform');
+      await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
+      await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
 
-    logger?.step('verify sidebar remains visible after expanding');
-    await browseV2Page.expectBrowseV2Visible();
+      logger?.step('verify sidebar remains visible after expanding');
+      await browseV2Page.expectBrowseV2Visible();
 
-    logger?.step('collapse BigQuery platform');
-    await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(TIMEOUTS.QUICK);
+      logger?.step('collapse BigQuery platform');
+      await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
 
-    logger?.step('verify sidebar remains visible after collapsing');
-    await browseV2Page.expectBrowseV2Visible();
-  });
+      logger?.step('verify sidebar remains visible after collapsing');
+      await browseV2Page.expectBrowseV2Visible();
+    },
+  );
 
-  test('Home page entity type search navigates to unified search+browse', async ({ page, logger }) => {
-    logger?.step('perform entity type search');
-    await searchPage.search(SEARCH_QUERIES.ENTITY_TYPE);
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+  test(
+    'Home page entity type search navigates to unified search+browse',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.step('perform entity type search');
+      await searchPage.search(SEARCH_QUERIES.ENTITY_TYPE);
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('verify browse v2 sidebar is visible');
-    await browseV2Page.expectBrowseV2Visible();
+      logger?.step('verify browse v2 sidebar is visible');
+      await browseV2Page.expectBrowseV2Visible();
 
-    logger?.step('verify BigQuery platform is available in browse');
-    await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
+      logger?.step('verify BigQuery platform is available in browse');
+      await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
 
-    logger?.step('verify URL is search experience (not legacy /browse/dataset)');
-    const url = page.url();
-    expect(url).toContain(URL_PATTERNS.SEARCH);
-    expect(url).not.toContain(URL_PATTERNS.LEGACY_BROWSE);
-  });
+      logger?.step('verify URL is search experience (not legacy /browse/dataset)');
+      const url = page.url();
+      expect(url).toContain(URL_PATTERNS.SEARCH);
+      expect(url).not.toContain(URL_PATTERNS.LEGACY_BROWSE);
+    },
+  );
 
-  test('Browse hierarchy is navigable: platform → path → nodes', async ({ page, logger }) => {
-    logger?.step('perform wildcard search');
-    await searchPage.search(SEARCH_QUERIES.WILDCARD);
-    await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+  test(
+    'Browse hierarchy is navigable: platform → path → nodes',
+    { tag: [DomainTag.Catalog] },
+    async ({ page, logger }) => {
+      logger?.step('perform wildcard search');
+      await searchPage.search(SEARCH_QUERIES.WILDCARD);
+      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
-    logger?.step('expand BigQuery platform');
-    await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
-    await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(TIMEOUTS.QUICK);
+      logger?.step('expand BigQuery platform');
+      await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
+      await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
 
-    logger?.step('verify PlaywrightBrowseEntity browse path is visible');
-    await browseV2Page.expectBrowseNodeVisible(BROWSE_PATHS.PROJECT);
+      logger?.step('verify PlaywrightBrowseEntity browse path is visible');
+      await browseV2Page.expectBrowseNodeVisible(BROWSE_PATHS.PROJECT);
 
-    logger?.step('expand PlaywrightBrowseEntity path');
-    await browseV2Page.expandBrowseNode(BROWSE_PATHS.PROJECT);
+      logger?.step('expand PlaywrightBrowseEntity path');
+      await browseV2Page.expandBrowseNode(BROWSE_PATHS.PROJECT);
 
-    logger?.step('verify test_schema child node is visible');
-    await browseV2Page.expectBrowseNodeVisible(BROWSE_PATHS.SCHEMA);
+      logger?.step('verify test_schema child node is visible');
+      await browseV2Page.expectBrowseNodeVisible(BROWSE_PATHS.SCHEMA);
 
-    logger?.step('verify sidebar remains visible throughout navigation');
-    await browseV2Page.expectBrowseV2Visible();
-  });
+      logger?.step('verify sidebar remains visible throughout navigation');
+      await browseV2Page.expectBrowseV2Visible();
+    },
+  );
 
   test(
     'Browse path selection applies filters and reduces results',
@@ -227,13 +249,9 @@ test.describe('Browse V2 - Platform Browse Mode', () => {
       logger?.step('expand BigQuery platform');
       await browseV2Page.expectBrowsePlatformExists(PLATFORM.BIGQUERY, TIMEOUTS.EXTRA_LONG);
       await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
-      // eslint-disable-next-line playwright/no-wait-for-timeout
-      await page.waitForTimeout(TIMEOUTS.QUICK);
 
       logger?.step('expand PlaywrightBrowseEntity path');
       await browseV2Page.expandBrowseNode(BROWSE_PATHS.PROJECT);
-      // eslint-disable-next-line playwright/no-wait-for-timeout
-      await page.waitForTimeout(TIMEOUTS.QUICK);
 
       logger?.step('click test_schema node to apply filters');
       await browseV2Page.clickBrowseNode(BROWSE_PATHS.SCHEMA);
@@ -248,25 +266,25 @@ test.describe('Browse V2 - Platform Browse Mode', () => {
       expect(url).toContain(BROWSE_PATHS.SCHEMA);
 
       logger?.step('verify result count decreased');
-      const filteredCount = await searchPage.getResultCount();
-      logger?.step(`filtered: ${filteredCount} results`);
-      expect(filteredCount).toBeLessThan(baselineCount);
-      expect(filteredCount).toBeGreaterThan(0);
+      // The count text can lag the filtered response by a render, and can briefly read 0.
+      await expect
+        .poll(async () => {
+          const count = await searchPage.getResultCount();
+          return count > 0 && count < baselineCount;
+        })
+        .toBe(true);
+      logger?.step(`filtered: ${await searchPage.getResultCount()} results`);
     },
   );
 
-  test('Browse path deselection removes filters', async ({ page, logger }) => {
+  test('Browse path deselection removes filters', { tag: [DomainTag.Catalog] }, async ({ page, logger }) => {
     logger?.step('perform wildcard search');
     await searchPage.search(SEARCH_QUERIES.WILDCARD);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
     logger?.step('apply browse path filter');
     await browseV2Page.clickBrowsePlatform(PLATFORM.BIGQUERY);
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(TIMEOUTS.QUICK);
     await browseV2Page.expandBrowseNode(BROWSE_PATHS.PROJECT);
-    // eslint-disable-next-line playwright/no-wait-for-timeout
-    await page.waitForTimeout(TIMEOUTS.QUICK);
     await browseV2Page.clickBrowseNode(BROWSE_PATHS.SCHEMA);
     await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
@@ -288,23 +306,21 @@ test.describe('Browse V2 - Platform Browse Mode', () => {
   test(
     'Browse path click navigates to container entity page',
     { tag: [TestTag.P0, DomainTag.Catalog] },
-    async ({ page, logger }) => {
-      logger?.step('search for customers dataset');
-      await searchPage.search(SEARCH_QUERIES.CUSTOMERS);
-      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+    async ({ page, logger, logDir }) => {
+      const datasetPage = new DatasetPage(page, logger, logDir);
 
-      logger?.step('click on customers dataset to open profile');
-      await searchPage.clickResult(SEARCH_QUERIES.CUSTOMERS);
-      await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
+      // Several seeded datasets are exact matches for "customers". This test checks the
+      // fixture's browse path, so open that dataset directly instead of taking the first hit.
+      logger?.step('open the fixture dataset profile');
+      await datasetPage.navigateToDataset(DATASET_URNS.CUSTOMERS);
 
-      logger?.step('verify dataset profile page is loaded');
-      expect(page.url()).toContain(SEARCH_QUERIES.ENTITY_TYPE);
-      expect(page.url()).toContain(URL_PATTERNS.BIGQUERY_FILTER);
+      logger?.step('verify the fixture dataset profile is loaded');
+      expect(decodeURIComponent(page.url())).toContain(DATASET_URNS.CUSTOMERS);
 
       logger?.step('verify browse path entries are visible');
       await browseV2Page.expectBrowsePathVisible(CONTAINER_URNS.PROJECT);
 
-      logger?.step('click on first browse path entry to navigate to container');
+      logger?.step('click the project browse path to navigate to the container');
       await browseV2Page.clickBrowsePath(CONTAINER_URNS.PROJECT);
       await page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
 
