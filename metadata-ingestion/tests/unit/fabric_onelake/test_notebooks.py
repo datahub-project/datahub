@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import datahub.ingestion.source.fabric.onelake.client as client_module
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
@@ -66,6 +67,32 @@ def test_decode_sql_notebook_language() -> None:
     assert language == "sql"
 
 
+@pytest.mark.parametrize("retry_after", ["0", "-5", "nan"])
+def test_get_notebook_definition_waits_at_least_a_second_between_polls(
+    retry_after: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = OneLakeClient(auth_helper=MagicMock(), timeout=1)
+    accepted = MagicMock()
+    accepted.status_code = 202
+    accepted.headers = {"x-ms-operation-id": "op-1", "Retry-After": retry_after}
+    running = MagicMock()
+    running.json.return_value = {"status": "Running"}
+    running.headers = {"Retry-After": retry_after}
+    succeeded = MagicMock()
+    succeeded.json.return_value = {"status": "Succeeded"}
+    succeeded.headers = {}
+    result = MagicMock()
+    result.json.return_value = _definition("notebook-content.py", "print(1)\n")
+    client.post = MagicMock(return_value=accepted)  # type: ignore[method-assign]
+    client.get = MagicMock(side_effect=[running, succeeded, result])  # type: ignore[method-assign]
+    sleep = MagicMock()
+    monkeypatch.setattr(client_module.time, "sleep", sleep)
+
+    client.get_notebook_definition("ws", "nb")
+
+    sleep.assert_called_once_with(1)
+
+
 def test_get_notebook_definition_polls_long_running_operation() -> None:
     client = OneLakeClient(auth_helper=MagicMock(), timeout=1)
     accepted = MagicMock()
@@ -101,6 +128,23 @@ def test_get_notebook_definition_polls_long_running_operation() -> None:
         "workspaces/ws/notebooks/nb/getDefinition",
         params={"format": "fabricGitSource"},
     )
+
+
+@pytest.mark.parametrize("state", ["Failed", "Canceled", "Cancelled"])
+def test_get_notebook_definition_stops_on_a_terminal_failure(state: str) -> None:
+    client = OneLakeClient(auth_helper=MagicMock(), timeout=1)
+    accepted = MagicMock()
+    accepted.status_code = 202
+    accepted.headers = {"x-ms-operation-id": "op-1"}
+    finished = MagicMock()
+    finished.json.return_value = {"status": state, "error": {"errorCode": "my_code"}}
+    finished.headers = {}
+    client.post = MagicMock(return_value=accepted)  # type: ignore[method-assign]
+    client.get = MagicMock(return_value=finished)  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="my_code"):
+        client.get_notebook_definition("ws", "nb")
+    client.get.assert_called_once_with("operations/op-1")
 
 
 def _notebook_source(
@@ -195,3 +239,21 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
     # Tables and other workspaces' notebooks keep normal stale-entity removal.
     assert not source.report.is_kept_from_stale_removal(urn("ws-1.lh-1.dbo.orders"))
     assert not source.report.is_kept_from_stale_removal(urn("ws-2.nb-1"))
+
+
+def test_failed_notebook_listing_keeps_lowercased_instance_urns(
+    make_onelake_source: OneLakeSourceFactory,
+) -> None:
+    source = make_onelake_source(
+        include_notebooks=True,
+        platform_instance="My_Instance",
+        convert_urns_to_lowercase=True,
+    )
+    client = cast(MagicMock, source.client)
+    client.list_notebooks.side_effect = RuntimeError("throttled")
+
+    list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
+
+    assert source.report.is_kept_from_stale_removal(
+        "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,my_instance.ws-1.nb-1,PROD)"
+    )

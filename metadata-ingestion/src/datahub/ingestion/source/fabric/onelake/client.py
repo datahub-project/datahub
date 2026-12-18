@@ -1,6 +1,7 @@
 """REST API client for Microsoft Fabric OneLake."""
 
 import logging
+import math
 import time
 from typing import Callable, Dict, Iterator, Optional, Set, Tuple, TypeVar
 
@@ -55,6 +56,9 @@ ONELAKE_CATALOG_PAGE_SIZE = 1000
 # the operation longer than a single HTTP timeout.
 _LRO_POLL_SLEEP_CAP_SEC = 15
 _LRO_MIN_DEADLINE_SEC = 120
+# Fabric spells the cancelled state "Cancelled" in docs and "Canceled" in some
+# responses; both are terminal, so polling them only waits out the deadline.
+_LRO_TERMINAL_FAILURE_STATES = frozenset({"Failed", "Canceled", "Cancelled"})
 
 
 class OneLakeClient(BaseFabricClient):
@@ -264,9 +268,9 @@ class OneLakeClient(BaseFabricClient):
             if state == "Succeeded":
                 result = self.get(f"operations/{operation_id}/result")
                 return result.json()
-            if state == "Failed":
+            if state in _LRO_TERMINAL_FAILURE_STATES:
                 error = body.get("error") or body
-                raise RuntimeError(f"Notebook definition request failed: {error}")
+                raise RuntimeError(f"Notebook definition request {state}: {error}")
             if time.monotonic() >= deadline:
                 raise TimeoutError(
                     f"Timed out waiting for notebook definition operation {operation_id}"
@@ -278,6 +282,9 @@ class OneLakeClient(BaseFabricClient):
                 delay = float(retry_after) if retry_after else 2
             except ValueError:
                 delay = 2
+            # "0" would busy-poll, and a negative or NaN value makes sleep raise.
+            if not math.isfinite(delay) or delay < 1:
+                delay = 1
             time.sleep(min(delay, _LRO_POLL_SLEEP_CAP_SEC))
 
     def _is_lakehouse_schemas_enabled(

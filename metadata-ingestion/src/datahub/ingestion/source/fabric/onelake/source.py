@@ -1101,7 +1101,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         instance_prefix = (
             f"{self.config.platform_instance}." if self.config.platform_instance else ""
         )
-        notebook_prefix = f"{instance_prefix}{workspace_id}."
+        # convert_urns_to_lowercase lowercases the instance in emitted URNs.
+        notebook_prefix = f"{instance_prefix}{workspace_id}.".lower()
         platform_urn = make_data_platform_urn(PLATFORM)
 
         def matches(urn: str) -> bool:
@@ -1110,7 +1111,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             dataset_urn = DatasetUrn.from_string(urn)
             if dataset_urn.platform != platform_urn:
                 return False
-            name = dataset_urn.name
+            name = dataset_urn.name.lower()
             # A notebook is <workspace>.<notebook>; tables have more parts.
             return (
                 name.startswith(notebook_prefix)
