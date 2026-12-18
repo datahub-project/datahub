@@ -1,9 +1,10 @@
 # ABOUTME: Central registry for all environment variables used in metadata-ingestion.
 # ABOUTME: All environment variable reads should go through this module for discoverability and maintainability.
 
+import functools
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -505,6 +506,32 @@ def get_disable_executor_task_secret_scope() -> bool:
 def get_sql_agg_query_log() -> str:
     """SQL aggregator query logging level."""
     return os.getenv("DATAHUB_SQL_AGG_QUERY_LOG", "DISABLED")
+
+
+SchemaResolverV2Mode = Literal["false", "true", "shadow"]
+
+
+def get_schema_resolver_v2_mode() -> SchemaResolverV2Mode:
+    """DATAHUB_SCHEMA_RESOLVER_V2: "true" runs SchemaResolver v2, "shadow" runs it
+    alongside v1 (which still answers), "false" or unset runs v1. Any other value
+    runs v1 with a warning."""
+    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_V2", "").strip().lower()
+    if value == "true":
+        return "true"
+    if value == "shadow":
+        return "shadow"
+    if value not in ("", "false"):
+        _warn_unrecognized_schema_resolver_v2(value)
+    return "false"
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_unrecognized_schema_resolver_v2(value: str) -> None:
+    logger.warning(
+        "Unrecognized DATAHUB_SCHEMA_RESOLVER_V2=%r; running SchemaResolver v1. "
+        "Accepted values: true, false, shadow.",
+        value,
+    )
 
 
 def get_sql_agg_skip_joins() -> bool:

@@ -8,6 +8,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Literal,
     Optional,
     Protocol,
     Set,
@@ -38,6 +39,15 @@ logger = logging.getLogger(__name__)
 
 # A lightweight table schema: column -> type mapping.
 SchemaInfo = Dict[str, str]
+
+
+# Errors a GMS lookup can raise that a resolver records as a failed lookup
+# instead of failing the run.
+# OSError covers timeouts, connection and HTTP errors; ValueError covers JSON errors.
+_GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
+
+# "shadow": v2 runs alongside v1, and v1 answers.
+SchemaResolverVersion = Literal["v1", "v2", "shadow"]
 
 
 @dataclass
@@ -86,7 +96,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         _cache_filename: Optional[pathlib.Path] = None,
         report: Optional[SchemaResolverReport] = None,
         keep_platform_instance_case: bool = False,
+        version: SchemaResolverVersion = "v1",
     ):
+        """Build through `make_schema_resolver`, which decides `version` for the run."""
         # Also supports platform with an urn prefix.
         self._platform = DataPlatformUrn(platform).platform_name
         self.platform_instance = platform_instance
@@ -113,9 +125,15 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             shared_connection=self._conn, tablename="original_field_paths"
         )
 
+        self._version = version
+
     @property
     def platform(self) -> str:
         return self._platform
+
+    @property
+    def version(self) -> SchemaResolverVersion:
+        return self._version
 
     def includes_temp_tables(self) -> bool:
         return False
