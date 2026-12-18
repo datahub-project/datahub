@@ -16,7 +16,12 @@ if [[ ! $BASE =~ ^[0-9a-f]{40}$ || "$BASE" == "$(git rev-parse HEAD)" ]]; then
   echo "::error::Expected a full comparison SHA distinct from HEAD."
   exit 1
 fi
-git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
-git cat-file -e "$BASE^{commit}"
+if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+  git fetch --no-tags --depth=1 origin "$BASE" || true
+  if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+    echo "::error::Base commit $BASE is not available."
+    exit 1
+  fi
+fi
 export BASE
 bash .github/scripts/check_smoke_duplicates.sh

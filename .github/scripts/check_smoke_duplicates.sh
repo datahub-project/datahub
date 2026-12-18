@@ -7,17 +7,26 @@ if [[ $("${scanner[@]}" --version) != "jscpd 5.4.4" ]]; then
   echo "Expected jscpd 5.4.4 via uv" >&2
   exit 1
 fi
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
+# REPORT_DIR keeps the JSON and HTML reports (CI uploads the HTML one).
+if [[ -n ${REPORT_DIR:-} ]]; then
+  out=$REPORT_DIR
+  mkdir -p "$out"
+  reporters=json,html
+else
+  out=$(mktemp -d)
+  trap 'rm -rf -- "$out"' EXIT
+  reporters=json
+fi
 args=(--config .jscpd.json --fail-on-empty)
 case "${1:-}" in
   --inventory) true ;;
+  # Without --new-only the report keeps every pair, each flagged isNew against BASE.
   "") BASE=$(git rev-parse --verify "${BASE:-HEAD}^{commit}")
-      args+=(--baseline-from-ref "$BASE" --new-only) ;;
+      args+=(--baseline-from-ref "$BASE") ;;
   *) echo "Usage: $0 [--inventory]" >&2; exit 2 ;;
 esac
 "${scanner[@]}" \
-  --reporters json --output "$out" "${args[@]}" smoke-test >&2
+  --reporters "$reporters" --output "$out" "${args[@]}" smoke-test >&2
 report="$out/jscpd-report.json"
 if [[ ${1:-} == --inventory ]]; then
   cat "$report"
