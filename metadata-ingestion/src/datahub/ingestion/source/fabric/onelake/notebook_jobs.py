@@ -1,7 +1,18 @@
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 
 from datahub.api.entities.dataprocess.dataprocess_instance import (
     DataProcessInstance,
@@ -89,6 +100,7 @@ class NotebookProcessEmitter:
         owners_fn: OwnersFn,
         keep_earlier_jobs: bool = False,
         resolve_catalog: Optional[CatalogResolver] = None,
+        pipeline_steps: Optional[Mapping[Tuple[str, str], Sequence[str]]] = None,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -105,6 +117,8 @@ class NotebookProcessEmitter:
         self._keep_earlier_jobs = keep_earlier_jobs
         # Maps a Spark catalog write's workspace and item names to their ids.
         self._resolve_catalog = resolve_catalog
+        # (workspace id, notebook id) -> Fabric Data Factory steps that run it.
+        self._pipeline_steps = pipeline_steps or {}
 
     def emit(
         self, pending: List[PendingNotebook]
@@ -205,10 +219,14 @@ class NotebookProcessEmitter:
         # giving a job -> job edge alongside the dataset edge.
         this_job_urn = output_job_urns.get(output_urn)
         input_datajobs = sorted(
-            job_urn
-            for in_urn in input_urns
-            if (job_urn := output_job_urns.get(in_urn)) is not None
-            and job_urn != this_job_urn
+            {
+                job_urn
+                for in_urn in input_urns
+                if (job_urn := output_job_urns.get(in_urn)) is not None
+                and job_urn != this_job_urn
+            }
+            # The pipeline steps that run the notebook start this job.
+            | set(self._pipeline_steps.get((nb.workspace_id, nb.notebook_id), ()))
         )
         io_aspect = DataJobInputOutputClass(
             inputDatasets=input_urns,

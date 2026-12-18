@@ -394,6 +394,21 @@ source:
     notebook_execution_history_days: 7
 ```
 
+##### Linking Notebooks to the Pipelines That Run Them
+
+A Fabric Data Factory pipeline runs a notebook through a notebook activity (`TridentNotebook`). With `include_pipeline_links: true` (off by default, requires `include_notebook_execution: true`), the connector reads the Data Pipeline definitions in each scanned workspace and adds each activity that runs a notebook as an upstream job of that notebook's per-table jobs. Lineage then reads pipeline activity, notebook job, output table. The tables stay on the notebook's jobs only, so each table keeps one producer.
+
+The activity URNs are built the way the [Fabric Data Factory](./fabric-data-factory.md) source builds them, from this recipe's `env` and `platform_instance`, so run that source with the same values. Each source still works on its own: without the Data Factory source the links point at activities DataHub does not have, and without this option the Data Factory activity still carries the notebook's URNs as custom properties. Only literal notebook ids in top-level activities are linked: a notebook chosen by a pipeline expression, or run inside a ForEach, If Condition or Until activity, is not.
+
+```yaml
+source:
+  type: fabric-onelake
+  config:
+    include_notebooks: true
+    include_notebook_execution: true
+    include_pipeline_links: true
+```
+
 #### Profiling
 
 When `profiling.enabled` is `true`, the connector profiles each ingested table through that item's SQL Analytics Endpoint. The connection is `mssql+pyodbc` with the Microsoft ODBC Driver for SQL Server, and the statistics are computed by the same SQLAlchemy profiler the `mssql-odbc` source uses. Profiles are attached to the Fabric dataset URN, not a separate SQL Server dataset.

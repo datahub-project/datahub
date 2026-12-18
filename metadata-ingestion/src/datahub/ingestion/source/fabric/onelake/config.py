@@ -348,6 +348,19 @@ class FabricOneLakeSourceConfig(
         le=90,
     )
 
+    include_pipeline_links: bool = Field(
+        default=False,
+        description=(
+            "Link each notebook's jobs to the Fabric Data Factory pipeline "
+            "activities that run the notebook, as upstream jobs. Reads the Data "
+            "Pipeline definitions in each scanned workspace. The activity URNs "
+            "use this recipe's `env` and `platform_instance`, so they match a "
+            "Fabric Data Factory recipe with the same values; without that "
+            "source the links point at activities DataHub does not have. "
+            "Requires `include_notebook_execution=True`."
+        ),
+    )
+
     extract_schemas: bool = Field(
         default=True,
         description="Whether to extract schema containers. "
@@ -456,6 +469,10 @@ class FabricOneLakeSourceConfig(
         if self.include_notebook_execution and not self.include_notebooks:
             raise ValueError(
                 "include_notebook_execution=True requires include_notebooks=True."
+            )
+        if self.include_pipeline_links and not self.include_notebook_execution:
+            raise ValueError(
+                "include_pipeline_links=True requires include_notebook_execution=True."
             )
         return self
 
