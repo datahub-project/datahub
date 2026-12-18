@@ -23,7 +23,10 @@ from sqlglot import exp
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
-from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
+from datahub.emitter.mce_builder import (
+    DEFAULT_ENV,
+    make_dataset_urn_with_platform_instance,
+)
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.microstrategy.config import (
     ConnectionPlatformConfig,
@@ -80,7 +83,9 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
     SchemaResolverReport,
+    SchemaResolverVersion,
 )
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.split_statements import split_statements
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 from datahub.sql_parsing.sqlglot_lineage import (
@@ -246,10 +251,12 @@ class _EvictingSchemaResolver(SchemaResolver):
         self,
         *,
         platform: str,
-        platform_instance: Optional[str],
-        env: str,
-        graph: Optional[DataHubGraph],
-        report: SchemaResolverReport,
+        platform_instance: Optional[str] = None,
+        env: str = DEFAULT_ENV,
+        graph: Optional[DataHubGraph] = None,
+        report: Optional[SchemaResolverReport] = None,
+        keep_platform_instance_case: bool = False,
+        version: SchemaResolverVersion = "v1",
     ) -> None:
         super().__init__(
             platform=platform,
@@ -257,6 +264,8 @@ class _EvictingSchemaResolver(SchemaResolver):
             env=env,
             graph=graph,
             report=report,
+            keep_platform_instance_case=keep_platform_instance_case,
+            version=version,
         )
         self._failed_lookup_urns: Set[str] = set()
         # Keys whose v2 casing search failed, searched again after eviction.
@@ -448,13 +457,16 @@ class MicroStrategyLineageExtractor:
         )
         resolver = self._schema_resolvers.get(key)
         if resolver is None:
-            resolver = _EvictingSchemaResolver(
+            built = make_schema_resolver(
                 platform=context.platform,
                 platform_instance=context.platform_instance,
                 env=context.env,
                 graph=graph,
                 report=self.report.schema_resolver,
+                resolver_cls=_EvictingSchemaResolver,
             )
+            assert isinstance(built, _EvictingSchemaResolver)
+            resolver = built
             self._schema_resolvers[key] = resolver
         return resolver
 

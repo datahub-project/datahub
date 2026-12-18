@@ -59,7 +59,11 @@ from datahub.ingestion.sink.sink_registry import sink_registry
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.transformer.transform_registry import transform_registry
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
-from datahub.sql_parsing.schema_resolver import schema_resolver_version
+from datahub.sql_parsing.schema_resolver import SchemaResolverVersion
+from datahub.sql_parsing.schema_resolver_provider import (
+    schema_resolver_marker_read_failed,
+    schema_resolver_version_used,
+)
 from datahub.telemetry import stats
 from datahub.telemetry.telemetry import telemetry_instance
 from datahub.upgrade.upgrade import (
@@ -72,6 +76,7 @@ from datahub.utilities.global_warning_util import (
     get_global_warnings,
 )
 from datahub.utilities.lossy_collections import LossyList
+from datahub.utilities.urn_aliases.resolver import register_run_graph
 
 logger = logging.getLogger(__name__)
 _REPORT_PRINT_INTERVAL_SECONDS = 60
@@ -121,8 +126,8 @@ class CliReport(Report):
     thread_count: Optional[int] = None
     peak_thread_count: Optional[int] = None
 
-    # How SQL table names resolve to stored URNs: "v1", "v2" or "shadow".
-    schema_resolver_version: str = "v1"
+    # How SQL table names resolved to stored URNs; None if the run parsed no SQL.
+    schema_resolver_version: Optional[SchemaResolverVersion] = None
 
     def compute_stats(self) -> None:
         try:
@@ -419,14 +424,9 @@ class Pipeline:
                     if self.graph is not None:
                         self.graph.test_connection()
             self.ctx.graph = self.graph
+            if self.graph is not None:
+                register_run_graph(self.graph)
             telemetry_instance.set_context(server=self.graph)
-
-            # Fails the run when v2 is requested but the backfill marker cannot be
-            # read, before any source can catch the error and fall back.
-            with _add_init_error_context("read the dataset aliases backfill marker"):
-                self.cli_report.schema_resolver_version = schema_resolver_version(
-                    self.graph
-                )
 
             with set_graph_context(self.graph):
                 with _add_init_error_context("configure reporters"):
@@ -770,6 +770,7 @@ class Pipeline:
                 # source's close method. Because of that, we need to close the source
                 # before we call process_commits.
                 self.inner_exit_stack.close()
+                self._report_schema_resolver_version()
 
                 # Flush the sink before committing state so async sinks (e.g.
                 # datahub-kafka) confirm delivery and record any failures on
@@ -911,6 +912,21 @@ class Pipeline:
                 return "bright_yellow"
             else:
                 return "bright_green"
+
+    def _report_schema_resolver_version(self) -> None:
+        if self.graph is None:
+            return
+        self.cli_report.schema_resolver_version = schema_resolver_version_used(
+            self.graph
+        )
+        # The factory raised, but a source may have caught it and carried on.
+        if schema_resolver_marker_read_failed(self.graph):
+            self.source.get_report().failure(
+                title="SQL schema resolver could not start",
+                message="DATAHUB_SCHEMA_RESOLVER_V2 is true, but the dataset aliases "
+                "backfill marker could not be read from DataHub, so some SQL lineage "
+                "was not resolved.",
+            )
 
     def has_failures(self) -> bool:
         return bool(

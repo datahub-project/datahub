@@ -208,9 +208,11 @@ from datahub.sdk import MLModel, MLModelGroup
 from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
-    schema_resolver_version,
 )
-from datahub.sql_parsing.schema_resolver_provider import SchemaResolverProvider
+from datahub.sql_parsing.schema_resolver_provider import (
+    SchemaResolverProvider,
+    make_schema_resolver,
+)
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.file_backed_collections import FileBackedDict
 from datahub.utilities.hive_schema_to_avro import (
@@ -435,12 +437,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         # table (UC and hive-metastore) can register its schema for SQL parsing.
         # The usage extractor receives this instance so unqualified table refs
         # in queries are resolved correctly.
-        self.sql_parser_schema_resolver = SchemaResolver(
+        self.sql_parser_schema_resolver = make_schema_resolver(
             platform=self.platform,
             platform_instance=self.config.platform_instance,
             env=self.config.env,
+            graph=self.ctx.graph,
+            attach_graph=False,
             keep_platform_instance_case=True,
-            version=schema_resolver_version(self.ctx.graph),
         )
 
         workspace_client = create_workspace_client(self.config)
@@ -598,7 +601,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     # view definitions; every processed table is registered here as
                     # well. Usage keeps the local-only sql_parser_schema_resolver,
                     # whose lookups would scale with query history.
-                    self.view_lineage_schema_resolver = SchemaResolver(
+                    self.view_lineage_schema_resolver = make_schema_resolver(
                         platform=self.platform,
                         platform_instance=self.config.platform_instance,
                         env=self.config.env,
