@@ -76,4 +76,34 @@ public class CachedPlatformInstanceRegistryTest {
             .lookup("postgres://pg.internal", "postgres")
             .isEmpty());
   }
+
+  @Test
+  public void testTheEndpointSaysWhyAClaimRecipesDisagreeOnDidOrDidNotResolve() {
+    PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
+    List<PlatformInstanceRegistryCache.Conflict> finance =
+        List.of(new PlatformInstanceRegistryCache.Conflict("finance", "pg_fin"));
+    PlatformInstanceRegistryCache.Claim off =
+        claim("postgres://pg-off.internal:5432", "pg_core").toBuilder()
+            .claimedBy(List.of("analytics"))
+            .conflicts(finance)
+            .disputed(true)
+            .conflicted(true)
+            .build();
+    PlatformInstanceRegistryCache.Claim disputed =
+        claim("postgres://pg.internal:5432", "pg_core").toBuilder()
+            .conflicts(finance)
+            .disputed(true)
+            .build();
+    when(cache.getClaims()).thenReturn(List.of(off, disputed));
+    CachedPlatformInstanceRegistry registry = new CachedPlatformInstanceRegistry(cache);
+
+    String offKey = ConnectionKeys.connectionKey("postgres://pg-off.internal:5432", null).id();
+    String reason = registry.conflict("postgres", offKey);
+    assertTrue(reason.contains("analytics uses pg_core"), reason);
+    assertTrue(reason.contains("finance uses pg_fin"), reason);
+
+    Claim resolved = registry.lookup("postgres://pg.internal", "postgres").orElseThrow();
+    assertEquals(resolved.instance(), "pg_core");
+    assertTrue(resolved.disputed().contains("finance uses pg_fin"), resolved.disputed());
+  }
 }

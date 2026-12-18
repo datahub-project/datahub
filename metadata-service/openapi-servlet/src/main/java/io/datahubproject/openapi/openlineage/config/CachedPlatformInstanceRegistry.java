@@ -16,7 +16,7 @@ import javax.annotation.Nullable;
 public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry {
 
   private final PlatformInstanceRegistryCache cache;
-  private volatile Index index = new Index(List.of(), Map.of());
+  private volatile Index index = new Index(List.of(), Map.of(), Map.of());
 
   public CachedPlatformInstanceRegistry(@Nonnull PlatformInstanceRegistryCache cache) {
     this.cache = cache;
@@ -30,30 +30,58 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
         .get(SnapshotPlatformInstanceRegistry.index(platform, connectionId));
   }
 
+  @Nullable
+  @Override
+  public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
+    return currentIndex()
+        .conflicts
+        .get(SnapshotPlatformInstanceRegistry.index(platform, connectionId));
+  }
+
   private Index currentIndex() {
     List<PlatformInstanceRegistryCache.Claim> claims = cache.getClaims();
     Index current = index;
     // The cache swaps in a new list on every refresh, so identity says whether it changed.
     if (current.source != claims) {
       Map<String, Claim> byKey = new HashMap<>();
+      Map<String, String> conflicts = new HashMap<>();
       for (PlatformInstanceRegistryCache.Claim claim : claims) {
-        // A conflicted claim is left out of /snapshot too: recipes disagree on the instance, so
-        // events from that server build their URNs as if no claim existed.
-        if (claim.isConflicted()
-            || SnapshotPlatformInstanceRegistry.isWithdrawn(
-                claim.getState(), claim.getInstance())) {
+        String key = SnapshotPlatformInstanceRegistry.index(claim.getPlatform(), claim.getKey());
+        // A conflicted claim is left out of /snapshot's entries too: events from that server build
+        // their URNs as if no claim existed, and the reason is kept so it can be reported.
+        if (claim.isConflicted()) {
+          conflicts.put(
+              key,
+              SnapshotPlatformInstanceRegistry.describeConflict(
+                  claim.getInstance(), claim.getClaimedBy(), uses(claim)));
           continue;
         }
-        byKey.put(
-            SnapshotPlatformInstanceRegistry.index(claim.getPlatform(), claim.getKey()),
-            new Claim(claim.getInstance(), claim.getEnv()));
+        if (SnapshotPlatformInstanceRegistry.isWithdrawn(claim.getState(), claim.getInstance())) {
+          continue;
+        }
+        String disputed =
+            claim.isDisputed()
+                ? SnapshotPlatformInstanceRegistry.describeDisputed(
+                    claim.getInstance(), uses(claim))
+                : null;
+        byKey.put(key, new Claim(claim.getInstance(), claim.getEnv(), disputed));
       }
-      current = new Index(claims, byKey);
+      current = new Index(claims, byKey, conflicts);
       index = current;
     }
     return current;
   }
 
+  private static List<SnapshotPlatformInstanceRegistry.PipelineUse> uses(
+      PlatformInstanceRegistryCache.Claim claim) {
+    return claim.getConflicts().stream()
+        .map(
+            c -> new SnapshotPlatformInstanceRegistry.PipelineUse(c.getPipeline(), c.getInstance()))
+        .toList();
+  }
+
   private record Index(
-      List<PlatformInstanceRegistryCache.Claim> source, Map<String, Claim> claims) {}
+      List<PlatformInstanceRegistryCache.Claim> source,
+      Map<String, Claim> claims,
+      Map<String, String> conflicts) {}
 }

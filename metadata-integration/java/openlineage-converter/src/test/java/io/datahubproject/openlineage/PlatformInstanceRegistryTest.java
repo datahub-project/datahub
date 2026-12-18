@@ -10,13 +10,16 @@ import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
 import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry.Claim;
+import io.datahubproject.openlineage.registry.PlatformInstanceResolution;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
 import io.openlineage.client.OpenLineage;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryTest {
@@ -265,5 +268,37 @@ public class PlatformInstanceRegistryTest {
     Claim claim = parsed.lookup(PG, null).orElseThrow();
     assertEquals(claim.instance(), "pg_core");
     assertTrue(claim.disputed().contains("finance uses pg_fin"), claim.disputed());
+  }
+
+  @Test
+  public void testAConfiguredInstanceNeverAsksWhyTheRegistryMissed() {
+    AtomicInteger asked = new AtomicInteger();
+    PlatformInstanceRegistry conflicted =
+        new PlatformInstanceRegistry() {
+          @Override
+          public Claim get(String platform, String connectionId) {
+            return null;
+          }
+
+          @Override
+          public String conflict(String platform, String connectionId) {
+            asked.incrementAndGet();
+            return "recipes disagree on its platform instance";
+          }
+        };
+    PlatformInstanceResolution.ResolvedEnv env =
+        new PlatformInstanceResolution.ResolvedEnv("PROD", false);
+
+    // The recipe's own instance wins, so the conflict is not this job's problem to report.
+    assertEquals(
+        PlatformInstanceResolution.resolve(conflicted, PG, "postgres", "pg_mine", env, "t")
+            .platformInstance(),
+        "pg_mine");
+    assertEquals(asked.get(), 0);
+
+    assertNull(
+        PlatformInstanceResolution.resolve(conflicted, PG, "postgres", null, env, "t")
+            .platformInstance());
+    assertEquals(asked.get(), 1);
   }
 }
