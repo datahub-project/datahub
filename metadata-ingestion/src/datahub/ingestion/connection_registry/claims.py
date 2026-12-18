@@ -861,17 +861,21 @@ def _another_server_on_the_instance(
     pipeline_name: Optional[str],
 ) -> List[str]:
     """A report entry when this recipe holds a claim with other recipes for the same
-    instance, and its server shares no identity with theirs; none otherwise. The only
-    holder pointing the address at a new server is not a second server."""
+    instance, and its server shares no identity with one of theirs; none otherwise.
+    Each other holder is compared on its own: with two recipes on each server, every
+    recipe finds its peer in the pooled identity. The only holder pointing the
+    address at a new server is not a second server."""
     if existing is None or existing.instance != desired.instance:
         return []
-    others = {
-        fp
+    own = set(claim.fingerprints)
+    others = [
+        set(h.fingerprints)
         for h in existing.holders
-        if h.pipeline != pipeline_name and h.pipeline in existing.claimedBy
-        for fp in h.fingerprints
-    }
-    if not others or not claim.fingerprints or set(claim.fingerprints) & others:
+        if h.pipeline != pipeline_name
+        and h.pipeline in existing.claimedBy
+        and h.fingerprints
+    ]
+    if not own or all(own & other for other in others):
         return []
     return [f"{claim.key.namespace}: {desired.instance or 'no instance'}"]
 
