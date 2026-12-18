@@ -23,13 +23,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Read once per graph: a pipeline's graph lives for one run, so a run never switches
-# version partway. A failed read raises and is not cached.
-_dataset_aliases_backfilled = functools.lru_cache(maxsize=None)(
-    dataset_aliases_backfilled
-)
-
-
 def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVersion:
     """The version resolvers for `graph` run: the configured one, unless v2 needs the
     aliases backfill on `graph` and it has not succeeded.
@@ -42,7 +35,7 @@ def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVe
     if configured_version == "v1" or graph is None:
         return configured_version
     try:
-        backfilled = _dataset_aliases_backfilled(graph)
+        backfilled = dataset_aliases_backfilled(graph)
     except _GMS_LOOKUP_ERRORS as e:
         if configured_version == "shadow":
             logger.warning(
