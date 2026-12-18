@@ -77,3 +77,37 @@ def test_cloud_credentials_rejected_for_core_deployment() -> None:
     # must be rejected rather than silently ignored.
     with pytest.raises(ValueError):
         _config(deployment_type="CORE", cloud_api_key="k", deployment_id="1")
+
+
+def test_include_private_requires_cloud_metadata_api_and_include_hidden() -> None:
+    cloud = {"deployment_type": "CLOUD", "include_private": True}
+    assert _config(**cloud, include_hidden=True).include_private is True
+    with pytest.raises(ValueError):
+        _config(**cloud)
+    with pytest.raises(ValueError):
+        _config(**cloud, include_hidden=True, use_metadata_api=False)
+    with pytest.raises(ValueError):
+        _config(deployment_type="CORE", include_private=True, include_hidden=True)
+
+
+def test_data_source_warehouse_env_is_normalized() -> None:
+    config = CubeSourceConfig.model_validate(
+        {
+            "api_url": "http://localhost:4000/cubejs-api",
+            "api_token": "t",
+            "data_source_warehouses": {"bq": {"env": "prod"}, "pg": {}},
+        }
+    )
+    assert config.data_source_warehouses["bq"].env == "PROD"
+    assert config.data_source_warehouses["pg"].env is None
+
+
+def test_data_source_warehouse_env_rejects_malformed_value() -> None:
+    with pytest.raises(ValueError):
+        CubeSourceConfig.model_validate(
+            {
+                "api_url": "http://localhost:4000/cubejs-api",
+                "api_token": "t",
+                "data_source_warehouses": {"bq": {"env": "not an env!"}},
+            }
+        )

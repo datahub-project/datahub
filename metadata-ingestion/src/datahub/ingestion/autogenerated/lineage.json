@@ -1,6 +1,6 @@
 {
   "entities": {
-    "repository": {
+    "dataJob": {
       "repositoryLineage": {
         "aspect": "repositoryLineage",
         "fields": [
@@ -15,11 +15,35 @@
               ],
               "isLineage": true
             }
+          },
+          {
+            "name": "inputEdges",
+            "path": "inputEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryConsumes",
+              "entityTypes": [
+                "dataset",
+                "repository"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "outputEdges",
+            "path": "outputEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryProduces",
+              "entityTypes": [
+                "dataset",
+                "repository"
+              ],
+              "isLineage": true
+            }
           }
         ]
-      }
-    },
-    "dataJob": {
+      },
       "dataJobInputOutput": {
         "aspect": "dataJobInputOutput",
         "fields": [
@@ -91,6 +115,96 @@
               "name": "DownstreamOf",
               "entityTypes": [
                 "dataJob"
+              ],
+              "isLineage": true
+            }
+          }
+        ]
+      }
+    },
+    "dataFlow": {
+      "repositoryLineage": {
+        "aspect": "repositoryLineage",
+        "fields": [
+          {
+            "name": "forkOf",
+            "path": "forkOf",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryForkOf",
+              "entityTypes": [
+                "repository"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "inputEdges",
+            "path": "inputEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryConsumes",
+              "entityTypes": [
+                "dataset",
+                "repository"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "outputEdges",
+            "path": "outputEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryProduces",
+              "entityTypes": [
+                "dataset",
+                "repository"
+              ],
+              "isLineage": true
+            }
+          }
+        ]
+      }
+    },
+    "repository": {
+      "repositoryLineage": {
+        "aspect": "repositoryLineage",
+        "fields": [
+          {
+            "name": "forkOf",
+            "path": "forkOf",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryForkOf",
+              "entityTypes": [
+                "repository"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "inputEdges",
+            "path": "inputEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryConsumes",
+              "entityTypes": [
+                "dataset",
+                "repository"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "outputEdges",
+            "path": "outputEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "RepositoryProduces",
+              "entityTypes": [
+                "dataset",
+                "repository"
               ],
               "isLineage": true
             }
@@ -393,134 +507,6 @@
         ]
       }
     },
-    "mlModelGroup": {
-      "mlModelGroupProperties": {
-        "aspect": "mlModelGroupProperties",
-        "fields": [
-          {
-            "name": "trainingJobs",
-            "path": "trainingJobs",
-            "isLineage": true,
-            "relationship": {
-              "name": "TrainedBy",
-              "entityTypes": [
-                "dataJob",
-                "dataProcessInstance"
-              ],
-              "isLineage": true
-            }
-          },
-          {
-            "name": "downstreamJobs",
-            "path": "downstreamJobs",
-            "isLineage": true,
-            "relationship": {
-              "name": "UsedBy",
-              "entityTypes": [
-                "dataJob",
-                "dataProcessInstance"
-              ],
-              "isLineage": true
-            }
-          }
-        ]
-      }
-    },
-    "mlFeature": {
-      "mlFeatureProperties": {
-        "aspect": "mlFeatureProperties",
-        "fields": [
-          {
-            "name": "sources",
-            "path": "sources",
-            "isLineage": true,
-            "relationship": {
-              "name": "DerivedFrom",
-              "entityTypes": [
-                "dataset"
-              ],
-              "isLineage": true
-            }
-          }
-        ]
-      }
-    },
-    "mlPrimaryKey": {
-      "mlPrimaryKeyProperties": {
-        "aspect": "mlPrimaryKeyProperties",
-        "fields": [
-          {
-            "name": "sources",
-            "path": "sources",
-            "isLineage": true,
-            "relationship": {
-              "name": "DerivedFrom",
-              "entityTypes": [
-                "dataset"
-              ],
-              "isLineage": true
-            }
-          }
-        ]
-      }
-    },
-    "mlModel": {
-      "mlModelProperties": {
-        "aspect": "mlModelProperties",
-        "fields": [
-          {
-            "name": "trainingJobs",
-            "path": "trainingJobs",
-            "isLineage": true,
-            "relationship": {
-              "name": "TrainedBy",
-              "entityTypes": [
-                "dataJob",
-                "dataProcessInstance"
-              ],
-              "isLineage": true
-            }
-          },
-          {
-            "name": "downstreamJobs",
-            "path": "downstreamJobs",
-            "isLineage": true,
-            "relationship": {
-              "name": "UsedBy",
-              "entityTypes": [
-                "dataJob",
-                "dataProcessInstance"
-              ],
-              "isLineage": true
-            }
-          },
-          {
-            "name": "mlFeatures",
-            "path": "mlFeatures",
-            "isLineage": true,
-            "relationship": {
-              "name": "Consumes",
-              "entityTypes": [
-                "mlFeature"
-              ],
-              "isLineage": true
-            }
-          },
-          {
-            "name": "groups",
-            "path": "groups",
-            "isLineage": true,
-            "relationship": {
-              "name": "MemberOf",
-              "entityTypes": [
-                "mlModelGroup"
-              ],
-              "isLineage": true
-            }
-          }
-        ]
-      }
-    },
     "api": {
       "apiProperties": {
         "aspect": "apiProperties",
@@ -668,8 +654,188 @@
           }
         ]
       }
+    },
+    "mlModelGroup": {
+      "mlModelGroupProperties": {
+        "aspect": "mlModelGroupProperties",
+        "fields": [
+          {
+            "name": "trainingJobs",
+            "path": "trainingJobs",
+            "isLineage": true,
+            "relationship": {
+              "name": "TrainedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "downstreamJobs",
+            "path": "downstreamJobs",
+            "isLineage": true,
+            "relationship": {
+              "name": "UsedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "trainingJobEdges",
+            "path": "trainingJobEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "TrainedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "downstreamJobEdges",
+            "path": "downstreamJobEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "UsedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          }
+        ]
+      }
+    },
+    "mlFeature": {
+      "mlFeatureProperties": {
+        "aspect": "mlFeatureProperties",
+        "fields": [
+          {
+            "name": "sources",
+            "path": "sources",
+            "isLineage": true,
+            "relationship": {
+              "name": "DerivedFrom",
+              "entityTypes": [
+                "dataset"
+              ],
+              "isLineage": true
+            }
+          }
+        ]
+      }
+    },
+    "mlPrimaryKey": {
+      "mlPrimaryKeyProperties": {
+        "aspect": "mlPrimaryKeyProperties",
+        "fields": [
+          {
+            "name": "sources",
+            "path": "sources",
+            "isLineage": true,
+            "relationship": {
+              "name": "DerivedFrom",
+              "entityTypes": [
+                "dataset"
+              ],
+              "isLineage": true
+            }
+          }
+        ]
+      }
+    },
+    "mlModel": {
+      "mlModelProperties": {
+        "aspect": "mlModelProperties",
+        "fields": [
+          {
+            "name": "trainingJobs",
+            "path": "trainingJobs",
+            "isLineage": true,
+            "relationship": {
+              "name": "TrainedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "downstreamJobs",
+            "path": "downstreamJobs",
+            "isLineage": true,
+            "relationship": {
+              "name": "UsedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "trainingJobEdges",
+            "path": "trainingJobEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "TrainedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "downstreamJobEdges",
+            "path": "downstreamJobEdges",
+            "isLineage": true,
+            "relationship": {
+              "name": "UsedBy",
+              "entityTypes": [
+                "dataJob",
+                "dataProcessInstance"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "mlFeatures",
+            "path": "mlFeatures",
+            "isLineage": true,
+            "relationship": {
+              "name": "Consumes",
+              "entityTypes": [
+                "mlFeature"
+              ],
+              "isLineage": true
+            }
+          },
+          {
+            "name": "groups",
+            "path": "groups",
+            "isLineage": true,
+            "relationship": {
+              "name": "MemberOf",
+              "entityTypes": [
+                "mlModelGroup"
+              ],
+              "isLineage": true
+            }
+          }
+        ]
+      }
     }
   },
   "generated_by": "metadata-ingestion/scripts/modeldocgen.py",
-  "generated_at": "2026-10-01T14:13:58.793559+00:00"
+  "generated_at": "2026-12-11T14:22:51.718060+00:00"
 }

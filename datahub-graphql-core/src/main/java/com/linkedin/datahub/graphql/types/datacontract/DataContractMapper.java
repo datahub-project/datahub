@@ -10,17 +10,34 @@ import com.linkedin.datahub.graphql.generated.DataQualityContract;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.FreshnessContract;
 import com.linkedin.datahub.graphql.generated.SchemaContract;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.structuredproperty.StructuredPropertiesMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.structured.StructuredProperties;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 public class DataContractMapper {
+
+  /** Every aspect a data contract response is built from. */
+  public static final Set<String> MAPPED_ASPECTS =
+      Set.of(
+          Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME,
+          Constants.STRUCTURED_PROPERTIES_ASPECT_NAME,
+          Constants.DATA_CONTRACT_STATUS_ASPECT_NAME);
+
+  /** The aspect a response cannot be built without. */
+  public static final Set<String> REQUIRED_ASPECTS =
+      Set.of(Constants.DATA_CONTRACT_PROPERTIES_ASPECT_NAME);
+
+  private static final UnknownDataGuard UNREPRESENTABLE =
+      UnknownDataGuard.forSite(DataContractMapper.class, "data contract");
 
   public static DataContract mapContract(
       @Nullable final QueryContext context, @Nonnull final EntityResponse entityResponse) {
@@ -56,9 +73,13 @@ public class DataContractMapper {
         aspects.get(Constants.DATA_CONTRACT_STATUS_ASPECT_NAME);
     if (dataContractStatus != null) {
       result.setStatus(
-          mapStatus(
-              new com.linkedin.datacontract.DataContractStatus(
-                  dataContractStatus.getValue().data())));
+          UnknownEnumValues.leaveOutIfUnrepresentable(
+              UNREPRESENTABLE,
+              "data contract status",
+              () ->
+                  mapStatus(
+                      new com.linkedin.datacontract.DataContractStatus(
+                          dataContractStatus.getValue().data()))));
     }
 
     return result;
@@ -86,13 +107,16 @@ public class DataContractMapper {
               .map(DataContractMapper::mapDataQualityContract)
               .collect(Collectors.toList()));
     }
+    if (properties.hasExternalUrl()) {
+      result.setExternalUrl(properties.getExternalUrl().toString());
+    }
     return result;
   }
 
   private static DataContractStatus mapStatus(
       final com.linkedin.datacontract.DataContractStatus status) {
     final DataContractStatus result = new DataContractStatus();
-    result.setState(DataContractState.valueOf(status.getState().toString()));
+    result.setState(UnknownEnumValues.require(DataContractState.class, status.getState()));
     return result;
   }
 

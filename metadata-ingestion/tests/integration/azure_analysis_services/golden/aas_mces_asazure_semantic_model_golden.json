@@ -1,0 +1,2405 @@
+[
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498204,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "azure-analysis-services",
+                "instance": "my_instance",
+                "env": "PROD",
+                "server": "myserver"
+            },
+            "name": "myserver",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498205,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498205,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Analysis Services Server"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498206,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498206,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498216,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "azure-analysis-services",
+                "instance": "my_instance",
+                "env": "PROD",
+                "server": "myserver",
+                "model": "SalesModel",
+                "catalog": "SalesModel",
+                "table_count": "5",
+                "culture": "en-US",
+                "role.Reader": ""
+            },
+            "name": "SalesModel",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498216,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498216,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498217,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Semantic Model"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498217,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498217,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498217,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Semantic Model Dataset",
+                "View"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498217,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelProperties",
+    "aspect": {
+        "json": {
+            "alias": "Sales",
+            "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498217,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498218,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "Sales",
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "Amount",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "ProductKey",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Int64",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Total Sales",
+                    "nullable": false,
+                    "description": "SUM('Sales'[Amount])",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "measure",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ],
+            "foreignKeys": [
+                {
+                    "name": "Sales.ProductKey->Product.ProductKey",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD),ProductKey)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),ProductKey)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498218,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),Amount)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),Total Sales)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498218,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "is_hidden": "False",
+                "measure_count": "1"
+            },
+            "name": "Sales",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498219,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "let Source = #table(type table [Amount = number, ProductKey = Int64.Type], {{100, 1}, {200, 2}}) in Source",
+            "viewLanguage": "M"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498219,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498219,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                },
+                {
+                    "id": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+                    "urn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498219,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),Amount)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "Sales[Amount]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498219,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),ProductKey)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "Sales[ProductKey]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498224,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498225,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Semantic Model Dataset",
+                "View"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498225,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelProperties",
+    "aspect": {
+        "json": {
+            "alias": "Product",
+            "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498225,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498225,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "Product",
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "ProductKey",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Int64",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "ProductName",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "String",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498225,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "is_hidden": "False",
+                "measure_count": "0"
+            },
+            "name": "Product",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498226,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "let Source = #table(type table [ProductKey = Int64.Type, ProductName = text], {{1, \"A\"}, {2, \"B\"}}) in Source",
+            "viewLanguage": "M"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498226,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498226,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                },
+                {
+                    "id": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+                    "urn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498226,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD),ProductKey)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "Product[ProductKey]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498226,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD),ProductName)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "Product[ProductName]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498229,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498230,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Semantic Model Dataset",
+                "View"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498230,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelProperties",
+    "aspect": {
+        "json": {
+            "alias": "SalesRemote",
+            "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498230,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498230,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "SalesRemote",
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "Amount",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498230,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.my_schema.sales_remote,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.my_schema.sales_remote,PROD),Amount)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD),Amount)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498230,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "is_hidden": "False",
+                "measure_count": "0"
+            },
+            "name": "SalesRemote",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498231,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "let Source = Sql.Database(\"myserver.database.windows.net\", \"my_db\"), tbl = Source{[Schema = \"my_schema\", Item = \"sales_remote\"]}[Data] in tbl",
+            "viewLanguage": "M"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498231,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498231,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                },
+                {
+                    "id": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+                    "urn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498231,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD),Amount)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "SalesRemote[Amount]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498231,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498232,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Semantic Model Dataset",
+                "Calculated Table"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498232,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelProperties",
+    "aspect": {
+        "json": {
+            "alias": "SalesSummary",
+            "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498232,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498232,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "SalesSummary",
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "TotalAmount",
+                    "nullable": false,
+                    "description": "SUM('Sales'[Amount])",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "calculated_column",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "ProductName",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "String",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Amt",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498232,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),Amount)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),TotalAmount)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498233,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "is_hidden": "False",
+                "measure_count": "0"
+            },
+            "name": "SalesSummary",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498233,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "SUMMARIZECOLUMNS('Product'[ProductName], \"Amt\", SUM('Sales'[Amount]))",
+            "viewLanguage": "DAX"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498233,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498233,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                },
+                {
+                    "id": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+                    "urn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498233,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),TotalAmount)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "SUM('Sales'[Amount])"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498233,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),ProductName)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "SalesSummary[ProductName]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498234,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),Amt)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "SalesSummary[Amt]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498239,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498239,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Semantic Model Dataset",
+                "View"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498239,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelProperties",
+    "aspect": {
+        "json": {
+            "alias": "Orders",
+            "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498239,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498239,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "Orders",
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "OrderID",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Int64",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Amount",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498240,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:databricks,my_catalog.my_schema.orders,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:databricks,my_catalog.my_schema.orders,PROD),order_id)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),OrderID)"
+                    ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:databricks,my_catalog.my_schema.orders,PROD),amount)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),Amount)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797292366014,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "is_hidden": "False",
+                "measure_count": "0"
+            },
+            "name": "Orders",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498240,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "SELECT order_id, amount FROM orders",
+            "viewLanguage": "SQL"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498240,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498240,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                },
+                {
+                    "id": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+                    "urn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498241,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),OrderID)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "Orders[OrderID]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498241,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),Amount)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticFieldAnnotation",
+    "aspect": {
+        "json": {
+            "type": "DIMENSION",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "Orders[Amount]"
+                    }
+                ]
+            },
+            "dimension": {
+                "isTime": false
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498241,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelKey",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "path": "my_instance.myserver",
+            "id": "SalesModel"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498241,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelInfo",
+    "aspect": {
+        "json": {
+            "name": "SalesModel",
+            "nativeDefinition": "<ns0:Database xmlns:ns0=\"http://schemas.microsoft.com/analysisservices/2003/engine\" xmlns:ns1=\"http://schemas.microsoft.com/analysisservices/2010/engine/200/200\"><ns0:Name>SalesModel</ns0:Name><ns0:ID>SalesModel</ns0:ID><ns0:CreatedTimestamp>2026-07-24T22:13:05.796667</ns0:CreatedTimestamp><ns0:LastSchemaUpdate>2026-07-24T22:13:05.796667</ns0:LastSchemaUpdate><ns0:Description /><ns0:LastProcessed>2026-07-24T22:13:13.03</ns0:LastProcessed><ns0:State>Unprocessed</ns0:State><ns0:LastUpdate>2026-07-24T22:13:13.313333</ns0:LastUpdate><ns0:AggregationPrefix /><ns0:Language>1033</ns0:Language><ns0:Collation>Latin1_General_CI_AS</ns0:Collation><ns0:Visible>true</ns0:Visible><ns0:MasterDataSourceID /><ns0:ProcessingPriority>0</ns0:ProcessingPriority><ns1:StorageEngineUsed>InMemory</ns1:StorageEngineUsed><ns0:EstimatedSize>372884</ns0:EstimatedSize><ns0:Translations /><ns0:DataSourceImpersonationInfo><ns0:ImpersonationMode>Default</ns0:ImpersonationMode><ns0:Account /><ns0:Password /><ns0:ImpersonationInfoSecurity>Unchanged</ns0:ImpersonationInfoSecurity></ns0:DataSourceImpersonationInfo></ns0:Database>",
+            "datasets": [],
+            "relationships": [
+                {
+                    "name": "Sales.ProductKey->Product.ProductKey",
+                    "from": "Sales",
+                    "fromColumns": [
+                        "ProductKey"
+                    ],
+                    "to": "Product",
+                    "toColumns": [
+                        "ProductKey"
+                    ],
+                    "cardinality": "N_ONE"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498241,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498242,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498242,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver.SalesModel,Total Sales)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498242,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver.SalesModel,Total Sales)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498242,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver.SalesModel,Total Sales)",
+    "changeType": "UPSERT",
+    "aspectName": "metricInfo",
+    "aspect": {
+        "json": {
+            "name": "Total Sales",
+            "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver,SalesModel)",
+            "expression": {
+                "dialects": [
+                    {
+                        "dialect": "OTHER",
+                        "expression": "SUM('Sales'[Amount])"
+                    }
+                ]
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498242,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver.SalesModel,Total Sales)",
+    "changeType": "UPSERT",
+    "aspectName": "metricUpstreams",
+    "aspect": {
+        "json": {
+            "datasetUpstreams": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498243,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:azure-analysis-services,my_instance.myserver.SalesModel,Total Sales)",
+    "changeType": "PATCH",
+    "aspectName": "metricRelationships",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498243,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498243,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Cube"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498243,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498243,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "SalesModel",
+            "platform": "urn:li:dataPlatform:azure-analysis-services",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "Sales.Amount",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Sales.ProductKey",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Int64",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Sales.Total Sales",
+                    "nullable": false,
+                    "description": "SUM('Sales'[Amount])",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "measure",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Product.ProductKey",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Int64",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Product.ProductName",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "String",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "SalesRemote.Amount",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "SalesSummary.TotalAmount",
+                    "nullable": false,
+                    "description": "SUM('Sales'[Amount])",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "calculated_column",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "SalesSummary.ProductName",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "String",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "SalesSummary.Amt",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Orders.OrderID",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Int64",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "Orders.Amount",
+                    "nullable": false,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "Double",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498244,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.my_schema.sales_remote,PROD)",
+                    "type": "TRANSFORMED"
+                },
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:databricks,my_catalog.my_schema.orders,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498244,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "catalog": "SalesModel",
+                "table_count": "5",
+                "culture": "en-US",
+                "role.Reader": ""
+            },
+            "name": "SalesModel",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498244,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "<ns0:Database xmlns:ns0=\"http://schemas.microsoft.com/analysisservices/2003/engine\" xmlns:ns1=\"http://schemas.microsoft.com/analysisservices/2010/engine/200/200\"><ns0:Name>SalesModel</ns0:Name><ns0:ID>SalesModel</ns0:ID><ns0:CreatedTimestamp>2026-07-24T22:13:05.796667</ns0:CreatedTimestamp><ns0:LastSchemaUpdate>2026-07-24T22:13:05.796667</ns0:LastSchemaUpdate><ns0:Description /><ns0:LastProcessed>2026-07-24T22:13:13.03</ns0:LastProcessed><ns0:State>Unprocessed</ns0:State><ns0:LastUpdate>2026-07-24T22:13:13.313333</ns0:LastUpdate><ns0:AggregationPrefix /><ns0:Language>1033</ns0:Language><ns0:Collation>Latin1_General_CI_AS</ns0:Collation><ns0:Visible>true</ns0:Visible><ns0:MasterDataSourceID /><ns0:ProcessingPriority>0</ns0:ProcessingPriority><ns1:StorageEngineUsed>InMemory</ns1:StorageEngineUsed><ns0:EstimatedSize>372884</ns0:EstimatedSize><ns0:Translations /><ns0:DataSourceImpersonationInfo><ns0:ImpersonationMode>Default</ns0:ImpersonationMode><ns0:Account /><ns0:Password /><ns0:ImpersonationInfoSecurity>Unchanged</ns0:ImpersonationInfoSecurity></ns0:DataSourceImpersonationInfo></ns0:Database>",
+            "viewLanguage": "TMSL"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)",
+                    "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:azure-analysis-services,my_instance)"
+                },
+                {
+                    "id": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6",
+                    "urn": "urn:li:container:bc533f775d3c6fb9fb5b679363e0e4c6"
+                },
+                {
+                    "id": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5",
+                    "urn": "urn:li:container:a89837fd447df1c535022eb4b8bac6c5"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),Amount)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),OrderID)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD),ProductKey)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Product,PROD),ProductName)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498245,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),Amount)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498246,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Sales,PROD),ProductKey)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498246,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesRemote,PROD),Amount)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498246,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),Amt)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498246,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),ProductName)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498246,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "schemaField",
+    "entityUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.SalesSummary,PROD),TotalAmount)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797255498246,
+        "runId": "aas-test",
+        "lastRunId": "no-run-id-provided"
+    }
+}
+]

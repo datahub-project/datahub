@@ -17,19 +17,19 @@ import styled from 'styled-components/macro';
 
 import analytics, { Event, EventType } from '@app/analytics';
 import { useUserContext } from '@app/context/useUserContext';
-import { getEntityPath } from '@app/entity/shared/containers/profile/utils';
-import { ViewSelect } from '@app/entity/view/select/ViewSelect';
 import EntityRegistry from '@app/entityV2/EntityRegistry';
+import { getEntityPath } from '@app/entityV2/shared/containers/profile/entityData';
 import ViewAllSearchItem from '@app/search/ViewAllSearchItem';
 import AutoCompleteItem from '@app/search/autoComplete/AutoCompleteItem';
 import RecommendedOption from '@app/search/autoComplete/RecommendedOption';
-import SectionHeader, { EntityTypeLabel } from '@app/search/autoComplete/SectionHeader';
 import QuickFilters from '@app/search/autoComplete/quickFilters/QuickFilters';
-import { combineSiblingsInAutoComplete } from '@app/search/utils/combineSiblingsInAutoComplete';
 import { EXACT_SEARCH_PREFIX } from '@app/search/utils/constants';
 import filterSearchQuery from '@app/search/utils/filterSearchQuery';
 import { getFiltersWithQuickFilter } from '@app/search/utils/filterUtils';
 import { navigateToSearchUrl } from '@app/search/utils/navigateToSearchUrl';
+import { ViewSelect } from '@app/search/view/select/ViewSelect';
+import SectionHeader, { EntityTypeLabel } from '@app/searchV2/autoComplete/SectionHeader';
+import { combineSiblingsInAutoComplete } from '@app/searchV2/utils/combineSiblingsInAutoComplete';
 import usePrevious from '@app/sharedV2/usePrevious';
 import { useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
 import { getCommandKShortcutLabel } from '@app/utils/checkIfMac';
@@ -41,6 +41,12 @@ import { AutoCompleteResultForEntity, EntityType, FacetFilterInput, ScenarioType
 const StyledAutoComplete = styled(AutoComplete)`
     width: 100%;
     max-width: 650px;
+
+    // The input draws its own rounded focus border, so the select's focus ring would show as a second frame.
+    &&& .ant-select-selector {
+        border: none;
+        box-shadow: none;
+    }
 `;
 
 const AutoCompleteContainer = styled.div`
@@ -59,6 +65,11 @@ const StyledSearchBar = styled(Input)`
 
         &:focus-within {
             border: 2px solid ${(props) => props.theme.colors.borderBrandFocused};
+        }
+
+        // antd 5 makes the input inherit the wrapper's color; the wrapper's tertiary color is meant for the prefix icons.
+        > .ant-input {
+            color: ${(props) => props.theme.colors.text};
         }
     }
     > .ant-input::placeholder {
@@ -414,7 +425,7 @@ export const SearchBar = ({
                             getFiltersWithQuickFilter(selectedQuickFilter),
                         );
                     }}
-                    style={{ ...inputStyle, color: 'red' }}
+                    style={inputStyle}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     data-testid={dataTestId || 'search-input'}

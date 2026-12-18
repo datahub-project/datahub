@@ -15,6 +15,7 @@ import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringArray;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.generated.AccessTokenMetadata;
 import com.linkedin.datahub.graphql.generated.Chart;
 import com.linkedin.datahub.graphql.generated.CorpUser;
@@ -313,6 +314,28 @@ public class AspectMappingFieldPopulationTest {
 
     assertNotNull(user.getTags(), "tags must populate from globalTags");
     assertNotNull(user.getGlobalTags(), "deprecated globalTags alias must remain populated");
+  }
+
+  @Test
+  public void testCorpUserCustomPropertiesPopulateOnInfoAndProperties() throws Exception {
+    Urn urn = Urn.createFromString("urn:li:corpuser:custom-props-user");
+    com.linkedin.identity.CorpUserInfo info =
+        new com.linkedin.identity.CorpUserInfo()
+            .setActive(true)
+            .setCustomProperties(new StringMap(ImmutableMap.of("companyName", "Acme")));
+    EntityResponse response =
+        new EntityResponse()
+            .setEntityName(Constants.CORP_USER_ENTITY_NAME)
+            .setUrn(urn)
+            .setAspects(
+                new EnvelopedAspectMap(
+                    ImmutableMap.of(Constants.CORP_USER_INFO_ASPECT_NAME, env(info))));
+
+    CorpUser user = CorpUserMapper.map(null, response);
+
+    assertEquals(user.getProperties().getCustomProperties().get(0).getValue(), "Acme");
+    assertNotNull(user.getInfo().getCustomProperties(), "deprecated info alias must populate");
+    assertEquals(user.getInfo().getCustomProperties().get(0).getKey(), "companyName");
   }
 
   @Test

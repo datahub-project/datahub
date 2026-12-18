@@ -48,21 +48,24 @@ customSQL definitions match the warehouse connector's env/instance for that conn
 
 #### Data Model customSQL element lineage
 
-Data Model elements backed by a customSQL source emit warehouse `UpstreamLineage` and column-level `FineGrainedLineage` automatically — no additional configuration is required beyond a valid connection in the Sigma connection registry for most platforms. **Note:** for Redshift and other warehouses where Sigma's connection record omits `database`/`schema`, set `default_database` and `default_schema` in `connection_to_platform_map` — see [Connection record overrides](#connection-record-overrides-connection_to_platform_map) above.
+Data Model elements backed by a customSQL source emit warehouse `UpstreamLineage` and column-level `FineGrainedLineage` when `extract_lineage` is enabled (the default) and the element's connection is valid in the Sigma connection registry; some column lineage also needs upstream schemas in DataHub (below). **Note:** for Redshift and other warehouses where Sigma's connection record omits `database`/`schema`, set `default_database` and `default_schema` in `connection_to_platform_map` — see [Connection record overrides](#connection-record-overrides-connection_to_platform_map) above.
 
-For elements with explicit column lists in their SQL (`SELECT col_a, col_b FROM ...`), column lineage is derived directly from the SQL by the parser (confidence score 0.2). For elements using `SELECT *`, column lineage is inferred from Sigma's formula metadata (`[Custom SQL/COL]` refs on each element column); these entries carry a confidence score of 0.1 — lower than SQL-parsed lineage — because they rely on formula-derived inference rather than direct SQL analysis.
+Column lineage joins the parsed SQL with each element column's formula (`[Custom SQL/<output column>]`), including calculated columns built on those. Column lineage for `SELECT *` and for SQL reading more than one table needs every table's schema already in DataHub, with a recipe that can reach DataHub (a `datahub-rest` sink, or `datahub_api`); ingest the warehouse first. SQL that reads another Sigma element with `sigma_element()` gets table lineage to its warehouse tables only, with no column lineage; SQL that reads only `sigma_element()`, or no warehouse table at all, gets no lineage. A column whose source cannot be determined gets no column lineage and is listed in a report warning with the reason, for example an unaliased aggregate, a name the SQL outputs twice, or a missing upstream schema. One exception: a column the SQL reads from a table whose schema in DataHub lacks it (for example a column added since the warehouse was last ingested) gets no warning. Read without a table alias, it adds no edge, and an element column built from it and other columns, such as `AMOUNT + BONUS AS TOTAL` with `BONUS` missing, gets edges from the other columns only. Read with a table alias, it gets edges anyway: on a single table, an edge to that column (`O.BONUS` gets `orders.bonus`); in a join, wrong edges from the other columns of its table that the query uses (`C.BONUS` gets `customers.customer_id`). SQL using Sigma templating such as `{{#identifier}}` cannot be parsed and gets no lineage.
 
-The following report counters are available for operational visibility:
+| Counter                               | Meaning                                                                                                                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dm_customsql_skipped`                | Elements skipped (missing definition, unknown connection, unsupported platform, two SQL sources, or SQL that reads no table; SQL that reads only `sigma_element()` is not counted) |
+| `dm_customsql_parse_failed`           | Definitions the SQL parser could not interpret                                                                                                                                     |
+| `dm_customsql_upstream_emitted`       | Elements with warehouse table lineage emitted                                                                                                                                      |
+| `dm_customsql_column_lineage_emitted` | Elements with at least one column lineage edge                                                                                                                                     |
+| `dm_customsql_columns_resolved`       | Element columns given column lineage                                                                                                                                               |
+| `dm_customsql_columns_unresolved`     | Element columns reading the SQL that got none (see the report warnings for why)                                                                                                    |
 
-| Counter                                     | Meaning                                                                                        |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `dm_customsql_aggregator_invocations`       | SQL definitions successfully registered for parsing                                            |
-| `dm_customsql_aggregator_invocation_errors` | Registration failures (non-zero indicates an internal error)                                   |
-| `dm_customsql_skipped`                      | Elements skipped before parsing (missing definition, unknown connection, unsupported platform) |
-| `dm_customsql_parse_failed`                 | Definitions the SQL parser could not interpret (syntax errors, unsupported features, etc.)     |
-| `dm_customsql_upstream_emitted`             | Entity-level `UpstreamLineage` aspects emitted                                                 |
-| `dm_customsql_column_lineage_emitted`       | Elements with at least one column lineage entry emitted                                        |
-| `dm_customsql_fgl_downstream_unmapped`      | Individual FGL downstream fields dropped (SQL column name not found in Sigma formula metadata) |
+#### Data Model columns that name a warehouse table
+
+A Data Model column whose formula names a warehouse table the element reads, such as `Upper([ORDERS/Order Id])`, gets column lineage to that table. When the formula is just the ref and Sigma's column id carries the native column name, the edge is exact (confidence score 1.0). Otherwise the column name is derived from the display name (`Order Id` -> `order_id`) and the edge carries a confidence score of 0.5; this is done only where identifiers are lowercased (Snowflake), since the derived case is a guess. No edge is emitted when the name could mean something else the element reads (another table, a Sigma Dataset on another source, another Data Model's element, or a source whose name could not be looked up, including a Data Model this run did not load), or for a three-part `[Element/Relationship/Column]` ref. Those refs are counted under `data_model_element_fgl_warehouse_table_name_declined`.
+
+With `ingest_datasets: false`, the names of Sigma Datasets are unknown, so an element that reads any Sigma Dataset gets no such edges.
 
 #### Workbook customSQL chart lineage
 
@@ -76,7 +79,7 @@ set `default_database` and `default_schema` in `connection_to_platform_map` — 
 The connector reads the workbook-level lineage graph (`/v2/workbooks/{id}/lineage`) to find `type=customSQL`
 entries, parses each SQL definition, and registers the results with the `SqlParsingAggregator`.
 Column-level lineage is emitted for chart columns whose formula resolves to a named SQL column
-(`[CustomSQLName/col]` pattern). Columns using `SELECT *` sources carry lower-confidence (0.1) inferred lineage.
+(`[CustomSQLName/col]` pattern).
 
 The following report counters are available for operational visibility:
 
@@ -215,6 +218,12 @@ from `/v2/workbooks/{id}/lineage`. The resolved URN is written into `schemaField
 When `ingest_data_models: true` and `extract_lineage: true` (both default), the connector also emits entity-level `UpstreamLineage` from each Sigma Data Model element to the warehouse table it is sourced from.
 Resolution uses Sigma's `/v2/dataModels/{id}/lineage` (`type=table` entries) and `/v2/files/{inodeId}` to construct the fully-qualified `<DB>/<SCHEMA>/<TABLE>` identifier from the path and table name fields (path = `Connection Root/<DB>/<SCHEMA>` for most platforms; `Connection Root/<SCHEMA>` for Redshift), then maps the Sigma connection to a DataHub platform via the connection registry.
 
+A Data Model's lineage does not always list every table its elements read. For such a table the
+connector asks `/v2/files/{urlId}` with the id the element names, then
+`/v2/connections/paths/{inodeId}` for the table's own connection and path, so the URN is built
+from the connection record like any other. A table on a connection that cannot be mapped gets no
+edge.
+
 **Supported platforms**: All Sigma connection types in `SIGMA_TYPE_TO_DATAHUB_PLATFORM_MAP` (Snowflake, BigQuery, Redshift, Databricks, Postgres, MySQL, Athena, Spark, Trino, Presto, Synapse/MSSQL).
 Identifier casing is preserved as Sigma reports it, which matches the warehouse catalog for most platforms.
 Snowflake is the only platform that requires a case bridge (Snowflake's catalog uses uppercase identifiers, but the DataHub Snowflake connector lowercases them by default).
@@ -233,6 +242,10 @@ Redshift connections where the Sigma connection record omits `database`/`schema`
 | `dm_element_warehouse_table_lookup_failed`    | `/files/{inodeId}` call failed                      |
 | `dm_element_warehouse_path_unparseable`       | `/files` path did not match expected format         |
 | `dm_element_warehouse_table_entry_incomplete` | Lineage entry missing inodeId or connectionId       |
+| `dm_element_warehouse_resolved_by_url_id`     | Found via `/files/{urlId}`; may still get no edge   |
+| `dm_element_warehouse_url_id_unresolvable`    | `/files/{urlId}` 404: deleted or not visible        |
+| `dm_element_warehouse_url_id_lookup_failed`   | `/files/{urlId}` failed otherwise (see warnings)    |
+| `connection_path_lookup_failed`               | `/connections/paths/{inodeId}` call failed          |
 
 ##### Chart source platform mapping
 

@@ -16,7 +16,7 @@
                 "odcs.sourceFile": "fundamentals__table-column-description.odcs.yaml"
             },
             "name": "my_quantum \u2014 tbl",
-            "description": "Provides core payment metrics",
+            "description": "Provides core payment metrics\n\n**Grain:** Aggregation on columns txn_ref_dt, pmt_txn_id",
             "tags": []
         }
     },
@@ -54,7 +54,7 @@
                 {
                     "fieldPath": "txn_ref_dt",
                     "nullable": true,
-                    "description": "Reference date for the transaction. Use this date in reports and aggregation rather than txn_mystical_dt, as it is slightly too mystical.",
+                    "description": "Reference date for the transaction. Use this date in reports and aggregation rather than txn_mystical_dt, as it is slightly too mystical.\n\n**Business name:** Transaction reference date",
                     "type": {
                         "type": {
                             "com.linkedin.schema.DateType": {}
@@ -110,7 +110,7 @@
                         {
                             "fieldPath": "txn_ref_dt",
                             "nullable": true,
-                            "description": "Reference date for the transaction. Use this date in reports and aggregation rather than txn_mystical_dt, as it is slightly too mystical.",
+                            "description": "Reference date for the transaction. Use this date in reports and aggregation rather than txn_mystical_dt, as it is slightly too mystical.\n\n**Business name:** Transaction reference date",
                             "type": {
                                 "type": {
                                     "com.linkedin.schema.DateType": {}

@@ -77,9 +77,48 @@ The S3 connector creates dataset entities for the storage locations, and the Glu
 
 For cross-account S3 access, refer to the [S3 connector's cross-account documentation](https://docs.datahub.com/docs/generated/ingestion/sources/s3#cross-account-access).
 
+**Matching S3 datasets ingested by the S3 source:**
+
+The storage lineage edge only lands on the S3 dataset when Glue builds exactly the URN the S3 source emitted. Two things can make them differ:
+
+- The S3 recipe sets a `platform_instance` or a different `env`. Set the same values under `target_platform_configs.s3`; they also apply to S3 nodes in Glue job lineage.
+- The table `Location` points below the table folder, which is common for partitioned tables (`s3://my-bucket/my_table/dt=2024-01-01`) and for snapshot tables whose folder changes on every run (`s3://my-bucket/my_table/run=1700000000`). The S3 source names the dataset after the `{table}` folder of its path spec, so copy the same `path_specs` into `datalake_lineage_config` and Glue folds the Location to that folder.
+
+```yaml
+source:
+  type: glue
+  config:
+    emit_storage_lineage: true
+    target_platform_configs:
+      s3:
+        platform_instance: lake # same as the S3 recipe
+        env: PROD # same as the S3 recipe
+    datalake_lineage_config:
+      path_specs: # copied from the S3 recipe
+        - include: "s3://my-bucket/{table}/*/*.parquet"
+```
+
+A Location is folded only when a path spec with `{table}` matches it; without a matching spec the raw Location is used, as before. A Location that a spec `exclude`s or `tables_filter_pattern` filters out emits no storage lineage, and `ignore_non_path_spec_path: true` also drops Locations that match no spec. Skipped tables are counted in the ingestion report. Each table folder should be covered by a single spec, as described for external stages in the [Snowflake connector docs](https://docs.datahub.com/docs/generated/ingestion/sources/snowflake). With neither `target_platform_configs.s3` nor `datalake_lineage_config` set, storage lineage URNs are unchanged.
+
+`datalake_lineage_config` is the same model the Snowflake source uses, but Glue only applies it to S3 table Locations: `strip_urls` has no effect, and a path spec for another storage scheme is rejected when the recipe loads. Locations using the Hadoop `s3a://` or `s3n://` schemes match `s3://` path specs. Tables whose Location is not an S3 URI emit no storage lineage and are counted in the report, as are tables folded by a spec, left at their raw Location, excluded by a spec, or skipped because nothing matched. If path specs are configured and none of them matches any table, the run reports one warning.
+
+In the `downstream` direction, every Glue table that folds to the same S3 folder shows up as an upstream of that one S3 dataset. The S3 and Iceberg datasets Glue links to are not tracked by Glue's stale-metadata removal, so they stay owned by the S3 or Iceberg recipe.
+
+Keep `convert_urns_to_lowercase` at its default of `false` in the S3 recipe. When it is `true` the S3 dataset names are lowercased and Glue has no equivalent option, so a bucket or folder with upper-case characters will not match.
+
 #### Compatibility
 
 To capture lineage across Glue jobs and databases, a requirements must be met – otherwise the AWS API is unable to report any lineage. The job must be created in Glue Studio with the "Generate classic script" option turned on (this option can be accessed in the "Script" tab). Any custom scripts that do not have the proper annotations will not have reported lineage.
+
+#### DynamoDB Job Lineage
+
+When a Glue job reads or writes DynamoDB via `create_dynamic_frame.from_options(connection_type="dynamodb", ...)` (or the equivalent sink), the connector emits dataset URNs that match the [DynamoDB source](https://docs.datahub.com/docs/generated/ingestion/sources/dynamodb) (`{region}.{table}`, platform_instance = AWS account id by default). That joins DynamoDB tables into Glue job lineage alongside catalog or S3 sinks — a DynamoDB `DataSource` becomes a job input and a DynamoDB `DataSink` becomes a job output.
+
+This covers `extract_transforms: true` Glue ETL jobs that read from or write to DynamoDB — for example DynamoDB → Glue catalog / Iceberg / Parquet. Catalog sinks already resolve; enable `emit_storage_lineage: true` to link Glue Iceberg tables to their Iceberg/S3 storage.
+
+The account id used as `platform_instance` is resolved in this order: a configured `target_platform_configs.dynamodb.platform_instance`, then the node's `dynamodb.tableArn` account, then a cross-account `dynamodb.sts.roleArn` account, then the `sts:GetCallerIdentity` caller account. The Glue `catalog_id` is not used, because Glue only lists jobs in the caller's account. A node whose table ARN or role ARN cannot be parsed is skipped with a warning. To align URNs when the DynamoDB connector uses a custom `platform_instance`, set the same value under Glue `target_platform_configs.dynamodb`.
+
+For capturing native DynamoDB **Export to S3** jobs (JSON/Ion) rather than Glue ETL, use the DynamoDB source's `include_s3_export_lineage` option instead — that is a DynamoDB-source feature, not a Glue one.
 
 #### JDBC Upstream Lineage
 
@@ -147,6 +186,25 @@ source:
   characters (except `.`) are replaced with `_`.
 - Partition key columns are also processed.
 
+#### Views with a `dummy` Column in Glue
+
+When a view has an output column whose type Hive cannot represent, such as `timestamp with time zone`
+(from `AT TIME ZONE`) or `char` longer than 255, Glue stores a single placeholder column named
+`dummy` for that view instead of its real columns. For Athena/Presto views, the connector reads the
+real columns and their types from the view definition instead, so the view shows its full schema and
+its column-level lineage connects to real columns. Column types Hive cannot represent are approximated:
+`timestamp with time zone` is shown as a timestamp, and types with no Hive equivalent (such as
+`time`, `interval` or `json`) are shown as strings. The original type is kept as the column's native
+type. Spark and Hive views are not changed, so a real column named `dummy` in one of those views is
+kept as it is.
+
+The ingestion report counts these views in `num_view_schema_from_view_definition`. Views whose
+columns cannot be recovered keep the `dummy` column, are counted in
+`num_view_placeholder_schema_unresolved`, and produce a warning that says why. Recovered columns
+whose type cannot be converted are counted in `num_view_columns_type_unresolved` and listed in a
+warning. They are ingested without a type (or with a nested field untyped), or as a string when the
+type is too long or too deeply nested to convert.
+
 #### Checking a recipe before ingesting
 
 `datahub recipe probe` lists what the catalog holds and says what your recipe would keep, using
@@ -185,8 +243,6 @@ with a warning.
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
-
-JDBC upstream lineage from SQL queries (`query` parameter) does not currently apply `target_platform_configs`. Only the `dbtable` code path uses the configured `platform_instance` and `env`.
 
 ### Troubleshooting
 
