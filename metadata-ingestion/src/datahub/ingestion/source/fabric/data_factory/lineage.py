@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.graph.client import DataHubGraph
@@ -454,6 +454,10 @@ _DATA_FLOW_SEARCH_FIELD = "dataFlow"
 _DATA_JOB_ENTITY_TYPE = "dataJob"
 
 
+def _is_literal_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and not value.startswith("@")
+
+
 class NotebookActivityLineageResolver:
     """Gives a TridentNotebook activity the table lineage of the notebook it runs.
 
@@ -474,7 +478,7 @@ class NotebookActivityLineageResolver:
         self._report = report
         self._env = env
         self._platform_instance = platform_instance
-        self._cache: Dict[Tuple[str, str], Tuple[List[str], List[str]]] = {}
+        self._cache: Dict[Tuple[str, str], Optional[Tuple[List[str], List[str]]]] = {}
 
     def resolve(
         self,
@@ -483,14 +487,16 @@ class NotebookActivityLineageResolver:
     ) -> Optional[NotebookActivityLineage]:
         type_props = activity.type_properties or {}
         notebook_id = type_props.get("notebookId")
-        # A parameterised reference is an expression object, not an id.
-        if not isinstance(notebook_id, str) or not notebook_id:
-            return None
         workspace_id = type_props.get("workspaceId")
-        if not isinstance(workspace_id, str) or workspace_id in (
-            "",
-            _EMPTY_WORKSPACE_ID,
+        # A parameterised reference is an expression (an object, or a string
+        # starting with "@"), not an id.
+        if (
+            not isinstance(notebook_id, str)
+            or not _is_literal_id(notebook_id)
+            or (workspace_id and not _is_literal_id(workspace_id))
         ):
+            return None
+        if not workspace_id or workspace_id == _EMPTY_WORKSPACE_ID:
             workspace_id = pipeline_workspace_id
 
         flow_urn = str(
@@ -508,10 +514,11 @@ class NotebookActivityLineageResolver:
             platform_instance=self._platform_instance,
             env=self._env,
         )
-        inputs, outputs = self._notebook_lineage(workspace_id, notebook_id, flow_urn)
+        found = self._notebook_lineage(workspace_id, notebook_id, flow_urn)
         return NotebookActivityLineage(
-            input_urns=inputs,
-            output_urns=outputs,
+            input_urns=list(found[0]) if found else [],
+            output_urns=list(found[1]) if found else [],
+            lookup_failed=found is None,
             custom_properties={
                 "notebook_id": notebook_id,
                 "notebook_workspace_id": workspace_id,
@@ -522,34 +529,58 @@ class NotebookActivityLineageResolver:
 
     def _notebook_lineage(
         self, workspace_id: str, notebook_id: str, flow_urn: str
-    ) -> Tuple[List[str], List[str]]:
+    ) -> Optional[Tuple[List[str], List[str]]]:
         key = (workspace_id, notebook_id)
         if key in self._cache:
             return self._cache[key]
-        inputs: List[str] = []
-        outputs: List[str] = []
-        if self._graph is not None:
-            job_urns = self._graph.get_urns_by_filter(
-                entity_types=[_DATA_JOB_ENTITY_TYPE],
-                extraFilters=[
-                    {
-                        "field": _DATA_FLOW_SEARCH_FIELD,
-                        "values": [flow_urn],
-                        "condition": "EQUAL",
-                    }
-                ],
+        try:
+            found: Optional[Tuple[List[str], List[str]]] = self._read_lineage(flow_urn)
+        except Exception as e:
+            self._report.warning(
+                title="Notebook Activity Lineage Not Resolved",
+                message="Could not read the notebook's lineage from DataHub. "
+                "Its activities keep the lineage they already have.",
+                context=flow_urn,
+                exc=e,
+                log=False,
             )
-            for job_urn in job_urns:
-                io = self._graph.get_aspect(job_urn, DataJobInputOutputClass)
-                if io is None:
-                    continue
-                for urn in io.inputDatasets or []:
-                    if urn not in inputs:
-                        inputs.append(urn)
-                for urn in io.outputDatasets or []:
-                    if urn not in outputs:
-                        outputs.append(urn)
-        # A table the notebook writes and reads back is an output, not a source.
-        inputs = [urn for urn in inputs if urn not in outputs]
-        self._cache[key] = (sorted(inputs), sorted(outputs))
-        return self._cache[key]
+            found = None
+        # Failures are cached too, so every activity running the notebook does
+        # not repeat a lookup that just failed.
+        self._cache[key] = found
+        return found
+
+    def _read_lineage(self, flow_urn: str) -> Tuple[List[str], List[str]]:
+        if self._graph is None:
+            return [], []
+        jobs: List[Tuple[Set[str], Set[str]]] = []
+        job_urns = self._graph.get_urns_by_filter(
+            entity_types=[_DATA_JOB_ENTITY_TYPE],
+            extraFilters=[
+                {
+                    "field": _DATA_FLOW_SEARCH_FIELD,
+                    "values": [flow_urn],
+                    "condition": "EQUAL",
+                }
+            ],
+        )
+        for job_urn in job_urns:
+            io = self._graph.get_aspect(job_urn, DataJobInputOutputClass)
+            if io is None:
+                continue
+            # Incremental lineage writes only the edge lists, so read both.
+            job_inputs = set(io.inputDatasets or [])
+            job_inputs.update(e.destinationUrn for e in io.inputDatasetEdges or [])
+            job_outputs = set(io.outputDatasets or [])
+            job_outputs.update(e.destinationUrn for e in io.outputDatasetEdges or [])
+            jobs.append((job_inputs, job_outputs))
+        outputs: Set[str] = set().union(*(o for _, o in jobs))
+        # A table another of the notebook's writes produced is an intermediate,
+        # not a source. A job that reads its own target (a MERGE) keeps it.
+        inputs = {
+            urn
+            for i, (job_inputs, _) in enumerate(jobs)
+            for urn in job_inputs
+            if not any(urn in o for j, (_, o) in enumerate(jobs) if j != i)
+        }
+        return sorted(inputs), sorted(outputs)

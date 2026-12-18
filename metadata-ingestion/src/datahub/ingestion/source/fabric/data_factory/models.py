@@ -134,6 +134,8 @@ class NotebookActivityLineage:
     input_urns: List[str] = field(default_factory=list)
     output_urns: List[str] = field(default_factory=list)
     custom_properties: Dict[str, str] = field(default_factory=dict)
+    # DataHub could not be read, so the activity's lineage is unknown, not empty.
+    lookup_failed: bool = False
 
 
 @dataclass

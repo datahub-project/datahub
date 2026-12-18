@@ -567,13 +567,17 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 input_urns, output_urns = self._extract_activity_lineage(
                     activity, pipeline_item
                 )
+                lineage_known = True
                 if (
                     self.config.include_lineage
                     and activity.type == TRIDENT_NOTEBOOK_ACTIVITY_TYPE
                 ):
-                    input_urns, output_urns = self._link_notebook_activity(
+                    notebook_tables = self._link_notebook_activity(
                         activity, pipeline_item, custom_props
                     )
+                    lineage_known = notebook_tables is not None
+                    if notebook_tables is not None:
+                        input_urns, output_urns = notebook_tables
 
                 datajob_urn_str = str(activity_urn_map[activity.name])
                 self._merge_cross_pipeline_info(
@@ -583,7 +587,7 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                     invoke_pipeline_lineage,
                 )
 
-                has_io = upstream_edges or input_urns or output_urns
+                has_io = lineage_known and (upstream_edges or input_urns or output_urns)
                 datajob = DataJob(
                     name=make_activity_job_id(activity.name),
                     flow=dataflow,
@@ -666,29 +670,26 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
         activity: PipelineActivity,
         pipeline_item: FabricItem,
         custom_props: dict[str, str],
-    ) -> tuple[list[str], list[str]]:
+    ) -> Optional[tuple[list[str], list[str]]]:
+        """Return the notebook's tables, or None when they could not be read.
+
+        None leaves the activity's lineage aspect out, so a failed DataHub
+        lookup does not overwrite the lineage an earlier run wrote.
+        """
         activity_key = f"{pipeline_item.name}.{activity.name}"
-        try:
-            lineage = self._notebook_lineage_resolver.resolve(
-                activity, pipeline_item.workspace_id
-            )
-        except Exception as e:
-            self.report.report_notebook_activity_without_lineage(activity_key)
-            self.report.warning(
-                title="Notebook Activity Lineage Not Resolved",
-                message="Could not read the notebook's lineage from DataHub. "
-                "The activity is emitted without it.",
-                context=activity_key,
-                exc=e,
-                log=False,
-            )
-            return [], []
+        lineage = self._notebook_lineage_resolver.resolve(
+            activity, pipeline_item.workspace_id
+        )
         if lineage is None:
             self.report.report_notebook_activity_without_lineage(activity_key)
             return [], []
         custom_props.update(lineage.custom_properties)
-        self.report.report_notebook_activity_linked()
-        if not lineage.input_urns and not lineage.output_urns:
+        if lineage.lookup_failed:
+            self.report.report_notebook_activity_without_lineage(activity_key)
+            return None
+        if lineage.input_urns or lineage.output_urns:
+            self.report.report_notebook_activity_linked()
+        else:
             self.report.report_notebook_activity_without_lineage(activity_key)
         return lineage.input_urns, lineage.output_urns
 

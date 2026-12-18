@@ -14,7 +14,7 @@ from datahub.ingestion.source.fabric.data_factory.report import (
     FabricDataFactorySourceReport,
 )
 from datahub.ingestion.source.fabric.data_factory.source import FabricDataFactorySource
-from datahub.metadata.schema_classes import DataJobInputOutputClass
+from datahub.metadata.schema_classes import DataJobInputOutputClass, EdgeClass
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 
@@ -170,5 +170,79 @@ def test_a_failed_lookup_still_emits_the_notebook_step() -> None:
 
     [job] = _emit_jobs(source)
 
-    assert job.inlets == []
+    # The lineage aspect is left out, so the lineage an earlier run wrote stays.
+    assert job._get_aspect(DataJobInputOutputClass) is None
+    assert (job.custom_properties or {})["notebook_pipeline_urn"] == FLOW
     assert source.report.warnings
+    assert source.report.notebook_activities_linked == 0
+
+
+def test_a_failed_lookup_is_not_repeated() -> None:
+    graph = MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("DataHub unreachable")
+    resolver = _resolver(graph)
+
+    first = resolver.resolve(_activity({"notebookId": NB}), WS)
+    resolver.resolve(_activity({"notebookId": NB}), WS)
+
+    assert first is not None and first.lookup_failed
+    assert graph.get_urns_by_filter.call_count == 1
+
+
+def test_incremental_lineage_edges_are_read() -> None:
+    # OneLake with incremental_lineage writes only the edge lists.
+    graph = _graph(
+        {
+            f"urn:li:dataJob:({FLOW},gold)": DataJobInputOutputClass(
+                inputDatasets=[],
+                outputDatasets=[],
+                inputDatasetEdges=[EdgeClass(destinationUrn=SOURCE_TABLE)],
+                outputDatasetEdges=[EdgeClass(destinationUrn=GOLD_TABLE)],
+            )
+        }
+    )
+
+    lineage = _resolver(graph).resolve(_activity({"notebookId": NB}), WS)
+
+    assert lineage is not None
+    assert lineage.input_urns == [SOURCE_TABLE]
+    assert lineage.output_urns == [GOLD_TABLE]
+
+
+def test_workspace_chosen_by_an_expression_is_not_linked() -> None:
+    graph = _graph({})
+    activity = _activity(
+        {
+            "notebookId": NB,
+            "workspaceId": {"value": "@pipeline().parameters.ws", "type": "Expression"},
+        }
+    )
+
+    assert _resolver(graph).resolve(activity, WS) is None
+    graph.get_urns_by_filter.assert_not_called()
+
+
+def test_a_table_a_job_merges_into_stays_an_input() -> None:
+    graph = _graph(
+        {
+            f"urn:li:dataJob:({FLOW},gold)": DataJobInputOutputClass(
+                inputDatasets=[SOURCE_TABLE, GOLD_TABLE], outputDatasets=[GOLD_TABLE]
+            )
+        }
+    )
+
+    lineage = _resolver(graph).resolve(_activity({"notebookId": NB}), WS)
+
+    assert lineage is not None
+    assert lineage.input_urns == sorted([SOURCE_TABLE, GOLD_TABLE])
+
+
+def test_notebook_id_given_as_an_expression_string_is_not_linked() -> None:
+    graph = _graph({})
+
+    lineage = _resolver(graph).resolve(
+        _activity({"notebookId": "@pipeline().parameters.nb"}), WS
+    )
+
+    assert lineage is None
+    graph.get_urns_by_filter.assert_not_called()
