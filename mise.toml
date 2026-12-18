@@ -5,7 +5,7 @@ actionlint = "1.7.11"
 # nothing, and the pre-commit secret scan then fails with "Executable
 # `betterleaks` not found" — which reads as a broken hook rather than a
 # missing tool.
-"ubi:betterleaks/betterleaks" = "1.6.1"
+"github:betterleaks/betterleaks" = "1.6.1"
 java = "25"
 node = "22"
 python = "3.11"

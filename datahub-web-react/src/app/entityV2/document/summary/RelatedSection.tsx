@@ -1,15 +1,12 @@
-import { Pill, Text } from '@components';
-import { X } from '@phosphor-icons/react/dist/csr/X';
-import React, { useCallback, useMemo, useState } from 'react';
+import { Text } from '@components';
+import React, { useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useHistory } from 'react-router-dom';
 import styled from 'styled-components';
 
 import { useUserContext } from '@app/context/useUserContext';
 import { ALLOWED_RELATED_ASSET_TYPES, categorizeUrns } from '@app/document/utils/documentUtils';
-import { IconStyleType } from '@app/entityV2/Entity';
 import { AddRelatedEntityDropdown } from '@app/entityV2/document/summary/AddRelatedEntityDropdown';
-import { useEntityRegistry } from '@app/useEntityRegistry';
+import RelatedEntityPill from '@app/entityV2/document/summary/RelatedEntityPill';
 
 import {
     AndFilterInput,
@@ -61,29 +58,6 @@ const PillList = styled.div`
     gap: 4px;
 `;
 
-type EntityPillIconProps = {
-    platformLogoUrl?: string | null;
-    entityType: EntityType;
-    entityRegistry: ReturnType<typeof useEntityRegistry>;
-};
-
-// Renders a platform logo when available, falling back to the entity-type icon
-// (either because there is no logo URL or because loading the logo failed).
-function EntityPillIcon({ platformLogoUrl, entityType, entityRegistry }: EntityPillIconProps) {
-    const [imgError, setImgError] = useState(false);
-    if (platformLogoUrl && !imgError) {
-        return (
-            <img
-                src={platformLogoUrl}
-                alt=""
-                style={{ height: 12, width: 'auto', objectFit: 'contain' }}
-                onError={() => setImgError(true)}
-            />
-        );
-    }
-    return <>{entityRegistry.getIcon(entityType, 12, IconStyleType.ACCENT)}</>;
-}
-
 interface RelatedSectionProps {
     relatedAssets?: DocumentRelatedAsset[];
     relatedDocuments?: DocumentRelatedDocument[];
@@ -102,9 +76,7 @@ export const RelatedSection: React.FC<RelatedSectionProps> = ({
     canEdit = true,
 }) => {
     const { t } = useTranslation('entity.types');
-    const entityRegistry = useEntityRegistry();
     const userContext = useUserContext();
-    const history = useHistory();
 
     const allRelatedEntities: Entity[] = useMemo(
         () => [
@@ -156,41 +128,13 @@ export const RelatedSection: React.FC<RelatedSectionProps> = ({
                 </SectionHeader>
                 <PillList>
                     {allRelatedEntities.length > 0 ? (
-                        allRelatedEntities.map((entity) => {
-                            const entityType = entity.type as EntityType;
-                            const genericProps = entityRegistry.getGenericEntityProperties(entityType, entity);
-                            const platformLogoUrl = genericProps?.platform?.properties?.logoUrl;
-                            const displayName = entityRegistry.getDisplayName(entityType, entity);
-                            const url = entityRegistry.getEntityUrl(entityType, entity.urn);
-
-                            return (
-                                <Pill
-                                    key={entity.urn}
-                                    label={displayName}
-                                    variant="filled"
-                                    color="gray"
-                                    size="md"
-                                    clickable
-                                    onPillClick={() => history.push(url)}
-                                    customIconRenderer={() => (
-                                        <EntityPillIcon
-                                            platformLogoUrl={platformLogoUrl}
-                                            entityType={entityType}
-                                            entityRegistry={entityRegistry}
-                                        />
-                                    )}
-                                    rightIcon={canEdit && onRemoveEntity ? X : undefined}
-                                    onClickRightIcon={
-                                        canEdit && onRemoveEntity
-                                            ? (e) => {
-                                                  e.stopPropagation();
-                                                  onRemoveEntity(entity.urn);
-                                              }
-                                            : undefined
-                                    }
-                                />
-                            );
-                        })
+                        allRelatedEntities.map((entity) => (
+                            <RelatedEntityPill
+                                key={entity.urn}
+                                entity={entity}
+                                onRemove={canEdit && onRemoveEntity ? () => onRemoveEntity(entity.urn) : undefined}
+                            />
+                        ))
                     ) : (
                         <Text size="sm" color="textTertiary">
                             {t('document.addRelatedEmpty')}

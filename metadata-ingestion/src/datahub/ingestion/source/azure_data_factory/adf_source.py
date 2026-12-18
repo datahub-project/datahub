@@ -1421,7 +1421,6 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
         self,
         dataset_name: str,
         factory_key: str,
-        activity_dataset_parameters: Optional[dict[str, Any]] = None,
         report_unmapped_platform: bool = False,
     ) -> Optional[
         tuple[DatasetResource, LinkedServiceResource, str, str, Optional[str]]
@@ -1429,7 +1428,7 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
         """Shared lookup chain used by both the static (_resolve_dataset_urn)
         and query-based (_resolve_dataset_ref_context) lineage resolution
         paths: dataset -> linked service -> DataHub platform -> platform
-        instance (derived for Databricks only when a metastore is configured).
+        instance (from platform_instance_map only).
         Returns (dataset, linked_service, ls_ref_name, platform,
         platform_instance), or None if any step can't be resolved.
 
@@ -1471,26 +1470,9 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
             return None
 
         platform_instance: Optional[str] = None
-        catalog_mapping = self.config.databricks_catalog_map.get(ls_ref_name)
         if ls_ref_name in self.config.platform_instance_map:
-            # An explicit entry always wins; an empty one opts this linked
-            # service out of a platform_instance entirely.
+            # An empty entry opts this linked service out of a platform_instance.
             platform_instance = self.config.platform_instance_map[ls_ref_name] or None
-        elif (
-            platform == "databricks"
-            and catalog_mapping is not None
-            and catalog_mapping.metastore
-        ):
-            # The Unity Catalog source only folds a workspace-derived
-            # platform_instance into its URNs alongside the metastore
-            # (include_metastore); by default it sets none, so deriving one
-            # unconditionally would point lineage at datasets that don't exist.
-            platform_instance = self._derive_databricks_platform_instance(
-                linked_service,
-                factory_key,
-                dataset=dataset,
-                activity_dataset_parameters=activity_dataset_parameters,
-            )
 
         return dataset, linked_service, ls_ref_name, platform, platform_instance
 
@@ -1507,7 +1489,6 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
         context = self._resolve_dataset_platform_context(
             dataset_name,
             factory_key,
-            activity_dataset_parameters,
             report_unmapped_platform=True,
         )
         if not context:
@@ -1599,17 +1580,12 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
           used for table/schema names.
         - For Databricks, ADF datasets and linked services only ever
           model database(=schema)/table and workspace connection details,
-          with no catalog or metastore anywhere in the API - resolve
-          those from the operator-supplied databricks_catalog_map (keyed
+          with no catalog anywhere in the API - resolve the catalog
+          from the operator-supplied databricks_catalog_map (keyed
           by linked service name), falling back to the simpler
           databricks_default_catalog if the linked service isn't in that
           map; otherwise leave the reference as schema.table rather than
-          guessing a catalog that may not match reality. When a metastore
-          is also configured, it's folded into this same return value as
-          "metastore.catalog" - DataHub's own dataset name join treats
-          this as one opaque segment either way, so this alone produces
-          the metastore.catalog.schema.table shape DataHub's Unity
-          Catalog source uses when ingested with include_metastore.
+          guessing a catalog that may not match reality.
         """
 
         def resolve_param(param_name: str) -> Optional[str]:
@@ -1684,8 +1660,6 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
                 else None
             )
             if catalog_mapping:
-                if catalog_mapping.metastore:
-                    return f"{catalog_mapping.metastore}.{catalog_mapping.catalog}"
                 return catalog_mapping.catalog
             return self.config.databricks_default_catalog
 
@@ -1805,57 +1779,6 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
             default_value = getattr(param_spec, "default_value", None)
         return self._resolve_literal_or_global_parameter(default_value, factory_key)
 
-    def _derive_databricks_platform_instance(
-        self,
-        linked_service: LinkedServiceResource,
-        factory_key: str,
-        dataset: Optional[DatasetResource] = None,
-        activity_dataset_parameters: Optional[dict[str, Any]] = None,
-    ) -> Optional[str]:
-        """Derive a Databricks platform_instance from the linked service's
-        workspace URL the way DataHub's Unity Catalog source does when
-        ingested with include_metastore (and no workspace_name): the first
-        dot-separated label of the workspace URL's host (e.g.
-        "https://adb-1234567890123456.4.azuredatabricks.net/" ->
-        "adb-1234567890123456"). Only valid for that metastore-qualified
-        shape - by default the Unity Catalog source sets no
-        platform_instance at all - so callers gate this on a configured
-        metastore. The domain is very often a "parameterized"
-        self-reference (e.g. "@{linkedService().dbx_domain}") rather than
-        a literal - resolved through the same
-        activity-override > dataset-default > linked-service-default
-        chain used elsewhere, plus (uniquely relevant here) an
-        activity-level reference to a factory-level global parameter
-        (e.g. "@pipeline().globalParameters.databricks_workspace_url"),
-        since that's how this value is commonly threaded through in
-        practice."""
-        domain = self._unwrap_expression_value(
-            getattr(linked_service.properties, "domain", None)
-        )
-        resolved_domain = self._resolve_literal_or_global_parameter(domain, factory_key)
-        if resolved_domain is None and isinstance(domain, str):
-            self_ref = LINKED_SERVICE_SELF_REFERENCE_PATTERN.match(domain.strip())
-            if self_ref:
-                param_name = self_ref.group("param")
-                if dataset is not None:
-                    resolved_domain = self._resolve_database_param_via_dataset_chain(
-                        dataset,
-                        linked_service,
-                        param_name,
-                        activity_dataset_parameters,
-                        factory_key,
-                    )
-                else:
-                    resolved_domain = self._resolve_linked_service_parameter_default(
-                        linked_service, param_name, factory_key
-                    )
-
-        if not resolved_domain or "//" not in resolved_domain:
-            return None
-        host = resolved_domain.split("//", 1)[1].split("/", 1)[0]
-        workspace_instance = host.split(".")[0]
-        return workspace_instance or None
-
     @staticmethod
     def _unwrap_expression_value(value: Any) -> Any:
         """ADF dynamic-content values can appear either as a plain string
@@ -1911,9 +1834,8 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
                 if global_param_match:
                     # Unlike a pipeline parameter (below), a global
                     # parameter is a tenant-wide literal constant, so it's
-                    # resolvable without any execution history - same
-                    # cache used for Databricks workspace URL resolution
-                    # (see _resolve_literal_or_global_parameter).
+                    # resolvable without any execution history (see
+                    # _resolve_literal_or_global_parameter).
                     resolved_global = self._global_parameters_cache.get(
                         factory_key, {}
                     ).get(global_param_match.group(1))
@@ -2844,9 +2766,7 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
         activity's own DatasetReference.parameters for this reference -
         the most specific source for resolving a parameterized database
         name (see _resolve_database_param_via_dataset_chain)."""
-        context = self._resolve_dataset_platform_context(
-            reference_name, factory_key, activity_dataset_parameters
-        )
+        context = self._resolve_dataset_platform_context(reference_name, factory_key)
         if not context:
             return None
         dataset, linked_service, ls_ref_name, platform, platform_instance = context
@@ -3217,6 +3137,15 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
             )
             return None
 
+        # The first Table of these names something other than the table written
+        # to: the procedure an EXEC calls, the index a DROP INDEX drops. sqlglot
+        # 30.22 parses both forms on MSSQL, where older versions failed.
+        if isinstance(parsed, sqlglot_exp.Execute) or (
+            isinstance(parsed, sqlglot_exp.Drop)
+            and (parsed.args.get("kind") or "").upper() not in {"TABLE", "VIEW"}
+        ):
+            return None
+
         table = parsed.find(sqlglot_exp.Table)
         if table is None:
             return None
@@ -3384,8 +3313,13 @@ class AzureDataFactorySource(StatefulIngestionSourceBase):
                         yield mcp.as_workunit()
 
         except Exception as e:
-            logger.warning(
-                f"Failed to fetch activity runs for pipeline run {pipeline_run.run_id}: {e}"
+            self.report.warning(
+                title="Failed to Fetch Activity Runs",
+                message="Unable to retrieve activity runs for a pipeline run; "
+                "its activity-level run history is incomplete.",
+                context=f"factory={factory_name}, run_id={pipeline_run_id}",
+                exc=e,
+                log=False,
             )
 
     def get_report(self) -> AzureDataFactorySourceReport:

@@ -4,6 +4,10 @@ The `unity-catalog` module ingests metadata from Databricks into DataHub. It is 
 
 ### Prerequisites
 
+:::note Breaking Change
+`include_metastore` was removed in [#22282](https://github.com/datahub-project/datahub/pull/22282). A recipe that sets it to `true` fails validation; remove it, and every Databricks URN changes to `catalog.schema.table` with no metastore container. Set `platform_instance` if you ingest several metastores; workspaces that share a metastore must use the same `platform_instance`. See the [breaking-changes note](https://docs.datahub.com/docs/how/breaking-changes).
+:::
+
 - Get your Databricks instance's [workspace url](https://docs.databricks.com/workspace/workspace-details.html#workspace-instance-names-urls-and-ids)
 - Create a [Databricks Service Principal](https://docs.databricks.com/administration-guide/users-groups/service-principals.html#what-is-a-service-principal)
   - You can skip this step and use your own account to get things running quickly,
@@ -50,6 +54,7 @@ You can authenticate with Databricks using OAuth, Azure authentication, a Person
   - `READ_METADATA` and `USAGE` privilege on tables and views you want to ingest
   - [Hive Metastore Privileges documentation](https://docs.databricks.com/en/sql/language-manual/sql-ref-privileges-hms.html)
 - To ingest your workspace's notebooks and respective lineage, your service principal must have `CAN_READ` privileges on the folders containing the notebooks you want to ingest: [guide](https://docs.databricks.com/en/security/auth-authz/access-control/workspace-acl.html#folder-permissions).
+- To `include_volumes` (disabled by default), your service principal must have one of: ownership of, `READ VOLUME`, or `BROWSE` privilege on the volumes you want to ingest. Only volume metadata is read; the connector never lists or reads the files inside a volume.
 - To ingest Genie agents (`include_genie_spaces`, disabled by default), the ingestion identity sees only the spaces it can access. It needs **CAN EDIT** on each space to export that space's configuration. A space it can list but cannot export is reported as a warning and left unchanged.
 - To `include_usage_statistics` (enabled by default), your service principal must have one of the following:
   - When `usage_data_source` is `SYSTEM_TABLES`, or `AUTO` (default) with `warehouse_id` configured: `CAN_USE` on the SQL warehouse and `SELECT` on `system.query.history` and `system.access.table_lineage`.
