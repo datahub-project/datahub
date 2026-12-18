@@ -461,6 +461,23 @@ class PowerBiAPI:
     def close(self) -> None:
         self._file_backed_conn.close()
 
+    def report_throttling(self) -> None:
+        throttled = (
+            self.__regular_api_resolver.throttled_responses
+            + self.__admin_api_resolver.throttled_responses
+        )
+        self.reporter.api_throttled_responses = throttled
+        if throttled:
+            self.reporter.warning(
+                title="PowerBI API Throttled",
+                message="PowerBI rejected requests for exceeding its rate limits. Each "
+                "was retried after the wait PowerBI asked for; requests that still failed "
+                "are reported separately. Admin scan limits are shared by every tool on "
+                "the tenant, so schedule ingestion away from other tools that use the "
+                "scanner API.",
+                context=f"throttled_responses={throttled}",
+            )
+
     def _index_datasets_by_name(self, workspace: Workspace) -> None:
         for dataset in workspace.datasets.values():
             if not dataset.name:

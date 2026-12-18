@@ -394,6 +394,8 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
     semantic_model_definitions_unsupported: int = 0
     fabric_report_definitions_denied: int = 0
     dataset_parameters_failed: int = 0
+    # PowerBI REST responses with HTTP 429, retried or not.
+    api_throttled_responses: int = 0
     # enrich_member_workspaces: workspaces the service principal belongs to
     member_workspaces_found: int = 0
     fabric_lro_timeouts: int = 0

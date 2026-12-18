@@ -10,6 +10,7 @@ from unittest import mock
 import pytest
 import requests
 import requests_mock as rm
+from pytest_httpserver import HTTPServer
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.powerbi.config import Constant
@@ -112,15 +113,63 @@ def test_wait_for_scan_polls_until_succeeded(
 def test_wait_for_scan_gives_up_when_timeout_elapses(
     msal_stub: MsalStub, requests_mock: rm.Mocker
 ) -> None:
-    """A timeout shorter than one poll interval still gets exactly one poll."""
+    """A timeout shorter than one poll interval polls once more at the deadline."""
     requests_mock.get(
         f"{_ORG}/admin/workspaces/scanStatus/scan-1", json={"status": "Running"}
     )
     with mock.patch(
         "datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver.sleep"
-    ):
+    ) as sleep:
         assert not make_resolver(AdminAPIResolver).wait_for_scan_to_complete(
             scan_id="scan-1", timeout=1
+        )
+    assert requests_mock.call_count == 2
+    assert [c.args[0] for c in sleep.call_args_list] == [1]
+
+
+def test_wait_for_scan_backs_off_to_a_capped_interval(
+    msal_stub: MsalStub, requests_mock: rm.Mocker
+) -> None:
+    requests_mock.get(
+        f"{_ORG}/admin/workspaces/scanStatus/scan-1", json={"status": "Running"}
+    )
+    with mock.patch(
+        "datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver.sleep"
+    ) as sleep:
+        assert not make_resolver(AdminAPIResolver).wait_for_scan_to_complete(
+            scan_id="scan-1", timeout=120
+        )
+    # The last wait is cut short so the final poll lands on the deadline.
+    assert [c.args[0] for c in sleep.call_args_list] == [3, 6, 12, 24, 30, 30, 15]
+    assert requests_mock.call_count == 8
+
+
+def test_throttled_attempts_are_counted_until_retries_run_out(
+    msal_stub: MsalStub, httpserver: HTTPServer
+) -> None:
+    # A real server, since requests_mock bypasses the retry adapter.
+    resolver = make_resolver(AdminAPIResolver)
+    httpserver.expect_request("/throttled").respond_with_data(
+        "", status=429, headers={"Retry-After": "0"}
+    )
+    session = resolver._request_session
+    session.mount("http://", session.get_adapter("https://"))
+    with mock.patch("urllib3.util.retry.time.sleep"):
+        with pytest.raises(requests.exceptions.RetryError):
+            session.get(httpserver.url_for("/throttled"))
+    # The first attempt plus three retries.
+    assert resolver.throttled_responses == 4
+
+
+def test_wait_for_scan_stops_when_powerbi_reports_the_scan_failed(
+    msal_stub: MsalStub, requests_mock: rm.Mocker
+) -> None:
+    requests_mock.get(
+        f"{_ORG}/admin/workspaces/scanStatus/scan-1", json={"status": "Failed"}
+    )
+    with pytest.raises(ValueError):
+        make_resolver(AdminAPIResolver).wait_for_scan_to_complete(
+            scan_id="scan-1", timeout=300
         )
     assert requests_mock.call_count == 1
 
