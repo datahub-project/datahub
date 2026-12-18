@@ -48,6 +48,9 @@ def scan_init_response(request, context):
         "8F756DE6-26AD-45FF-A201-44276FF1F561": {
             "id": "6147FCEB-7531-4449-8FB6-1F7A5431BF2D",
         },
+        "90E9E256-3D6D-4D38-86C8-6CCCBD8C170C": {
+            "id": "4278EDC0-85AA-4BF2-B96A-2BC6C82B73C3",
+        },
     }
 
     return w_id_vs_response[workspace_id]

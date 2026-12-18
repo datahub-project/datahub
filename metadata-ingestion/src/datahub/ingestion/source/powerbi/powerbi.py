@@ -4129,7 +4129,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             # In workspace_apis mode the rest of the workspace emits nothing
             # the run can fall back on, so a green run would let stale-entity
             # removal soft-delete all of its entities. admin_scan keeps its
-            # long-standing warning, matching the Phase 1 handler.
+            # long-standing warning: its datasets came from the scan.
             report_phase2 = (
                 self.reporter.failure
                 if self.source_config.metadata_api_mode
@@ -4329,23 +4329,13 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                             )
                         )
                 except Exception as e:
-                    # Phase 1 must not abort the whole ingestion: an unhandled
-                    # exception here would mean zero workunits emitted from any
-                    # batch. Record one "Incomplete Scan Metadata" entry per
-                    # affected workspace (the traceback rides along via exc=)
-                    # so the gap is discoverable in the source report, then
-                    # fall through to Phase 2 with empty scan_result. In
-                    # workspace_apis mode the per-workspace endpoints are the
-                    # only source of datasets, so this is a failure: a green
-                    # run would let stale-entity removal soft-delete the tables.
-                    report_phase1 = (
-                        self.reporter.failure
-                        if self.source_config.metadata_api_mode
-                        == PowerBiMetadataApiMode.WORKSPACE_APIS
-                        else self.reporter.warning
-                    )
+                    # Phase 1 must not abort the whole ingestion, so the batch
+                    # falls through to Phase 2 with no scan metadata. Phase 1 is
+                    # the only source of datasets in either mode, so this is a
+                    # failure: a green run would let stale-entity removal
+                    # soft-delete every table in the batch.
                     for ws in batch_workspaces:
-                        report_phase1(
+                        self.reporter.failure(
                             title="Incomplete Scan Metadata",
                             message=(
                                 "Phase 1 (scan or definition fetch) failed for "

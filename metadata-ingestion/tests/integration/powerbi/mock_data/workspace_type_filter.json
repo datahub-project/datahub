@@ -38,6 +38,35 @@
                     "name": "Jane Smith Workspace",
                     "type": "PersonalGroup",
                     "state": "Active",
+                    "dashboards": [
+                        {
+                            "id": "7D668CAD-7FFC-4505-9215-655BCA5BEBAE",
+                            "displayName": "test_dashboard",
+                            "description": "Description of test dashboard",
+                            "embedUrl": "https://localhost/dashboards/embed/1",
+                            "webUrl": "https://localhost/dashboards/web/1",
+                            "isReadOnly": true,
+                            "tiles": [],
+                            "users": [
+                                {
+                                    "identifier": "User1@foo.com",
+                                    "displayName": "user1",
+                                    "emailAddress": "User1@foo.com",
+                                    "dashboardUserAccessRight": "ReadWrite",
+                                    "graphId": "C9EE53F2-88EA-4711-A173-AF0515A3CD46",
+                                    "principalType": "User"
+                                },
+                                {
+                                    "identifier": "User2@foo.com",
+                                    "displayName": "user2",
+                                    "emailAddress": "User2@foo.com",
+                                    "dashboardUserAccessRight": "ReadWrite",
+                                    "graphId": "C9EE53F2-88EA-4711-A173-AF0515A5REWS",
+                                    "principalType": "User"
+                                }
+                            ]
+                        }
+                    ],
                     "datasets": []
                 }
             ]
