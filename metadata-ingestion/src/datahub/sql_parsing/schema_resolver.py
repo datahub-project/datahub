@@ -10,6 +10,7 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Sequence,
     Set,
     Tuple,
 )
@@ -518,6 +519,9 @@ class _TableCasings(TypedDict):
     # GMS was asked for this table's casings. A failed search counts too, so it is
     # not repeated until `evict_failed_lookups`.
     searched: bool
+    # Spellings, as the SQL writes them, already counted in the per-table report
+    # counters.
+    counted: List[str]
 
 
 class _AliasLookup:
@@ -534,12 +538,6 @@ class _AliasLookup:
         )
         # {key whose search failed: URNs answered under it without a schema}
         self._failed: Dict[str, Set[str]] = {}
-        # Tables, as the SQL spells them, already counted in the per-table counters.
-        self._counted: FileBackedDict[bool] = FileBackedDict(
-            shared_connection=store._conn,
-            tablename="v2_counted",
-            cache_max_size=_CASINGS_CACHE_SIZE,
-        )
         # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
         # and fetches as it would with v2 off.
         self._shadow_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
@@ -584,8 +582,9 @@ class _AliasLookup:
             failed.add(urn)
         # After a failed search v2 decides on this run's registrations only, so the
         # table waits to be counted until a search for its key succeeds.
-        if failed is None and exact not in self._counted:
-            self._counted[exact] = True
+        casings = self._table_casings.get(key)
+        if failed is None and (casings is None or exact not in casings["counted"]):
+            self._add_casings(key, counted=[exact])
             if passed_over_schema:
                 report.num_v2_picked_schemaless_over_schema += 1
                 report.v2_picked_schemaless_over_schema.append(
@@ -618,7 +617,7 @@ class _AliasLookup:
             casings = self._table_casings.get(key)
             if casings is not None:
                 self._table_casings[key] = _TableCasings(
-                    urns=casings["urns"], searched=False
+                    urns=casings["urns"], searched=False, counted=casings["counted"]
                 )
         return sorted({urn for urns in failed.values() for urn in urns})
 
@@ -710,12 +709,20 @@ class _AliasLookup:
                 store._save_to_cache(urn, schema_info, original_paths)
         self._add_casings(key, [urn for urn, _ in results], searched=True)
 
-    def _add_casings(self, key: str, urns: List[str], searched: bool = False) -> None:
-        casings = self._table_casings.get(key)
-        known = casings["urns"] if casings is not None else []
+    def _add_casings(
+        self,
+        key: str,
+        urns: Sequence[str] = (),
+        searched: bool = False,
+        counted: Sequence[str] = (),
+    ) -> None:
+        casings = self._table_casings.get(key) or _TableCasings(
+            urns=[], searched=False, counted=[]
+        )
         merged = _TableCasings(
-            urns=list(dict.fromkeys([*known, *urns])),
-            searched=searched or (casings is not None and casings["searched"]),
+            urns=list(dict.fromkeys([*casings["urns"], *urns])),
+            searched=searched or casings["searched"],
+            counted=list(dict.fromkeys([*casings["counted"], *counted])),
         )
         # Writing only on change keeps unchanged entries out of SQLite.
         if merged != casings:
