@@ -9,13 +9,17 @@ from datahub.configuration.env_vars import (
 )
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
+from datahub.metadata.schema_classes import (
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
+)
+from datahub.metadata.urns import DataHubUpgradeUrn
 from datahub.sql_parsing.schema_resolver import (
     _GMS_LOOKUP_ERRORS,
     SchemaResolver,
     SchemaResolverReport,
 )
 from datahub.utilities.perf_timer import PerfTimer
-from datahub.utilities.urn_aliases.resolver import dataset_aliases_backfilled
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -23,11 +27,19 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Written by GMS's BackfillDatasetAliases upgrade once every dataset has its alias.
+_DATASET_ALIASES_BACKFILL_URN = str(DataHubUpgradeUrn("dataset-aliases-v1"))
+
+
 @functools.lru_cache(maxsize=None)
-def _aliases_backfilled(graph: "DataHubGraph") -> bool:
-    """The backfill marker, read once per graph: a pipeline's graph lives for one
-    run, so a run never switches version partway. A failed read is not cached."""
-    backfilled = dataset_aliases_backfilled(graph)
+def _dataset_aliases_backfilled(graph: "DataHubGraph") -> bool:
+    """Read once per graph: a pipeline's graph lives for one run, so a run never
+    switches version partway. A failed read raises and is not cached."""
+    # No marker means the backfill never ran: get_aspect answers None on the 404.
+    marker = graph.get_aspect(_DATASET_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass)
+    backfilled = (
+        marker is not None and marker.state == DataHubUpgradeStateClass.SUCCEEDED
+    )
     if not backfilled:
         logger.warning(
             "DATAHUB_SCHEMA_RESOLVER_V2 is set, but the dataset-aliases-v1 backfill "
@@ -48,7 +60,7 @@ def schema_resolver_version(graph: Optional["DataHubGraph"]) -> SchemaResolverVe
     if configured_version == "v1" or graph is None:
         return configured_version
     try:
-        backfilled = _aliases_backfilled(graph)
+        backfilled = _dataset_aliases_backfilled(graph)
     except _GMS_LOOKUP_ERRORS as e:
         if configured_version == "shadow":
             logger.warning(
