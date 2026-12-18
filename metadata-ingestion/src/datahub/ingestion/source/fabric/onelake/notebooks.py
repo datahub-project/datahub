@@ -151,7 +151,13 @@ def _clean_cell_block(block: str, markdown_prefix: Optional[str] = None) -> str:
     # Drop the language-selector magic line so a %%sql cell is the SQL itself
     # and a %md cell is the markdown itself.
     text = _LEADING_MAGIC_RE.sub("", text, count=1)
-    return text.strip()
+    return _strip_blank_lines(text)
+
+
+def _strip_blank_lines(text: str) -> str:
+    # Trim surrounding blank lines and trailing spaces only: the first line's
+    # indentation is part of the code (a block continued from the cell before).
+    return re.sub(r"\A(?:[ \t]*\n)+", "", text).rstrip()
 
 
 def parse_notebook_cells(content: Optional[str]) -> List[ParsedCell]:
@@ -170,7 +176,7 @@ def parse_notebook_cells(content: Optional[str]) -> List[ParsedCell]:
 
     matches = list(_SECTION_RE.finditer(content))
     if not matches:
-        return [ParsedCell(_CellKind.CODE, content.strip())]
+        return [ParsedCell(_CellKind.CODE, _strip_blank_lines(content))]
 
     cells: List[ParsedCell] = []
     for i, match in enumerate(matches):

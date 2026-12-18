@@ -27,7 +27,7 @@ For the lineage to appear:
 - Run the Fabric OneLake source before this one, with the same `env` and `platform_instance`.
 - Run this source with a connection to DataHub (the default `datahub-rest` sink, or a `datahub_api` block), since the lineage is read from there. Without one, the activity is linked but has no table lineage, and the report says so.
 - A notebook or workspace chosen by a pipeline expression is not linked.
-- If DataHub cannot be read, the activity keeps the lineage an earlier run gave it.
+- If DataHub cannot be read, or the notebook has no table lineage yet, the activity keeps the lineage an earlier run gave it; its `dependsOn` links are still updated.
 
 ##### How Lineage Resolution Works
 
