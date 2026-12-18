@@ -1,5 +1,7 @@
 package com.linkedin.metadata.entity.versioning;
 
+import javax.annotation.Nullable;
+
 public class AlphanumericSortIdGenerator {
 
   private AlphanumericSortIdGenerator() {}
@@ -54,6 +56,43 @@ public class AlphanumericSortIdGenerator {
 
     // Should never reach here
     throw new RuntimeException("Unexpected error in increment operation");
+  }
+
+  /** The largest number an 8-letter id can hold: 26^8 - 1, "ZZZZZZZZ". */
+  public static final long MAX_NUMBER = 208_827_064_575L;
+
+  /**
+   * The 8-letter base-26 id of {@code n}, with A = 0: {@code fromNumber(0)} is "AAAAAAAA" and
+   * {@code fromNumber(1)} is "AAAAAAAB", the same as {@code increment("AAAAAAAA")}. Ids of larger
+   * numbers sort higher.
+   *
+   * @throws IllegalArgumentException if {@code n} is negative or doesn't fit in 8 letters
+   */
+  public static String fromNumber(long n) {
+    if (n < 0 || n > MAX_NUMBER) {
+      throw new IllegalArgumentException(
+          "Number must be between 0 and " + MAX_NUMBER + " to fit in a sort id: " + n);
+    }
+    final char[] id = new char[STRING_LENGTH];
+    long rest = n;
+    for (int i = STRING_LENGTH - 1; i >= 0; i--) {
+      id[i] = ALLOWED_CHARS[(int) (rest % ALLOWED_CHARS.length)];
+      rest /= ALLOWED_CHARS.length;
+    }
+    return new String(id);
+  }
+
+  /** Whether {@code sortId} is in the form this generator produces: exactly 8 letters A-Z. */
+  public static boolean isGenerated(@Nullable String sortId) {
+    if (sortId == null || sortId.length() != STRING_LENGTH) {
+      return false;
+    }
+    for (char c : sortId.toCharArray()) {
+      if (getCharIndex(c) == -1) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**

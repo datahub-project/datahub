@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.INITIAL_VERSION_SORT_ID;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SORT_ID_FIELD_NAME;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
@@ -12,13 +13,18 @@ import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.FabricType;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.entity.Aspect;
+import com.linkedin.lifecycle.LifecycleStageSettings;
+import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
@@ -30,28 +36,34 @@ import com.linkedin.metadata.entity.RollbackResult;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.TestEntityRegistry;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistryException;
 import com.linkedin.metadata.models.registry.MergedEntityRegistry;
+import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResultMetadata;
 import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class EntityVersioningServiceTest {
@@ -1023,6 +1035,8 @@ public class EntityVersioningServiceTest {
         () ->
             versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN));
     verifyNoInteractions(mockEntityService);
+    // The guard runs before any member lookup.
+    verifyNoInteractions(mockSearchRetriever);
   }
 
   @Test
@@ -1043,5 +1057,597 @@ public class EntityVersioningServiceTest {
             anyMap(),
             eq(true),
             eq(true));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Link and unlink follow the shared latest rule, against a stored state and an index.
+  // ---------------------------------------------------------------------------
+
+  private static final Urn OTHER_SET = UrnUtils.getUrn("urn:li:versionSet:(other,dataset)");
+  private static final Urn HIDDEN_STAGE = UrnUtils.getUrn("urn:li:lifecycleStageType:DRAFT");
+  private static final Urn V1 = dataset("v1");
+  private static final Urn V2 = dataset("v2");
+  private static final Urn V3 = dataset("v3");
+  private static final Urn V4 = dataset("v4");
+  private static final Urn VX = dataset("vx");
+
+  private static Urn dataset(String name) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+  }
+
+  @DataProvider(name = "snapshotting")
+  public static Object[][] snapshotting() {
+    return new Object[][] {{true}, {false}};
+  }
+
+  /** The service with the entitySnapshotting flag as given; link and unlink must not read it. */
+  private EntityVersioningServiceImpl service(boolean snapshottingEnabled) {
+    return new EntityVersioningServiceImpl(
+        mockEntityService,
+        mockOpContext,
+        mock(VersionSnapshotRules.class),
+        new VersionSnapshotLimits(5000, 50000, 200000, 5000, false),
+        snapshottingEnabled);
+  }
+
+  private static VersionProperties version(String sortId) {
+    return version(TEST_VERSION_SET_URN, sortId);
+  }
+
+  private static VersionProperties version(Urn set, String sortId) {
+    return new VersionProperties()
+        .setVersionSet(set)
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setVersion(new VersionTag().setVersionTag(sortId))
+        .setSortId(sortId)
+        .setIsLatest(false);
+  }
+
+  private static VersionSetProperties classicSet(Urn latest) {
+    return new VersionSetProperties()
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setLatest(latest)
+        .setCustomProperties(new StringMap(Map.of("owner", "team-a")));
+  }
+
+  private static Status removed() {
+    return new Status().setRemoved(true);
+  }
+
+  private static Status inHiddenStage() {
+    return new Status().setRemoved(false).setLifecycleStage(HIDDEN_STAGE);
+  }
+
+  /**
+   * Answers every primary-store read from {@code stored} and every scroll of the test set from
+   * {@code indexed}, in that order. The index answers only a walk that includes hidden and
+   * soft-deleted members; a scroll with default search flags finds nothing.
+   *
+   * @param setExists what entityExists says of the test set
+   * @param setVersion the stored set row's version (If-Version-Match of a set write)
+   */
+  private void store(
+      Map<Urn, List<RecordTemplate>> stored,
+      List<Urn> indexed,
+      boolean setExists,
+      long setVersion) {
+    store(stored, indexed, Map.of(), setExists, setVersion);
+  }
+
+  /**
+   * As {@link #store(Map, List, boolean, long)}; a hit also carries its indexed sortId from {@code
+   * indexedSortIds} when the scroll asks for that field, as the index returns it (JSON-encoded).
+   */
+  private void store(
+      Map<Urn, List<RecordTemplate>> stored,
+      List<Urn> indexed,
+      Map<Urn, String> indexedSortIds,
+      boolean setExists,
+      long setVersion) {
+    final Map<Urn, Map<String, RecordTemplate>> byAspect = new HashMap<>();
+    stored.forEach(
+        (urn, aspects) -> {
+          final Map<String, RecordTemplate> named = new HashMap<>();
+          aspects.forEach(a -> named.put(PegasusUtils.getAspectNameFromSchema(a.schema()), a));
+          byAspect.put(urn, named);
+        });
+    byAspect.put(
+        HIDDEN_STAGE,
+        Map.of(
+            "lifecycleStageTypeInfo",
+            new LifecycleStageTypeInfo()
+                .setName("Draft")
+                .setSettings(new LifecycleStageSettings().setHideInSearch(true))));
+    when(mockAspectRetriever.entityExists(any(OperationFingerprint.class), anySet()))
+        .thenReturn(Map.of(TEST_VERSION_SET_URN, setExists));
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(OperationFingerprint.class), any(Urn.class), anyString()))
+        .thenAnswer(
+            invocation -> {
+              final Urn urn = invocation.getArgument(1);
+              final RecordTemplate aspect =
+                  byAspect.getOrDefault(urn, Map.of()).get(invocation.getArgument(2));
+              if (aspect == null) {
+                return null;
+              }
+              final SystemAspect systemAspect = mock(SystemAspect.class);
+              when(systemAspect.getRecordTemplate()).thenReturn(aspect);
+              when(systemAspect.getSystemMetadataVersion()).thenReturn(Optional.of(setVersion));
+              when(systemAspect.getVersion()).thenReturn(setVersion);
+              return systemAspect;
+            });
+    when(mockAspectRetriever.getLatestAspectObject(
+            any(OperationFingerprint.class), any(Urn.class), anyString()))
+        .thenAnswer(
+            invocation -> {
+              final RecordTemplate aspect =
+                  byAspect
+                      .getOrDefault((Urn) invocation.getArgument(1), Map.of())
+                      .get(invocation.getArgument(2));
+              return aspect == null ? null : new Aspect(aspect.data());
+            });
+    when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final Set<Urn> urns = invocation.getArgument(1);
+              final Set<String> names = invocation.getArgument(2);
+              final Map<Urn, Map<String, Aspect>> result = new HashMap<>();
+              for (Urn urn : urns) {
+                final Map<String, Aspect> aspects = new HashMap<>();
+                byAspect
+                    .getOrDefault(urn, Map.of())
+                    .forEach(
+                        (name, aspect) -> {
+                          if (names.contains(name)) {
+                            aspects.put(name, new Aspect(aspect.data()));
+                          }
+                        });
+                if (!aspects.isEmpty()) {
+                  result.put(urn, aspects);
+                }
+              }
+              return result;
+            });
+    when(mockSearchRetriever.scroll(any(), any(), any(), anyInt(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              final SearchFlags flags = invocation.getArgument(5);
+              final SearchEntityArray hits = new SearchEntityArray();
+              if (flags != null
+                  && Boolean.TRUE.equals(flags.isIncludeSoftDeleted())
+                  && Boolean.TRUE.equals(flags.isIncludeHiddenLifecycleStages())) {
+                final boolean fetchesSortId =
+                    flags.getFetchExtraFields() != null
+                        && flags.getFetchExtraFields().contains(VERSION_SORT_ID_FIELD_NAME);
+                for (Urn urn : indexed) {
+                  final SearchEntity hit = new SearchEntity().setEntity(urn);
+                  if (fetchesSortId && indexedSortIds.containsKey(urn)) {
+                    hit.setExtraFields(
+                        new StringMap(
+                            Map.of(
+                                VERSION_SORT_ID_FIELD_NAME,
+                                "\"" + indexedSortIds.get(urn) + "\"")));
+                  }
+                  hits.add(hit);
+                }
+              }
+              return new ScrollResult().setEntities(hits).setMetadata(new SearchResultMetadata());
+            });
+    when(mockEntityService.deleteAspect(
+            any(), anyString(), anyString(), anyMap(), eq(true), eq(true)))
+        .thenReturn(Optional.empty());
+  }
+
+  /** The single versionSetProperties write unlink made, or null when it made none. */
+  private VersionSetProperties setWrite() {
+    final ArgumentCaptor<AspectsBatch> batches = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService, atMost(1))
+        .ingestProposal(any(OperationContext.class), batches.capture(), anyBoolean());
+    if (batches.getAllValues().isEmpty()) {
+      return null;
+    }
+    return batches.getValue().getMCPItems().get(0).getAspect(VersionSetProperties.class);
+  }
+
+  private void verifySetKept() {
+    verify(mockEntityService, never())
+        .deleteAspect(
+            any(),
+            eq(TEST_VERSION_SET_URN.toString()),
+            eq(VERSION_SET_KEY_ASPECT_NAME),
+            anyMap(),
+            anyBoolean(),
+            anyBoolean());
+  }
+
+  /** The sortId the link proposal gave the new version. */
+  private String linkedSortId() {
+    final ArgumentCaptor<MetadataChangeProposal> proposals =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    verify(mockEntityService).ingestProposal(any(), proposals.capture(), any(), eq(false));
+    final MetadataChangeProposal proposal = proposals.getValue();
+    assertEquals(proposal.getHeaders().get("If-Version-Match"), "-1");
+    return GenericRecordUtils.deserializeAspect(
+            proposal.getAspect().getValue(),
+            proposal.getAspect().getContentType(),
+            VersionProperties.class)
+        .getSortId();
+  }
+
+  private String link(boolean snapshotting, Urn newVersion) {
+    service(snapshotting)
+        .linkLatestVersion(
+            mockOpContext,
+            TEST_VERSION_SET_URN,
+            newVersion,
+            new VersionPropertiesInput("comment", "label", null, null));
+    return linkedSortId();
+  }
+
+  // ---- unlink ----
+
+  @Test(dataProvider = "snapshotting")
+  public void testUnlinkLatestKeepsSetWhenOnlyHiddenOrSoftDeletedMembersRemain(
+      boolean snapshotting) {
+    store(
+        Map.of(
+            V3, List.of(version("AAAAAAAC").setIsLatest(true)),
+            V2, List.of(version("AAAAAAAB"), removed()),
+            V1, List.of(version("AAAAAAAA"), inHiddenStage()),
+            TEST_VERSION_SET_URN, List.of(classicSet(V3))),
+        List.of(V3, V2, V1),
+        true,
+        7L);
+
+    service(snapshotting).unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V3);
+
+    verifySetKept();
+    final VersionSetProperties written = setWrite();
+    assertNotNull(written, "the set is rewritten, not deleted");
+    assertEquals(written.getLatest(), V2, "the highest remaining member, as none is visible");
+    assertEquals(written.getCustomProperties().get("owner"), "team-a");
+    final ArgumentCaptor<AspectsBatch> batch = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService).ingestProposal(eq(mockOpContext), batch.capture(), eq(false));
+    assertEquals(
+        batch
+            .getValue()
+            .getMCPItems()
+            .get(0)
+            .getHeader(
+                com.linkedin.metadata.aspect.validation.ConditionalWriteValidator
+                    .HTTP_HEADER_IF_VERSION_MATCH)
+            .orElse(null),
+        "7");
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testUnlinkLatestSkipsStaleIndexHit(boolean snapshotting) {
+    // v2 was soft-deleted a moment ago; the index still lists it.
+    store(
+        Map.of(
+            V3, List.of(version("AAAAAAAC").setIsLatest(true)),
+            V2, List.of(version("AAAAAAAB"), removed()),
+            V1, List.of(version("AAAAAAAA")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V3))),
+        List.of(V3, V2, V1),
+        true,
+        7L);
+
+    service(snapshotting).unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V3);
+
+    assertEquals(setWrite().getLatest(), V1);
+    verifySetKept();
+  }
+
+  @Test
+  public void testUnlinkLatestDropsHitThatLeftTheSet() {
+    // v2 moved to another set a moment ago; the index still lists it in this one.
+    store(
+        Map.of(
+            V3, List.of(version("AAAAAAAC").setIsLatest(true)),
+            V2, List.of(version(OTHER_SET, "AAAAAAAB")),
+            V1, List.of(version("AAAAAAAA")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V3))),
+        List.of(V3, V2, V1),
+        true,
+        7L);
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V3);
+
+    assertEquals(setWrite().getLatest(), V1);
+    verifySetKept();
+  }
+
+  @Test
+  public void testUnlinkLatestFindsSiblingWithEqualSortId() {
+    store(
+        Map.of(
+            V3, List.of(version("AAAAAAAC").setIsLatest(true)),
+            V4, List.of(version("AAAAAAAC")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V3))),
+        List.of(V4, V3),
+        true,
+        7L);
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V3);
+
+    assertEquals(setWrite().getLatest(), V4);
+    verifySetKept();
+  }
+
+  @Test
+  public void testUnlinkDoesNotDeleteSetWhenIndexLagsButPointerIsAnotherMember() {
+    // v1 is unlinked before the index has caught up with anything; v2 is the stored latest.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAA")),
+            V2, List.of(version("AAAAAAAB").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(),
+        true,
+        7L);
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V1);
+
+    verifySetKept();
+    assertNull(setWrite());
+  }
+
+  @Test
+  public void testUnlinkLastMemberDeletesSet() {
+    store(
+        Map.of(
+            V3, List.of(version("AAAAAAAC").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V3))),
+        List.of(V3),
+        true,
+        7L);
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V3);
+
+    verify(mockEntityService, times(1))
+        .deleteAspect(
+            eq(mockOpContext),
+            eq(TEST_VERSION_SET_URN.toString()),
+            eq(VERSION_SET_KEY_ASPECT_NAME),
+            anyMap(),
+            eq(true),
+            eq(true));
+    assertNull(setWrite());
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testUnlinkNonLatestDoesNotTouchPointer(boolean snapshotting) {
+    // The stored latest names vX, which was hard-deleted; unlinking v1 still leaves the set alone.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAA")),
+            V2, List.of(version("AAAAAAAB")),
+            TEST_VERSION_SET_URN, List.of(classicSet(VX))),
+        List.of(VX, V2, V1),
+        true,
+        7L);
+
+    service(snapshotting).unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V1);
+
+    assertNull(setWrite(), "a non-latest unlink never writes the set");
+    verify(mockEntityService)
+        .deleteAspect(
+            eq(mockOpContext),
+            eq(V1.toString()),
+            eq(VERSION_PROPERTIES_ASPECT_NAME),
+            anyMap(),
+            eq(true),
+            eq(true));
+    verify(mockEntityService, times(1))
+        .deleteAspect(any(), anyString(), anyString(), anyMap(), anyBoolean(), anyBoolean());
+  }
+
+  @Test
+  public void testUnlinkSetWriteIsTheUnlinksNamedWriteAndCarriesIfVersionMatch() {
+    store(
+        Map.of(
+            V2, List.of(version("AAAAAAAB").setIsLatest(true)),
+            V1, List.of(version("AAAAAAAA")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V2, V1),
+        true,
+        7L);
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, V2);
+
+    final ArgumentCaptor<OperationContext> context =
+        ArgumentCaptor.forClass(OperationContext.class);
+    final ArgumentCaptor<AspectsBatch> batch = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService).ingestProposal(context.capture(), batch.capture(), eq(false));
+    // It moves latest off a version that is still visible until its delete, which the latest
+    // guard refuses to callers; the unlink decides the new latest by the rule itself.
+    assertEquals(
+        VersionSnapshotWriters.exemptWriter(context.getValue()),
+        EntityVersioningServiceImpl.UNLINK_WRITER_NAME);
+    assertEquals(
+        batch
+            .getValue()
+            .getMCPItems()
+            .get(0)
+            .getHeader(
+                com.linkedin.metadata.aspect.validation.ConditionalWriteValidator
+                    .HTTP_HEADER_IF_VERSION_MATCH)
+            .orElse(null),
+        "7");
+  }
+
+  // ---- link ----
+
+  @Test(dataProvider = "snapshotting")
+  public void testLinkAfterLatestHardDeleted(boolean snapshotting) {
+    // v3 was hard-deleted; the set still names it and the index still lists it.
+    store(
+        Map.of(
+            V2, List.of(version("AAAAAAAB")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V3))),
+        List.of(V3, V2),
+        true,
+        7L);
+
+    assertEquals(link(snapshotting, V4), "AAAAAAAC");
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testLinkSkipsSortIdOfHardDeletedLatestTheIndexStillLists(boolean snapshotting) {
+    // v2 (latest) was just hard-deleted: storage no longer has it, but the index still lists it
+    // with its sortId, so the duplicate check would refuse AAAAAAAC.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB")),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V2, V1),
+        Map.of(V2, "AAAAAAAC", V1, "AAAAAAAB"),
+        true,
+        7L);
+
+    assertEquals(link(snapshotting, V3), "AAAAAAAD");
+  }
+
+  @Test
+  public void testLinkIgnoresNonGeneratedSortIdTheIndexStillLists() {
+    // A gone member indexed with a client sortId sorts first in the index; it sets no floor.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V1))),
+        List.of(VX, V1),
+        Map.of(VX, "beta", V1, "AAAAAAAB"),
+        true,
+        7L);
+
+    assertEquals(link(true, V3), "AAAAAAAC");
+  }
+
+  @Test
+  public void testLinkUsesStoredSortIdWhenTheIndexedOneLags() {
+    // v1's sortId was raised in storage; the index still shows the old one.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAE").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V1))),
+        List.of(V1),
+        Map.of(V1, "AAAAAAAB"),
+        true,
+        7L);
+
+    assertEquals(link(true, V2), "AAAAAAAF");
+  }
+
+  @Test
+  public void testLinkWhenSetKeyExistsButPropertiesMissing() {
+    store(Map.of(V1, List.of(version("AAAAAAAA"))), List.of(V1), true, 7L);
+
+    assertEquals(link(true, V2), "AAAAAAAB");
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testLinkTakesSortIdAboveSoftDeletedMemberAboveLatest(boolean snapshotting) {
+    store(
+        Map.of(
+            V2, List.of(version("AAAAAAAB").setIsLatest(true)),
+            V3, List.of(version("AAAAAAAC"), removed()),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V3, V2),
+        true,
+        7L);
+
+    assertEquals(link(snapshotting, V4), "AAAAAAAD");
+  }
+
+  @Test
+  public void testLinkTakesSortIdAboveHiddenDraftAboveLatest() {
+    store(
+        Map.of(
+            V2, List.of(version("AAAAAAAB").setIsLatest(true)),
+            V3, List.of(version("AAAAAAAC"), inHiddenStage()),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V3, V2),
+        true,
+        7L);
+
+    assertEquals(link(true, V4), "AAAAAAAD");
+  }
+
+  @Test
+  public void testLinkTakesSortIdAboveStoredLatestWhenIndexLags() {
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAA").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V1))),
+        List.of(),
+        true,
+        7L);
+
+    assertEquals(link(true, V2), "AAAAAAAB");
+  }
+
+  @Test
+  public void testLinkIgnoresNonConformingSortIds() {
+    // An ingested version with a sortId outside the 8-letter form sorts first in the index.
+    store(
+        Map.of(
+            V1, List.of(version("beta"), removed()),
+            V2, List.of(version("AAAAAAAB").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V1, V2),
+        true,
+        7L);
+
+    assertEquals(link(true, V3), "AAAAAAAC");
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testLinkRefusedWhenLatestSortIdIsNotGeneratedAndSortsAbove(boolean snapshotting) {
+    // The visible latest was ingested with a sortId no generated id can sort above.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB")),
+            V2, List.of(version("beta").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V2, V1),
+        true,
+        7L);
+
+    final IllegalArgumentException error =
+        expectThrows(
+            IllegalArgumentException.class,
+            () ->
+                service(snapshotting)
+                    .linkLatestVersion(
+                        mockOpContext,
+                        TEST_VERSION_SET_URN,
+                        V3,
+                        new VersionPropertiesInput("comment", "label", null, null)));
+    assertTrue(error.getMessage().contains("beta"), error.getMessage());
+    verify(mockEntityService, never()).ingestProposal(any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testLinkAboveNonGeneratedLatestThatSortsBelow() {
+    // "1.0" sorts below every generated id, so the new version still lands on top.
+    store(
+        Map.of(
+            V1, List.of(version("AAAAAAAB"), removed()),
+            V2, List.of(version("1.0").setIsLatest(true)),
+            TEST_VERSION_SET_URN, List.of(classicSet(V2))),
+        List.of(V1, V2),
+        true,
+        7L);
+
+    assertEquals(link(true, V3), "AAAAAAAC");
+  }
+
+  @Test(dataProvider = "snapshotting")
+  public void testLinkIntoDeletedSetStillSortsAboveOrphanedMembers(boolean snapshotting) {
+    // The set was deleted while v1 still names it.
+    store(Map.of(V1, List.of(version("AAAAAAAA"))), List.of(V1), false, 7L);
+
+    assertEquals(link(snapshotting, V2), "AAAAAAAB");
   }
 }
