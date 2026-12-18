@@ -2,7 +2,7 @@
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import md5
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
@@ -46,6 +46,57 @@ from datahub.metadata.schema_classes import (
 from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
+
+AvroSchemaNode = Union[
+    None,
+    bool,
+    int,
+    float,
+    str,
+    List["AvroSchemaNode"],
+    Dict[str, "AvroSchemaNode"],
+]
+
+
+_AVRO_NAMED_KINDS = ("record", "error", "enum", "fixed")
+_AVRO_PRIMITIVES = frozenset(
+    ("null", "boolean", "int", "long", "float", "double", "bytes", "string")
+)
+
+
+def _avro_fullname(name: str, namespace: str) -> str:
+    """Resolve a type name the way Avro does: a dotted name is already full, and a
+    bare name takes the enclosing namespace."""
+    if "." in name or name in _AVRO_PRIMITIVES or not namespace:
+        return name
+    return f"{namespace}.{name}"
+
+
+def _avro_definition_fullname(
+    node: Dict[str, "AvroSchemaNode"], namespace: str
+) -> Optional[str]:
+    name = node.get("name")
+    if node.get("type") not in _AVRO_NAMED_KINDS or not isinstance(name, str):
+        return None
+    explicit_namespace = node.get("namespace")
+    if "." not in name and isinstance(explicit_namespace, str):
+        return f"{explicit_namespace}.{name}" if explicit_namespace else name
+    return _avro_fullname(name, namespace)
+
+
+@dataclass
+class _AvroInlineState:
+    """What one resolution of a schema has defined so far, in Avro parse order."""
+
+    defined: Set[str] = field(default_factory=set)
+    # Subject -> full name of the definition inlined for it, so later uses of the
+    # same subject become a plain name.
+    inlined: Dict[str, str] = field(default_factory=dict)
+    # Subjects being inlined right now, to stop a reference cycle that has no
+    # named type to break it.
+    resolving: Set[str] = field(default_factory=set)
+    declared: Dict[str, SchemaReference] = field(default_factory=dict)
+    matched: Set[str] = field(default_factory=set)
 
 
 _REF_SIBLINGS_KEPT = ("$ref", "description", "definitions", "$defs")
@@ -246,60 +297,162 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # Eliminate all white-spaces for a compact representation.
         return json.dumps(json.loads(schema_str), separators=(",", ":"))
 
-    def get_schema_str_replace_confluent_ref_avro(
-        self, schema: Schema, schema_seen: Optional[Set[str]] = None
-    ) -> str:
-        schema_str_validated = self._require_schema_str(schema, "AVRO schema")
-        if not schema.references:
-            return self._compact_schema(schema_str_validated)
+    def get_schema_str_replace_confluent_ref_avro(self, schema: Schema) -> str:
+        """The Avro schema text with its registry references inlined.
 
-        if schema_seen is None:
-            schema_seen = set()
-        schema_str = self._compact_schema(schema_str_validated)
-        for schema_ref in schema.references:
-            ref_subject = schema_ref.subject
-            if not ref_subject:
+        Avro defines a named type at its first use in parse order (fields in order,
+        union members in order, into each definition as it is reached) and rejects a
+        second definition. Walking in that order, each referenced type is inlined
+        where it is first used, whichever schema in the reference chain uses it, and
+        every later use stays a plain name.
+        """
+        schema_str = self._compact_schema(
+            self._require_schema_str(schema, "AVRO schema")
+        )
+        if not schema.references:
+            return schema_str
+
+        state = _AvroInlineState()
+        schema_node = self._inline_avro_references(
+            json.loads(schema_str),
+            self._avro_reference_lookup(schema.references, state),
+            "",
+            state,
+        )
+        for subject, ref in state.declared.items():
+            if subject not in state.matched:
+                logger.warning(
+                    f"Not match for external schema type: {{name:{ref.name}, subject:{subject}}} in schema:{schema_str}"
+                )
+        return json.dumps(schema_node, separators=(",", ":"))
+
+    @staticmethod
+    def _avro_reference_lookup(
+        references: List[SchemaReference], state: _AvroInlineState
+    ) -> Dict[str, SchemaReference]:
+        # A use matches a reference by name first, then by subject.
+        lookup: Dict[str, SchemaReference] = {}
+        for ref in references:
+            if not ref.subject:
                 logger.debug("Skipping AVRO schema reference with no subject")
                 continue
-            if ref_subject in schema_seen:
-                continue
+            state.declared.setdefault(ref.subject, ref)
+            lookup.setdefault(ref.subject, ref)
+        for ref in references:
+            if ref.subject and ref.name:
+                lookup[ref.name] = ref
+        return lookup
 
-            if ref_subject not in self.known_schema_registry_subjects:
-                logger.warning(
-                    f"{ref_subject} is not present in the list of registered subjects with schema registry!"
-                )
+    def _inline_avro_references(
+        self,
+        node: AvroSchemaNode,
+        lookup: Dict[str, SchemaReference],
+        namespace: str,
+        state: _AvroInlineState,
+    ) -> AvroSchemaNode:
+        if isinstance(node, str):
+            return self._inline_avro_type_name(node, lookup, namespace, state)
 
-            reference_schema = self.schema_registry_client.get_latest_version(
-                subject_name=ref_subject,
+        if isinstance(node, list):
+            # A union: members are resolved in order.
+            return [
+                self._inline_avro_references(member, lookup, namespace, state)
+                for member in node
+            ]
+
+        if not isinstance(node, dict):
+            return node
+
+        kind = node.get("type")
+        fullname = _avro_definition_fullname(node, namespace)
+        if fullname is not None:
+            # Defined before its fields, so a field may refer back to it.
+            state.defined.add(fullname)
+            if kind in ("record", "error"):
+                fields = node.get("fields")
+                child_namespace = fullname.rpartition(".")[0]
+                for avro_field in fields if isinstance(fields, list) else []:
+                    if isinstance(avro_field, dict) and "type" in avro_field:
+                        avro_field["type"] = self._inline_avro_references(
+                            avro_field["type"], lookup, child_namespace, state
+                        )
+            return node
+
+        # Arrays and maps nest their element type; anything else with a "type" is a
+        # wrapper such as {"type": "SomeName"} or {"type": [...]}.
+        child_key = {"array": "items", "map": "values"}.get(str(kind), "type")
+        if child_key in node:
+            node[child_key] = self._inline_avro_references(
+                node[child_key], lookup, namespace, state
             )
-            schema_seen.add(ref_subject)
-            logger.debug(
-                f"ref for {ref_subject} is {reference_schema.schema.schema_str}"
+        return node
+
+    def _inline_avro_type_name(
+        self,
+        name: str,
+        lookup: Dict[str, SchemaReference],
+        namespace: str,
+        state: _AvroInlineState,
+    ) -> AvroSchemaNode:
+        ref = lookup.get(name)
+        if ref is None or not ref.subject:
+            return name
+        subject = ref.subject
+        state.matched.add(subject)
+        if subject in state.inlined:
+            return state.inlined[subject]
+        if subject in state.resolving:
+            return name
+
+        if subject not in self.known_schema_registry_subjects:
+            logger.warning(
+                f"{subject} is not present in the list of registered subjects with schema registry!"
             )
-            # Replace only external type references with the reference schema recursively.
-            # NOTE: The type pattern is dependent on _compact_schema.
-            avro_type_kwd = '"type"'
-            ref_name = schema_ref.name
-            # Try by name first
-            pattern_to_replace = f'{avro_type_kwd}:"{ref_name}"'
-            if pattern_to_replace not in schema_str:
-                # Try by subject
-                pattern_to_replace = f'{avro_type_kwd}:"{ref_subject}"'
-                if pattern_to_replace not in schema_str:
-                    logger.warning(
-                        f"Not match for external schema type: {{name:{ref_name}, subject:{ref_subject}}} in schema:{schema_str}"
-                    )
-                else:
-                    logger.debug(
-                        f"External schema matches by subject, {pattern_to_replace}"
-                    )
-            else:
-                logger.debug(f"External schema matches by name, {pattern_to_replace}")
-            schema_str = schema_str.replace(
-                pattern_to_replace,
-                f"{avro_type_kwd}:{self.get_schema_str_replace_confluent_ref_avro(reference_schema.schema, schema_seen)}",
+        reference_schema = self.schema_registry_client.get_latest_version(
+            subject_name=subject,
+        ).schema
+        logger.debug(f"ref for {subject} is {reference_schema.schema_str}")
+        definition: AvroSchemaNode = json.loads(
+            self._require_schema_str(reference_schema, "AVRO schema")
+        )
+
+        fullname = (
+            _avro_definition_fullname(definition, namespace)
+            if isinstance(definition, dict)
+            else None
+        )
+        if fullname is not None:
+            state.inlined[subject] = fullname
+            if fullname in state.defined:
+                # Already defined through another reference, possibly under
+                # another subject: a second definition would be rejected.
+                return fullname
+
+        state.resolving.add(subject)
+        try:
+            return self._inline_avro_references(
+                definition,
+                self._avro_reference_lookup(reference_schema.references or [], state),
+                namespace,
+                state,
             )
-        return schema_str
+        finally:
+            state.resolving.discard(subject)
+
+    def _stored_schema_str(self, schema: Schema) -> str:
+        """The schema text to store as documentSchema/keySchema.
+
+        The Kafka source re-parses it for the description, tags and profiling
+        decode, so an Avro schema with references is stored self-contained rather
+        than naming types that live in other registry subjects. Everything else is
+        stored as the registry returned it.
+
+        Resolved again rather than cached from the field parse: the registry client
+        caches the referenced subjects, so this normally costs no extra registry calls.
+        """
+        if schema.schema_type == "AVRO" and schema.references:
+            return self.get_schema_str_replace_confluent_ref_avro(schema)
+        return schema.schema_str or ""
 
     def get_schemas_from_confluent_ref_protobuf(
         self, schema: Schema, schema_seen: Optional[Set[str]] = None
@@ -780,9 +933,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 hash=md5_hash,
                 platform=platform_urn,
                 platformSchema=KafkaSchema(
-                    documentSchema=(schema.schema_str or "") if schema else "",
+                    documentSchema=self._stored_schema_str(schema) if schema else "",
                     documentSchemaType=schema.schema_type if schema else None,
-                    keySchema=key_schema.schema_str if key_schema else None,
+                    keySchema=self._stored_schema_str(key_schema)
+                    if key_schema
+                    else None,
                     keySchemaType=key_schema.schema_type if key_schema else None,
                 ),
                 fields=key_fields + fields,
@@ -821,13 +976,15 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 hash=md5_hash,
                 platform=platform_urn,
                 platformSchema=KafkaSchema(
-                    documentSchema=value_schema.schema_str or ""
+                    documentSchema=self._stored_schema_str(value_schema)
                     if value_schema
                     else "",
                     documentSchemaType=value_schema.schema_type
                     if value_schema
                     else None,
-                    keySchema=key_schema.schema_str if key_schema else None,
+                    keySchema=self._stored_schema_str(key_schema)
+                    if key_schema
+                    else None,
                     keySchemaType=key_schema.schema_type if key_schema else None,
                 ),
                 fields=key_fields + value_fields,  # Combine key and value fields

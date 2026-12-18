@@ -15,6 +15,27 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Kafka: Avro schemas with registry references are stored self-contained ([#21803](https://github.com/datahub-project/datahub/pull/21803))
+
+**Affected:** Kafka recipes that use the Confluent schema registry and ingest topics whose Avro value or key schema
+uses schema references (named types registered under another subject). Self-contained Avro schemas, JSON Schema and
+Protobuf topics are not affected.
+
+**Before:** a topic whose schema used one referenced type more than once was ingested with no fields. For every topic
+with references, the schema description, tags, owners, terms and message profiling were skipped with an "Unable to
+read schema-level metadata" warning, because the stored schema named types defined only in other subjects.
+
+**Now:** the stored `documentSchema` and `keySchema` have the referenced definitions inlined, so these topics get their
+fields, schema-level metadata and profiling. On the first run after upgrading, each affected topic's schema gets a new
+version even if the registry did not change. URNs and the schema hash are unchanged. The stored schema text is
+compact JSON with non-ASCII characters escaped, and it is larger for schemas with deep reference chains, because each
+referenced definition is included in full.
+
+**Action:** none needed. Expect one new schema version per affected topic, plus new descriptions and, where your
+mappings match the schema's annotations, new tags, owners and terms. To merge the new tags, owners, terms and
+structured properties with values already in DataHub instead of replacing them, set `write_semantics: PATCH` (needs
+the `datahub-rest` sink or `datahub_api`).
+
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 
 **Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance
