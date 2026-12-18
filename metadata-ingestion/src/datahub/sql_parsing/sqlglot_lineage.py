@@ -1672,14 +1672,25 @@ class _ColumnLineageWithDebugInfo(_ParserBaseModel):
 def _get_insert_column_list(
     statement: sqlglot.exp.Expression,
 ) -> Optional[List[sqlglot.exp.Identifier]]:
+    # `INSERT INTO t (a, b) SELECT ...` and `CREATE VIEW v (a, b) AS SELECT ...` both
+    # name the target's columns up front. A CREATE without AS is plain DDL instead.
     if not (
         isinstance(statement, sqlglot.exp.Insert)
-        and isinstance(statement.this, sqlglot.exp.Schema)
-        and statement.this.expressions
+        or (
+            isinstance(statement, sqlglot.exp.Create)
+            and isinstance(statement.expression, sqlglot.exp.Query)
+        )
+    ):
+        return None
+    if not (
+        isinstance(statement.this, sqlglot.exp.Schema) and statement.this.expressions
     ):
         return None
     identifiers = [
-        col.this if isinstance(col, sqlglot.exp.Column) else col
+        # A CREATE list entry can carry a type or a comment: `v (a COMMENT 'x', b)`.
+        col.this
+        if isinstance(col, (sqlglot.exp.Column, sqlglot.exp.ColumnDef))
+        else col
         for col in statement.this.expressions
     ]
     if not all(isinstance(ident, sqlglot.exp.Identifier) for ident in identifiers):
@@ -1693,12 +1704,12 @@ def _alias_projections_to_insert_columns(
     dialect: sqlglot.Dialect,
     column_resolver: _ColumnResolver,
 ) -> Optional[List[str]]:
-    """Rename the i-th projection to the i-th INSERT target column.
+    """Rename the i-th projection to the i-th listed target column.
 
-    An INSERT column list binds by position, not by the SELECT's output names. This
-    runs after qualification so a `SELECT *` is already expanded when its schema is
-    known. When the counts differ or a star is left unexpanded the positions can't be
-    matched, so the projections are left as they are.
+    An INSERT or CREATE column list binds by position, not by the SELECT's output
+    names. This runs after qualification so a `SELECT *` is already expanded when its
+    schema is known. When the counts differ or a star is left unexpanded the positions
+    can't be matched, so the projections are left as they are.
     """
     projections = select_statement.selects
     # is_star covers a bare `*` and a qualified `t.*`, whatever name sqlglot gives it.
@@ -1706,8 +1717,7 @@ def _alias_projections_to_insert_columns(
         projection.is_star for projection in projections
     ):
         logger.debug(
-            "Not mapping INSERT column list positionally: %d target columns, "
-            "projections %s",
+            "Not mapping column list positionally: %d target columns, projections %s",
             len(insert_columns),
             [projection.alias_or_name for projection in projections],
         )
@@ -2473,7 +2483,7 @@ def _try_extract_select(
         # Assumption: the output table is already captured in the modified tables list.
         statement = _extract_select_from_update(statement)
     elif isinstance(statement, sqlglot.exp.Create):
-        # TODO May need to map column renames.
+        # A column list (`CREATE VIEW v (a, b) AS ...`) is applied like an INSERT's.
         # Assumption: the output table is already captured in the modified tables list.
         statement = _extract_select_from_create(statement)
 
