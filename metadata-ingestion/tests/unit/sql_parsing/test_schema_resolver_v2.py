@@ -25,6 +25,7 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
     SchemaResolverReport,
+    SchemaResolverVersion,
     _SchemaResolverWithExtras,
 )
 from datahub.sql_parsing.schema_resolver_provider import (
