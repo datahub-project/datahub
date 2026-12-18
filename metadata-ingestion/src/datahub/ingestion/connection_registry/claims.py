@@ -276,9 +276,15 @@ def _settle(
     disagreement switching the server off. A recipe that disagreed and takes the claim
     over while another still disagrees starts unestablished: its instance never
     resolved."""
+    # A holder carries an established claim to a new instance only from an active claim.
+    # A withdrawn claim (retired, no instance) lists its recipe and any recipe that used no
+    # instance; neither held a resolving instance, so claiming one from there starts over.
     continuing = previous is not None and (
         previous.instance == info.instance
-        or bool(set(previous.claimedBy) & set(info.claimedBy))
+        or (
+            previous.state == DataPlatformConnectionClaimStateClass.ACTIVE
+            and bool(set(previous.claimedBy) & set(info.claimedBy))
+        )
     )
     info.established = not any(c.instance != info.instance for c in info.conflicts) or (
         continuing and previous is not None and previous.established

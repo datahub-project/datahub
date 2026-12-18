@@ -40,6 +40,7 @@ import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnection;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnections;
+import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ConflictedEntry;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Entry;
 import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Snapshot;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -498,6 +499,32 @@ public class PlatformInstanceRegistryControllerTest {
                         claim("postgres", 'd', List.of("pg-core"))),
                     null),
                 true)
+            .getVersion());
+  }
+
+  @Test
+  public void testDifferentConflictDetailsNeverShareAVersion() {
+    ConflictedEntry joined =
+        ConflictedEntry.builder()
+            .platform("postgres")
+            .key("k")
+            .instance("a")
+            .claimedBy(List.of("one,two"))
+            .conflicts(List.of())
+            .build();
+    ConflictedEntry split =
+        ConflictedEntry.builder()
+            .platform("postgres")
+            .key("k")
+            .instance("a")
+            .claimedBy(List.of("one", "two"))
+            .conflicts(List.of())
+            .build();
+
+    assertNotEquals(
+        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(joined), true)
+            .getVersion(),
+        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(split), true)
             .getVersion());
   }
 

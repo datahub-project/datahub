@@ -282,14 +282,13 @@ class PlatformInstanceResolver:
                 self._report_drift(key, label, configured_instance, found)
                 if self.registry_overrides_config:
                     self.report.resolved_from_registry += 1
+                    self._note_disputed(label, found)
                     return found
             return Resolution(resolved=True, instance=configured_instance)
 
         if found.resolved:
             self.report.resolved_from_registry += 1
-            if found.disputed is not None:
-                self.report.resolved_disputed += 1
-                self.report.disputed_connections.add(f"{label}: {found.disputed}")
+            self._note_disputed(label, found)
             return found
         reason = self._conflicted.get((key.platform, key.id)) if key else None
         if reason is not None:
@@ -300,6 +299,11 @@ class PlatformInstanceResolver:
             self.report.unresolved += 1
             self.report.unresolved_connections.add(label)
         return UNRESOLVED
+
+    def _note_disputed(self, label: str, found: Resolution) -> None:
+        if found.disputed is not None:
+            self.report.resolved_disputed += 1
+            self.report.disputed_connections.add(f"{label}: {found.disputed}")
 
     def _report_drift(
         self, key: ConnectionKey, label: str, configured: str, found: Resolution
