@@ -183,9 +183,11 @@ In the classic shape each Power BI dataset is a `Semantic Model` **container** w
 
 With `emit_semantic_model_entities` on, each Power BI dataset maps to first-class semantic entities instead:
 
-- the dataset becomes a **`semanticModel`** entity, filed under its workspace,
+- the dataset becomes a **`semanticModel`** entity, filed under its workspace. It gets the same owner and endorsement tags as its tables, and with `extract_model_relationships` the model's active relationships as join paths between its tables,
 - each table becomes a logical dataset with subtype **`Semantic Model Dataset`**. It keeps its dataset URN and every aspect of the classic shape (schema, lineage, ownership, tags), and its columns and measures are annotated as dimensions and measures,
 - each measure becomes a **`metric`** entity with its DAX expression. It reads its own table and the tables its DAX references, and with `extract_column_level_lineage` the fields too.
+
+Hidden measures are not emitted as metrics; set `include_hidden_measures_as_metrics: true` to include them. Hidden columns and measures stay annotated fields of their table either way.
 
 Lineage resolves end to end as `Metric -> Semantic Model Dataset -> physical table`.
 
