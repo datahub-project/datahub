@@ -91,13 +91,6 @@ public class VersionSetLatestRepair {
 
   /**
    * @param batchSize how many versions one write re-sends
-   */
-  public VersionSetLatestRepair(@Nonnull EntityService<?> entityService, int batchSize) {
-    this(entityService, batchSize, 0);
-  }
-
-  /**
-   * @param batchSize how many versions one write re-sends
    * @param delayMs pause between two writes of the same set's versions, so a large set isn't
    *     re-sent in one burst
    */
