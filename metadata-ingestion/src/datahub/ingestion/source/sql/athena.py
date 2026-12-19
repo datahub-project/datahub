@@ -21,11 +21,12 @@ from typing import (
 
 import pydantic
 from pyathena.common import BaseCursor
+from pyathena.connection import Connection as AthenaConnection
 from pyathena.model import AthenaTableMetadata
 from pyathena.sqlalchemy.rest import AthenaRestDialect
 from pydantic import model_validator
 from sqlalchemy import create_engine, exc, inspect, text, types
-from sqlalchemy.engine import reflection
+from sqlalchemy.engine import Connection, reflection
 from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.types import TypeEngine
 from sqlalchemy_bigquery import STRUCT
@@ -45,12 +46,23 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import StructuredLogLevel
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+)
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.aws.s3_util import make_s3_urn
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     SourceCapabilityModifier,
 )
 from datahub.ingestion.source.profiling.config import ProfilingConfig
+from datahub.ingestion.source.sql.athena_connection_claims import (
+    build_athena_claims,
+    read_athena_account,
+)
 from datahub.ingestion.source.sql.athena_properties_extractor import (
     AthenaPropertiesExtractor,
 )
@@ -414,7 +426,7 @@ class _ProbeReportRaisesInsteadOfWarning:
         raise AthenaProbeReadFailed(detail) from exc
 
 
-class AthenaConfig(SQLCommonConfig):
+class AthenaConfig(SQLCommonConfig, PlatformInstanceRegistryProducerConfigMixin):
     scheme: HiddenFromDocs[str] = "awsathena+rest"
     username: Optional[str] = pydantic.Field(
         default=None,
@@ -632,6 +644,80 @@ class AthenaSource(SQLAlchemySource):
         with engine.connect() as conn:
             inspector = inspect(conn)
             yield inspector
+
+    @staticmethod
+    def _athena_connection(
+        inspector: Optional[Inspector],
+    ) -> Optional[AthenaConnection]:
+        """The PyAthena connection the inspector reads through, which carries the region
+        and credentials the queries actually use, recipe options included."""
+        if inspector is None or not isinstance(inspector.bind, Connection):
+            return None
+        dbapi_connection = inspector.bind.connection.dbapi_connection
+        return (
+            dbapi_connection if isinstance(dbapi_connection, AthenaConnection) else None
+        )
+
+    def _claim_region(self, connection: Optional[AthenaConnection]) -> str:
+        # options.connect_args.region_name overrides aws_region for the queries, so the
+        # claim follows the connection.
+        if connection is not None:
+            region = connection.region_name or connection.session.region_name
+            if region:
+                return region
+        return self.config.aws_region
+
+    def _claim_catalog(self, connection: Optional[AthenaConnection]) -> str:
+        # options.connect_args.catalog_name overrides catalog_name the same way.
+        catalog = getattr(connection, "catalog_name", None)
+        return (
+            catalog
+            if isinstance(catalog, str) and catalog
+            else self.config.catalog_name
+        )
+
+    def _read_account_id(
+        self, connection: Optional[AthenaConnection], region: str
+    ) -> Optional[str]:
+        """The caller's account through the session PyAthena opened, so the claim names
+        the account the tables are read from, whichever setting chose the role. None
+        without an open Athena connection."""
+        if connection is None:
+            return None
+        sts = connection.session.client("sts", region_name=region)
+        return sts.get_caller_identity().get("Account")
+
+    def _claim_platform_instance_connections(
+        self, inspector: Optional[Inspector] = None
+    ) -> None:
+        # AthenaConfig is not a BasicSQLAlchemyConfig: the base step would skip it, and
+        # its host_port alone (the region endpoint) does not name the account.
+        def build_claims() -> List[ConnectionClaim]:
+            connection = self._athena_connection(inspector)
+            region = self._claim_region(connection)
+            return build_athena_claims(
+                region=region,
+                account=read_athena_account(
+                    lambda: self._read_account_id(connection, region),
+                    self.config.aws_role_arn,
+                ),
+                platform_instance=self.config.platform_instance,
+                env=self.config.env,
+                # Either catalog rules a claim out: the recipe's S3 Tables catalog has
+                # already made itself the default platform_instance, even when
+                # connect_args points the queries at another catalog.
+                s3_tables_catalog=_is_s3_tables_catalog(self.config.catalog_name)
+                or _is_s3_tables_catalog(self._claim_catalog(connection)),
+                report=self.report.platform_instance_claims,
+            )
+
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            build_claims,
+            "Athena",
+            enabled=self.config.claim_platform_instance_connections,
+        )
 
     @cached_property
     def _catalog_type(

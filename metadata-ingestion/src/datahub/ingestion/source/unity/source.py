@@ -72,6 +72,10 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
+    claim_platform_instance_connections,
+)
 from datahub.ingestion.source.aws import s3_util
 from datahub.ingestion.source.aws.s3_util import (
     make_s3_urn_for_lineage,
@@ -151,6 +155,9 @@ from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.tag_entities import (
     UnityCatalogTagPlatformResource,
     UnityCatalogTagPlatformResourceId,
+)
+from datahub.ingestion.source.unity.unity_connection_claims import (
+    build_unity_workspace_claims,
 )
 from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
@@ -671,6 +678,14 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         self._resolve_semantic_model_emission()
 
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            self._build_workspace_claims,
+            "Databricks workspace",
+            enabled=self.config.claim_platform_instance_connections,
+        )
+
         if self.config.include_ownership:
             with self.report.new_stage("Ingest service principals"):
                 self.build_service_principal_map()
@@ -886,6 +901,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         for urn in kept:
             current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
         return kept
+
+    def _build_workspace_claims(self) -> List[ConnectionClaim]:
+        return build_unity_workspace_claims(
+            self.config,
+            self.unity_catalog_api_proxy,
+            self.report.platform_instance_claims,
+        )
 
     def process_metastores(self) -> Iterable[MetadataWorkUnit]:
         metastore: Optional[Metastore] = None

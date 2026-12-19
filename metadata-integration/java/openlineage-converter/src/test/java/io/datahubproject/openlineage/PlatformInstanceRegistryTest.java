@@ -1,0 +1,433 @@
+package io.datahubproject.openlineage;
+
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertTrue;
+
+import com.linkedin.common.FabricType;
+import com.linkedin.common.urn.DatasetUrn;
+import com.linkedin.metadata.connectionregistry.ConnectionKeys;
+import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
+import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
+import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry.Claim;
+import io.datahubproject.openlineage.registry.PlatformInstanceResolution;
+import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
+import io.openlineage.client.OpenLineage;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.testng.annotations.Test;
+
+public class PlatformInstanceRegistryTest {
+
+  private static final OpenLineage OL =
+      new OpenLineage(URI.create("https://github.com/OpenLineage/OpenLineage"));
+
+  private static final String PG = "postgres://pg.internal:5432";
+  private static final String GLUE_ARN = "arn:aws:glue:us-east-1:123456789012";
+
+  private static SnapshotPlatformInstanceRegistry registry(String namespace, Claim claim) {
+    ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, null);
+    return new SnapshotPlatformInstanceRegistry(
+        Map.of(SnapshotPlatformInstanceRegistry.index(key.platform(), key.id()), claim));
+  }
+
+  private static DatasetUrn urn(
+      String namespace, String name, DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder c) {
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder().namespace(namespace).name(name).build();
+    return OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(dataset, c.build()).get();
+  }
+
+  @Test
+  public void testUnmappedConnectionTakesTheClaimedInstanceAndEnv() {
+    DatasetUrn urn =
+        urn(
+            PG,
+            "app.public.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(PG, new Claim("pg_core", "DEV"))));
+
+    assertEquals(
+        urn.toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,pg_core.app.public.orders,DEV)");
+  }
+
+  @Test
+  public void testOneClaimCoversEveryDatabaseOnTheServer() {
+    DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(registry(PG, new Claim("pg_core", null)));
+
+    assertEquals(
+        urn(PG, "billing.public.invoices", config).getDatasetNameEntity(),
+        "pg_core.billing.public.invoices");
+    assertEquals(
+        urn(PG, "app.public.orders", config).getDatasetNameEntity(), "pg_core.app.public.orders");
+  }
+
+  @Test
+  public void testABrokenRegistryLeavesTheUrnAsWithoutOne() {
+    // A LinkageError, as from a ConnectionKeys class that cannot load in a broken agent jar, must
+    // cost the lookup only, never the dataset.
+    DatasetUrn urn =
+        urn(
+            PG,
+            "app.public.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(
+                    (platform, connectionId) -> {
+                      throw new NoClassDefFoundError("ConnectionKeys");
+                    }));
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:postgres,app.public.orders,PROD)");
+  }
+
+  @Test
+  public void testAClaimLeavesDatasetsOnAnotherPlatformAlone() {
+    // These namespaces keep their scheme as the URN platform, which no postgres claim can match.
+    DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(registry(PG, new Claim("pg_core", "DEV")));
+
+    assertEquals(
+        urn("postgresql://pg.internal:5432", "app.public.orders", config).toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:postgresql,app.public.orders,PROD)");
+    assertEquals(
+        urn("jdbc:postgresql://pg.internal:5432", "app.public.orders", config).toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:jdbc,app.public.orders,PROD)");
+  }
+
+  @Test
+  public void testConfiguredInstanceWinsOverAClaim() {
+    Map<String, ConnectionInstanceDetail> connections =
+        Map.of(
+            PG,
+            ConnectionInstanceDetail.builder()
+                .platformInstance(Optional.of("from_config"))
+                .build());
+    DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder config =
+        DatahubOpenlineageConfig.builder()
+            .connectionInstanceMap(connections)
+            .platformInstanceRegistry(registry(PG, new Claim("pg_core", "DEV")));
+
+    DatasetUrn urn = urn(PG, "app.public.orders", config);
+
+    assertEquals(urn.getDatasetNameEntity(), "from_config.app.public.orders");
+    assertEquals(urn.getOriginEntity(), FabricType.PROD);
+  }
+
+  @Test
+  public void testClaimWithoutInstanceIsAHitAndExplicitEnvIsKept() {
+    DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder config =
+        DatahubOpenlineageConfig.builder()
+            .commonDatasetPlatformInstance(null)
+            .fabricType(FabricType.QA)
+            .envExplicit(true)
+            .platformInstanceRegistry(registry(PG, new Claim(null, "DEV")));
+
+    DatasetUrn urn = urn(PG, "app.public.orders", config);
+
+    assertEquals(urn.getDatasetNameEntity(), "app.public.orders");
+    assertEquals(urn.getOriginEntity(), FabricType.QA);
+  }
+
+  @Test
+  public void testGlueSymlinkResolvesThroughTheCatalogArn() {
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    GLUE_ARN, "table/sales/orders", "TABLE"))))
+                    .build())
+            .build();
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(registry(GLUE_ARN, new Claim("glue_east", null)))
+            .build();
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(dataset, config).get();
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:glue,glue_east.sales.orders,PROD)");
+  }
+
+  @Test
+  public void testAthenaArnNamespaceResolvesThroughTheAccountClaim() {
+    String athenaArn = "arn:aws:athena:us-east-1:123456789012";
+
+    DatasetUrn urn =
+        urn(
+            athenaArn + ":datacatalog/AwsDataCatalog",
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(athenaArn, new Claim("athena_east", null))));
+
+    assertEquals(
+        urn.toString(),
+        "urn:li:dataset:(urn:li:dataPlatform:athena,athena_east.sales.orders,PROD)");
+  }
+
+  @Test
+  public void testAnAthenaArnNamespaceWithoutAClaimKeepsItsUrn() {
+    // Without a claim the URN stays as it was before the registry: the ARN is the platform.
+    String namespace = "arn:aws:athena:us-east-1:123456789012:datacatalog/AwsDataCatalog";
+
+    DatasetUrn noRegistry = urn(namespace, "sales.orders", DatahubOpenlineageConfig.builder());
+    DatasetUrn miss =
+        urn(
+            namespace,
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(
+                    registry("arn:aws:athena:eu-west-1:123456789012", new Claim("other", null))));
+
+    assertEquals(noRegistry.getPlatformEntity().getPlatformNameEntity(), namespace);
+    assertEquals(miss, noRegistry);
+  }
+
+  @Test
+  public void testAGlueArnNamespaceResolvesThroughTheCatalogClaim() {
+    DatasetUrn urn =
+        urn(
+            GLUE_ARN,
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(GLUE_ARN, new Claim("glue_east", null))));
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:glue,glue_east.sales.orders,PROD)");
+  }
+
+  @Test
+  public void testGlueSymlinkInAnotherPartitionResolvesThroughTheCatalogArn() {
+    String govArn = "arn:aws-us-gov:glue:us-gov-west-1:123456789012";
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    govArn, "table/sales/orders", "TABLE"))))
+                    .build())
+            .build();
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(registry(govArn, new Claim("glue_gov", null)))
+            .build();
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(dataset, config).get();
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:glue,glue_gov.sales.orders,PROD)");
+  }
+
+  @Test
+  public void testSnapshotJsonKeepsInstanceFreeClaims() {
+    String key = ConnectionKeys.connectionKey(PG, null).id();
+    SnapshotPlatformInstanceRegistry parsed =
+        SnapshotPlatformInstanceRegistry.fromJson(
+            "{\"normalizerVersion\":1,\"entries\":["
+                + "{\"platform\":\"postgres\",\"key\":\""
+                + key
+                + "\",\"instance\":null,\"env\":\"PROD\"}]}");
+
+    Claim claim = parsed.lookup(PG, null).get();
+    assertNull(claim.instance());
+    assertEquals(claim.env(), "PROD");
+  }
+
+  @Test
+  public void testSnapshotJsonNamesTheRecipesOfAConflictedClaim() {
+    String key = ConnectionKeys.connectionKey(PG, null).id();
+    SnapshotPlatformInstanceRegistry parsed =
+        SnapshotPlatformInstanceRegistry.fromJson(
+            "{\"normalizerVersion\":1,\"entries\":[],\"conflicted\":["
+                + "{\"platform\":\"postgres\",\"key\":\""
+                + key
+                + "\",\"instance\":\"pg_c\",\"claimedBy\":[\"analytics\"],"
+                + "\"conflicts\":[{\"pipeline\":\"reporting\",\"instance\":null}]}]}");
+
+    // Not a hit, but the job can say why it did not resolve.
+    assertTrue(parsed.lookup(PG, null).isEmpty());
+    String reason = parsed.conflict("postgres", key);
+    assertTrue(reason.contains("analytics uses pg_c"), reason);
+    assertTrue(reason.contains("reporting uses no instance"), reason);
+  }
+
+  @Test
+  public void testSnapshotJsonKeepsADisputedClaimResolvingAndSaysWhoDisagrees() {
+    String key = ConnectionKeys.connectionKey(PG, null).id();
+    SnapshotPlatformInstanceRegistry parsed =
+        SnapshotPlatformInstanceRegistry.fromJson(
+            "{\"normalizerVersion\":1,\"entries\":[{\"platform\":\"postgres\",\"key\":\""
+                + key
+                + "\",\"instance\":\"pg_core\",\"state\":\"ACTIVE\","
+                + "\"conflicts\":[{\"pipeline\":\"finance\",\"instance\":\"pg_fin\"}]}]}");
+
+    // Still a hit: working lineage keeps its instance. The claim carries who disagrees.
+    Claim claim = parsed.lookup(PG, null).orElseThrow();
+    assertEquals(claim.instance(), "pg_core");
+    assertTrue(claim.disputed().contains("finance uses pg_fin"), claim.disputed());
+  }
+
+  @Test
+  public void testAConfiguredInstanceNeverAsksWhyTheRegistryMissed() {
+    AtomicInteger asked = new AtomicInteger();
+    PlatformInstanceRegistry conflicted =
+        new PlatformInstanceRegistry() {
+          @Override
+          public Claim get(String platform, String connectionId) {
+            return null;
+          }
+
+          @Override
+          public String conflict(String platform, String connectionId) {
+            asked.incrementAndGet();
+            return "recipes disagree on its platform instance";
+          }
+        };
+    PlatformInstanceResolution.ResolvedEnv env =
+        new PlatformInstanceResolution.ResolvedEnv("PROD", false);
+
+    // The recipe's own instance wins, so the conflict is not this job's problem to report.
+    assertEquals(
+        PlatformInstanceResolution.resolve(conflicted, PG, "postgres", "pg_mine", env, "t")
+            .platformInstance(),
+        "pg_mine");
+    assertEquals(asked.get(), 0);
+
+    assertNull(
+        PlatformInstanceResolution.resolve(conflicted, PG, "postgres", null, env, "t")
+            .platformInstance());
+    assertEquals(asked.get(), 1);
+  }
+
+  @Test
+  public void testConflictDescriptionsMatchTheSharedVectors() throws Exception {
+    // The Python resolver reads these vectors too, so a run log and a Spark log say the same.
+    JSONArray cases =
+        new JSONObject(
+                Files.readString(
+                    Path.of(
+                        "../../../metadata-ingestion/tests/unit/connection_registry/"
+                            + "namespace_test_vectors.json")))
+            .getJSONArray("conflictDescriptions");
+    assertTrue(cases.length() > 0);
+    for (int i = 0; i < cases.length(); i++) {
+      JSONObject vector = cases.getJSONObject(i);
+      String instance = vector.isNull("instance") ? null : vector.getString("instance");
+      List<String> claimedBy = new ArrayList<>();
+      vector.getJSONArray("claimedBy").forEach(pipeline -> claimedBy.add((String) pipeline));
+      List<SnapshotPlatformInstanceRegistry.PipelineUse> conflicts = new ArrayList<>();
+      JSONArray others = vector.getJSONArray("conflicts");
+      for (int j = 0; j < others.length(); j++) {
+        JSONObject other = others.getJSONObject(j);
+        conflicts.add(
+            new SnapshotPlatformInstanceRegistry.PipelineUse(
+                other.getString("pipeline"),
+                other.isNull("instance") ? null : other.getString("instance")));
+      }
+      String text =
+          vector.getString("kind").equals("conflicted")
+              ? SnapshotPlatformInstanceRegistry.describeConflict(instance, claimedBy, conflicts)
+              : SnapshotPlatformInstanceRegistry.describeDisputed(instance, conflicts);
+      assertEquals(text, vector.getString("text"), vector.getString("name"));
+    }
+  }
+
+  @Test
+  public void testResolutionLadderMatchesTheSharedVectors() throws Exception {
+    // The Python resolver reads these vectors too, so both build the same URN for a dataset.
+    JSONArray cases =
+        new JSONObject(
+                Files.readString(
+                    Path.of(
+                        "../../../metadata-ingestion/tests/unit/connection_registry/"
+                            + "namespace_test_vectors.json")))
+            .getJSONArray("resolutionLadder");
+    assertTrue(cases.length() > 0);
+    String keyId = ConnectionKeys.connectionKey("pg.internal:5432", "postgres").id();
+    for (int i = 0; i < cases.length(); i++) {
+      JSONObject vector = cases.getJSONObject(i);
+      JSONObject claimJson = vector.optJSONObject("claim");
+      Claim claim =
+          claimJson == null
+              ? null
+              : new Claim(
+                  claimJson.isNull("instance") ? null : claimJson.getString("instance"),
+                  claimJson.isNull("env") ? null : claimJson.getString("env"),
+                  claimJson.getBoolean("disputed") ? "other uses pg_other" : null);
+      boolean conflicted = vector.getBoolean("conflicted");
+      PlatformInstanceRegistry registry =
+          new PlatformInstanceRegistry() {
+            @Override
+            public Claim get(String platform, String connectionId) {
+              return platform.equals("postgres") && connectionId.equals(keyId) ? claim : null;
+            }
+
+            @Override
+            public String conflict(String platform, String connectionId) {
+              return conflicted && platform.equals("postgres") && connectionId.equals(keyId)
+                  ? "one uses pg_a, other uses pg_other"
+                  : null;
+            }
+          };
+      String configured =
+          vector.isNull("configuredInstance") ? null : vector.getString("configuredInstance");
+
+      PlatformInstanceResolution.Result result =
+          PlatformInstanceResolution.resolve(
+              registry,
+              vector.getString("namespace"),
+              vector.getString("platform"),
+              configured,
+              new PlatformInstanceResolution.ResolvedEnv(
+                  vector.getString("env"), vector.getBoolean("envExplicit")),
+              "dataset");
+
+      JSONObject expect = vector.getJSONObject("expect");
+      String name = vector.getString("name");
+      assertEquals(
+          result.platformInstance(),
+          expect.isNull("instance") ? null : expect.getString("instance"),
+          name);
+      assertEquals(result.env(), expect.getString("env"), name);
+      assertEquals(result.outcome(), outcome(expect.getString("outcome")), name);
+    }
+  }
+
+  private static PlatformInstanceResolution.Outcome outcome(String name) {
+    return switch (name) {
+      case "configured" -> PlatformInstanceResolution.Outcome.CONFIGURED;
+      case "drift" -> PlatformInstanceResolution.Outcome.DRIFT;
+      case "registry" -> PlatformInstanceResolution.Outcome.REGISTRY;
+      case "registryDisputed" -> PlatformInstanceResolution.Outcome.REGISTRY_DISPUTED;
+      case "conflicted" -> PlatformInstanceResolution.Outcome.CONFLICTED;
+      case "miss" -> PlatformInstanceResolution.Outcome.MISS;
+      default -> throw new IllegalArgumentException("Unknown outcome " + name);
+    };
+  }
+}

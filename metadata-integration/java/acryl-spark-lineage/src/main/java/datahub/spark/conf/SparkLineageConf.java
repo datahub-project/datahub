@@ -2,18 +2,24 @@ package datahub.spark.conf;
 
 import com.typesafe.config.Config;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.Setter;
+import lombok.extern.slf4j.Slf4j;
 
 @Getter
 @Builder
 @Setter
+@Slf4j
 public class SparkLineageConf {
+  private static final AtomicBoolean NON_REST_LOGGED = new AtomicBoolean();
+
   final DatahubOpenlineageConfig openLineageConf;
   @Builder.Default final boolean coalesceEnabled = true;
   @Builder.Default final boolean emitCoalescePeriodically = false;
@@ -29,8 +35,21 @@ public class SparkLineageConf {
       SparkAppContext sparkAppContext,
       DatahubEmitterConfig datahubEmitterConfig) {
     SparkLineageConfBuilder builder = SparkLineageConf.builder();
+    // The registry snapshot is served by GMS, so only a REST emitter knows where to read it.
+    PlatformInstanceRegistry registry = null;
+    if (SparkConfigParser.isResolvePlatformInstancesFromRegistry(sparkConfig)) {
+      if (datahubEmitterConfig instanceof RestDatahubEmitterConfig rest) {
+        registry = PlatformInstanceRegistryLoader.load(rest.getRestEmitterConfig());
+      } else if (datahubEmitterConfig != null && NON_REST_LOGGED.compareAndSet(false, true)) {
+        log.info(
+            "The platform instance registry needs the REST emitter; the {} emitter does not"
+                + " resolve platform instances from it",
+            datahubEmitterConfig.getClass().getSimpleName());
+      }
+    }
     DatahubOpenlineageConfig datahubOpenlineageConfig =
-        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(sparkConfig, sparkAppContext);
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            sparkConfig, sparkAppContext, registry);
     builder.openLineageConf(datahubOpenlineageConfig);
     builder.coalesceEnabled(SparkConfigParser.isCoalesceEnabled(sparkConfig));
     builder.logMcps(SparkConfigParser.isLogMcps(sparkConfig));
