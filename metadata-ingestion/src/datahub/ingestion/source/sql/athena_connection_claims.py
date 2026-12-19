@@ -15,6 +15,7 @@ from typing import Callable, List, Optional
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
+    make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 
@@ -85,7 +86,7 @@ def build_athena_claims(
         make_connection_key(f"arn:aws:athena:{region}:{account}"),
         make_connection_key(athena_endpoint(region), "athena"),
     ]
-    fingerprints = (f"aws:account:{account}",)
+    fingerprints = (make_fingerprint("aws:account", account),)
     return [
         ConnectionClaim(
             key=key, instance=platform_instance, env=env, fingerprints=fingerprints

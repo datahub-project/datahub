@@ -40,6 +40,7 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     claim_platform_instance_connections,
+    make_fingerprint,
     read_fingerprint_or_report,
 )
 from datahub.ingestion.glossary.classification_mixin import (
@@ -345,7 +346,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                     conn, "select current_namespace"
                 ).fetchone()
             if namespace and namespace[0]:
-                return f"redshift:namespace:{namespace[0]}".lower()
+                return make_fingerprint("redshift:namespace", namespace[0])
             return None
 
         # This source connects to host_port without SQLAlchemy and never reads
