@@ -15,6 +15,7 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
     drop_local_addresses,
+    make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
@@ -44,7 +45,7 @@ def read_fingerprint(engine: Engine, query: FingerprintQuery) -> str:
         value = conn.execute(text(query.sql)).scalar()
     if value is None:
         raise ValueError(f"{query.sql} returned no value")
-    return f"{query.kind}:{value}".lower()
+    return make_fingerprint(query.kind, value)
 
 
 # Reported in place of a sqlalchemy_uri whose host may be a piece of its password.
