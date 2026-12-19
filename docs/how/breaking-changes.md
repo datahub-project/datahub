@@ -35,6 +35,13 @@ inputs and outputs, so the edges to the old URNs go away. With patch mode on
 (`spark.datahub.patch.enabled` in Spark, `DATAHUB_OPENLINEAGE_USE_PATCH` on GMS), the new edges are
 added next to the old ones, which stay until you remove them. Either way, the old placeholder
 datasets are not deleted.
+A dataset whose OpenLineage namespace is a Glue or Athena ARN also changes platform: it gets `glue`
+or `athena` only while its claim resolves, and otherwise keeps the ARN as its platform, as before.
+That can go back. When the claim stops resolving (recipes on a different server disagree, the claim
+is withdrawn, or the OpenLineage endpoint's token can no longer read it), the next run writes the
+dataset under the ARN platform again and, by default, replaces the job's edges with edges to that
+placeholder. A dispute on a claim that already resolved does not switch it back. The opt-outs below
+keep the old URNs throughout.
 
 **What to do:** nothing, to take the new behavior. To keep the old one, set
 `spark.datahub.metadata.dataset.resolvePlatformInstancesFromRegistry` to `false` in the Spark job,
