@@ -4,15 +4,23 @@ import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NA
 
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
+import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
+import com.linkedin.metadata.connectionregistry.ClaimIntent;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.metadata.connectionregistry.RunResult;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
+import io.datahubproject.openapi.platforminstance.RunReport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
@@ -20,6 +28,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,6 +38,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -54,6 +65,7 @@ public class PlatformInstanceRegistryController {
 
   @Autowired private PlatformInstanceRegistryCache registryCache;
   @Autowired private AuthorizerChain authorizationChain;
+  @Autowired private PlatformInstanceClaimService claimService;
 
   @Qualifier("systemOperationContext")
   @Autowired
@@ -109,23 +121,84 @@ public class PlatformInstanceRegistryController {
             visible.claims(), pipeline, platformFilter, visible.complete()));
   }
 
+  /**
+   * Only the server writes claims, as the system; a caller needs CREATE or UPDATE on each
+   * connection it claims or releases.
+   */
+  private static final ClaimAuthorizer CLAIM_AUTHORIZER =
+      (caller, connection, exists) ->
+          AuthUtil.isAPIAuthorizedEntityUrns(
+              caller, exists ? ApiOperation.UPDATE : ApiOperation.CREATE, List.of(connection));
+
+  @PostMapping(
+      value = "/runs",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Report the connections one ingestion run read. The server decides and writes the claims, "
+              + "releases those a complete run no longer presents, and returns what it did.")
+  public ResponseEntity<RunResult> reportRun(
+      HttpServletRequest request, @RequestBody RunReport report) {
+    if (report.pipeline() == null || report.pipeline().isBlank()) {
+      return ResponseEntity.badRequest().build();
+    }
+    List<ClaimIntent> intents =
+        Stream.ofNullable(report.claims())
+            .flatMap(List::stream)
+            .map(PlatformInstanceRegistryController::toIntent)
+            .toList();
+    Set<Urn> platforms =
+        report.platforms() == null
+            ? null
+            : report.platforms().stream()
+                .map(PlatformInstanceRegistryController::platformUrn)
+                .collect(Collectors.toSet());
+    return ResponseEntity.ok(
+        claimService.reportRun(
+            session(request, "reportPlatformInstanceRun"),
+            CLAIM_AUTHORIZER,
+            report.pipeline(),
+            intents,
+            report.complete(),
+            platforms));
+  }
+
+  private static ClaimIntent toIntent(RunReport.ReportedClaim claim) {
+    Urn platform = platformUrn(claim.platform());
+    return new ClaimIntent(
+        platform,
+        claim.namespace(),
+        claim.instance() == null || claim.instance().isBlank()
+            ? null
+            : Urn.createFromTuple("dataPlatformInstance", platform.toString(), claim.instance()),
+        claim.env(),
+        claim.fingerprints() == null ? List.of() : claim.fingerprints());
+  }
+
+  private static Urn platformUrn(String platform) {
+    return Urn.createFromTuple("dataPlatform", platform);
+  }
+
   /** The claims are read from the cache as the system, so this is the only check. */
   private ConnectionReadAccess.Readable readable(
       HttpServletRequest request, String action, List<Claim> claims) {
+    return ConnectionReadAccess.readable(session(request, action), authorizationChain, claims);
+  }
+
+  private OperationContext session(HttpServletRequest request, String action) {
     Authentication authentication = AuthenticationContext.getAuthentication();
-    OperationContext opContext =
-        OperationContext.asSession(
-            systemOperationContext,
-            RequestContext.builder()
-                .buildOpenapi(
-                    authentication.getActor().toUrnStr(),
-                    request,
-                    action,
-                    DATA_PLATFORM_CONNECTION_ENTITY_NAME),
-            authorizationChain,
-            authentication,
-            true);
-    return ConnectionReadAccess.readable(opContext, authorizationChain, claims);
+    return OperationContext.asSession(
+        systemOperationContext,
+        RequestContext.builder()
+            .buildOpenapi(
+                authentication.getActor().toUrnStr(),
+                request,
+                action,
+                DATA_PLATFORM_CONNECTION_ENTITY_NAME),
+        authorizationChain,
+        authentication,
+        true);
   }
 
   @Nullable
