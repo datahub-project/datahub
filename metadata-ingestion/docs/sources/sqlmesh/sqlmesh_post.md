@@ -108,6 +108,9 @@ Common causes:
 - `target_platform_instance` mismatch — must be identical in both recipes
 - Missing `default_catalog` — needed when model names are two-part but warehouse URNs
   are three-part
+- Catalog alias mismatch — use `catalog_mapping` (e.g. `{"lake_alias": "iceberg"}`) when
+  SQLMesh references a catalog under an alias that differs from the warehouse connector's catalog
+  prefix
 - Case mismatch — enable `convert_urns_to_lowercase: true` for Snowflake and other
   case-folding warehouses
 

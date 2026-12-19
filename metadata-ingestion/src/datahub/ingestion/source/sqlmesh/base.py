@@ -111,6 +111,7 @@ class SqlmeshSourceBase:
             sqlmesh_platform_instance=self.config.sqlmesh_platform_instance,
             default_catalog=self.config.default_catalog,
             convert_urns_to_lowercase=self.config.convert_urns_to_lowercase,
+            catalog_mapping=dict(self.config.catalog_mapping),
         )
 
     def _detect_target_platform(
@@ -265,6 +266,7 @@ class SqlmeshSourceBase:
                 convert_urns_to_lowercase=convert_lc,
                 env_suffix_target=default_effective.env_suffix_target,
                 env_catalog_mapping=dict(default_effective.env_catalog_mapping),
+                catalog_mapping=(dict(override.catalog_mapping) if override else {}),
             )
 
         return result
@@ -777,13 +779,43 @@ class SqlmeshSourceBase:
 
         return ".".join(parts)
 
+    def _apply_catalog_mapping(
+        self, fqn: str, effective: _EffectiveProjectConfig
+    ) -> str:
+        """Remap the leading catalog segment of a 3+-part FQN for warehouse URN stitching."""
+        if not effective.catalog_mapping:
+            return fqn
+
+        parts = fqn.split(".")
+        if len(parts) < 3:
+            return fqn
+
+        if effective.convert_urns_to_lowercase:
+            mapping = {
+                k.lower(): v.lower() for k, v in effective.catalog_mapping.items()
+            }
+            mapped = mapping.get(parts[0].lower())
+        else:
+            mapped = effective.catalog_mapping.get(parts[0])
+
+        if mapped is not None:
+            parts[0] = mapped
+            return ".".join(parts)
+        return fqn
+
     def _make_warehouse_urn(
         self, fqn: str, effective: _EffectiveProjectConfig, *, managed: bool
     ) -> str:
+        # Remap query-engine catalog aliases before environment suffixes so
+        # non-prod catalog suffixes follow the mapped warehouse catalog while
+        # explicit environment_catalog_mapping overrides still win.
+        name = self._apply_catalog_mapping(fqn, effective)
+
         # Only tables SQLMesh builds get a per-environment view, so the environment
         # suffix applies to managed models alone. External models and undeclared
         # tables are read where they are, e.g. raw.customers in every environment.
-        name = self._apply_env_suffix(fqn, effective) if managed else fqn
+        if managed:
+            name = self._apply_env_suffix(name, effective)
 
         if not self.config.include_database_name:
             # Drop the catalog prefix for platforms like Athena that omit it.

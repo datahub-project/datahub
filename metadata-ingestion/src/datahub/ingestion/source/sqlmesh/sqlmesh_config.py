@@ -138,6 +138,24 @@ def _reject_sqlmesh_target_platform(v: Optional[str]) -> Optional[str]:
     return v
 
 
+def _validate_catalog_mapping(v: Dict[str, str]) -> Dict[str, str]:
+    # catalog_mapping rewrites only the leading catalog segment of a 3-part
+    # warehouse FQN. Reject empty, whitespace-padded, or dotted names so a
+    # misconfigured key/value fails fast instead of emitting malformed URNs.
+    for src_catalog, dst_catalog in v.items():
+        if not src_catalog or src_catalog != src_catalog.strip() or "." in src_catalog:
+            raise ValueError(
+                "catalog_mapping keys must be non-empty single catalog names "
+                f"without dots or surrounding whitespace (got {src_catalog!r})."
+            )
+        if not dst_catalog or dst_catalog != dst_catalog.strip() or "." in dst_catalog:
+            raise ValueError(
+                f"catalog_mapping value for {src_catalog!r} must be a non-empty "
+                f"single catalog name without dots or surrounding whitespace (got {dst_catalog!r})."
+            )
+    return v
+
+
 # Tobiko Cloud token file reads are cached for 60s so projected Kubernetes
 # secret mounts pick up rotated tokens without a process restart, while still
 # avoiding a disk read on every ingest.
@@ -256,10 +274,10 @@ class GatewayOverride(ConfigModel):
 
     SQLMesh projects can declare multiple gateways (e.g. Snowflake for some
     models, BigQuery for others). The top-level ``target_platform`` /
-    ``target_platform_instance`` / ``default_catalog`` apply to the default
-    gateway; ``gateway_overrides`` lets you set per-gateway values for the
-    others. Anything left ``None`` falls back to auto-detection from
-    ``ctx.engine_adapters[gateway].dialect``.
+    ``target_platform_instance`` / ``default_catalog`` / ``catalog_mapping``
+    apply to the default gateway; ``gateway_overrides`` lets you set
+    per-gateway values for the others. Anything left ``None`` falls back to
+    auto-detection from ``ctx.engine_adapters[gateway].dialect``.
     """
 
     target_platform: Optional[str] = Field(
@@ -283,6 +301,13 @@ class GatewayOverride(ConfigModel):
             "names to build 3-part warehouse URNs."
         ),
     )
+    catalog_mapping: Dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Per-gateway mapping from SQLMesh catalog names to warehouse "
+            "catalog names for sibling and lineage URN stitching."
+        ),
+    )
     convert_urns_to_lowercase: Optional[bool] = Field(
         default=None,
         description=(
@@ -295,6 +320,11 @@ class GatewayOverride(ConfigModel):
     @classmethod
     def validate_target_platform(cls, v: Optional[str]) -> Optional[str]:
         return _reject_sqlmesh_target_platform(v)
+
+    @field_validator("catalog_mapping", mode="after")
+    @classmethod
+    def validate_catalog_mapping(cls, v: Dict[str, str]) -> Dict[str, str]:
+        return _validate_catalog_mapping(v)
 
 
 class SqlmeshSourceConfig(
@@ -407,16 +437,30 @@ class SqlmeshSourceConfig(
             "'analytics.star.dim_developer', matching what the Snowflake connector emits."
         ),
     )
+    catalog_mapping: Dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Map SQLMesh catalog names to the catalog names used in warehouse "
+            "dataset URNs (for example when a federated query engine exposes a "
+            "catalog under an alias that differs from the underlying metastore "
+            "connector's URN prefix). Applied to the leading catalog segment of "
+            "three-part warehouse URNs for sibling stitching, warehouse lineage "
+            "edges, external/undeclared lineage targets, and ``preview_urns``. "
+            "SQLMesh-platform URNs and containers keep their original catalog "
+            "names. Example: ``{'lake_alias': 'iceberg'}`` maps "
+            "``lake_alias.sales.orders`` to warehouse URN ``iceberg.sales.orders``."
+        ),
+    )
     gateway_overrides: Dict[str, GatewayOverride] = Field(
         default_factory=dict,
         description=(
             "Per-gateway overrides for multi-gateway SQLMesh projects (different "
             "models writing to different warehouses). Keyed by gateway name. "
             "The top-level ``target_platform`` / ``target_platform_instance`` / "
-            "``default_catalog`` continue to apply to the default gateway; this "
-            "block sets values for the others. Any field left ``None`` is "
-            "auto-detected from the gateway's connection config. Single-gateway "
-            "projects can ignore this entirely.\n\n"
+            "``default_catalog`` / ``catalog_mapping`` continue to apply to the "
+            "default gateway; this block sets values for the others. Any field "
+            "left ``None`` is auto-detected from the gateway's connection config. "
+            "Single-gateway projects can ignore this entirely.\n\n"
             "Example::\n\n"
             "  gateway_overrides:\n"
             "    bigquery_lake:\n"
@@ -669,6 +713,11 @@ class SqlmeshSourceConfig(
     @classmethod
     def validate_target_platform(cls, v: Optional[str]) -> Optional[str]:
         return _reject_sqlmesh_target_platform(v)
+
+    @field_validator("catalog_mapping", mode="after")
+    @classmethod
+    def validate_catalog_mapping(cls, v: Dict[str, str]) -> Dict[str, str]:
+        return _validate_catalog_mapping(v)
 
     @model_validator(mode="before")
     @classmethod
