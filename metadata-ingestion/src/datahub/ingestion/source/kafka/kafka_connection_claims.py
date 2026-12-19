@@ -71,11 +71,14 @@ def _broker_address(host: Optional[str], port: int) -> str:
     return f"{host}:{port}"
 
 
+# librdkafka's port for a bootstrap entry that names none.
+_KAFKA_DEFAULT_PORT = 9092
+
+
 def _bootstrap_address(entry: str) -> str:
-    """A bootstrap entry as the recipe's config reads it: an unbracketed IPv6 host is
-    split from its port at the last colon (validate_host_port), then bracketed."""
+    """A bootstrap entry as the Kafka client reads it, so the claim names the server the
+    recipe connects to. librdkafka takes an unbracketed entry with several colons as one
+    IPv6 host on the default port, whatever its last group looks like."""
     if entry.count(":") > 1 and not entry.startswith("["):
-        host, port = entry.rsplit(":", 1)
-        if port.isdigit():
-            return _broker_address(host, int(port))
+        return _broker_address(entry, _KAFKA_DEFAULT_PORT)
     return entry
