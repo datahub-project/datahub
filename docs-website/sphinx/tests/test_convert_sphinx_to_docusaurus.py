@@ -3,7 +3,11 @@ import sys
 
 sys.path.append(str(pathlib.Path(__file__).resolve().parent.parent))
 
-from convert_sphinx_to_docusaurus import demote_urn_autolinks, fix_parameter_dash
+from convert_sphinx_to_docusaurus import (
+    demote_urn_autolinks,
+    fix_parameter_dash,
+    sanitize_mdx_unsafe_tags,
+)
 
 # docutils drops exactly the urn's final ")" from the href and re-emits it as
 # text after the link, so these are the shapes Sphinx actually produces.
@@ -87,3 +91,21 @@ def test_parameter_dash_keeps_the_blank_lines_before_a_closing_div():
     assert fix_parameter_dash(content) == (
         "  * **trace_data** (`List`[`TraceData`])\n\n\n</div>\n"
     )
+
+
+def test_python_repr_with_spaces_is_escaped():
+    # Python 3.12 renders every Enum class signature with `names=<not given>`,
+    # which MDX would parse as an unclosed <not> element.
+    line = "*class* OwnerType(value, names=<not given>, \\*values, module=None)"
+    assert sanitize_mdx_unsafe_tags(line) == (
+        "*class* OwnerType(value, names=&lt;not given&gt;, \\*values, module=None)"
+    )
+
+
+def test_bare_non_html_tag_is_escaped():
+    assert sanitize_mdx_unsafe_tags("List[<T>]") == "List[&lt;T&gt;]"
+
+
+def test_html_tags_with_attributes_are_kept():
+    html = '<a id="mce-builder"></a> <span class="arg-name">x</span> <br>'
+    assert sanitize_mdx_unsafe_tags(html) == html
