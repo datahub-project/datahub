@@ -908,13 +908,16 @@ def test_an_outranked_recipe_from_another_server_is_warned() -> None:
     _manual_claim(graph, _claim("prod_a", env="PROD"))
     _run(graph, _claim("prod_a", ("server:x",), env="PROD"), pipeline="a")
     _run(graph, _claim("prod_a", ("server:x",), env="DEV"), pipeline="a")
+    writes = len(graph.writes)
 
     report = _run(graph, _claim("prod_a", ("server:y",), env="DEV"), pipeline="b")
 
     assert len(report.claims_outranked) == 1
     assert len(report.claims_shared_instance) == 1
+    assert len(graph.writes) == writes
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.env == "PROD"
+    assert "b" not in stored.claimedBy
 
 
 def test_a_manual_claim_keeps_its_env_when_it_promotes_a_conflict() -> None:
