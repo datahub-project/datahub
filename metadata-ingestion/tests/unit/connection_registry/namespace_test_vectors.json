@@ -931,6 +931,37 @@
       "input": "db.example.com:1234;u\u017fer=a@b",
       "platform": "mysql",
       "expected": null
+    },
+    {
+      "input": "arn:aws:glue:us east 1:123456789012",
+      "expected": null
+    },
+    {
+      "input": "arn:aws:athena:us-east-1:1:workgroup/primary",
+      "expected": null
+    },
+    {
+      "input": "postgres://DB.\u00c9XAMPLE.com",
+      "expected": "postgres://db.\u00c9xample.com:5432"
+    },
+    {
+      "input": "postgres://\u212aAFKA.example.com",
+      "expected": "postgres://\u212aafka.example.com:5432"
+    },
+    {
+      "input": "postgres://db.example.com",
+      "platform": "",
+      "expected": "postgres://db.example.com:5432"
+    },
+    {
+      "input": "db.example.com",
+      "platform": "",
+      "expected": null
+    },
+    {
+      "input": "db.example.com",
+      "platform": "  ",
+      "expected": null
     }
   ],
   "keys": [
