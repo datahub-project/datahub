@@ -8,9 +8,9 @@ from datahub.configuration.common import ConfigModel
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.claims import (
     ClaimsGraph,
-    is_conflicted,
-    is_disputed,
+    Resolution,
     release_pipeline_claim,
+    resolution,
     without_pipeline,
 )
 from datahub.ingestion.graph.client import StoredConnectionClaim
@@ -114,9 +114,10 @@ class PlatformInstanceClaimsCleanup:
             if written is not None:
                 info = written
                 self.report.platform_instance_claims_released.append(entry)
-        if is_disputed(info):
+        state = resolution(info)
+        if state in (Resolution.RESOLVES_DISPUTED, Resolution.CONFLICTED):
             self.report.platform_instance_claims_disputed.append(claim.urn)
-            if is_conflicted(info):
+            if state == Resolution.CONFLICTED:
                 self.report.platform_instance_claims_conflicted.append(claim.urn)
             for pipeline in _pipelines(info):
                 if _source_urn(pipeline) is None:
@@ -151,10 +152,7 @@ class PlatformInstanceClaimsCleanup:
 
 
 def _pipelines(info: DataPlatformConnectionInfoClass) -> List[str]:
-    # A pipeline listed both ways is handled, and reported, once.
-    return list(
-        dict.fromkeys(list(info.claimedBy) + [c.pipeline for c in info.conflicts])
-    )
+    return [p.pipeline for p in info.participants]
 
 
 def _source_urn(pipeline: str) -> Optional[DataHubIngestionSourceUrn]:

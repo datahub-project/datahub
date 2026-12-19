@@ -2,7 +2,12 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple, Type
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
-from datahub.ingestion.connection_registry.claims import is_conflicted
+from datahub.ingestion.connection_registry.claims import (
+    Resolution,
+    claimants,
+    disagreeing,
+    resolution,
+)
 from datahub.ingestion.graph.client import (
     ClaimedConnectionUrns,
     PlatformInstanceSnapshot,
@@ -16,8 +21,8 @@ from datahub.ingestion.source.gc.platform_instance_claims_cleanup import (
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
-    DataPlatformConnectionConflictClass,
     DataPlatformConnectionInfoClass,
+    DataPlatformConnectionParticipantClass,
     StatusClass,
 )
 
@@ -37,9 +42,14 @@ def _claim(
         platform="urn:li:dataPlatform:postgres",
         connectionNamespace="db.example.com:5432",
         instance=_instance("wrong_name"),
-        claimedBy=claimed_by,
-        conflicts=[
-            DataPlatformConnectionConflictClass(
+        participants=[
+            DataPlatformConnectionParticipantClass(
+                pipeline=p, instance=_instance("wrong_name")
+            )
+            for p in claimed_by
+        ]
+        + [
+            DataPlatformConnectionParticipantClass(
                 pipeline=p, instance=_instance(i) if i else None
             )
             for p, i in conflicts.items()
@@ -99,7 +109,7 @@ class _FakeGraph:
     ) -> Optional[PlatformInstanceSnapshot]:
         return None
 
-    def get_connections_claimed_by(
+    def get_claims_listing(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
     ) -> Optional[ClaimedConnectionUrns]:
         return None
@@ -126,8 +136,8 @@ def test_a_deleted_source_listed_as_a_conflict_is_released() -> None:
     report = _clean(graph)
 
     stored = graph.stored[CLAIM]
-    assert stored.conflicts == []
-    assert not is_conflicted(stored)
+    assert disagreeing(stored) == []
+    assert resolution(stored) == Resolution.RESOLVES
     assert list(report.platform_instance_claims_released) == [
         f"{OLD_SOURCE} from {CLAIM}"
     ]
@@ -145,10 +155,10 @@ def test_a_deleted_claimant_retires_the_claim_until_the_new_source_takes_it_over
     report = _clean(graph)
 
     stored = graph.stored[CLAIM]
-    assert stored.claimedBy == []
+    assert claimants(stored) == []
     assert stored.state == DataPlatformConnectionClaimStateClass.RETIRED
     # Still unresolved: the new source's next run takes the claim over.
-    assert is_conflicted(stored)
+    assert resolution(stored) == Resolution.CONFLICTED
     assert list(report.platform_instance_claims_conflicted) == [CLAIM]
 
 
