@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
 from datahub.ingestion.connection_registry.namespace import (
@@ -13,7 +13,10 @@ from datahub.ingestion.connection_registry.resolver import (
     describe_conflict,
     describe_disputed,
 )
-from datahub.ingestion.graph.client import PlatformInstanceSnapshotEntry
+from datahub.ingestion.graph.client import (
+    PlatformInstanceSnapshotConflicted,
+    PlatformInstanceSnapshotEntry,
+)
 
 
 def _entry(
@@ -320,7 +323,7 @@ def test_resolution_ladder_matches_the_shared_vectors() -> None:
         assert key is not None
         claim = case["claim"]
         entries: List[PlatformInstanceSnapshotEntry] = []
-        conflicted: List[Dict[str, Any]] = []
+        conflicted: List[PlatformInstanceSnapshotConflicted] = []
         if claim is not None:
             entry: PlatformInstanceSnapshotEntry = {
                 "platform": "postgres",
