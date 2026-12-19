@@ -53,6 +53,7 @@ public class PlatformInstanceClaimServiceTest {
       TestOperationContexts.userContextNoSearchAuthorization(CALLER_URN);
   private static final ClaimAuthorizer ANYONE = (caller, connection, exists) -> true;
   private static final String OTHER_NAMESPACE = "postgres://pg-replica.internal:5432";
+  private static final String UNPRESENTED_NAMESPACE = "postgres://pg-old.internal:5432";
 
   private Map<Urn, DataPlatformConnectionInfo> stored;
   private Map<Urn, Long> versions;
@@ -309,16 +310,22 @@ public class PlatformInstanceClaimServiceTest {
   public void testARunWithASoftDeletedConnectionReleasesNothing() {
     ClaimIntent pinned = intent(ClaimFixtures.NAMESPACE, "prod_a");
     ClaimIntent deleted = intent(OTHER_NAMESPACE, "prod_a");
+    ClaimIntent unpresented = intent(UNPRESENTED_NAMESPACE, "prod_a");
     service.claimManually(CALLER, ANYONE, pinned);
-    run("sf-prod", true, pinned);
+    run("sf-prod", true, pinned, unpresented);
+    refreshCache();
     removed.add(deleted.connectionUrn());
 
+    // Both releases wait on the same check: the drop-out from the pin, and the sweep of a claim
+    // this run no longer presents.
     RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_b"), deleted);
 
     assertEquals(result.claims().get(1).outcome(), ClaimOutcome.DELETED);
     assertNotNull(result.notReleased());
     assertTrue(result.released().isEmpty());
+    assertTrue(result.retired().isEmpty());
     assertEquals(holders(stored.get(pinned.connectionUrn())), List.of("sf-prod"));
+    assertEquals(holders(stored.get(unpresented.connectionUrn())), List.of("sf-prod"));
   }
 
   @Test
