@@ -26,6 +26,11 @@ if [ "${VERCEL_ENV:-}" = "production" ] || [ "${DOCS_LAST_UPDATED:-}" = "true" ]
       "https://github.com/${VERCEL_GIT_REPO_OWNER:-datahub-project}/${VERCEL_GIT_REPO_SLUG:-datahub}.git" \
       || echo "Could not fetch full git history; pages get no last-updated date."
   fi
+  # Docusaurus runs `git log` once per page that has no date (pages generated from
+  # code, which git doesn't track), and each walks the whole history. Changed-path
+  # filters in the commit graph cut that from ~0.3s to ~0.02s per page.
+  git commit-graph write --reachable --changed-paths \
+    || echo "Could not write the git commit graph; the build is slower but unchanged."
 fi
 
 ./gradlew -PuseSystemNode=true :docs-website:yarnGenerate
