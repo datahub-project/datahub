@@ -185,7 +185,8 @@ public final class PlatformInstanceResolution {
   }
 
   private static boolean firstReport(PlatformInstanceRegistry registry, String what) {
-    Set<String> reported = REPORTED.computeIfAbsent(registry, r -> ConcurrentHashMap.newKeySet());
+    Set<String> reported =
+        REPORTED.computeIfAbsent(registry.reportingScope(), r -> ConcurrentHashMap.newKeySet());
     return reported.size() < MAX_REPORTED && reported.add(what);
   }
 }

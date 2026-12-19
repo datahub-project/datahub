@@ -2,6 +2,7 @@ package io.datahubproject.openapi.openlineage.config;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import org.testng.annotations.Test;
@@ -35,5 +36,18 @@ public class ReadAuthorizedPlatformInstanceRegistryTest {
     assertNull(
         new ReadAuthorizedPlatformInstanceRegistry(CONFLICTED, urn -> false)
             .conflict("postgres", "abc"));
+  }
+
+  @Test
+  public void testEveryRequestWarnsUnderTheSharedRegistry() {
+    // A wrapper is made per request; warnings are deduplicated per reporting scope, so a scope
+    // per wrapper would warn again on every event.
+    PlatformInstanceRegistry first =
+        new ReadAuthorizedPlatformInstanceRegistry(CONFLICTED, urn -> true);
+    PlatformInstanceRegistry second =
+        new ReadAuthorizedPlatformInstanceRegistry(CONFLICTED, urn -> false);
+
+    assertSame(first.reportingScope(), CONFLICTED);
+    assertSame(second.reportingScope(), CONFLICTED);
   }
 }

@@ -165,13 +165,15 @@ public class OpenLineageToDataHub {
   // Matches an OpenLineage Glue namespace (with or without the "arn:" prefix), capturing region
   // (group 1) and account (group 2) from arn:aws:glue:{region}:{account}. Both are needed to
   // identify the catalog — account alone isn't unique across regions. Any AWS partition (aws,
-  // aws-cn, aws-us-gov) matches: the region already tells them apart.
+  // aws-cn, aws-us-gov) matches: the region already tells them apart. Case-insensitive, like the
+  // claim key it is looked up under.
   private static final Pattern GLUE_ARN_PATTERN =
-      Pattern.compile("(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([^:]+)");
+      Pattern.compile("(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([^:]+)", Pattern.CASE_INSENSITIVE);
   // An Athena ARN namespace, arn:aws:athena:{region}:{account}:..., which names the account its
   // tables live in.
   private static final Pattern ATHENA_ARN_PATTERN =
-      Pattern.compile("^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)");
+      Pattern.compile(
+          "^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
   // A namespace with no authority: a bare platform name such as "hive".
   private static final Pattern BARE_NAMESPACE = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*");
   public static final String WAREHOUSE_PATH_PATTERN = "/warehouse/";
@@ -428,11 +430,14 @@ public class OpenLineageToDataHub {
     }
     Matcher glueArn = GLUE_ARN_PATTERN.matcher(olNamespace);
     if (glueArn.find()) {
-      return "arn:aws:glue:" + glueArn.group(1) + ":" + glueArn.group(2);
+      return "arn:aws:glue:" + glueArn.group(1).toLowerCase(Locale.ROOT) + ":" + glueArn.group(2);
     }
     Matcher athenaArn = ATHENA_ARN_PATTERN.matcher(olNamespace);
     if (athenaArn.find()) {
-      return "arn:aws:athena:" + athenaArn.group(1) + ":" + athenaArn.group(2);
+      return "arn:aws:athena:"
+          + athenaArn.group(1).toLowerCase(Locale.ROOT)
+          + ":"
+          + athenaArn.group(2);
     }
     if (olNamespace.contains(SCHEME_SEPARATOR)) {
       return olNamespace;

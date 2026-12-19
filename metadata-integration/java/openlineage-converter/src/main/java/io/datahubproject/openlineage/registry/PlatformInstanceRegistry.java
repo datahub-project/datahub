@@ -34,6 +34,15 @@ public interface PlatformInstanceRegistry {
   }
 
   /**
+   * What warnings about this registry are deduplicated under. A wrapper made per request returns
+   * the registry it wraps, so a connection is warned about once, not once per event.
+   */
+  @Nonnull
+  default PlatformInstanceRegistry reportingScope() {
+    return this;
+  }
+
+  /**
    * Looks a connection up by the server it addresses. {@code namespace} is the OpenLineage
    * namespace (or Glue ARN) the dataset came with; the database in the dataset name does not
    * matter, since every database on a server belongs to its platform instance.
