@@ -17,7 +17,7 @@
     "sources.azureAd.description": "Azure Active Directoryからユーザーとグループをインポートします。",
     "sources.azureDataFactory.description": "Azure Data Factoryからデータファクトリ、パイプライン、アクティビティ、実行履歴、Lineageをインポートします。",
     "sources.bigquery.description": "BigQueryからプロジェクト、Dataset、テーブル、ビュー、Lineage、クエリ、統計情報をインポートします。",
-    "sources.boomi.description": "Boomi Integrationからフォルダ、プロセス、デプロイ、Owner情報、実行履歴をインポートします。",
+    "sources.boomi.description": "Boomi Integrationからフォルダ、プロセス、Lineage、デプロイ、Owner情報、実行履歴をインポートします。",
     "sources.cassandra.description": "Cassandraからテーブル、キースペース、Column Schemaをインポートします。",
     "sources.clickhouse.description": "ClickHouseからテーブル、ビュー、マテリアライズドビュー、ディクショナリ、統計情報、クエリ、Lineageをインポートします。",
     "sources.cockroachdb.description": "CockroachDBからデータベース、Schema、テーブル、ビュー、統計情報、Lineageをインポートします。",
