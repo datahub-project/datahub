@@ -22,13 +22,17 @@ _NODE_RE = re.compile(
 # Spark names every attribute `name#<exprId>`, with an `L` suffix on longs.
 # Expression ids are unique within a Spark session, so one id names one column
 # across every SQL execution of a notebook run.
-_ATTR_RE = re.compile(r"(?P<name>\w+)#(?P<id>\d+)L?\b")
-_ID_RE = re.compile(r"#(\d+)L?\b")
-_ALIAS_RE = re.compile(r" AS (?P<name>\w+)#(?P<id>\d+)L?$")
-_PLAIN_ATTR_RE = re.compile(r"(?P<name>\w+)#(?P<id>\d+)L?")
+# A column id follows a name or a closing parenthesis (`sum(x#1)#9`); other
+# `#digits` in a plan, such as `[id=#45]`, are not column ids.
+_ID_RE = re.compile(r"(?<=[^\s=\[(,])#(\d+)L?\b")
+# Spark prints a column name unquoted, spaces and punctuation included, so a
+# name runs from the list separator (or ` AS `) to its `#id`.
+_ALIAS_RE = re.compile(r" AS (?P<name>[^,\[\]()]+?)#(?P<id>\d+)L?$")
+_PLAIN_ATTR_RE = re.compile(r"(?P<name>[^,\[\]()]+?)#(?P<id>\d+)L?")
 # The logical plan a write node prints after its target: `Project [...]`,
 # `Aggregate [...]`, `Relation [...]`. Its list holds the written columns.
-_WRITE_QUERY_RE = re.compile(r", (?P<node>[A-Z]\w*) \[")
+# A straight copy prints `Relation spark_catalog.ns.table[...] parquet`.
+_WRITE_QUERY_RE = re.compile(r", (?P<node>[A-Z]\w*)(?: [\w.`]+)? ?\[")
 # Spark prints at most `spark.sql.debug.maxToStringFields` (default 25) items
 # of a list and ends it with `... 155 more fields`.
 _HIDDEN_FIELDS_RE = re.compile(r"^\.\.\. (?P<count>\d+) more fields$")
@@ -36,7 +40,19 @@ _STACK_RE = re.compile(r"stack\((?P<args>.*)\)")
 _CACHED_RELATION_RE = re.compile(r"InMemoryRelation \((?P<num>\d+)\)")
 _TREE_CHILD_RE = re.compile(r"\((?P<num>\d+)\)(?:,.*)?$")
 # Nodes that only pass rows through keep their input column ids.
-_SCAN_NODE = "Scan"
+_SCAN_NODE_SUFFIX = "Scan"
+_UNION_RE = re.compile(r"(?P<marker>[+:]- )?(?:\* )?Union \((?P<num>\d+)\)")
+_TREE_MARKERS = (":- ", "+- ")
+# How a write prints its query: the list that holds the written columns.
+# `Aggregate [keys], [outputs]` lists its outputs second; a Sort or Filter at
+# the top prints no column list, so its columns are not guessed.
+_WRITE_QUERY_LIST = {
+    "Project": 0,
+    "Relation": 0,
+    "LogicalRDD": 0,
+    "Window": 0,
+    "Aggregate": 1,
+}
 _GENERATE_NODE = "Generate"
 
 # Output column -> the (source table, source column) pairs it is computed from.
@@ -98,6 +114,16 @@ def _named_column(item: str) -> Optional[Tuple[str, int, Optional[Set[int]]]]:
     return None
 
 
+def _attributes(listing: str) -> List[Tuple[str, int]]:
+    """``a#1, b c#2L`` -> [("a", 1), ("b c", 2)]."""
+    found: List[Tuple[str, int]] = []
+    for item in _split_top_level(listing):
+        attr = _PLAIN_ATTR_RE.fullmatch(item)
+        if attr:
+            found.append((attr.group("name"), int(attr.group("id"))))
+    return found
+
+
 def _scan_table(header: str, body: str) -> Optional[SparkTableRef]:
     location = re.search(r"^Location: \w+ ?\[(?P<paths>[^\]]+)\]", body, re.M)
     if location is None:
@@ -128,7 +154,7 @@ class _SessionColumns:
         for m in _NODE_RE.finditer(plan):
             node, body = m.group("node"), m.group("body")
             header = plan[m.start() : plan.find("\n", m.start())]
-            if node == _SCAN_NODE:
+            if node.endswith(_SCAN_NODE_SUFFIX):
                 self._read_scan(header, body)
             elif node == _GENERATE_NODE:
                 self._read_generate(body)
@@ -136,14 +162,15 @@ class _SessionColumns:
                 self._read_aliases(body)
                 self._read_aggregate(body)
         self._read_cached_relations(plan, nodes)
+        self._read_unions(plan, nodes)
 
     def _read_scan(self, header: str, body: str) -> None:
         table = _scan_table(header, body)
         output = _field(body, "Output")
         if table is None or output is None:
             return
-        for attr in _ATTR_RE.finditer(output):
-            self.leaves.setdefault(int(attr.group("id")), (table, attr.group("name")))
+        for name, column_id in _attributes(output):
+            self.leaves.setdefault(column_id, (table, name))
 
     def _read_aliases(self, body: str) -> None:
         for name in ("Arguments", "Output", "Results"):
@@ -166,8 +193,10 @@ class _SessionColumns:
             _split_top_level(functions), _split_top_level(attributes), strict=False
         ):
             refs = [int(i) for i in _ID_RE.findall(function)]
-            for i in _ID_RE.findall(attribute):
-                self.depend(int(i), refs)
+            # `sum((a#2 * b#3))#9`: only the last id is the attribute.
+            ids = _ID_RE.findall(attribute)
+            if ids:
+                self.depend(int(ids[-1]), refs)
 
     def _read_generate(self, body: str) -> None:
         arguments = _arguments_line(body)
@@ -176,7 +205,7 @@ class _SessionColumns:
         parts = _split_top_level(arguments)
         if len(parts) < 4:
             return
-        outputs = [int(m.group("id")) for m in _ATTR_RE.finditer(parts[3])]
+        outputs = [column_id for _, column_id in _attributes(parts[3].strip("[] "))]
         stack = _STACK_RE.fullmatch(parts[0])
         if stack and outputs:
             # stack(n, r1c1, r1c2, r2c1, r2c2, ...): column k takes every
@@ -211,15 +240,54 @@ class _SessionColumns:
             )
             if not renamed or not child_output:
                 continue
-            cached = [int(m.group("id")) for m in _ATTR_RE.finditer(renamed)]
+            cached = [column_id for _, column_id in _attributes(renamed)]
             original = [
                 column[1]
                 for item in _split_top_level(child_output)
                 if (column := _named_column(item)) is not None
             ]
-            if len(cached) == len(original):
-                for cached_id, original_id in zip(cached, original, strict=True):
+            # Spark may cut the relation's list short (`... 40 more fields`)
+            # while printing the child's in full; the printed prefix still lines up.
+            if len(cached) == len(original) or _HIDDEN_FIELDS_RE.match(
+                _split_top_level(renamed)[-1] if renamed else ""
+            ):
+                for cached_id, original_id in zip(cached, original, strict=False):
                     self.depend(cached_id, [original_id])
+
+    def _read_unions(self, plan: str, nodes: Dict[int, Tuple[str, str]]) -> None:
+        # A union's output keeps its first branch's column ids; the other
+        # branches feed the same columns by position.
+        tree = plan.split("\n\n\n", 1)[0].splitlines()
+        for index, line in enumerate(tree):
+            union = _UNION_RE.search(line)
+            if union is None:
+                continue
+            column = union.start("num") - len("Union (")
+            column -= 2 if line[:column].endswith("* ") else 0
+            branches: List[List[int]] = []
+            for child_line in tree[index + 1 :]:
+                if len(child_line) <= column or child_line[:column].strip():
+                    break
+                if child_line[column : column + 3] not in _TREE_MARKERS:
+                    continue
+                child = _TREE_CHILD_RE.search(child_line)
+                child_node = nodes.get(int(child.group("num"))) if child else None
+                listing = child_node and (
+                    _field(child_node[1], "Output")
+                    or _field(child_node[1], "Arguments")
+                )
+                branches.append(
+                    [
+                        c[1]
+                        for item in _split_top_level(listing or "")
+                        if (c := _named_column(item)) is not None
+                    ]
+                )
+            if len(branches) < 2:
+                continue
+            for other in branches[1:]:
+                for first_id, other_id in zip(branches[0], other, strict=False):
+                    self.depend(first_id, [other_id])
 
     def resolve(self, column_id: int) -> Set[Tuple[SparkTableRef, str]]:
         found: Set[Tuple[SparkTableRef, str]] = set()
@@ -232,17 +300,21 @@ class _SessionColumns:
             seen.add(current)
             if current in self.leaves:
                 found.add(self.leaves[current])
-                continue
+            # A union's first branch can be a scan: its columns are leaves
+            # that also take the other branches' columns as sources.
             pending.extend(self.sources.get(current, ()))
         return found
 
 
 def _write_nodes(plan: str) -> Iterator[str]:
     for m in _NODE_RE.finditer(plan):
-        if _CATALOG_WRITE_RE.fullmatch(m.group("node")):
-            arguments = _arguments_line(m.group("body"))
-            if arguments:
-                yield arguments
+        arguments = _arguments_line(m.group("body"))
+        # A datasource write (`df.write.save(path)`) names its sink by `path=`.
+        if arguments and (
+            _CATALOG_WRITE_RE.fullmatch(m.group("node"))
+            or _WRITE_PATH_RE.search(arguments)
+        ):
+            yield arguments
 
 
 def _path_targets(arguments: str) -> Set[SparkTableRef]:
@@ -261,11 +333,19 @@ def _written_columns(arguments: str) -> Tuple[List[Tuple[str, Set[int]]], int]:
     """Each written column with the ids it is computed from, and how many
     columns Spark left out of the printed plan."""
     query = _WRITE_QUERY_RE.search(arguments)
-    if query is None:
+    if query is None or query.group("node") not in _WRITE_QUERY_LIST:
         return [], 0
+    listing = _bracket_body(arguments, query.end() - 1)
+    for _ in range(_WRITE_QUERY_LIST[query.group("node")]):
+        rest = arguments[query.end() + len(listing) + 1 :]
+        following = re.match(r"\s*,\s*\[", rest)
+        if following is None:
+            return [], 0
+        start = query.end() + len(listing) + 1 + following.end() - 1
+        listing = _bracket_body(arguments, start)
     columns: List[Tuple[str, Set[int]]] = []
     hidden = 0
-    for item in _split_top_level(_bracket_body(arguments, query.end() - 1)):
+    for item in _split_top_level(listing):
         more = _HIDDEN_FIELDS_RE.match(item)
         if more:
             hidden += int(more.group("count"))

@@ -396,15 +396,16 @@ source:
 
 ##### Column-Level Lineage from Notebooks
 
-With `include_notebook_column_lineage` (on by default, used only when `include_notebook_execution` is on), each notebook job also carries column-level lineage, read from the same Spark plans as the table lineage. Spark gives every column an id that stays the same across a notebook run, so a written column is followed back through the run's earlier steps to the table columns it comes from: renames, casts and other expressions, aggregates, window functions, unpivots (`stack`) and cached DataFrames. No notebook code is parsed.
+With `include_notebook_column_lineage` (on by default, used only when `include_notebook_execution` is on), each notebook job also carries column-level lineage, read from the same Spark plans as the table lineage. Spark gives every column an id that stays the same across a notebook run, so a written column is followed back through the run's earlier steps to the table columns it comes from: renames, casts and other expressions, aggregates, window functions, unions, unpivots (`stack`) and cached DataFrames. No notebook code is parsed.
 
 A column gets no column lineage when:
 
 - it is built only from literals;
 - it comes from data that was never read from a table, such as `createDataFrame` or pandas;
-- it is computed in a part of the write's query that Spark does not print.
+- it is computed in a part of the write's query that Spark does not print, such as a write whose query ends in a sort or filter;
+- the table is written by path (`df.write.save("Tables/...")`) rather than by name: Spark does not print the query of a path write, so these tables get table lineage only.
 
-Column edges only name tables that are already table-level inputs of the job.
+A table that only feeds columns is still added as a table-level input of the job.
 
 ###### Getting Lineage for More Than 25 Columns
 

@@ -27,6 +27,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import (
     FabricJobInstance,
+    FabricSparkSession,
     ItemJobStatus,
     WorkspaceKey,
 )
@@ -356,6 +357,35 @@ class NotebookProcessEmitter:
             lambda urn: urn == flow_urn or urn.startswith(prefix),
         )
 
+    def _read_session_columns(
+        self,
+        nb: PendingNotebook,
+        session: FabricSparkSession,
+        plans: List[str],
+        resolve_catalog: Optional[CatalogResolver],
+        raw_columns: Dict[SparkTableRef, Dict[str, Set[Tuple[SparkTableRef, str]]]],
+        hidden_columns: Dict[SparkTableRef, int],
+    ) -> None:
+        try:
+            session_columns, hidden = extract_column_lineage(plans, resolve_catalog)
+        except Exception as e:
+            # Column lineage is extra: the run's table lineage stands.
+            self._report.warning(
+                title="Failed to Read Spark Column Lineage",
+                message="Could not trace a Spark run's columns. Its table "
+                "lineage is kept.",
+                context=f"notebook={nb.display_name}, app={session.application_id}",
+                exc=e,
+                log=False,
+            )
+            return
+        for output, by_column in session_columns.items():
+            table_columns = raw_columns.setdefault(output, {})
+            for column, sources in by_column.items():
+                table_columns.setdefault(column, set()).update(sources)
+        for output, count in hidden.items():
+            hidden_columns[output] = max(hidden_columns.get(output, 0), count)
+
     def _spark_lineage(
         self, nb: PendingNotebook
     ) -> Tuple[
@@ -442,31 +472,14 @@ class NotebookProcessEmitter:
             ).items():
                 raw.setdefault(output, set()).update(inputs)
             if self._include_column_lineage:
-                session_columns, hidden = extract_column_lineage(
-                    plans.plans, resolve_catalog
+                self._read_session_columns(
+                    nb,
+                    session,
+                    plans.plans,
+                    resolve_catalog,
+                    raw_columns,
+                    hidden_columns,
                 )
-                for output, by_column in session_columns.items():
-                    table_columns = raw_columns.setdefault(output, {})
-                    for column, sources in by_column.items():
-                        table_columns.setdefault(column, set()).update(sources)
-                for output, count in hidden.items():
-                    hidden_columns[output] = max(hidden_columns.get(output, 0), count)
-
-        if hidden_columns:
-            self._report.warning(
-                title="Spark Plan Columns Not Printed",
-                message="Spark prints only the first spark.sql.debug.maxToStringFields "
-                "columns of a write (25 by default), so the rest have no column "
-                "lineage. Raise that setting in the notebook's Spark environment.",
-                context=f"notebook={nb.display_name}, tables="
-                + ", ".join(
-                    f"{self._output_label(ref)} (+{count})"
-                    for ref, count in sorted(
-                        hidden_columns.items(), key=lambda kv: self._job_id(kv[0])
-                    )
-                ),
-                log=False,
-            )
 
         if unresolved:
             # A write whose target is unknown may be one an earlier run's job
@@ -479,6 +492,13 @@ class NotebookProcessEmitter:
                 context=f"notebook={nb.display_name}, targets="
                 + ", ".join(f"{w}/{i}" for w, i in sorted(unresolved)),
                 log=False,
+            )
+
+        # Column ids are exact, so a table a column comes from is an input even
+        # when the order-aware table attribution reset before reaching it.
+        for output, by_column in raw_columns.items():
+            raw.setdefault(output, set()).update(
+                ref for sources in by_column.values() for ref, _ in sources
             )
 
         # Case/space variants of one output table normalize to a single URN and
@@ -501,6 +521,29 @@ class NotebookProcessEmitter:
             }
             lineage[output] = sorted(input_urns - {output_urn})
 
+        hidden_by_urn: Dict[str, Tuple[SparkTableRef, int]] = {}
+        for output, count in hidden_columns.items():
+            urn = output.to_urn(
+                self._env, self._platform_instance, self._normalize_name
+            )
+            ref, seen = hidden_by_urn.get(urn, (output, 0))
+            hidden_by_urn[urn] = (ref, max(seen, count))
+        if hidden_by_urn:
+            self._report.warning(
+                title="Spark Plan Columns Not Printed",
+                message="Spark prints only the first spark.sql.debug.maxToStringFields "
+                "columns of a write (25 by default), so the rest have no column "
+                "lineage. Raise that setting in the notebook's Spark environment.",
+                context=f"notebook={nb.display_name}, tables="
+                + ", ".join(
+                    f"{self._output_label(ref)} (+{count})"
+                    for ref, count in sorted(
+                        hidden_by_urn.values(), key=lambda kv: self._job_id(kv[0])
+                    )
+                ),
+                log=False,
+            )
+
         # Columns are merged onto the same canonical output ref the table
         # lineage uses, so case variants of one table share one job.
         columns: Dict[SparkTableRef, _ColumnSources] = {}
@@ -511,13 +554,15 @@ class NotebookProcessEmitter:
             if output_urn not in merged:
                 continue
             output_columns = columns.setdefault(merged[output_urn][0], {})
+            # Column names are normalized the way the source names schema
+            # fields, so the edges land on the ingested columns.
             for column, sources in by_column.items():
-                output_columns.setdefault(column, set()).update(
+                output_columns.setdefault(self._normalize_name(column), set()).update(
                     (
                         ref.to_urn(
                             self._env, self._platform_instance, self._normalize_name
                         ),
-                        source_column,
+                        self._normalize_name(source_column),
                     )
                     for ref, source_column in sources
                 )

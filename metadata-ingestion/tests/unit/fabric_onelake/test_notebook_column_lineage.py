@@ -171,3 +171,105 @@ def test_a_path_write_uses_its_sink_as_the_target() -> None:
     lineage, _ = extract_column_lineage([_READ_ORDERS, write])
 
     assert _sources(lineage, "id") == {("orders", "order_id")}
+
+
+def test_each_aggregate_result_traces_to_its_own_function() -> None:
+    aggregated = (
+        "== Physical Plan ==\nHashAggregate (2)\n\n\n"
+        + _scan(1, "Tables/silver/orders", "cust_id#3L, amount#2, order_id#1L")
+        + "(2) HashAggregate\n"
+        "Keys [1]: [cust_id#3L]\n"
+        "Functions [2]: [sum(amount#2), count(order_id#1L)]\n"
+        "Aggregate Attributes [2]: [sum(amount#2)#30, count(order_id#1L)#32L]\n"
+        "Results [3]: [cust_id#3L, sum(amount#2)#30 AS total#31, "
+        "count(order_id#1L)#32L AS orders#33L]\n"
+    )
+    write = _catalog_write("Project [cust_id#3L, total#31, orders#33L]")
+
+    lineage, _ = extract_column_lineage([aggregated, write], _resolve)
+
+    assert _sources(lineage, "total") == {("orders", "amount")}
+    assert _sources(lineage, "orders") == {("orders", "order_id")}
+
+
+def test_a_write_query_topped_by_an_aggregate_reads_its_output_list() -> None:
+    write = _catalog_write(
+        "Aggregate [cust_id#3L], [cust_id#3L, sum(amount#2) AS total#31]"
+    )
+
+    lineage, _ = extract_column_lineage([_READ_ORDERS, write], _resolve)
+
+    assert set(lineage[GOLD]) == {"cust_id", "total"}
+    assert _sources(lineage, "total") == {("orders", "amount")}
+
+
+def test_a_write_query_topped_by_a_sort_names_no_columns() -> None:
+    write = _catalog_write("Sort [order_id#1L ASC NULLS FIRST], true")
+
+    lineage, _ = extract_column_lineage([_READ_ORDERS, write], _resolve)
+
+    assert GOLD not in lineage
+
+
+def test_column_names_with_spaces_are_kept_whole() -> None:
+    write = _catalog_write("Project [order_id#1L AS order id#10L, amount#2]")
+
+    lineage, _ = extract_column_lineage([_READ_ORDERS, write], _resolve)
+
+    assert _sources(lineage, "order id") == {("orders", "order_id")}
+
+
+def test_a_union_feeds_its_columns_from_every_branch() -> None:
+    union = (
+        "== Physical Plan ==\nUnion (3)\n:- Scan parquet (1)\n+- Scan parquet (2)\n\n\n"
+        + _scan(1, "Tables/silver/orders", "order_id#1L, amount#2")
+        + _scan(2, "Tables/silver/customers", "cust_id#20L, region#21")
+        + "(3) Union\n"
+    )
+    write = _catalog_write("Project [order_id#1L, amount#2]")
+
+    lineage, _ = extract_column_lineage([union, write], _resolve)
+
+    assert _sources(lineage, "order_id") == {
+        ("orders", "order_id"),
+        ("customers", "cust_id"),
+    }
+    assert _sources(lineage, "amount") == {
+        ("orders", "amount"),
+        ("customers", "region"),
+    }
+
+
+def test_a_cached_relation_with_hidden_columns_maps_the_printed_ones() -> None:
+    cached = (
+        "== Physical Plan ==\n"
+        "InMemoryTableScan (1)\n"
+        "   +- InMemoryRelation (2)\n"
+        "         +- * Project (4)\n"
+        "            +- Scan parquet (3)\n\n\n"
+        "(1) InMemoryTableScan\nOutput: []\n\n"
+        "(2) InMemoryRelation\n"
+        "Arguments: [oid#40L, amt#41, ... 3 more fields], "
+        "StorageLevel(disk, memory, 1 replicas)\n\n"
+        + _scan(3, "Tables/silver/orders", "order_id#5L, amount#6")
+        + "(4) Project [codegen id : 1]\n"
+        "Output [2]: [order_id#5L, amount#6]\n"
+        "Input [2]: [order_id#5L, amount#6]\n"
+    )
+    write = _catalog_write("Project [oid#40L, amt#41]")
+
+    lineage, _ = extract_column_lineage([cached, write], _resolve)
+
+    assert _sources(lineage, "oid") == {("orders", "order_id")}
+    assert _sources(lineage, "amt") == {("orders", "amount")}
+
+
+def test_ids_that_are_not_columns_are_ignored() -> None:
+    write = _catalog_write(
+        "Project [order_id#1L, scalar-subquery#9 [id=#45] AS latest#12]"
+    )
+
+    lineage, _ = extract_column_lineage([_READ_ORDERS, write], _resolve)
+
+    assert _sources(lineage, "order_id") == {("orders", "order_id")}
+    assert "latest" not in lineage[GOLD]
