@@ -337,6 +337,14 @@ jobs:
           python ./.github/scripts/check_python_package.py
           ./gradlew :smoke-test:pythonLint
 
+      - name: Report new smoke test duplicates
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/jscpd-dup-check
+
+      - name: Test smoke duplication reporting
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test_smoke_duplicates.sh
+
   python-lint:
     name: python-lint
     runs-on: ${{ needs.setup.outputs.default-runner }}
