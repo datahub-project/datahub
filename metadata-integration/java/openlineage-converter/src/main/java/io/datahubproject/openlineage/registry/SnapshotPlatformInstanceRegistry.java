@@ -43,6 +43,12 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
           serverVersion,
           ConnectionKeys.NORMALIZER_VERSION);
     }
+    if (!snapshot.optBoolean("complete", true)) {
+      log.warn(
+          "The DataHub token may read only some platform instance claims, so connections whose"
+              + " claim it cannot read do not resolve. Grant it READ on every"
+              + " dataPlatformConnection to resolve them all.");
+    }
     Map<String, Claim> claims = new HashMap<>();
     int otherVersion = 0;
     JSONArray entries = snapshot.optJSONArray("entries");
@@ -50,9 +56,7 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
       JSONObject entry = entries.getJSONObject(i);
       String platform = entry.optString("platform", null);
       String key = entry.optString("key", null);
-      if (platform != null
-          && key != null
-          && !isWithdrawn(nullableString(entry, "state"), nullableString(entry, "instance"))) {
+      if (platform != null && key != null) {
         claims.put(
             index(platform, key),
             new Claim(
@@ -157,14 +161,6 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
 
   private static String instanceText(@Nullable String instance) {
     return instance == null ? "no instance" : instance;
-  }
-
-  /**
-   * A retired claim with no instance: the pipeline that claimed the connection dropped its
-   * platform_instance, so the claim no longer says anything and resolves like no claim at all.
-   */
-  public static boolean isWithdrawn(@Nullable String state, @Nullable String instance) {
-    return "RETIRED".equals(state) && instance == null;
   }
 
   @Nonnull

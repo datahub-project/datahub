@@ -8,6 +8,7 @@ import static org.testng.Assert.assertTrue;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry.Claim;
 import java.util.List;
 import java.util.Optional;
@@ -55,6 +56,7 @@ public class CachedPlatformInstanceRegistryTest {
             .platform("postgres")
             .state("RETIRED")
             .claimedBy(List.of())
+            .resolution(Resolution.WITHDRAWN)
             .build();
     when(cache.getClaims()).thenReturn(List.of(withdrawn));
 
@@ -68,7 +70,9 @@ public class CachedPlatformInstanceRegistryTest {
   public void testAConflictedClaimResolvesLikeNoClaim() {
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
     PlatformInstanceRegistryCache.Claim conflicted =
-        claim("postgres://pg.internal:5432", "pg_core").toBuilder().conflicted(true).build();
+        claim("postgres://pg.internal:5432", "pg_core").toBuilder()
+            .resolution(Resolution.CONFLICTED)
+            .build();
     when(cache.getClaims()).thenReturn(List.of(conflicted));
 
     assertTrue(
@@ -86,13 +90,12 @@ public class CachedPlatformInstanceRegistryTest {
         claim("postgres://pg-off.internal:5432", "pg_core").toBuilder()
             .claimedBy(List.of("analytics"))
             .conflicts(finance)
-            .disputed(true)
-            .conflicted(true)
+            .resolution(Resolution.CONFLICTED)
             .build();
     PlatformInstanceRegistryCache.Claim disputed =
         claim("postgres://pg.internal:5432", "pg_core").toBuilder()
             .conflicts(finance)
-            .disputed(true)
+            .resolution(Resolution.RESOLVES_DISPUTED)
             .build();
     when(cache.getClaims()).thenReturn(List.of(off, disputed));
     CachedPlatformInstanceRegistry registry = new CachedPlatformInstanceRegistry(cache);
