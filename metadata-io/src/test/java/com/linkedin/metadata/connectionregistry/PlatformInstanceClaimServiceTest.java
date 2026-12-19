@@ -599,4 +599,35 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(removedAlias.outcome(), ClaimOutcome.UNAUTHORIZED);
     assertEquals(writes.size(), written);
   }
+
+  @Test
+  public void testAnAliasOfAServerTheCallerMayNotReadLooksUnclaimed() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent missing = intent("postgres://pg-none.internal:5432", "prod_a");
+    run("sf-prod", true, target);
+    int written = writes.size();
+    ClaimAuthorizer updateOnly =
+        new ClaimAuthorizer() {
+          @Override
+          public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+            return true;
+          }
+
+          @Override
+          public boolean mayRead(OperationContext caller, Urn connection) {
+            return false;
+          }
+        };
+
+    ClaimOutcome unreadable =
+        service.addAlias(CALLER, updateOnly, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+    ClaimOutcome absent =
+        service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, missing.connectionUrn());
+
+    assertEquals(unreadable.outcome(), "REJECTED");
+    assertEquals(
+        unreadable.rejected().replace(target.connectionUrn().toString(), "<target>"),
+        absent.rejected().replace(missing.connectionUrn().toString(), "<target>"));
+    assertEquals(writes.size(), written);
+  }
 }

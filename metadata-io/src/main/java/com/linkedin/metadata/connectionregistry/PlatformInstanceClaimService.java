@@ -281,18 +281,21 @@ public class PlatformInstanceClaimService {
     }
     Urn urn = new ClaimIntent(platform, namespace, null, null, List.of()).connectionUrn();
     try {
-      if (isRemoved(urn) || isRemoved(target)) {
+      if (isRemoved(urn)) {
         return ClaimOutcome.refused(
-            namespace,
-            ClaimOutcome.DELETED,
-            isRemoved(urn)
-                ? "the address's claim is soft-deleted"
-                : "the alias target's claim is soft-deleted");
+            namespace, ClaimOutcome.DELETED, "the address's claim is soft-deleted");
+      }
+      if (authorizer.mayRead(caller, target) && isRemoved(target)) {
+        return ClaimOutcome.refused(
+            namespace, ClaimOutcome.DELETED, "the alias target's claim is soft-deleted");
       }
       if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
         return ClaimOutcome.refused(namespace, ClaimOutcome.UNAUTHORIZED, null);
       }
-      DataPlatformConnectionInfo targetInfo = read(target);
+      // A target the caller may not see is treated as unclaimed, so the answer tells them
+      // nothing about it: neither that it exists nor its address.
+      DataPlatformConnectionInfo targetInfo =
+          authorizer.mayRead(caller, target) ? read(target) : null;
       Written written =
           write(
               caller,
