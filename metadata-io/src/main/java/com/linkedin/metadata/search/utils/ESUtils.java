@@ -13,6 +13,7 @@ import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.opensearch.core.rest.RestStatus.TOO_MANY_REQUESTS;
 
 import com.datahub.context.OperationFingerprint;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.MapDataSchema;
@@ -438,7 +439,13 @@ public class ESUtils {
       @Nonnull OperationContext opContext,
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain) {
     return buildFilterMap(
-        filter, isTimeseries, searchableFieldTypes, opContext, queryFilterRewriteChain, null);
+        filter,
+        isTimeseries,
+        searchableFieldTypes,
+        opContext,
+        queryFilterRewriteChain,
+        null,
+        List.of());
   }
 
   @Nonnull
@@ -448,7 +455,8 @@ public class ESUtils {
       final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
       @Nonnull OperationContext opContext,
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
-      @Nullable SearchFieldResolver v3FieldResolver) {
+      @Nullable SearchFieldResolver v3FieldResolver,
+      @Nonnull List<String> entityNames) {
     return filterMap(
         ESUtils.buildFilterQuery(
             filter,
@@ -456,7 +464,8 @@ public class ESUtils {
             searchableFieldTypes,
             opContext,
             queryFilterRewriteChain,
-            v3FieldResolver));
+            v3FieldResolver,
+            entityNames));
   }
 
   /**
@@ -506,7 +515,13 @@ public class ESUtils {
       @Nonnull OperationContext opContext,
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain) {
     return buildFilterQuery(
-        filter, isTimeseries, searchableFieldTypes, opContext, queryFilterRewriteChain, null);
+        filter,
+        isTimeseries,
+        searchableFieldTypes,
+        opContext,
+        queryFilterRewriteChain,
+        null,
+        List.of());
   }
 
   @Nonnull
@@ -516,7 +531,32 @@ public class ESUtils {
       final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
       @Nonnull OperationContext opContext,
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
-      @Nullable SearchFieldResolver v3FieldResolver) {
+      @Nullable SearchFieldResolver v3FieldResolver,
+      @Nonnull List<String> entityNames) {
+    return buildFilterQuery(
+        filter,
+        isTimeseries,
+        searchableFieldTypes,
+        opContext,
+        queryFilterRewriteChain,
+        v3FieldResolver,
+        resolveNonLatestAdmittedStageUrns(opContext, entityNames));
+  }
+
+  /**
+   * Builds the filter query with the hidden stages already resolved for the searched entity types.
+   * Superseded versions in these stages are admitted only when the caller asks for hidden stages.
+   */
+  @VisibleForTesting
+  @Nonnull
+  static BoolQueryBuilder buildFilterQuery(
+      @Nullable Filter filter,
+      boolean isTimeseries,
+      final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
+      @Nonnull OperationContext opContext,
+      @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
+      @Nullable SearchFieldResolver v3FieldResolver,
+      @Nonnull Set<String> hiddenLifecycleStageUrns) {
     BoolQueryBuilder finalQueryBuilder = QueryBuilders.boolQuery();
     // No early return on a null filter: unfiltered searches still need the latest-version clause.
     if (filter != null) {
@@ -565,7 +605,17 @@ public class ESUtils {
         opContext.getSearchContext().getSearchFlags().isFilterNonLatestVersions())) {
       BoolQueryBuilder filterNonLatestVersions =
           ESUtils.buildFilterNonLatestEntities(
-              opContext, queryFilterRewriteChain, searchableFieldTypes);
+              opContext,
+              queryFilterRewriteChain,
+              searchableFieldTypes,
+              Boolean.TRUE.equals(
+                      opContext
+                          .getSearchContext()
+                          .getSearchFlags()
+                          .isIncludeHiddenLifecycleStages())
+                  ? hiddenLifecycleStageUrns
+                  : Collections.emptySet(),
+              v3FieldResolver != null);
       finalQueryBuilder.must(filterNonLatestVersions);
     }
     if (!finalQueryBuilder.should().isEmpty()) {
@@ -1929,7 +1979,12 @@ public class ESUtils {
       @Nullable Filter filter,
       @Nonnull BoolQueryBuilder filterQuery) {
     return applyDefaultSearchFilters(
-        opContext, entityNames, filter, filterQuery, resolveHiddenStageUrns(entityNames), null);
+        opContext,
+        entityNames,
+        filter,
+        filterQuery,
+        resolveExcludedHiddenStageUrns(opContext, entityNames),
+        null);
   }
 
   @Nonnull
@@ -1944,8 +1999,21 @@ public class ESUtils {
         entityNames,
         filter,
         filterQuery,
-        resolveHiddenStageUrns(entityNames),
+        resolveExcludedHiddenStageUrns(opContext, entityNames),
         entityIndexConfiguration);
+  }
+
+  /**
+   * Hidden stages the default filters exclude. Callers that ask for hidden stages exclude none, so
+   * the lookup is skipped for them; only the non-latest clause needs the set, and resolves it.
+   */
+  @Nonnull
+  private static Set<String> resolveExcludedHiddenStageUrns(
+      @Nonnull OperationContext opContext, @Nonnull List<String> entityNames) {
+    return Boolean.TRUE.equals(
+            opContext.getSearchContext().getSearchFlags().isIncludeHiddenLifecycleStages())
+        ? Collections.emptySet()
+        : resolveHiddenStageUrns(entityNames);
   }
 
   @Nonnull
@@ -2030,10 +2098,30 @@ public class ESUtils {
     }
   }
 
+  /**
+   * Stages whose superseded versions must stay visible: the stages a caller asked to see despite
+   * their hidden flag. These are the same hidden stages {@link #filterSoftDeletedAndHiddenStages}
+   * uses, but an explicit {@code lifecycleStage} filter is deliberately ignored here: it narrows
+   * the results elsewhere and must not widen which superseded versions are admitted. With no entity
+   * names, only stages hidden for every entity type are admitted. Empty by default, so superseded
+   * versions stay hidden.
+   */
+  @Nonnull
+  public static Set<String> resolveNonLatestAdmittedStageUrns(
+      @Nonnull OperationContext opContext, @Nonnull List<String> entityNames) {
+    final SearchFlags searchFlags = opContext.getSearchContext().getSearchFlags();
+    if (Boolean.TRUE.equals(searchFlags.isIncludeHiddenLifecycleStages())) {
+      return resolveHiddenStageUrns(entityNames);
+    }
+    return Collections.emptySet();
+  }
+
   public static BoolQueryBuilder buildFilterNonLatestEntities(
       OperationContext opContext,
       QueryFilterRewriteChain queryFilterRewriteChain,
-      Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes) {
+      Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
+      Set<String> admittedStageUrns,
+      boolean readV3) {
     ConjunctiveCriterion isLatestCriterion = new ConjunctiveCriterion();
     CriterionArray isLatestCriterionArray = new CriterionArray();
     isLatestCriterionArray.add(
@@ -2054,7 +2142,21 @@ public class ESUtils {
             searchableFieldTypes,
             opContext,
             queryFilterRewriteChain);
-    return QueryBuilders.boolQuery().should(isLatest).should(isNotVersioned).minimumShouldMatch(1);
+    final BoolQueryBuilder nonLatest =
+        QueryBuilders.boolQuery().should(isLatest).should(isNotVersioned).minimumShouldMatch(1);
+    if (!admittedStageUrns.isEmpty()) {
+      // A hidden-stage version is flagged isLatest=false while a visible version supersedes it;
+      // callers that ask for hidden stages still need to see it. V3 stores the raw stage URN on
+      // the keyword root; V2 stores it on .keyword.
+      nonLatest.should(
+          QueryBuilders.boolQuery()
+              .filter(QueryBuilders.termQuery(IS_LATEST_FIELD_NAME, false))
+              .filter(
+                  QueryBuilders.termsQuery(
+                      readV3 ? LIFECYCLE_STAGE : LIFECYCLE_STAGE + KEYWORD_SUFFIX,
+                      admittedStageUrns)));
+    }
+    return nonLatest;
   }
 
   public static Optional<String> getSystemModifiedAtFieldName(
