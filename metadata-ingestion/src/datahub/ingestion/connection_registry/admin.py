@@ -4,17 +4,14 @@ is a thin layer over these; they return plain results and raise RegistryAdminErr
 with a message fit to show the operator."""
 
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional, Protocol
+from typing import Dict, List, Optional, Protocol, Sequence, Type
 
-from datahub.configuration.common import OperationalError
+from datahub.emitter.mce_builder import Aspect
 from datahub.ingestion.connection_registry.claims import (
-    ClaimsGraph,
     Resolution as ClaimResolution,
     claimants,
     disagreeing,
-    release_pipeline_claim,
     resolution as claim_resolution,
-    server_identity,
 )
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
@@ -22,11 +19,13 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
 )
 from datahub.ingestion.graph.client import (
+    PlatformInstanceRunResult,
     PlatformInstanceSnapshot,
     PlatformInstanceSnapshotEntry,
     StoredConnectionClaim,
 )
 from datahub.metadata.schema_classes import (
+    DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
 )
@@ -40,12 +39,24 @@ NO_KEY = (
 )
 
 
-class AdminGraph(ClaimsGraph, Protocol):
+class AdminGraph(Protocol):
     """The part of ``DataHubGraph`` the registry actions use."""
+
+    def get_aspect(
+        self, entity_urn: str, aspect_type: Type[Aspect], version: int = 0
+    ) -> Optional[Aspect]: ...
+
+    def get_platform_instance_snapshot(
+        self, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[PlatformInstanceSnapshot]: ...
 
     def get_platform_instance_claims(
         self, include_soft_deleted: bool = False
     ) -> Optional[List[StoredConnectionClaim]]: ...
+
+    def release_platform_instance_pipeline(
+        self, pipeline: str, connections: Optional[List[str]] = None
+    ) -> Optional[PlatformInstanceRunResult]: ...
 
 
 class RegistryAdminError(Exception):
@@ -137,15 +148,30 @@ def claim_row(
         state=str(info.state),
         origin=str(info.origin),
         claimed_by=claimants(info),
-        fingerprints=server_identity(info),
+        fingerprints=_server_fingerprints(info),
         deleted=deleted,
         conflicts={p.pipeline: instance_id(p.instance) for p in disagreeing(info)},
         resolution=claim_resolution(info).value,
     )
 
 
+def _server_fingerprints(info: DataPlatformConnectionInfoClass) -> List[str]:
+    """The server a claim names, for display: the fingerprints stated with a manual
+    claim, otherwise every one its holders read."""
+    if info.origin == DataPlatformConnectionClaimOriginClass.MANUAL:
+        return list(info.fingerprints)
+    return sorted(
+        {
+            fingerprint
+            for participant in info.participants
+            if participant.instance == info.instance
+            for fingerprint in participant.fingerprints
+        }
+    )
+
+
 def _stored_claim_row(graph: AdminGraph, urn: str) -> Optional[ClaimRow]:
-    info, _ = graph.get_aspect_with_version(urn, DataPlatformConnectionInfoClass)
+    info = graph.get_aspect(urn, DataPlatformConnectionInfoClass)
     if info is None:
         return None
     status = graph.get_aspect(urn, StatusClass)
@@ -287,30 +313,34 @@ def _normalizer_mismatch(snapshot: Optional[PlatformInstanceSnapshot]) -> Option
 def release_pipeline(
     graph: AdminGraph, address: str, pipeline: str, platform: Optional[str]
 ) -> ReleaseResult:
-    """Removes PIPELINE from the claim at ADDRESS."""
+    """Takes PIPELINE off the claim at ADDRESS. GMS decides and writes the change, as it
+    does when the pipeline's own run stops presenting the connection."""
     key = connection_key(address, platform)
-    existing, _ = graph.get_aspect_with_version(
-        key.urn, DataPlatformConnectionInfoClass
-    )
-    if existing is None:
+    before = _stored_claim_row(graph, key.urn)
+    if before is None:
         raise RegistryAdminError(f"{key.namespace} has no claim.")
-    before = claim_row(key.urn, existing, deleted=False)
     if pipeline not in before.claimed_by and pipeline not in before.conflicts:
         listed = before.claimed_by + sorted(before.conflicts)
         raise RegistryAdminError(
             f"{pipeline} is not on the claim of {key.namespace}. Pipelines on it: "
             f"{', '.join(listed) or 'none'}."
         )
-    try:
-        released = release_pipeline_claim(graph, key.urn, pipeline)
-    except OperationalError as e:
-        raise RegistryAdminError(f"DataHub refused the release: {e}") from e
-    if released is None:
+    result = graph.release_platform_instance_pipeline(pipeline, [key.urn])
+    if result is None:
+        raise RegistryAdminError(NO_REGISTRY)
+    if result.get("unauthorized"):
+        raise RegistryAdminError(
+            f"You are not allowed to update the claim of {key.namespace}."
+        )
+    if result.get("failed"):
+        raise RegistryAdminError(
+            f"DataHub refused the release: {'; '.join(result['failed'])}"
+        )
+    if not result.get("released") and not result.get("retired"):
         raise RegistryAdminError(
             f"{pipeline} left the claim of {key.namespace} meanwhile."
         )
-    return ReleaseResult(
-        pipeline=pipeline,
-        before=before,
-        after=claim_row(key.urn, released, deleted=False),
-    )
+    after = _stored_claim_row(graph, key.urn)
+    if after is None:
+        raise RegistryAdminError(f"The claim of {key.namespace} is gone.")
+    return ReleaseResult(pipeline=pipeline, before=before, after=after)

@@ -22,6 +22,7 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -261,6 +262,44 @@ public class PlatformInstanceClaimService {
       log.warn("Failed to claim {}", claim.namespace(), e);
       return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.FAILED, e.getMessage());
     }
+  }
+
+  /**
+   * Takes {@code pipeline} off claims for good, as its own run would when it stops presenting them:
+   * for a recipe that was deleted without a last run, which would otherwise hold its claims, or
+   * keep a dispute open, forever.
+   *
+   * @param connections the claims to take it off; null takes it off every claim that lists it, as
+   *     the registry cache last saw them
+   */
+  @Nonnull
+  public RunResult releasePipeline(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull String pipeline,
+      @Nullable List<Urn> connections) {
+    Releases releases = new Releases();
+    List<Urn> targets =
+        connections != null
+            ? connections
+            : cache.getClaims().stream()
+                .filter(claim -> claim.isListing(pipeline))
+                .map(PlatformInstanceRegistryCache.Claim::getUrn)
+                .toList();
+    for (Urn urn : new LinkedHashSet<>(targets)) {
+      if (!authorizer.mayUpdate(caller, urn, true)) {
+        releases.unauthorized().add(urn.toString());
+        continue;
+      }
+      release(caller, urn, pipeline, null, releases);
+    }
+    return new RunResult(
+        List.of(),
+        releases.released(),
+        releases.retired(),
+        releases.failed(),
+        releases.unauthorized(),
+        null);
   }
 
   /**

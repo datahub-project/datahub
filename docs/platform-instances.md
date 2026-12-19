@@ -317,8 +317,8 @@ is refused, so no client can store a claim that breaks these rules.
 - Reporting a run needs the **Edit Entity** privilege on each connection it claims or releases, or
   **Create Entity** for one with no claim yet. Grant them on the `dataPlatformConnection` entity
   type to the ingestion token.
-- A manual claim and `unclaim` also need **Manage Metadata Ingestion**: a manual claim overrides
-  what every recipe says about a server.
+- A manual claim, `unclaim` and `datahub platform-instance release` also need **Manage Metadata
+  Ingestion**: each overrides what a recipe says about a server.
 
 ### Known limitations
 
