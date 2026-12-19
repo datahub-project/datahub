@@ -78,8 +78,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   private long lastLoadFailureMillis;
 
   /**
-   * @param refreshIntervalSeconds how often to reload; 0 or less reloads on demand instead, at
-   *     most once per {@link #ON_DEMAND_MAX_AGE}.
+   * @param refreshIntervalSeconds how often to reload; 0 or less reloads on demand instead, at most
+   *     once per {@link #ON_DEMAND_MAX_AGE}.
    * @param retiredClaimTtlDays days a RETIRED claim keeps resolving after its last write; 0 or less
    *     keeps it forever.
    */
