@@ -1,18 +1,88 @@
 import functools
 import logging
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, List, Optional, Type
 
+from datahub.configuration.common import GraphError
+from datahub.configuration.env_vars import (
+    LookupVersion,
+    get_configured_lookup_version,
+)
+from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
 from datahub.sql_parsing.schema_resolver import (
+    _GMS_LOOKUP_ERRORS,
     SchemaResolver,
     SchemaResolverReport,
 )
 from datahub.utilities.perf_timer import PerfTimer
+from datahub.utilities.urn_aliases.resolver import dataset_aliases_backfilled
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
 
 logger = logging.getLogger(__name__)
+
+
+def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
+    """The version resolvers for `graph` run: the configured one, unless v2 needs the
+    aliases backfill on `graph` and it has not succeeded.
+
+    Without a graph nothing is searched, so the backfill does not matter: v2 decides
+    on the run's own tables. With v2 on, an unreadable marker raises, so a run never
+    silently switches version; in shadow, where v1 answers either way, it runs v1.
+    """
+    configured_version = get_configured_lookup_version()
+    if configured_version == "v1" or graph is None:
+        return configured_version
+    try:
+        backfilled = dataset_aliases_backfilled(graph)
+    except _GMS_LOOKUP_ERRORS as e:
+        if configured_version == "shadow":
+            logger.warning(
+                "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is shadow, but the dataset aliases "
+                f"backfill marker could not be read from DataHub ({e}). Running v1 "
+                "alone: this resolver has no v2 comparison.",
+                exc_info=True,
+            )
+            return "v1"
+        raise GraphError(
+            "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset aliases backfill "
+            f"marker could not be read from DataHub: {e}"
+        ) from e
+    if not backfilled:
+        logger.warning(
+            "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset-aliases-v1 backfill "
+            "has not succeeded on this DataHub. Running SchemaResolver lookup v1."
+        )
+        return "v1"
+    return configured_version
+
+
+def make_schema_resolver(
+    *,
+    platform: str,
+    graph: Optional["DataHubGraph"],
+    platform_instance: Optional[str] = None,
+    env: str = DEFAULT_ENV,
+    report: Optional[SchemaResolverReport] = None,
+    keep_platform_instance_case: bool = False,
+    attach_graph: bool = True,
+    resolver_cls: Type[SchemaResolver] = SchemaResolver,
+) -> SchemaResolver:
+    """A SchemaResolver running the version decided for `graph`.
+
+    `attach_graph=False` builds a resolver that never calls DataHub but still follows
+    the run's version: pass the pipeline's graph for the decision.
+    """
+    return resolver_cls(
+        platform=platform,
+        platform_instance=platform_instance,
+        env=env,
+        graph=graph if attach_graph else None,
+        report=report,
+        keep_platform_instance_case=keep_platform_instance_case,
+        lookup_version=lookup_version_for(graph),
+    )
 
 
 @functools.lru_cache

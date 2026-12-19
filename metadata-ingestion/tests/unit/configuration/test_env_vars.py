@@ -1,9 +1,13 @@
+import logging
 import os
+from typing import Optional
 from unittest.mock import patch
 
 import pytest
 
 from datahub.configuration.env_vars import (
+    LookupVersion,
+    get_configured_lookup_version,
     get_debug,
     get_rest_sink_default_tcp_keepalive,
     get_sql_agg_max_queries_per_downstream,
@@ -122,3 +126,35 @@ def test_get_debug(value: str, expected: bool) -> None:
         assert get_debug() is expected
     with patch.dict(os.environ, {}, clear=True):
         assert get_debug() is False
+
+
+@pytest.mark.parametrize(
+    "value, version",
+    [
+        (None, "v1"),
+        ("", "v1"),
+        ("false", "v1"),
+        ("TRUE", "v2"),
+        ("Shadow", "shadow"),
+    ],
+)
+def test_get_configured_lookup_version(
+    value: Optional[str], version: LookupVersion
+) -> None:
+    env = {} if value is None else {"DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2": value}
+    with patch.dict(os.environ, env, clear=True):
+        assert get_configured_lookup_version() == version
+
+
+@pytest.mark.parametrize("value", ["on", "1", "shadoww"])
+def test_get_configured_lookup_version_warns_and_runs_v1_on_other_values(
+    value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with (
+        patch.dict(
+            os.environ, {"DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2": value}, clear=True
+        ),
+        caplog.at_level(logging.WARNING),
+    ):
+        assert get_configured_lookup_version() == "v1"
+    assert "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2" in caplog.text

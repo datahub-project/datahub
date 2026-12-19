@@ -60,7 +60,7 @@ from datahub.ingestion.graph.filters import (
     RawSearchFilter,
     RawSearchFilterRule,
     RemovedStatusFilter,
-    SearchFilterRule,
+    dataset_key_filters,
     generate_filter,
 )
 from datahub.ingestion.graph.links import make_url_for_urn
@@ -132,6 +132,7 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
 _MISSING_SERVER_ID = "missing"
 _GRAPH_DUMMY_RUN_ID = "__datahub-graph-client"
 # Largest finite 32-bit float; AssertionResult.actualAggValue is stored as one.
@@ -1123,13 +1124,47 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
 
         :return: An iterable of (urn, schema info) tuple that match the filters.
         """
+        for urn, schema_info in self._bulk_fetch_dataset_schemas(
+            platform=platform,
+            platform_instance=platform_instance,
+            env=env,
+            query=query,
+            container=container,
+            status=status,
+            batch_size=batch_size,
+            extraFilters=extraFilters,
+        ):
+            if schema_info is not None:
+                yield urn, schema_info
+
+    def _bulk_fetch_dataset_schemas(
+        self,
+        *,
+        platform: Union[None, str, List[str]] = None,
+        platform_instance: Optional[str] = None,
+        env: Optional[str] = None,
+        query: Optional[str] = None,
+        container: Union[None, str, List[str]] = None,
+        status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
+        batch_size: int = 100,
+        extraFilters: Optional[List[RawSearchFilterRule]] = None,
+        extra_or_filters: Optional[RawSearchFilter] = None,
+    ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
+        """Like `_bulk_fetch_schema_info_by_filter`, but also yields (urn, None) for a
+        dataset without a schema."""
         types = self._get_types(["dataset"])
 
         # Add the query default of * if no query is specified.
         query = query or "*"
 
         orFilters = generate_filter(
-            platform, platform_instance, env, container, status, extraFilters
+            platform,
+            platform_instance,
+            env,
+            container,
+            status,
+            extraFilters,
+            extra_or_filters=extra_or_filters,
         )
 
         graphql_query = textwrap.dedent(
@@ -1179,8 +1214,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         }
 
         for entity in self._scroll_across_entities(graphql_query, variables):
-            if entity.get("schemaMetadata"):
-                yield entity["urn"], entity["schemaMetadata"]
+            yield entity["urn"], entity.get("schemaMetadata") or None
 
     def get_urns_by_filter(
         self,
@@ -1336,21 +1370,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             yield entity["urn"]
 
     def get_dataset_urns_ignoring_case(self, lowercased_urn: str) -> List[str]:
-        """Every stored casing of `lowercased_urn`, which must already be lowercased.
-
-        Matched on `urn` as well as `aliases.lowercasedUrn`: GMS skips the alias for a
-        dataset already equal to its lowercased form, so that one is findable only by urn.
-        """
-        or_filters: RawSearchFilter = [
-            {
-                "and": [
-                    SearchFilterRule(
-                        field=field, condition="EQUAL", values=[lowercased_urn]
-                    ).to_raw()
-                ]
-            }
-            for field in ("lowercasedUrn", "urn")
-        ]
+        """Every stored casing of the dataset whose key is `lowercased_urn`, as
+        `dataset_key_filters` describes it."""
+        or_filters = dataset_key_filters(lowercased_urn)
         # Deduped: matching under both fields would otherwise read as a casing collision.
         return list(
             dict.fromkeys(
