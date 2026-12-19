@@ -842,8 +842,8 @@ def test_gcs_enable_schema_inference_forwarded_to_s3_config():
 
 
 def test_gcs_reports_what_its_s3_source_skipped():
-    # Stale-entity removal reads GCSSource's report, so a bucket the inner S3Source
-    # skipped must be kept there too or it would be soft-deleted.
+    # Stale-entity removal reads GCSSource's report and state provider, so a bucket
+    # the inner S3Source skipped must be kept there too or it would be soft-deleted.
     gcs = GCSSource.create(
         {
             "path_specs": [{"include": "gs://*/data/{table}/*.csv"}],
@@ -874,10 +874,10 @@ def test_gcs_reports_what_its_s3_source_skipped():
         "Nothing ingested after failed listings"
     ]
     assert report.paths_skipped_on_listing_error == 1
-    assert report.is_kept_from_stale_removal(
+    assert gcs.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-a/data/t1,PROD)"
     )
-    assert not report.is_kept_from_stale_removal(
+    assert not gcs.state_provider.stale_removal_keeps.covers(
         "urn:li:dataset:(urn:li:dataPlatform:gcs,bucket-b/data/t1,PROD)"
     )
 

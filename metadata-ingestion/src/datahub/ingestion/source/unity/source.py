@@ -919,16 +919,19 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
     def _preserve_genie_agent_urn(self, urn: str) -> None:
         # A warned space is not emitted, so stale removal would soft-delete it.
-        # Copy the URN forward only when a previous run ingested it. A space
-        # that has never been ingested is not tracked.
-        self._carry_forward_checkpoint_urns(lambda previous: previous == urn)
+        # Only a URN from the previous run is kept; a space never ingested is
+        # not tracked.
+        self.state_provider.keep_from_stale_removal(
+            urn, lambda previous: previous == urn
+        )
 
     def _preserve_all_genie_agent_urns(self) -> None:
         # Genie is the only aiAgent producer in this source, so after a listing
         # failure every previously ingested agent is kept and stale removal for
         # the other entity types still runs.
-        self._carry_forward_checkpoint_urns(
-            lambda previous: guess_entity_type(previous) == AiAgentUrn.ENTITY_TYPE
+        self.state_provider.keep_from_stale_removal(
+            "Genie agents",
+            lambda previous: guess_entity_type(previous) == AiAgentUrn.ENTITY_TYPE,
         )
 
     def _carry_forward_checkpoint_urns(
@@ -937,7 +940,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         """Copy the previous run's URNs that ``keep`` selects into this run's state.
 
         Returns the URNs carried forward, or None when stale removal is off and
-        there is no state to read.
+        there is no state to read. Use ``state_provider.keep_from_stale_removal``
+        instead unless the caller needs that list during the run, as the
+        metric-view mapping does.
         """
         job_id = StaleEntityRemovalHandler.compute_job_id(self.platform)
         # The current checkpoint is None without reading state when stale
