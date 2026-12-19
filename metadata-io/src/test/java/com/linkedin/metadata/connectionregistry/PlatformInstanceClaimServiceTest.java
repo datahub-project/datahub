@@ -440,4 +440,18 @@ public class PlatformInstanceClaimServiceTest {
           }
         };
   }
+
+  @Test
+  public void testACallerWhoMayOnlyCreateCannotJoinAClaimMadeMeanwhile() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    // Another recipe creates the claim between this run's check and its write.
+    beforeNextWrite = () -> run("other", true, claim);
+
+    RunResult result =
+        service.reportRun(
+            CALLER, (caller, connection, exists) -> !exists, "sf-prod", List.of(claim), true, null);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(holders(stored.get(claim.connectionUrn())), List.of("other"));
+  }
 }
