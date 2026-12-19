@@ -146,6 +146,32 @@ def test_kafka_skips_local_broker_addresses() -> None:
     assert report.claims_skipped is None
 
 
+def test_kafka_claims_a_broker_that_advertises_an_ipv6_host() -> None:
+    report = ConnectionClaimReport()
+    metadata = _cluster("Xk2qLmN0", _broker("2001:db8::5", 9092))
+
+    claims = build_kafka_connection_claims(
+        _kafka_config("b1.internal:9092"), metadata, report
+    )
+
+    assert sorted(c.key.namespace for c in claims) == [
+        "kafka://[2001:db8::5]:9092",
+        "kafka://b1.internal:9092",
+    ]
+    assert report.claims_incomplete is None
+
+
+def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
+    # A broker the run cannot key is a key it did not present: releasing on this run
+    # would take that broker's claim away from the cluster.
+    report = ConnectionClaimReport()
+    metadata = _cluster("Xk2qLmN0", _broker("not a host", 9092))
+
+    build_kafka_connection_claims(_kafka_config("b1.internal:9092"), metadata, report)
+
+    assert report.claims_incomplete is not None
+
+
 def test_kafka_without_a_cluster_id_claims_without_a_fingerprint() -> None:
     report = ConnectionClaimReport()
 
