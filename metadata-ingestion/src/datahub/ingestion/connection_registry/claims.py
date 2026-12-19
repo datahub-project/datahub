@@ -982,6 +982,11 @@ def _claim_one(
                 f"{existing.instance or 'no instance'} is {existing.state} with env "
                 f"{existing.env}; this recipe uses env {claim.env}"
             )
+            # The claim is left alone, but this recipe still writes the instance's
+            # tables, so it is compared with the servers already recorded on it.
+            shared_instance.extend(
+                _another_server_on_the_instance(claim, desired, pipeline_name)
+            )
             return None
         if desired.env != claim.env:
             if existing is not None and _precedence(existing.origin) > _precedence(
