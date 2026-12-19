@@ -14,12 +14,13 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, FrozenSet, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
 from datahub.emitter.mce_builder import make_data_platform_urn
 from datahub.ingestion.connection_registry.address_grammar import (
     ORACLE_THIN_PREFIX,
     SPACE,
+    Server,
     UnreadableAddress,
     abs_authority,
     ascii_lower,
@@ -222,11 +223,16 @@ def _authority_kind(platform: str) -> str:
     return _PLATFORMS.authority_kinds.get(platform, "servers")
 
 
-def _is_server_list(authority: str) -> bool:
+def _servers(authority: str) -> Optional[List[Server]]:
+    """``authority`` read as a server list, or None when it is not one."""
     servers = server_list(authority)
-    return servers is not None and all(
-        server.port is None or server.port <= 65535 for server in servers
-    )
+    if servers is None or any(s.port is not None and s.port > 65535 for s in servers):
+        return None
+    return servers
+
+
+def _is_server_list(authority: str) -> bool:
+    return _servers(authority) is not None
 
 
 def _is_plain_authority(platform: str, authority: str) -> bool:
@@ -290,17 +296,23 @@ def _normalize_snowflake_host(authority: str) -> str:
 
 
 def _normalize_servers(platform: str, authority: str) -> str:
-    # A multi-host address names one cluster whichever order its hosts are listed in.
+    """The canonical server list, or "" when ``authority`` is not one. A multi-host
+    address names one cluster whichever order its hosts are listed in."""
+    servers = _servers(authority)
+    if servers is None:
+        return ""
     entries = set()
-    for entry in authority.split(","):
-        host, port = _split_host_port(entry)
-        host = _canonical_host(host)
+    for server in servers:
+        name = server.host
+        if server.instance is not None:
+            name = f"{name}\\{server.instance}"
+        name = _canonical_host(name)
+        port = server.port
         if platform in _PLATFORMS.host_only_platforms:
-            entries.add(host)
-            continue
-        if port is None:
+            port = None
+        elif port is None:
             port = _PLATFORMS.default_ports.get(platform)
-        entries.add(f"{host}:{port}" if port is not None else host)
+        entries.add(f"{name}:{port}" if port is not None else name)
     return ",".join(sorted(entries))
 
 
@@ -317,6 +329,8 @@ def _normalize_authority(platform: str, authority: str) -> str:
         return _normalize_abs_account(authority)
     if kind == "snowflakeAccount":
         return _normalize_snowflake_host(authority)
+    if kind == "gcpProjectInstance":
+        return authority if _SPANNER_AUTHORITY.fullmatch(authority) else ""
     return _normalize_servers(platform, authority)
 
 
@@ -336,9 +350,10 @@ def _canonical_host(host: str) -> str:
 
 
 # Whether a normalized authority is one the kind can name. glue's twelve digits are an
-# account, not a port; Spanner's colon separates project and instance.
+# account, not a port; Spanner's colon separates project and instance. A server list
+# is checked as it is read, in _normalize_servers.
 _PLAIN_AUTHORITY: Dict[str, Callable[[str], bool]] = {
-    "servers": _is_server_list,
+    "servers": lambda a: True,
     "awsRegionAccount": lambda a: bool(_AWS_REGION_ACCOUNT.fullmatch(a)),
     "awsRegionAccountOrServer": lambda a: (
         bool(_AWS_REGION_ACCOUNT.fullmatch(a)) or _is_server_list(a)

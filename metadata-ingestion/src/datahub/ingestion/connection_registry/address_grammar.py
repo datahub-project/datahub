@@ -118,9 +118,11 @@ class UnreadableAddress(ValueError):
 
 @dataclass(frozen=True)
 class Server:
-    """One ``server`` of a ``server-list``."""
+    """One ``server`` of a ``server-list``. ``instance`` is a SQL Server named
+    instance, written ``host\\instance``."""
 
     host: str
+    instance: Optional[str]
     port: Optional[int]
 
 
@@ -185,7 +187,8 @@ def server_list(text: str) -> Optional[List[Server]]:
                 return None
             port = int(text[j + 1 : k])
             j = k
-        servers.append(Server(text[i:host_end], port))
+        host, backslash, instance = text[i:host_end].partition("\\")
+        servers.append(Server(host, instance if backslash else None, port))
         if j == len(text):
             return servers
         if text[j] != ",":
