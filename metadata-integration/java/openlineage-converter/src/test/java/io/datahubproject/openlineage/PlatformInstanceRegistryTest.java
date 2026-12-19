@@ -186,6 +186,37 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testAnAthenaArnNamespaceWithoutAClaimKeepsItsUrn() {
+    // Without a claim the URN stays as it was before the registry: the ARN is the platform.
+    String namespace = "arn:aws:athena:us-east-1:123456789012:datacatalog/AwsDataCatalog";
+
+    DatasetUrn noRegistry = urn(namespace, "sales.orders", DatahubOpenlineageConfig.builder());
+    DatasetUrn miss =
+        urn(
+            namespace,
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(
+                    registry("arn:aws:athena:eu-west-1:123456789012", new Claim("other", null))));
+
+    assertEquals(noRegistry.getPlatformEntity().getPlatformNameEntity(), namespace);
+    assertEquals(miss, noRegistry);
+  }
+
+  @Test
+  public void testAGlueArnNamespaceResolvesThroughTheCatalogClaim() {
+    DatasetUrn urn =
+        urn(
+            GLUE_ARN,
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(GLUE_ARN, new Claim("glue_east", null))));
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:glue,glue_east.sales.orders,PROD)");
+  }
+
+  @Test
   public void testGlueSymlinkInAnotherPartitionResolvesThroughTheCatalogArn() {
     String govArn = "arn:aws-us-gov:glue:us-gov-west-1:123456789012";
     OpenLineage.Dataset dataset =
