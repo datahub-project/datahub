@@ -36,6 +36,7 @@ import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
+import com.linkedin.metadata.connectionregistry.ClaimOutcome;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
@@ -49,6 +50,7 @@ import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnection;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
@@ -461,6 +463,66 @@ public class PlatformInstanceRegistryControllerTest {
     assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
     verify(service, never())
         .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+  }
+
+  private static final RunReport.ReportedClaim MANUAL_CLAIM =
+      new RunReport.ReportedClaim(
+          "postgres", "postgres://pg.internal:5432", "pg_a", "PROD", List.of());
+
+  @Test
+  public void testManualClaimNeedsManageIngestion() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("no-manage", r -> false);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<ClaimOutcome> response =
+        controller.claimManually(new MockHttpServletRequest(), MANUAL_CLAIM);
+
+    assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
+    verify(service, never()).claimManually(any(), any());
+  }
+
+  @Test
+  public void testManualClaimIsWritten() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    ClaimOutcome outcome =
+        new ClaimOutcome(
+            "postgres://pg.internal:5432", "MOVE", true, false, null, null, null, null, null, null);
+    when(service.claimManually(any(OperationContext.class), any(ClaimIntent.class)))
+        .thenReturn(outcome);
+    PlatformInstanceRegistryController controller = controller("manages", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<ClaimOutcome> response =
+        controller.claimManually(new MockHttpServletRequest(), MANUAL_CLAIM);
+
+    assertEquals(response.getStatusCode(), HttpStatus.OK);
+    assertSame(response.getBody(), outcome);
+    verify(service)
+        .claimManually(
+            any(OperationContext.class),
+            eq(
+                new ClaimIntent(
+                    UrnUtils.getUrn("urn:li:dataPlatform:postgres"),
+                    "postgres://pg.internal:5432",
+                    UrnUtils.getUrn(
+                        "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg_a)"),
+                    "PROD",
+                    List.of())));
+  }
+
+  @Test
+  public void testUnclaimNeedsManageIngestion() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("no-manage-unclaim", r -> false);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<ClaimOutcome> response =
+        controller.unclaim(
+            new MockHttpServletRequest(), new ConnectionRef(CLAIM_A.getUrn().toString()));
+
+    assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
+    verify(service, never()).unclaim(any(), any());
   }
 
   private static DataHubPolicyInfo readPolicy(DataHubResourceFilter resources) {
