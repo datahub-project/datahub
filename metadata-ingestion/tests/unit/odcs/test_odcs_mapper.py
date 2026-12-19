@@ -487,6 +487,23 @@ def test_server_override_to_unmapped_platform_leaves_unbound_with_reason() -> No
     assert "greenplum" in bindings[0].unmapped_reason
 
 
+def test_server_override_to_alloydb_composes_a_postgres_style_name() -> None:
+    contract = _make_contract(
+        servers=[
+            {"server": "srv", "type": "postgres", "database": "db", "schema": "sch"}
+        ],
+        schema=[{"name": "t1", "physicalName": "tbl"}],
+    )
+    bindings = odcs_to_physical_bindings(
+        contract,
+        _config(server_overrides=[{"server": "srv", "platform": "alloydb"}]),
+    )
+    assert (
+        bindings[0].physical_urn
+        == "urn:li:dataset:(urn:li:dataPlatform:alloydb,db.sch.tbl,PROD)"
+    )
+
+
 def test_server_override_match_any_supplies_platform_for_unknown_type() -> None:
     contract = _make_contract(
         servers=[
