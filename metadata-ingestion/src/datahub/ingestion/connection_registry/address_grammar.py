@@ -77,6 +77,15 @@ _PROPERTY_NAME_CHARS = _ALPHA | _DIGITS | frozenset("_.")
 # Host and instance names compare without case in ASCII only: DNS and SQL Server fold
 # no further, and full Unicode folding differs between Python and Java versions.
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_lower(text: str) -> str:
+    """``text`` with A-Z lowercased and every other character kept. Keys fold case with
+    this, never ``str.lower``: Python's and Java's Unicode case tables differ between
+    versions, and both normalizers must build the same key."""
+    return text.translate(_ASCII_LOWER)
+
+
 _AUTHORITY_END = frozenset("/?#;")
 _QUERY_START = frozenset("?#;")
 _URL_NETLOC_END = frozenset("/?#")
@@ -207,9 +216,9 @@ def split_scheme(text: str) -> Tuple[Optional[str], str]:
     if not prefix:
         raise UnreadableAddress("an address with an empty scheme")
     if (prefix[0] in _ALPHA and all(c in _SCHEME_CHARS for c in prefix)) or (
-        prefix.lower() == _JTDS_SCHEME
+        ascii_lower(prefix) == _JTDS_SCHEME
     ):
-        return prefix.lower(), rest
+        return ascii_lower(prefix), rest
     return None, text
 
 
@@ -277,7 +286,7 @@ def identity_parameter_ats(tail: str) -> FrozenSet[int]:
         name_start = i
         while i < len(tail) and tail[i] in _ALPHA:
             i += 1
-        if tail[name_start:i].lower() not in _IDENTITY_PARAMETERS:
+        if ascii_lower(tail[name_start:i]) not in _IDENTITY_PARAMETERS:
             continue
         while i < len(tail) and tail[i] in SPACE:
             i += 1
@@ -308,10 +317,10 @@ def host_of_authority(authority: str) -> str:
     """The host of an authority ``read_authority`` returned, lowercased and without the
     brackets of an IPv6 literal."""
     if authority.startswith("["):
-        return authority[1 : authority.find("]")].lower()
+        return ascii_lower(authority[1 : authority.find("]")])
     if authority.count(":") > 1:
-        return authority.lower()
-    return authority.partition(":")[0].lower()
+        return ascii_lower(authority)
+    return ascii_lower(authority.partition(":")[0])
 
 
 def uri_authority(scheme: Optional[str], body: str) -> str:
@@ -412,7 +421,7 @@ def _properties(text: str, start: int) -> Optional[Dict[str, str]]:
             if end < len(text) and text[end] != ";":
                 return None
             value = text[j:end]
-        properties[name.lower()] = value
+        properties[ascii_lower(name)] = value
         i = end
     return properties
 
@@ -575,7 +584,7 @@ def oracle_thin_authority(body: str) -> str:
         return ""
     for start in user_info_ends(body, _QUERY_START)[1:-1]:
         other = _oracle_server(body, start)
-        if other is not None and other[0].lower() != host.lower():
+        if other is not None and ascii_lower(other[0]) != ascii_lower(host):
             return ""
     return f"{host}:{port}" if port else host
 
@@ -584,7 +593,9 @@ def oracle_thin_authority(body: str) -> str:
 
 
 def strip_jdbc(text: str) -> str:
-    return text[len(JDBC_PREFIX) :] if text.lower().startswith(JDBC_PREFIX) else text
+    return (
+        text[len(JDBC_PREFIX) :] if ascii_lower(text).startswith(JDBC_PREFIX) else text
+    )
 
 
 def read_authority(raw: str) -> str:
@@ -593,7 +604,7 @@ def read_authority(raw: str) -> str:
     reads it here, so a lookup and a claim build the same key. Raises
     ``UnreadableAddress``."""
     body = strip_jdbc(raw.strip(SPACE))
-    if body.lower().startswith(ORACLE_THIN_PREFIX):
+    if ascii_lower(body).startswith(ORACLE_THIN_PREFIX):
         authority = oracle_thin_authority(body[len(ORACLE_THIN_PREFIX) :])
         if not authority:
             raise UnreadableAddress("no single host in an Oracle thin address")

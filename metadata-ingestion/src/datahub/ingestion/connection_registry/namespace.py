@@ -22,6 +22,7 @@ from datahub.ingestion.connection_registry.address_grammar import (
     SPACE,
     UnreadableAddress,
     abs_authority,
+    ascii_lower,
     oracle_thin_authority,
     scheme_authority,
     server_list,
@@ -160,16 +161,18 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
         return None
     hint = _platform_id(platform) if platform else None
 
-    glue = _GLUE_ARN.match(raw)
-    if glue:
-        return f"glue://{glue.group(1).lower()}:{glue.group(2)}"
-    athena = _ATHENA_ARN.match(raw)
-    if athena:
-        return f"athena://{athena.group(1).lower()}:{athena.group(2)}"
+    for service, arn in (("glue", _GLUE_ARN), ("athena", _ATHENA_ARN)):
+        match = arn.match(raw)
+        if match:
+            # An ARN gets the same region and account check as glue://region:account.
+            authority = f"{ascii_lower(match.group(1))}:{match.group(2)}"
+            if not _AWS_REGION_ACCOUNT.fullmatch(authority):
+                return None
+            return f"{service}://{authority}"
 
     raw = strip_jdbc(raw)
 
-    if raw.lower().startswith(ORACLE_THIN_PREFIX):
+    if ascii_lower(raw).startswith(ORACLE_THIN_PREFIX):
         resolved_oracle = hint or "oracle"
         authority = oracle_thin_authority(raw[len(ORACLE_THIN_PREFIX) :])
         authority = _normalize_authority(resolved_oracle, authority)
@@ -207,7 +210,7 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
 
 
 def _platform_id(name: str) -> str:
-    name = name.strip(SPACE).lower()
+    name = ascii_lower(name.strip(SPACE))
     if name.startswith("urn:li:dataplatform:"):
         name = name[len("urn:li:dataplatform:") :]
     return _PLATFORMS.scheme_aliases.get(name, name)
@@ -268,7 +271,7 @@ def _normalize_snowflake_account(account: str) -> str:
 
 
 def _normalize_authority(platform: str, authority: str) -> str:
-    authority = authority.strip(SPACE).lower().rstrip(".")
+    authority = ascii_lower(authority.strip(SPACE)).rstrip(".")
     if not authority:
         return ""
 
