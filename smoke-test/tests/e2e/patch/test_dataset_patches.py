@@ -664,6 +664,37 @@ def test_remove_without_attribution_deletes_all_entries(patch_dataset):
     assert any(t == other_tag for t, _ in stored), "other_tag must be untouched"
 
 
+def _attributed_doc(now: int, text: str, source: str) -> DocumentationAssociationClass:
+    return DocumentationAssociationClass(
+        documentation=text,
+        attribution=MetadataAttributionClass(
+            time=now,
+            actor="urn:li:corpuser:datahub",
+            source=source,
+        ),
+    )
+
+
+def _seed_documentation(
+    graph_client, dataset_urn, now, src_a, src_b, *, include_unattributed=False
+):
+    builder = DatasetPatchBuilder(dataset_urn)
+    if include_unattributed:
+        builder = builder.add_documentation(
+            DocumentationAssociationClass(documentation="Unattributed doc")
+        )
+    for mcp in (
+        builder.add_documentation(_attributed_doc(now, "Doc from A", src_a))
+        .add_documentation(_attributed_doc(now, "Doc from B", src_b))
+        .build()
+    ):
+        graph_client.emit_mcp(mcp)
+
+    return graph_client.get_aspect(
+        entity_urn=dataset_urn, aspect_type=DocumentationClass
+    )
+
+
 def test_documentation_patch(patch_dataset):
     """Test add and remove of documentation entries via the DocumentationTemplate.
 
@@ -676,28 +707,8 @@ def test_documentation_patch(patch_dataset):
     src_b = "urn:li:dataHubAction:docSrcB"
     now = int(time.time() * 1000)
 
-    def make_doc(text: str, source: str) -> DocumentationAssociationClass:
-        return DocumentationAssociationClass(
-            documentation=text,
-            attribution=MetadataAttributionClass(
-                time=now,
-                actor="urn:li:corpuser:datahub",
-                source=source,
-            ),
-        )
-
     # Add two documentation entries from different sources.
-    for mcp in (
-        DatasetPatchBuilder(dataset_urn)
-        .add_documentation(make_doc("Doc from A", src_a))
-        .add_documentation(make_doc("Doc from B", src_b))
-        .build()
-    ):
-        graph_client.emit_mcp(mcp)
-
-    aspect = graph_client.get_aspect(
-        entity_urn=dataset_urn, aspect_type=DocumentationClass
-    )
+    aspect = _seed_documentation(graph_client, dataset_urn, now, src_a, src_b)
     assert aspect is not None
     stored = {
         d.attribution.source if d.attribution else None: d.documentation
@@ -740,30 +751,9 @@ def test_remove_all_documentation(patch_dataset):
     src_b = "urn:li:dataHubAction:removeSrcB"
     now = int(time.time() * 1000)
 
-    def make_doc(text: str, source: str) -> DocumentationAssociationClass:
-        return DocumentationAssociationClass(
-            documentation=text,
-            attribution=MetadataAttributionClass(
-                time=now,
-                actor="urn:li:corpuser:datahub",
-                source=source,
-            ),
-        )
-
     # Seed: one unattributed doc and two attributed docs.
-    for mcp in (
-        DatasetPatchBuilder(dataset_urn)
-        .add_documentation(
-            DocumentationAssociationClass(documentation="Unattributed doc")
-        )
-        .add_documentation(make_doc("Doc from A", src_a))
-        .add_documentation(make_doc("Doc from B", src_b))
-        .build()
-    ):
-        graph_client.emit_mcp(mcp)
-
-    aspect = graph_client.get_aspect(
-        entity_urn=dataset_urn, aspect_type=DocumentationClass
+    aspect = _seed_documentation(
+        graph_client, dataset_urn, now, src_a, src_b, include_unattributed=True
     )
     assert aspect is not None
     assert len(aspect.documentations) == 3, (
