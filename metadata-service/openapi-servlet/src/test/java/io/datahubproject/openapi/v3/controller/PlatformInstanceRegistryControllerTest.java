@@ -2,7 +2,12 @@ package io.datahubproject.openapi.v3.controller;
 
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -29,9 +34,13 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.authorization.ApiGroup;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.PoliciesConfig;
+import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
+import com.linkedin.metadata.connectionregistry.ClaimIntent;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
+import com.linkedin.metadata.connectionregistry.RunResult;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.DataHubResourceFilter;
@@ -46,6 +55,7 @@ import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Clai
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ConflictedEntry;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Entry;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
+import io.datahubproject.openapi.platforminstance.RunReport;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -53,7 +63,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testng.annotations.AfterMethod;
@@ -349,6 +362,107 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   /** An active policy granting every privilege READ on a connection needs. */
+  @Test
+  public void testARunIsReportedAndItsResultReturned() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    RunResult result =
+        new RunResult(List.of(), List.of("released"), List.of(), List.of(), List.of(), null);
+    when(service.reportRun(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            anyString(),
+            any(List.class),
+            anyBoolean(),
+            any()))
+        .thenReturn(result);
+    PlatformInstanceRegistryController controller = controller("reports-a-run", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<RunResult> response =
+        controller.reportRun(
+            new MockHttpServletRequest(),
+            new RunReport(
+                "pg_recipe",
+                true,
+                List.of("postgres"),
+                List.of(
+                    new RunReport.ReportedClaim(
+                        "postgres",
+                        "postgres://pg.internal:5432",
+                        "pg_a",
+                        "PROD",
+                        List.of("postgres:sysid:1")))));
+
+    assertEquals(response.getStatusCode(), HttpStatus.OK);
+    assertSame(response.getBody(), result);
+    ArgumentCaptor<List> intents = ArgumentCaptor.forClass(List.class);
+    ArgumentCaptor<Set> platforms = ArgumentCaptor.forClass(Set.class);
+    verify(service)
+        .reportRun(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq("pg_recipe"),
+            intents.capture(),
+            eq(true),
+            platforms.capture());
+    assertEquals(
+        intents.getValue(),
+        List.of(
+            new ClaimIntent(
+                UrnUtils.getUrn("urn:li:dataPlatform:postgres"),
+                "postgres://pg.internal:5432",
+                UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg_a)"),
+                "PROD",
+                List.of("postgres:sysid:1"))));
+    assertEquals(platforms.getValue(), Set.of(UrnUtils.getUrn("urn:li:dataPlatform:postgres")));
+  }
+
+  @Test
+  public void testAClaimTheCallerMayNotUpdateIsReportedNotWritten() {
+    Urn connection = CLAIM_A.getUrn();
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    ArgumentCaptor<ClaimAuthorizer> authorizer = ArgumentCaptor.forClass(ClaimAuthorizer.class);
+    ArgumentCaptor<OperationContext> caller = ArgumentCaptor.forClass(OperationContext.class);
+    when(service.reportRun(
+            caller.capture(),
+            authorizer.capture(),
+            anyString(),
+            any(List.class),
+            anyBoolean(),
+            any()))
+        .thenReturn(new RunResult(List.of(), List.of(), List.of(), List.of(), List.of(), null));
+
+    PlatformInstanceRegistryController denied = controller("may-not-update", r -> false);
+    ReflectionTestUtils.setField(denied, "claimService", service);
+    denied.reportRun(
+        new MockHttpServletRequest(), new RunReport("pg_recipe", true, null, List.of()));
+    assertFalse(authorizer.getValue().mayUpdate(caller.getValue(), connection, true));
+    assertFalse(authorizer.getValue().mayUpdate(caller.getValue(), connection, false));
+
+    PlatformInstanceRegistryController allowed =
+        controller("may-update", r -> r.equals(connection.toString()));
+    ReflectionTestUtils.setField(allowed, "claimService", service);
+    allowed.reportRun(
+        new MockHttpServletRequest(), new RunReport("pg_recipe", true, null, List.of()));
+    assertTrue(authorizer.getValue().mayUpdate(caller.getValue(), connection, true));
+    assertTrue(authorizer.getValue().mayUpdate(caller.getValue(), connection, false));
+  }
+
+  @Test
+  public void testARunWithoutAPipelineIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("no-pipeline", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<RunResult> response =
+        controller.reportRun(
+            new MockHttpServletRequest(), new RunReport(" ", true, null, List.of()));
+
+    assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+    verify(service, never())
+        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+  }
+
   private static DataHubPolicyInfo readPolicy(DataHubResourceFilter resources) {
     List<String> privileges =
         AuthUtil.lookupAPIPrivilege(
