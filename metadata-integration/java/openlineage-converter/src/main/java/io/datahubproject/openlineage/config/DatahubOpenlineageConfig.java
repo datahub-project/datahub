@@ -4,6 +4,7 @@ import com.linkedin.common.FabricType;
 import com.linkedin.common.urn.DataJobUrn;
 import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
 import io.datahubproject.openlineage.dataset.PathSpec;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -13,7 +14,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.ToString;
 
-@Builder
+@Builder(toBuilder = true)
 @Getter
 @ToString
 public class DatahubOpenlineageConfig {
@@ -52,6 +53,15 @@ public class DatahubOpenlineageConfig {
   // side). This is also the canonical key the connection->instance registry will use.
   @Builder.Default
   private final Map<String, ConnectionInstanceDetail> connectionInstanceMap = new HashMap<>();
+
+  // DataHub's platform instance registry. Consulted only for datasets that the connection map,
+  // path specs and the common platform instance leave without an instance; null turns it off.
+  @ToString.Exclude @Builder.Default
+  private final PlatformInstanceRegistry platformInstanceRegistry = null;
+
+  // Whether the dataset env was set explicitly. A registry claim's env replaces only a defaulted
+  // one: a job that sets DEV on purpose keeps DEV.
+  @Builder.Default private final boolean envExplicit = false;
 
   // Metadata ingestion configuration
   private final boolean materializeDataset;

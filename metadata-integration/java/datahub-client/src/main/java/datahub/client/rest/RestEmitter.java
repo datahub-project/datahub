@@ -28,8 +28,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.net.ssl.SSLContext;
 import lombok.extern.slf4j.Slf4j;
@@ -46,6 +48,7 @@ import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.TrustAllStrategy;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.nio.ssl.TlsStrategy;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
@@ -330,6 +333,55 @@ public class RestEmitter implements Emitter {
    */
   public Future<MetadataWriteResponse> get(String urlStr) throws IOException {
     return getGeneric(urlStr);
+  }
+
+  /**
+   * The response to {@link #conditionalGet}.
+   *
+   * @param status the HTTP status, e.g. 200 with a body or 304 when {@code If-None-Match} matched
+   * @param body the response body whatever the status, so an error payload can be read; null when
+   *     there is none, as on a 304
+   * @param etag the {@code ETag} response header, to send as {@code If-None-Match} next time
+   */
+  public record ConditionalGetResponse(int status, @Nullable String body, @Nullable String etag) {}
+
+  /**
+   * GETs a path on the server through this emitter's HTTP client, so its token, headers, proxy, TLS
+   * and retry settings apply, revalidating with {@code If-None-Match} when an ETag is given.
+   *
+   * @param path the path on the server, starting with {@code /}
+   * @param etag the ETag of the copy the caller holds, or null
+   * @param timeoutMillis how long to wait for the response; the request is cancelled after it
+   */
+  public ConditionalGetResponse conditionalGet(
+      String path, @Nullable String etag, long timeoutMillis)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    String server = this.config.getServer();
+    String url = (server.endsWith("/") ? server.substring(0, server.length() - 1) : server) + path;
+    SimpleRequestBuilder request =
+        SimpleRequestBuilder.get(url)
+            .addHeader("Accept", "application/json")
+            .addHeader(RestEmitterConfig.CLIENT_VERSION_HEADER, this.config.getClientVersion());
+    this.config.getExtraHeaders().forEach(request::addHeader);
+    if (this.config.getToken() != null) {
+      request.addHeader("Authorization", "Bearer " + this.config.getToken());
+    }
+    if (etag != null) {
+      request.addHeader("If-None-Match", etag);
+    }
+    Future<SimpleHttpResponse> pending = this.httpClient.execute(request.build(), null);
+    SimpleHttpResponse response;
+    try {
+      response = pending.get(timeoutMillis, TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      pending.cancel(true);
+      throw e;
+    }
+    Header etagHeader = response.getFirstHeader("ETag");
+    return new ConditionalGetResponse(
+        response.getCode(),
+        response.getBodyText(),
+        etagHeader == null ? null : etagHeader.getValue());
   }
 
   @Override

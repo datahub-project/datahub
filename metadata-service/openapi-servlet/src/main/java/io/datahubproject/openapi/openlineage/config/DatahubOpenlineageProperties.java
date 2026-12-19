@@ -33,6 +33,10 @@ public class DatahubOpenlineageProperties {
   private boolean includeSchemaMetadata = true;
   private boolean captureColumnLevelLineage = true;
 
+  // Look up the platform instance of datasets this config maps to none in DataHub's platform
+  // instance registry: the instance the upstream platform's own connector claimed.
+  private boolean resolvePlatformInstancesFromRegistry = true;
+
   // Advanced configuration
   private boolean usePatch = false;
 }

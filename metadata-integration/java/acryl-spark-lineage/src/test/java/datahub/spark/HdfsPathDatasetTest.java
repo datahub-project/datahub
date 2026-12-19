@@ -33,7 +33,7 @@ public class HdfsPathDatasetTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     log.warn("Test log");
     SparkDataset dataset =
@@ -66,7 +66,7 @@ public class HdfsPathDatasetTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            datahubConfig, new SparkAppContext()));
+            datahubConfig, new SparkAppContext(), null));
 
     SparkDataset dataset =
         HdfsPathDataset.create(
@@ -92,7 +92,7 @@ public class HdfsPathDatasetTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            rawDatahubConfig, new SparkAppContext()));
+            rawDatahubConfig, new SparkAppContext(), null));
     DatahubOpenlineageConfig datahubConfig = sparkLineageConfBuilder.build().getOpenLineageConf();
 
     SparkDataset dataset =
@@ -146,7 +146,7 @@ public class HdfsPathDatasetTest {
     SparkLineageConf.SparkLineageConfBuilder sparkLineageConfBuilder = SparkLineageConf.builder();
     sparkLineageConfBuilder.openLineageConf(
         SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
-            rawDatahubConfig, new SparkAppContext()));
+            rawDatahubConfig, new SparkAppContext(), null));
     DatahubOpenlineageConfig datahubConfig = sparkLineageConfBuilder.build().getOpenLineageConf();
 
     SparkDataset dataset = HdfsPathDataset.create(new URI(gcsPath), datahubConfig);
