@@ -181,10 +181,10 @@ def test_a_run_reports_each_outcome() -> None:
         _claim("prod_a", host="same"),
     )
 
+    # A run that disagrees is listed on the claim, not given it: it is reported as conflicted.
     assert list(report.claims_written) == [
         "snowflake://created -> prod_a",
         "snowflake://moved -> prod_b",
-        "snowflake://noted -> no instance",
     ]
     assert report.claims_unchanged == 1
     assert list(report.claims_retired) == [

@@ -295,7 +295,7 @@ def claim_connections(
         report.claims_incomplete = not_released
 
 
-_WRITTEN = ("CREATE", "JOIN", "MOVE", "CONFLICT")
+_WRITTEN = ("CREATE", "JOIN", "MOVE")
 
 
 def _record_outcome(

@@ -291,4 +291,81 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
     assertEquals(writes.size(), written);
   }
+
+  @Test
+  public void testAClaimUnderAnotherPlatformsNamespaceIsRefused() {
+    ClaimIntent mismatched =
+        new ClaimIntent(
+            UrnUtils.getUrn("urn:li:dataPlatform:postgresql"),
+            ClaimFixtures.NAMESPACE,
+            null,
+            "PROD",
+            List.of());
+
+    RunResult result = run("sf-prod", true, mismatched);
+    ClaimOutcome manual = service.claimManually(CALLER, ANYONE, mismatched);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.REJECTED_KEY);
+    assertEquals(manual.outcome(), ClaimOutcome.REJECTED_KEY);
+    assertTrue(writes.isEmpty());
+  }
+
+  @Test
+  public void testAManualClaimOnASoftDeletedConnectionIsRefused() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    removed.add(claim.connectionUrn());
+
+    ClaimOutcome outcome = service.claimManually(CALLER, ANYONE, claim);
+
+    assertEquals(outcome.outcome(), ClaimOutcome.DELETED);
+    assertTrue(writes.isEmpty());
+  }
+
+  @Test
+  public void testACallerWhoMayNotUpdateIsNotToldAConnectionIsSoftDeleted() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    removed.add(claim.connectionUrn());
+
+    RunResult result =
+        service.reportRun(
+            CALLER, (caller, connection, exists) -> false, "sf-prod", List.of(claim), true, null);
+    ClaimOutcome manual =
+        service.claimManually(CALLER, (caller, connection, exists) -> false, claim);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(manual.outcome(), ClaimOutcome.UNAUTHORIZED);
+  }
+
+  @Test
+  public void testAReleaseNamesOnlyTheClaimsTheCallerMayRead() {
+    ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, readable, hidden);
+    refreshCache();
+    int written = writes.size();
+
+    RunResult result =
+        service.reportRun(
+            CALLER,
+            new ClaimAuthorizer() {
+              @Override
+              public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+                return false;
+              }
+
+              @Override
+              public boolean mayRead(OperationContext caller, Urn connection) {
+                return connection.equals(readable.connectionUrn());
+              }
+            },
+            "sf-prod",
+            List.of(),
+            true,
+            null);
+
+    assertEquals(result.unauthorized().size(), 2);
+    assertTrue(result.unauthorized().contains(readable.connectionUrn().toString()));
+    assertFalse(result.unauthorized().contains(hidden.connectionUrn().toString()));
+    assertEquals(writes.size(), written);
+  }
 }

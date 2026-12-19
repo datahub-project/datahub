@@ -129,9 +129,18 @@ public class PlatformInstanceRegistryController {
    * connection it claims or releases.
    */
   private static final ClaimAuthorizer CLAIM_AUTHORIZER =
-      (caller, connection, exists) ->
-          AuthUtil.isAPIAuthorizedEntityUrns(
+      new ClaimAuthorizer() {
+        @Override
+        public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+          return AuthUtil.isAPIAuthorizedEntityUrns(
               caller, exists ? ApiOperation.UPDATE : ApiOperation.CREATE, List.of(connection));
+        }
+
+        @Override
+        public boolean mayRead(OperationContext caller, Urn connection) {
+          return AuthUtil.isAPIAuthorizedEntityUrns(caller, ApiOperation.READ, List.of(connection));
+        }
+      };
 
   @PostMapping(
       value = "/runs",
@@ -143,7 +152,11 @@ public class PlatformInstanceRegistryController {
               + "releases those a complete run no longer presents, and returns what it did.")
   public ResponseEntity<RunResult> reportRun(
       HttpServletRequest request, @RequestBody RunReport report) {
-    if (report.pipeline() == null || report.pipeline().isBlank()) {
+    if (report.pipeline() == null
+        || report.pipeline().isBlank()
+        || !Stream.ofNullable(report.claims())
+            .flatMap(List::stream)
+            .allMatch(PlatformInstanceRegistryController::isWellFormed)) {
       return ResponseEntity.badRequest().build();
     }
     List<ClaimIntent> intents =
@@ -181,6 +194,9 @@ public class PlatformInstanceRegistryController {
     if (!mayManageClaims(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
+    if (!isWellFormed(claim)) {
+      return ResponseEntity.badRequest().build();
+    }
     return ResponseEntity.ok(claimService.claimManually(caller, CLAIM_AUTHORIZER, toIntent(claim)));
   }
 
@@ -190,7 +206,7 @@ public class PlatformInstanceRegistryController {
       produces = MediaType.APPLICATION_JSON_VALUE)
   @Operation(
       summary =
-          "Hand a manual claim back to the recipes that ingest the connection, or delete it "
+          "Hand a manual claim back to the recipes that ingest the connection, or withdraw it "
               + "when none does. Needs the Manage Metadata Ingestion privilege.")
   public ResponseEntity<ClaimOutcome> unclaim(
       HttpServletRequest request, @RequestBody ConnectionRef connection) {
@@ -225,6 +241,16 @@ public class PlatformInstanceRegistryController {
     } catch (java.net.URISyntaxException e) {
       return null;
     }
+  }
+
+  private static boolean isWellFormed(@Nullable RunReport.ReportedClaim claim) {
+    return claim != null
+        && claim.platform() != null
+        && !claim.platform().isBlank()
+        && claim.namespace() != null
+        && !claim.namespace().isBlank()
+        && (claim.fingerprints() == null
+            || claim.fingerprints().stream().allMatch(fingerprint -> fingerprint != null));
   }
 
   private static ClaimIntent toIntent(RunReport.ReportedClaim claim) {
