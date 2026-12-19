@@ -282,6 +282,30 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
+  public void testARunThatReleasesNothingKeepsItsRecipeOnAManualClaimItLeft() {
+    ClaimIntent pinned = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent refused = intent(OTHER_NAMESPACE, "prod_a");
+    service.claimManually(CALLER, ANYONE, pinned);
+    run("sf-prod", true, pinned);
+
+    // The recipe now reports another instance for the pinned server, but another claim of the
+    // run is refused, so the run releases nothing.
+    RunResult result =
+        service.reportRun(
+            CALLER,
+            (caller, connection, exists) -> !connection.equals(refused.connectionUrn()),
+            "sf-prod",
+            List.of(intent(ClaimFixtures.NAMESPACE, "prod_b"), refused),
+            true,
+            null);
+
+    assertNotNull(result.notReleased());
+    assertTrue(result.released().isEmpty());
+    assertTrue(result.retired().isEmpty());
+    assertEquals(holders(stored.get(pinned.connectionUrn())), List.of("sf-prod"));
+  }
+
+  @Test
   public void testWritesKeepTheCallerInTheAuditStamp() {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
 
