@@ -549,6 +549,9 @@ searchService:
       strict: ${SEARCH_SERVICE_LIMIT_RESULTS_STRICT:false} # Throw an exception if strict is true, otherwise override with default and warn
 
 timeseriesAspectService:
+  # Backend of the timeseriesAspectService bean. Only elasticsearch is built in; an alternate
+  # implementation can be registered under another value.
+  impl: ${TIMESERIES_ASPECT_SERVICE_IMPL:elasticsearch}
   query:
     concurrency: ${TIMESERIES_ASPECT_SERVICE_QUERY_CONCURRENCY:10} # parallel threads
     queueSize: ${TIMESERIES_ASPECT_SERVICE_QUERY_QUEUE_SIZE:500}
@@ -564,6 +567,9 @@ timeseriesAspectService:
       strict: ${TIMESERIES_ASPECT_SERVICE_LIMIT_RESULTS_STRICT:false} # Throw an exception if strict is true, otherwise override with default and warn
 
 systemMetadataService:
+  # Backend of the systemMetadataService bean. Only elasticsearch is built in; an alternate
+  # implementation can be registered under another value.
+  impl: ${SYSTEM_METADATA_SERVICE_IMPL:elasticsearch}
   limit:
     results:
       max: ${SYSTEM_METADATA_SERVICE_LIMIT_RESULTS_MAX:10000} # Maximum allowed result count for queries
@@ -578,6 +584,11 @@ configEntityRegistry:
 
 platformAnalytics:
   enabled: ${DATAHUB_ANALYTICS_ENABLED:true}
+  usageEvents:
+    # Backend that stores and queries DataHub usage events (indexing, analytics charts, usage-based
+    # recommendations). Only elasticsearch is built in; an alternate implementation can be
+    # registered under another value.
+    impl: ${DATAHUB_USAGE_EVENTS_IMPL:elasticsearch}
   usageExport:
     enabled: ${DATAHUB_ANALYTICS_TRACING_ENABLED:true} # Enables/Disables backend usage tracing
     usageEventTypes: ${ANALYTICS_DATAHUB_USAGE_EVENT_TYPES:CreateAccessTokenEvent,CreatePolicyEvent,UpdatePolicyEvent,CreateIngestionSourceEvent,UpdateIngestionSourceEvent,RevokeAccessTokenEvent,CreateUserEvent,UpdateUserEvent,DeletePolicyEvent} # Comma separated list that determines which usage event types to listen to, See DataHubUsageEventType for list

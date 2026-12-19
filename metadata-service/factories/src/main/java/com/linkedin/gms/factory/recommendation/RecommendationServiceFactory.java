@@ -4,15 +4,14 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.gms.factory.recommendation.candidatesource.DomainsCandidateSourceFactory;
 import com.linkedin.gms.factory.recommendation.candidatesource.MostPopularCandidateSourceFactory;
 import com.linkedin.gms.factory.recommendation.candidatesource.RecentlyEditedCandidateSourceFactory;
+import com.linkedin.gms.factory.recommendation.candidatesource.RecentlySearchedCandidateSourceFactory;
+import com.linkedin.gms.factory.recommendation.candidatesource.RecentlyViewedCandidateSourceFactory;
 import com.linkedin.gms.factory.recommendation.candidatesource.TopPlatformsCandidateSourceFactory;
 import com.linkedin.gms.factory.recommendation.candidatesource.TopTagsCandidateSourceFactory;
 import com.linkedin.gms.factory.recommendation.candidatesource.TopTermsCandidateSourceFactory;
 import com.linkedin.metadata.recommendation.RecommendationsService;
 import com.linkedin.metadata.recommendation.candidatesource.DomainsCandidateSource;
-import com.linkedin.metadata.recommendation.candidatesource.MostPopularSource;
-import com.linkedin.metadata.recommendation.candidatesource.RecentlyEditedSource;
-import com.linkedin.metadata.recommendation.candidatesource.RecentlySearchedSource;
-import com.linkedin.metadata.recommendation.candidatesource.RecentlyViewedSource;
+import com.linkedin.metadata.recommendation.candidatesource.EntityRecommendationSource;
 import com.linkedin.metadata.recommendation.candidatesource.RecommendationSource;
 import com.linkedin.metadata.recommendation.candidatesource.TopPlatformsSource;
 import com.linkedin.metadata.recommendation.candidatesource.TopTagsSource;
@@ -26,11 +25,21 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
+/**
+ * The recently viewed, recently edited, most popular and recently searched sources read DataHub
+ * usage events, and are injected by bean name and interface type. An alternate backend selected
+ * with {@code platformAnalytics.usageEvents.impl} must register all four bean names ({@code
+ * recentlyViewedCandidateSource}, {@code recentlyEditedCandidateSource}, {@code
+ * mostPopularCandidateSource}, {@code recentlySearchedCandidateSource}); this factory does not
+ * start without them.
+ */
 @Configuration
 @Import({
   TopPlatformsCandidateSourceFactory.class,
+  RecentlyViewedCandidateSourceFactory.class,
   RecentlyEditedCandidateSourceFactory.class,
   MostPopularCandidateSourceFactory.class,
+  RecentlySearchedCandidateSourceFactory.class,
   TopTagsCandidateSourceFactory.class,
   TopTermsCandidateSourceFactory.class,
   DomainsCandidateSourceFactory.class
@@ -43,15 +52,15 @@ public class RecommendationServiceFactory {
 
   @Autowired
   @Qualifier("recentlyViewedCandidateSource")
-  private RecentlyViewedSource recentlyViewedCandidateSource;
+  private EntityRecommendationSource recentlyViewedCandidateSource;
 
   @Autowired
   @Qualifier("recentlyEditedCandidateSource")
-  private RecentlyEditedSource recentlyEditedCandidateSource;
+  private EntityRecommendationSource recentlyEditedCandidateSource;
 
   @Autowired
   @Qualifier("mostPopularCandidateSource")
-  private MostPopularSource _mostPopularCandidateSource;
+  private EntityRecommendationSource _mostPopularCandidateSource;
 
   @Autowired
   @Qualifier("topTagsCandidateSource")
@@ -67,7 +76,7 @@ public class RecommendationServiceFactory {
 
   @Autowired
   @Qualifier("recentlySearchedCandidateSource")
-  private RecentlySearchedSource recentlySearchedCandidateSource;
+  private RecommendationSource recentlySearchedCandidateSource;
 
   @Bean(name = "recommendationsService")
   @Nonnull

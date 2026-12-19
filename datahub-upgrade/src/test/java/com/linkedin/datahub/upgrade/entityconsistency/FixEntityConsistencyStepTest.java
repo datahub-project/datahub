@@ -1,6 +1,7 @@
 package com.linkedin.datahub.upgrade.entityconsistency;
 
 import static com.linkedin.metadata.Constants.*;
+import static io.datahubproject.test.systemmetadata.SystemMetadataServiceTestUtils.elasticSearchService;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -129,7 +130,11 @@ public class FixEntityConsistencyStepTest {
 
     consistencyService =
         new ConsistencyService(
-            mockEntityService, mockEsSystemMetadataDAO, null, checkRegistry, fixRegistry);
+            mockEntityService,
+            elasticSearchService(mockEsSystemMetadataDAO),
+            null,
+            checkRegistry,
+            fixRegistry);
 
     // Soft-fail count for ETA (scan runner calls countMatching once per entity type)
     when(mockEsSystemMetadataDAO.count(any(), any(), anyBoolean())).thenReturn(Optional.empty());
@@ -1528,7 +1533,11 @@ public class FixEntityConsistencyStepTest {
     ConsistencyService multiTypeService =
         spy(
             new ConsistencyService(
-                mockEntityService, mockEsSystemMetadataDAO, null, checkRegistry, fixRegistry));
+                mockEntityService,
+                elasticSearchService(mockEsSystemMetadataDAO),
+                null,
+                checkRegistry,
+                fixRegistry));
 
     CheckResult emptyResult =
         CheckResult.builder().entitiesScanned(0).issuesFound(0).issues(List.of()).build();

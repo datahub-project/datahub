@@ -81,6 +81,7 @@ import org.springframework.context.annotation.Import;
 @Configuration
 @Import({
   IndexConventionFactory.class,
+  AnalyticsServiceFactory.class,
   RecommendationServiceFactory.class,
   EntityRegistryFactory.class,
   DataHubTokenServiceFactory.class,
@@ -219,6 +220,11 @@ public class GraphQLEngineFactory {
   @Value("${platformAnalytics.enabled}") // TODO: Migrate to DATAHUB_ANALYTICS_ENABLED
   private Boolean isAnalyticsEnabled;
 
+  /** Absent when the configured usage events implementation does not provide one. */
+  @Autowired(required = false)
+  @Qualifier("analyticsService")
+  private AnalyticsService analyticsService;
+
   @Autowired
   @Qualifier("businessAttributeService")
   private BusinessAttributeService businessAttributeService;
@@ -278,9 +284,7 @@ public class GraphQLEngineFactory {
             configProvider.getCache().getClient().getUsageClient(),
             metricUtils));
     if (isAnalyticsEnabled) {
-      args.setAnalyticsService(
-          new AnalyticsService(
-              indexConvention, entityRegistry, configProvider.getElasticSearch().getEntityIndex()));
+      args.setAnalyticsService(analyticsService);
     }
     args.setEntityService(entityService);
     args.setRecommendationsService(recommendationsService);

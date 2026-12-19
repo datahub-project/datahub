@@ -33,6 +33,7 @@ dependencies {
     implementation externalDependency.neo4jJavaDriver
 
     implementation externalDependency.springKafka
+    implementation externalDependency.springBootAutoconfigure
     implementation externalDependency.annotationApi
     implementation externalDependency.opentelemetrySdkTrace
     implementation externalDependency.opentelemetrySdkMetrics
