@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 from datahub.ingestion.connection_registry.namespace import (
@@ -285,3 +285,86 @@ def test_conflict_descriptions_match_the_shared_vectors() -> None:
         else:
             text = describe_disputed(case["instance"], conflicts)
         assert text == case["text"], case["name"]
+
+
+def _counts(report: PlatformInstanceRegistryReport) -> Tuple[int, int, int, int]:
+    return (
+        len(report.drift),
+        report.conflicted,
+        report.resolved_disputed,
+        report.resolved_from_registry,
+    )
+
+
+def _outcome(
+    before: Tuple[int, int, int, int], after: Tuple[int, int, int, int]
+) -> str:
+    """What the resolver reported, in the vectors' terms."""
+    changed = [a > b for a, b in zip(after, before, strict=True)]
+    for name, grew in zip(
+        ["drift", "conflicted", "registryDisputed", "registry"], changed, strict=True
+    ):
+        if grew:
+            return name
+    return "miss"
+
+
+def test_resolution_ladder_matches_the_shared_vectors() -> None:
+    # The Java resolver (Spark, the OpenLineage endpoint) reads the same cases, so both
+    # build the same URN for a dataset. Claims are keyed under the platform postgres.
+    vectors = json.loads(
+        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )
+    for case in vectors["resolutionLadder"]:
+        key = make_connection_key("pg.internal:5432", platform="postgres")
+        assert key is not None
+        claim = case["claim"]
+        entries: List[PlatformInstanceSnapshotEntry] = []
+        conflicted: List[Dict[str, Any]] = []
+        if claim is not None:
+            entry: PlatformInstanceSnapshotEntry = {
+                "platform": "postgres",
+                "key": key.id,
+                "instance": claim["instance"],
+                "env": claim["env"],
+            }
+            if claim["disputed"]:
+                entry["conflicts"] = [{"pipeline": "other", "instance": "pg_other"}]
+            entries.append(entry)
+        if case["conflicted"]:
+            conflicted.append(
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "pg_a",
+                    "claimedBy": ["one"],
+                    "conflicts": [{"pipeline": "other", "instance": "pg_other"}],
+                }
+            )
+        resolver = PlatformInstanceResolver.from_snapshot(
+            {
+                "normalizerVersion": NORMALIZER_VERSION,
+                "entries": entries,
+                "conflicted": conflicted,
+            }
+        )
+        before = _counts(resolver.report)
+
+        res = resolver.resolve(
+            case["platform"],
+            case["namespace"],
+            case["configuredInstance"],
+            label="dataset",
+        )
+
+        expect = case["expect"]
+        instance = res.instance if res.resolved else case["configuredInstance"]
+        env = res.env_or(case["env"], env_is_default=not case["envExplicit"])
+        outcome = _outcome(before, _counts(resolver.report))
+        if outcome == "miss" and case["configuredInstance"] is not None:
+            outcome = "configured"
+        assert (instance, env, outcome) == (
+            expect["instance"],
+            expect["env"],
+            expect["outcome"],
+        ), case["name"]
