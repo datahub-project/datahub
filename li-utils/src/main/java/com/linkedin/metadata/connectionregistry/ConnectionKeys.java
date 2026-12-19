@@ -253,16 +253,23 @@ public final class ConnectionKeys {
           return true;
         }
         break;
+      case SERVERS:
+        // Checked as it is read, in normalizeServers.
+        return true;
       default:
         break;
     }
-    return isServerList(authority);
+    return servers(authority) != null;
   }
 
-  private static boolean isServerList(String authority) {
+  /** {@code authority} read as a server list, or null when it is not one. */
+  @Nullable
+  private static List<AddressGrammar.Server> servers(String authority) {
     List<AddressGrammar.Server> servers = AddressGrammar.serverList(authority);
     return servers != null
-        && servers.stream().allMatch(server -> server.port() == null || server.port() <= 65535);
+            && servers.stream().allMatch(server -> server.port() == null || server.port() <= 65535)
+        ? servers
+        : null;
   }
 
   private static String platformId(String name) {
@@ -291,6 +298,8 @@ public final class ConnectionKeys {
         return normalizeAbsAccount(authority);
       case SNOWFLAKE_ACCOUNT:
         return normalizeSnowflakeHost(authority);
+      case GCP_PROJECT_INSTANCE:
+        return SPANNER_AUTHORITY.matcher(authority).matches() ? authority : "";
       default:
         return normalizeServers(platform, authority);
     }
@@ -313,21 +322,28 @@ public final class ConnectionKeys {
     return normalizeSnowflakeAccount(host);
   }
 
+  /**
+   * The canonical server list, or "" when {@code authority} is not one. A multi-host address names
+   * one cluster whichever order its hosts are listed in.
+   */
   private static String normalizeServers(String platform, String authority) {
-    // A multi-host address names one cluster whichever order its hosts are listed in.
+    List<AddressGrammar.Server> servers = servers(authority);
+    if (servers == null) {
+      return "";
+    }
     // Ordered by code point, as Python's sorted() orders strings.
     Set<String> entries = new TreeSet<>(ConnectionKeys::compareCodePoints);
-    for (String entry : authority.split(",", -1)) {
-      String host = canonicalHost(hostOf(entry));
+    for (AddressGrammar.Server server : servers) {
+      String name =
+          canonicalHost(
+              server.instance() == null ? server.host() : server.host() + "\\" + server.instance());
+      Integer port = server.port();
       if (platforms().hostOnlyPlatforms().contains(platform)) {
-        entries.add(host);
-        continue;
-      }
-      Integer port = portOf(entry);
-      if (port == null) {
+        port = null;
+      } else if (port == null) {
         port = platforms().defaultPorts().get(platform);
       }
-      entries.add(port != null ? host + ":" + port : host);
+      entries.add(port != null ? name + ":" + port : name);
     }
     return String.join(",", entries);
   }
@@ -383,22 +399,13 @@ public final class ConnectionKeys {
     return locator + "." + String.join(".", rest);
   }
 
-  // host:port splits only when what follows the last colon is one to five digits, as in Python's
-  // _split_host_port.
+  // The host of a Snowflake host:port. It splits only when what follows the last colon is one to
+  // five digits, as in Python's _split_host_port.
   private static String hostOf(String authority) {
     int colon = authority.lastIndexOf(':');
     return colon > 0 && isPort(authority.substring(colon + 1))
         ? authority.substring(0, colon)
         : authority;
-  }
-
-  @Nullable
-  private static Integer portOf(String authority) {
-    int colon = authority.lastIndexOf(':');
-    if (colon > 0 && isPort(authority.substring(colon + 1))) {
-      return Integer.parseInt(authority.substring(colon + 1));
-    }
-    return null;
   }
 
   private static boolean isPort(String value) {
