@@ -10,7 +10,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
+from datahub.configuration.source_common import is_env_name
 from datahub.ingestion.api.report import Report
+from datahub.ingestion.connection_registry.address_grammar import SPACE, ascii_lower
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -55,9 +57,12 @@ class Resolution:
 
     def env_or(self, env: Optional[str], env_is_default: bool) -> Optional[str]:
         """The claim's env replaces the consumer's only when the consumer's env came
-        from a default: a job that sets DEV on purpose keeps DEV."""
+        from a default: a job that sets DEV on purpose keeps DEV. A claimed env that
+        is not an env name, even upper-cased, is ignored, as in the Java resolver."""
         if self.from_registry and env_is_default and self.env:
-            return self.env
+            claimed = self.env.strip(SPACE).upper()
+            if is_env_name(claimed):
+                return claimed
         return env
 
 
@@ -298,6 +303,11 @@ class PlatformInstanceResolver:
         no reading tells a password from a host in every address.
         """
         key = make_connection_key(connection, platform) if connection else None
+        # A claim covers datasets on its own platform. A consumer that builds its URNs
+        # on an alias such as postgresql would get an instance that moves the URN
+        # without making it meet the tables the postgres source ingested.
+        if key is not None and key.platform != ascii_lower(platform.strip(SPACE)):
+            key = None
         found = self.lookup(key) if key is not None else UNRESOLVED
 
         if configured_instance is not None:

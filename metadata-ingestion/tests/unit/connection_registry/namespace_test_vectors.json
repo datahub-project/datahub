@@ -1654,5 +1654,314 @@
       ],
       "text": "resolved to no instance, which it resolved to before other recipes disagreed (recipe_b uses pg_b); tables those recipes ingest may resolve to no instance by mistake"
     }
+  ],
+  "resolutionLadder": [
+    {
+      "name": "no claim and no config: nothing changes",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": null,
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": null,
+        "env": "PROD",
+        "outcome": "miss"
+      }
+    },
+    {
+      "name": "a claim fills an instance the config leaves empty",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": null,
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "the claim's env replaces a default env",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": "DEV",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "DEV",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "an env the consumer set is kept",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": "DEV",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": true,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "a claim with no env keeps the consumer's",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": null,
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "a claim with no instance is still a hit",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": null,
+        "env": "DEV",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": null,
+        "env": "DEV",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "a claimed env is upper-cased",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": "dev",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "DEV",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "a malformed claimed env is ignored",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": "not an env",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "registry"
+      }
+    },
+    {
+      "name": "a configured instance wins and keeps the consumer's env",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": "DEV",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": "pg_a",
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "configured"
+      }
+    },
+    {
+      "name": "a configured instance with no claim",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": null,
+      "conflicted": false,
+      "configuredInstance": "pg_a",
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "configured"
+      }
+    },
+    {
+      "name": "a claim that disagrees with the config is drift",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": "DEV",
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": "pg_b",
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_b",
+        "env": "PROD",
+        "outcome": "drift"
+      }
+    },
+    {
+      "name": "a claim with no instance disagrees with a configured one",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": null,
+        "env": null,
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": "pg_a",
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "drift"
+      }
+    },
+    {
+      "name": "a disputed claim still resolves, with a note",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": null,
+        "disputed": true
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "registryDisputed"
+      }
+    },
+    {
+      "name": "a conflicted server does not resolve, with a note",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": null,
+      "conflicted": true,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": null,
+        "env": "PROD",
+        "outcome": "conflicted"
+      }
+    },
+    {
+      "name": "a configured instance on a conflicted server is not warned",
+      "platform": "postgres",
+      "namespace": "postgres://pg.internal:5432",
+      "claim": null,
+      "conflicted": true,
+      "configuredInstance": "pg_a",
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": "pg_a",
+        "env": "PROD",
+        "outcome": "configured"
+      }
+    },
+    {
+      "name": "a claim does not cross to an alias platform the URN uses",
+      "platform": "postgresql",
+      "namespace": "postgresql://pg.internal:5432",
+      "claim": {
+        "instance": "pg_a",
+        "env": null,
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": null,
+        "env": "PROD",
+        "outcome": "miss"
+      }
+    },
+    {
+      "name": "an address with no key is a miss",
+      "platform": "postgres",
+      "namespace": "not an address",
+      "claim": {
+        "instance": "pg_a",
+        "env": null,
+        "disputed": false
+      },
+      "conflicted": false,
+      "configuredInstance": null,
+      "env": "PROD",
+      "envExplicit": false,
+      "expect": {
+        "instance": null,
+        "env": "PROD",
+        "outcome": "miss"
+      }
+    }
   ]
 }
