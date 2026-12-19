@@ -8,7 +8,7 @@ the registry is reported as drift and changes nothing, unless the operator opted
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.connection_registry.namespace import (
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from datahub.ingestion.graph.client import (
         DataHubGraph,
         PlatformInstanceSnapshot,
+        PlatformInstanceSnapshotConflict,
         PlatformInstanceSnapshotConflicted,
         PlatformInstanceSnapshotEntry,
     )
@@ -68,30 +69,57 @@ def uses(pipeline: Optional[str], instance: Optional[str]) -> str:
     return f"{pipeline} uses {instance or 'no instance'}"
 
 
-def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
+_GUIDE = "https://docs.datahub.com/docs/platform-instances/"
+
+
+def describe_conflict(
+    instance: Optional[str],
+    claimed_by: Sequence[str],
+    conflicts: Sequence[Tuple[str, Optional[str]]],
+) -> str:
     """Who uses which instance on a claim recipes disagree on. Pipeline names and
-    instances are safe to report; the address is not part of the snapshot."""
-    listed = [
-        uses(pipeline, raw.get("instance")) for pipeline in raw.get("claimedBy") or []
-    ] + [uses(c.get("pipeline"), c.get("instance")) for c in raw.get("conflicts") or []]
+    instances are safe to report; the address is not part of it. Java's
+    SnapshotPlatformInstanceRegistry.describeConflict says the same, pinned by the
+    conflictDescriptions block of namespace_test_vectors.json."""
+    listed = [uses(pipeline, instance) for pipeline in claimed_by] + [
+        uses(pipeline, other) for pipeline, other in conflicts
+    ]
+    return "recipes disagree on its platform instance (" + "; ".join(listed) + ")"
+
+
+def describe_disputed(
+    instance: Optional[str], conflicts: Sequence[Tuple[str, Optional[str]]]
+) -> str:
+    """Why a claim recipes disagree on still resolves, and what that costs. Pinned with
+    describe_conflict."""
+    target = instance or "no instance"
+    others = "; ".join(uses(pipeline, other) for pipeline, other in conflicts)
     return (
-        "recipes disagree on its platform instance ("
-        + "; ".join(listed)
-        + "); see https://docs.datahub.com/docs/platform-instances/"
+        f"resolved to {target}, which it resolved to before other recipes disagreed "
+        f"({others}); tables those recipes ingest may resolve to {target} by mistake"
     )
+
+
+def _conflicts(
+    raw: Sequence["PlatformInstanceSnapshotConflict"],
+) -> List[Tuple[str, Optional[str]]]:
+    return [(str(c.get("pipeline")), c.get("instance")) for c in raw]
+
+
+def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
+    text = describe_conflict(
+        raw.get("instance"),
+        raw.get("claimedBy") or [],
+        _conflicts(raw.get("conflicts") or []),
+    )
+    return f"{text}; see {_GUIDE}"
 
 
 def _describe_disputed(raw: "PlatformInstanceSnapshotEntry") -> str:
-    """Why a claim recipes disagree on still resolves, and what that costs."""
-    instance = raw.get("instance") or "no instance"
-    others = "; ".join(
-        uses(c.get("pipeline"), c.get("instance")) for c in raw.get("conflicts") or []
+    text = describe_disputed(
+        raw.get("instance"), _conflicts(raw.get("conflicts") or [])
     )
-    return (
-        f"resolved to {instance}, which it resolved to before other recipes "
-        f"disagreed ({others}); tables those recipes ingest may resolve to {instance} "
-        "by mistake. See https://docs.datahub.com/docs/platform-instances/"
-    )
+    return f"{text}. See {_GUIDE}"
 
 
 @dataclass

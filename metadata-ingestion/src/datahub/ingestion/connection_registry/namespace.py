@@ -14,7 +14,7 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Optional, Tuple
+from typing import Callable, Dict, FrozenSet, Optional, Tuple
 
 from datahub.emitter.mce_builder import make_data_platform_urn
 from datahub.ingestion.connection_registry.address_grammar import (
@@ -44,6 +44,8 @@ class _PlatformData:
     default_ports: Dict[str, int]
     host_only_platforms: FrozenSet[str]
     no_key_platforms: FrozenSet[str]
+    authority_kinds: Dict[str, str]
+    arn_platforms: Tuple[str, ...]
 
 
 def _load_platform_data() -> _PlatformData:
@@ -63,6 +65,10 @@ def _load_platform_data() -> _PlatformData:
         },
         host_only_platforms=frozenset(raw["hostOnlyPlatforms"]["values"]),
         no_key_platforms=frozenset(raw["noKeyPlatforms"]["values"]),
+        authority_kinds={
+            str(k): str(v) for k, v in raw["authorityKinds"]["values"].items()
+        },
+        arn_platforms=tuple(raw["arnPlatforms"]["values"]),
     )
 
 
@@ -79,11 +85,8 @@ NORMALIZER_VERSION = _PLATFORMS.normalizer_version
 # address_grammar's; what follows is how each platform's key is spelled.
 # Any AWS partition (aws, aws-cn, aws-us-gov): the region already tells them apart, so the
 # key leaves the partition out.
-_GLUE_ARN = re.compile(
-    r"^(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
-)
-_ATHENA_ARN = re.compile(
-    r"^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
+_ARN = re.compile(
+    r"^(?:arn:)?aws(?:-[a-z]+)*:([a-z0-9-]+):([^:]+):([0-9]+)", re.IGNORECASE | re.ASCII
 )
 # A Glue catalog, like Athena, is one per account and region, so a key needs both. A bare
 # account id gets no key: as an alias it would map every region of the account to one
@@ -161,14 +164,13 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
         return None
     hint = _platform_id(platform) if platform else None
 
-    for service, arn in (("glue", _GLUE_ARN), ("athena", _ATHENA_ARN)):
-        match = arn.match(raw)
-        if match:
-            # An ARN gets the same region and account check as glue://region:account.
-            authority = f"{ascii_lower(match.group(1))}:{match.group(2)}"
-            if not _AWS_REGION_ACCOUNT.fullmatch(authority):
-                return None
-            return f"{service}://{authority}"
+    arn = _ARN.match(raw)
+    if arn and ascii_lower(arn.group(1)) in _PLATFORMS.arn_platforms:
+        # An ARN gets the same region and account check as glue://region:account.
+        authority = f"{ascii_lower(arn.group(2))}:{arn.group(3)}"
+        if not _AWS_REGION_ACCOUNT.fullmatch(authority):
+            return None
+        return f"{ascii_lower(arn.group(1))}://{authority}"
 
     raw = strip_jdbc(raw)
 
@@ -193,7 +195,7 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
         return None
 
     read: Optional[str]
-    if resolved == "abs":
+    if _authority_kind(resolved) == "azureStorageAccount":
         # Azure storage writes {container}@{account}; elsewhere @ ends user:password.
         read = abs_authority(rest)
     else:
@@ -216,18 +218,19 @@ def _platform_id(name: str) -> str:
     return _PLATFORMS.scheme_aliases.get(name, name)
 
 
-def _is_plain_authority(platform: str, authority: str) -> bool:
-    if platform == "spanner":
-        return bool(_SPANNER_AUTHORITY.fullmatch(authority))
-    if platform == "glue":
-        # {region}:{account id}: the twelve digits are an account, not a port.
-        return bool(_AWS_REGION_ACCOUNT.fullmatch(authority))
-    if platform == "athena" and _AWS_REGION_ACCOUNT.fullmatch(authority):
-        return True
+def _authority_kind(platform: str) -> str:
+    return _PLATFORMS.authority_kinds.get(platform, "servers")
+
+
+def _is_server_list(authority: str) -> bool:
     servers = server_list(authority)
     return servers is not None and all(
         server.port is None or server.port <= 65535 for server in servers
     )
+
+
+def _is_plain_authority(platform: str, authority: str) -> bool:
+    return _PLAIN_AUTHORITY[_authority_kind(platform)](authority)
 
 
 def _split_host_port(authority: str) -> Tuple[str, Optional[int]]:
@@ -270,32 +273,23 @@ def _normalize_snowflake_account(account: str) -> str:
     return ".".join([locator, *rest])
 
 
-def _normalize_authority(platform: str, authority: str) -> str:
-    authority = ascii_lower(authority.strip(SPACE)).rstrip(".")
-    if not authority:
-        return ""
+def _normalize_abs_account(authority: str) -> str:
+    # The key is the storage account, the part the abs source leaves out of dataset
+    # names. The container is the names' first segment, as a database is for Postgres.
+    # abfss, wasbs and https reach one account through the dfs and blob endpoints.
+    host = authority.rpartition("@")[2]
+    account = host.split(".", 1)[0]
+    return account if _ABS_ACCOUNT.fullmatch(account) else ""
 
-    if platform == "abs":
-        # The key is the storage account, the part the abs source leaves out of dataset
-        # names. The container is the names' first segment, as a database is for
-        # Postgres. abfss, wasbs and https reach one account through the dfs and blob
-        # endpoints.
-        host = authority.rpartition("@")[2]
-        account = host.split(".", 1)[0]
-        return account if _ABS_ACCOUNT.fullmatch(account) else ""
 
-    if platform == "snowflake":
-        host, _ = _split_host_port(authority)
-        host = _SNOWFLAKE_DOMAIN.sub("", host)
-        host = host.removesuffix(".privatelink")
-        return _normalize_snowflake_account(host)
+def _normalize_snowflake_host(authority: str) -> str:
+    host, _ = _split_host_port(authority)
+    host = _SNOWFLAKE_DOMAIN.sub("", host)
+    host = host.removesuffix(".privatelink")
+    return _normalize_snowflake_account(host)
 
-    if platform == "glue":
-        return authority if _AWS_REGION_ACCOUNT.match(authority) else ""
 
-    if platform == "athena" and _AWS_REGION_ACCOUNT.fullmatch(authority):
-        return authority
-
+def _normalize_servers(platform: str, authority: str) -> str:
     # A multi-host address names one cluster whichever order its hosts are listed in.
     entries = set()
     for entry in authority.split(","):
@@ -308,6 +302,22 @@ def _normalize_authority(platform: str, authority: str) -> str:
             port = _PLATFORMS.default_ports.get(platform)
         entries.add(f"{host}:{port}" if port is not None else host)
     return ",".join(sorted(entries))
+
+
+def _normalize_authority(platform: str, authority: str) -> str:
+    authority = ascii_lower(authority.strip(SPACE)).rstrip(".")
+    if not authority:
+        return ""
+    kind = _authority_kind(platform)
+    if kind == "awsRegionAccount":
+        return authority if _AWS_REGION_ACCOUNT.match(authority) else ""
+    if kind == "awsRegionAccountOrServer" and _AWS_REGION_ACCOUNT.fullmatch(authority):
+        return authority
+    if kind == "azureStorageAccount":
+        return _normalize_abs_account(authority)
+    if kind == "snowflakeAccount":
+        return _normalize_snowflake_host(authority)
+    return _normalize_servers(platform, authority)
 
 
 def _canonical_host(host: str) -> str:
@@ -323,6 +333,24 @@ def _canonical_host(host: str) -> str:
         if ip.ipv4_mapped is None:
             return f"[{ip.compressed}]"
     return host
+
+
+# Whether a normalized authority is one the kind can name. glue's twelve digits are an
+# account, not a port; Spanner's colon separates project and instance.
+_PLAIN_AUTHORITY: Dict[str, Callable[[str], bool]] = {
+    "servers": _is_server_list,
+    "awsRegionAccount": lambda a: bool(_AWS_REGION_ACCOUNT.fullmatch(a)),
+    "awsRegionAccountOrServer": lambda a: (
+        bool(_AWS_REGION_ACCOUNT.fullmatch(a)) or _is_server_list(a)
+    ),
+    "azureStorageAccount": _is_server_list,
+    "snowflakeAccount": _is_server_list,
+    "gcpProjectInstance": lambda a: bool(_SPANNER_AUTHORITY.fullmatch(a)),
+}
+_unknown_kinds = set(_PLATFORMS.authority_kinds.values()) - set(_PLAIN_AUTHORITY)
+assert not _unknown_kinds, (
+    f"connection_platforms.json names unknown kinds {_unknown_kinds}"
+)
 
 
 def redshift_openlineage_namespace(namespace: str) -> Optional[str]:

@@ -1590,5 +1590,69 @@
       },
       "established": true
     }
+  ],
+  "conflictDescriptions": [
+    {
+      "name": "conflicted: a holder and a recipe with no instance",
+      "kind": "conflicted",
+      "instance": "pg_a",
+      "claimedBy": [
+        "recipe_a"
+      ],
+      "conflicts": [
+        {
+          "pipeline": "recipe_b",
+          "instance": null
+        }
+      ],
+      "text": "recipes disagree on its platform instance (recipe_a uses pg_a; recipe_b uses no instance)"
+    },
+    {
+      "name": "conflicted: a withdrawn claim with two disagreeing recipes",
+      "kind": "conflicted",
+      "instance": null,
+      "claimedBy": [],
+      "conflicts": [
+        {
+          "pipeline": "recipe_b",
+          "instance": "pg_b"
+        },
+        {
+          "pipeline": "recipe_c",
+          "instance": "pg_c"
+        }
+      ],
+      "text": "recipes disagree on its platform instance (recipe_b uses pg_b; recipe_c uses pg_c)"
+    },
+    {
+      "name": "disputed: an established claim keeps resolving",
+      "kind": "disputed",
+      "instance": "pg_a",
+      "claimedBy": [
+        "recipe_a"
+      ],
+      "conflicts": [
+        {
+          "pipeline": "recipe_b",
+          "instance": "pg_b"
+        }
+      ],
+      "text": "resolved to pg_a, which it resolved to before other recipes disagreed (recipe_b uses pg_b); tables those recipes ingest may resolve to pg_a by mistake"
+    },
+    {
+      "name": "disputed: a claim with no instance",
+      "kind": "disputed",
+      "instance": null,
+      "claimedBy": [
+        "recipe_a"
+      ],
+      "conflicts": [
+        {
+          "pipeline": "recipe_b",
+          "instance": "pg_b"
+        }
+      ],
+      "text": "resolved to no instance, which it resolved to before other recipes disagreed (recipe_b uses pg_b); tables those recipes ingest may resolve to no instance by mistake"
+    }
   ]
 }
