@@ -354,6 +354,31 @@ public class PlatformInstanceRegistryCacheTest {
   }
 
   @Test
+  public void testWithNoIntervalClaimsAreReloadedAtMostOncePerSecond() throws Exception {
+    // With no interval, each OpenLineage dataset lookup reads the claims: one event must not
+    // scan storage once per dataset.
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = storeWith(opContext);
+    AtomicLong now = new AtomicLong();
+    Clock clock = mock(Clock.class);
+    when(clock.millis()).thenAnswer(invocation -> now.get());
+
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 0, 0, clock)) {
+      cache.getClaims();
+      now.addAndGet(PlatformInstanceRegistryCache.ON_DEMAND_MAX_AGE.toMillis() - 1);
+      cache.getClaims();
+      verify(entityService, times(1))
+          .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
+
+      now.addAndGet(1);
+      cache.getClaims();
+      verify(entityService, times(2))
+          .listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt());
+    }
+  }
+
+  @Test
   public void testFailedFirstLoadIsNotRetriedWithinTheBackoff() throws Exception {
     OperationContext opContext = mock(OperationContext.class);
     EntityService<?> entityService = storeWith(opContext);
