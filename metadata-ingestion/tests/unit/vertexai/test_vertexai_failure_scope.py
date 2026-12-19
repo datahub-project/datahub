@@ -136,6 +136,7 @@ from datahub.utilities.urns.urn import guess_entity_type
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
     OnePagePager,
+    StoredAspectsGraph,
     datahub_http_error,
     gen_mock_dataset,
     gen_mock_endpoint,
@@ -151,7 +152,11 @@ from tests.integration.vertexai.mock_vertexai import (
     serve_listings,
     vertex_caller,
 )
-from tests.unit.vertexai.test_vertexai_model_links import _edit_misses, _throttled
+from tests.unit.vertexai.test_vertexai_model_links import (
+    OUTCOME_COUNTERS,
+    _edit_misses,
+    _throttled,
+)
 
 ENV = "PROD"
 
@@ -1109,18 +1114,25 @@ def test_region_one_kind_succeeds_project_not_unreadable() -> None:
 def test_region_held_back_model_gets_no_lineage_only_write() -> None:
     source = _region_source()
     held_back = _model_urn("proj-one.model.m1_1")
-    source.model_usage_tracker.track_model_usage(
-        held_back, _job_urn(_flow_urn("f"), "t")
-    )
-    run = _run_regions(
-        source,
-        {(REGIONS[0], "training_jobs"): _throttled()},
-        real_pending_lineage=True,
-    )
+    job = _job_urn(_flow_urn("f"), "t")
+    source.model_usage_tracker.track_model_training_job(held_back, job)
+    stored = MLModelPropertiesClass(name="stored")
+    # The stubbed model step reads nothing from DataHub. Stored without the job,
+    # only the hold-back keeps the update out.
+    with patch.object(
+        source.model_extractor,
+        "_stored_properties",
+        side_effect=lambda urn, _kind: stored if urn == held_back else None,
+    ):
+        run = _run_regions(
+            source,
+            {(REGIONS[0], "training_jobs"): _throttled()},
+            real_pending_lineage=True,
+        )
 
     assert run.model_step_regions == [REGIONS[1]]
     assert held_back not in {wu.get_urn() for wu in run.workunits}
-    assert source.model_usage_tracker.get_model_usage(held_back)
+    assert source.model_usage_tracker.get_model_training_job(held_back) == job
 
 
 def test_region_partly_readable_project_warns_once_per_lost_read() -> None:
@@ -2077,16 +2089,25 @@ def test_model_kept_version_keeps_its_group_and_blocks_lineage_only_write() -> N
     model.versioning_registry.client.list_model_versions.side_effect = _throttled()
     group_urn = source.urn_builder.make_ml_model_group_urn(model)
     model_urn = _model_urn("proj-one.model.mock_prediction_model_1_1")
-    source.model_usage_tracker.track_model_usage(
-        model_urn, _job_urn(_flow_urn("f"), "t")
+    job = _job_urn(_flow_urn("f"), "t")
+    # Stored without the job: only the kept version keeps the update out.
+    source.model_extractor._graph = StoredAspectsGraph(
+        {
+            model_urn: {
+                MLModelPropertiesClass.ASPECT_NAME: MLModelPropertiesClass(
+                    name="stored"
+                )
+            }
+        }
     )
+    source.model_usage_tracker.track_model_training_job(model_urn, job)
 
     _read_models(source, [model])
     pending = list(source.model_extractor.emit_pending_lineage_updates())
 
     assert group_urn in _kept_urns(source)
     assert pending == []
-    assert source.model_usage_tracker.get_model_usage(model_urn)
+    assert source.model_usage_tracker.get_model_training_job(model_urn) == job
 
 
 _SERVED = _deployment_urn("test-endpoint")
@@ -3559,6 +3580,9 @@ _COUNTER_NAMES = (
     "model_refs_alias_newer_than_step",
     "model_refs_untyped_output_unresolved",
     "model_refs_typed_output_unresolved",
+    "model_links_experiment_output",
+    "model_refs_experiment_output_unpinned",
+    "external_dataset_refs_not_written_this_run",
     "model_producer_run_not_read",
     "model_producer_ambiguous",
     "vertex_dataset_refs_linked",
@@ -3609,22 +3633,8 @@ def test_each_reference_increments_exactly_one_outcome_counter(
             str(tmp_path / "mcps.json"), edit_run=_edit_misses
         )
 
-    outcomes = [
-        report.model_links_producer_task_run,
-        report.model_links_user,
-        report.model_refs_not_written_this_run,
-        report.model_refs_version_list_lost,
-        report.model_refs_alias_not_held,
-        report.model_refs_alias_newer_than_step,
-        report.model_refs_untyped_output_unresolved,
-        report.model_refs_typed_output_unresolved,
-        report.vertex_dataset_refs_linked,
-        report.vertex_dataset_refs_not_written_this_run,
-        report.artifact_refs_not_a_model,
-        report.artifact_refs_unparseable,
-    ]
     assert set(seen) == set(kinds)
-    assert sum(outcomes) == len(seen)
+    assert sum(getattr(report, name) for name in OUTCOME_COUNTERS) == len(seen)
 
 
 @pytest.mark.parametrize(
@@ -3906,7 +3916,7 @@ def test_kept_model_does_not_rescan_tracked_links() -> None:
     other = _model_urn("proj-one.model.mock_prediction_model_2_1")
     other_versioned = _model_urn("proj-one.model.mock_prediction_model_1_v2_1")
     for urn in [*kept_urns[:2], other, other_versioned]:
-        tracker.track_model_usage(urn, job)
+        tracker.track_model_training_job(urn, job)
     tracker.track_model_group_training_job(kept_urns[2], job)
 
     with patch.object(

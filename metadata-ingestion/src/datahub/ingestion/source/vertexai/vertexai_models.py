@@ -1,4 +1,5 @@
 import logging
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import (
@@ -30,6 +31,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_tree import TaskRun
 from datahub.metadata.schema_classes import (
+    DataProcessInstancePropertiesClass,
     EdgeClass,
     MLHyperParamClass,
     MLMetricClass,
@@ -42,6 +44,9 @@ from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
+
+# Pipeline task runs and experiment executions are held from two phase-1 threads.
+_HOLD_LOCK = threading.Lock()
 
 
 class ArtifactRefKind(StrEnum):
@@ -104,6 +109,9 @@ class HeldTaskRun:
     input_dataset_urns: Tuple[str, ...]
     output_dataset_urns: Tuple[str, ...]
     refs: Tuple[TaskRunRef, ...]
+    # An experiment execution: it links to the versions it names but never
+    # produces one, so it is not a producer candidate.
+    execution: bool = False
 
 
 @dataclass(frozen=True)
@@ -161,6 +169,11 @@ class ScopeLinks:
     lost_model_ids: Set[str] = field(default_factory=set)
     kept_dataset_ids: Set[str] = field(default_factory=set)
     counted_task_runs: Set[str] = field(default_factory=set)
+    # The record phase 1 wrote for each held experiment execution; the join adds
+    # its version facts to a copy of it.
+    execution_properties: Dict[str, DataProcessInstancePropertiesClass] = field(
+        default_factory=dict
+    )
 
 
 def project_number_from_resource_name(name: str) -> Optional[str]:
@@ -550,13 +563,8 @@ class StoredModelAspects:
 class ModelLineageRelationships(BaseModel):
     """Lineage relationships for a single model or model group."""
 
-    downstream_jobs: List[str] = Field(default_factory=list)
     training_jobs: List[str] = Field(default_factory=list)
     training_data_urns: List[str] = Field(default_factory=list)
-
-    def add_downstream_job(self, job_urn: str) -> None:
-        if job_urn not in self.downstream_jobs:
-            self.downstream_jobs.append(job_urn)
 
     def add_training_job(self, job_urn: str) -> None:
         if job_urn not in self.training_jobs:
@@ -602,20 +610,23 @@ class ModelUsageTracker(BaseModel):
     def hold_task_run(self, run: HeldTaskRun) -> bool:
         """Holds the run; False when it replaced one held under the same URN. A paged
         listing can return a run twice, and two copies of one step would tie as producers."""
-        scope = self.scope
-        is_new = run.run_urn not in scope.held_runs
-        if not is_new:
-            self._drop_held_run(run.run_urn)
-        scope.held_runs[run.run_urn] = run
-        scope.held_by_pipeline_run.setdefault(run.pipeline_run_urn, []).append(run)
-        output_model_ids = {
-            held.ref.model.model_id
-            for held in run.refs
-            if held.role == RefRole.OUTPUT and held.ref.model is not None
-        }
-        for model_id in output_model_ids:
-            self.scope.held_by_output_model.setdefault(model_id, []).append(run)
-        return is_new
+        with _HOLD_LOCK:
+            scope = self.scope
+            is_new = run.run_urn not in scope.held_runs
+            if not is_new:
+                self._drop_held_run(run.run_urn)
+            scope.held_runs[run.run_urn] = run
+            if run.execution:
+                return is_new
+            scope.held_by_pipeline_run.setdefault(run.pipeline_run_urn, []).append(run)
+            output_model_ids = {
+                held.ref.model.model_id
+                for held in run.refs
+                if held.role == RefRole.OUTPUT and held.ref.model is not None
+            }
+            for model_id in output_model_ids:
+                scope.held_by_output_model.setdefault(model_id, []).append(run)
+            return is_new
 
     def _drop_held_run(self, run_urn: str) -> None:
         scope = self.scope
@@ -743,9 +754,6 @@ class ModelUsageTracker(BaseModel):
                 self.version_urns_by_model.setdefault(model_name, set()).add(urn)
         return self.relationships[urn]
 
-    def track_model_usage(self, model_urn: str, used_in_urn: str) -> None:
-        self._get_or_create_relationships(model_urn).add_downstream_job(used_in_urn)
-
     def track_model_group_training_job(
         self, model_group_urn: str, training_job_urn: str
     ) -> None:
@@ -768,13 +776,6 @@ class ModelUsageTracker(BaseModel):
     def get_model_training_data(self, model_urn: str) -> List[str]:
         return (
             self.relationships[model_urn].training_data_urns
-            if model_urn in self.relationships
-            else []
-        )
-
-    def get_model_usage(self, model_urn: str) -> List[str]:
-        return (
-            self.relationships[model_urn].downstream_jobs
             if model_urn in self.relationships
             else []
         )
@@ -816,8 +817,7 @@ class ModelUsageTracker(BaseModel):
             if urn not in self.emitted_urns
             and urn not in self.skipped_lineage_urns
             and (
-                self.relationships[urn].downstream_jobs
-                or self.relationships[urn].training_jobs
+                self.relationships[urn].training_jobs
                 or self.relationships[urn].training_data_urns
             )
         ]

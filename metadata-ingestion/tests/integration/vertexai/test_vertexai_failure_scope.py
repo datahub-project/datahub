@@ -18,6 +18,7 @@ from google.api_core.exceptions import (
 from google.rpc.error_details_pb2 import ErrorInfo
 
 from datahub.configuration.common import OperationalError
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.common.gcp_project_filter import GcpProject
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -36,18 +37,28 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     VertexAIExperimentExtractor,
 )
+from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
+    VertexAIModelExtractor,
+)
 from datahub.ingestion.source.vertexai.vertexai_models import ModelGroupKey
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     get_project_container,
     get_resource_category_container,
 )
+from datahub.metadata.schema_classes import (
+    DataProcessInstanceInputClass,
+    EdgeClass,
+    MLModelPropertiesClass,
+)
 from tests.integration.vertexai.mock_vertexai import (
     OnePagePager,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
+    gen_mock_experiment_execution,
     gen_mock_experiment_run,
+    gen_mock_links_model,
     gen_mock_model,
     gen_mock_model_evaluation,
     gen_mock_models,
@@ -1288,3 +1299,150 @@ def test_first_run_with_experiments_refused_writes_models_and_fails(
     assert "resource=experiments" in context
     assert "permission=aiplatform.metadataStores.get" in context
     assert "switch=include_experiments" in context
+
+
+LINKS_MODELS = "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models"
+# Each shape of model reference: numeric and custom model IDs, bare, by version and
+# by alias, and a storage path with a models folder.
+STAND_IN_NAMES = [
+    *(
+        f"{model}{ref}"
+        for model in ("4242", "my-custom-model")
+        for ref in ("", "@1", "@champion")
+    ),
+    "my-model-folder",
+]
+EXECUTION_INPUTS = [
+    *(f"{LINKS_MODELS}/{name}" for name in STAND_IN_NAMES[:-1]),
+    "gs://my-bucket/projects/my-project/models/my-model-folder/model.pkl",
+]
+# What earlier versions wrote for each input above: a model entity named after
+# the path segment that follows `models/`.
+STAND_INS = {f"{_MODEL_URN_PREFIX}{name},PROD)" for name in STAND_IN_NAMES}
+# An execution naming no model; earlier versions linked its evaluation to stand-in 4242.
+EVALUATION_READER = (
+    f"urn:li:dataProcessInstance:{HEALTHY_PROJECT}.execution.reads-evaluation"
+)
+
+
+def _experiment_links_world(stand_ins: bool) -> Callable[[ExitStack], None]:
+    def enter(stack: ExitStack) -> None:
+        enter_world(
+            stack,
+            lambda _project, cls: (
+                [gen_mock_links_model()] if cls is aiplatform.Model else []
+            ),
+        )
+        run = gen_mock_experiment_run()
+        _mock(run.get_executions).return_value = [
+            gen_mock_experiment_execution(
+                "logs-model",
+                inputs=EXECUTION_INPUTS,
+                outputs=[f"{LINKS_MODELS}/4242@2"],
+            ),
+            gen_mock_experiment_execution(
+                "reads-evaluation", inputs=[f"{LINKS_MODELS}/4242/evaluations/7"]
+            ),
+        ]
+        stack.enter_context(
+            patch(
+                f"{_EXPERIMENT_EXTRACTOR}._list_experiment_runs_rate_limited",
+                return_value=[run],
+            )
+        )
+        if stand_ins:
+            stack.enter_context(
+                patch.object(
+                    VertexAIModelExtractor,
+                    "emit_pending_lineage_updates",
+                    lambda _self: [
+                        *(
+                            MetadataChangeProposalWrapper(
+                                entityUrn=urn, aspect=MLModelPropertiesClass()
+                            ).as_workunit()
+                            for urn in STAND_INS
+                        ),
+                        MetadataChangeProposalWrapper(
+                            entityUrn=EVALUATION_READER,
+                            aspect=DataProcessInstanceInputClass(
+                                inputs=[],
+                                inputEdges=[
+                                    EdgeClass(
+                                        destinationUrn=f"{_MODEL_URN_PREFIX}4242,PROD)"
+                                    )
+                                ],
+                            ),
+                        ).as_workunit(),
+                    ],
+                )
+            )
+
+    return enter
+
+
+def test_upgrade_soft_deletes_the_stand_ins_an_earlier_version_wrote(
+    tmp_path: Path,
+) -> None:
+    runs = run_twice(
+        tmp_path,
+        healthy=_experiment_links_world(stand_ins=True),
+        failing=_experiment_links_world(stand_ins=False),
+        recipe_overrides={
+            "project_ids": [HEALTHY_PROJECT],
+            "region": "us-central1",
+            "include_training_jobs": False,
+            "include_pipelines": False,
+            "include_evaluations": False,
+        },
+    )
+
+    assert runs.soft_deleted == STAND_INS
+    assert not runs.run2_report.failures
+    assert not runs.run2_report.warnings
+    (execution,) = {
+        r["entityUrn"]
+        for r in runs.run2
+        if r["aspectName"] == "dataProcessInstanceProperties"
+        and r["aspect"]["json"]["name"] == "logs-model"
+    }
+    version = f"{_MODEL_URN_PREFIX}{HEALTHY_PROJECT}.model.4242_{{}},PROD)"
+    written_models = {
+        r["entityUrn"]
+        for r in runs.run2
+        if r["entityUrn"].startswith(_MODEL_URN_PREFIX) and r["aspectName"] != "status"
+    }
+    assert written_models == {version.format(v) for v in "123"}
+    records = [r for r in runs.run2 if r["entityUrn"] == execution]
+    edges = {
+        edge["destinationUrn"]
+        for r in records
+        for field in ("inputEdges", "outputEdges")
+        for edge in r["aspect"]["json"].get(field, [])
+    }
+    model_edges = {e for e in edges if e.startswith(_MODEL_URN_PREFIX)}
+    assert model_edges == {version.format(v) for v in "12"}
+    # The storage path is linked as a dataset.
+    assert any(e.startswith("urn:li:dataset:(urn:li:dataPlatform:gcs,") for e in edges)
+    # Both records reach the sink, the one with the fact last.
+    properties = [
+        r["aspect"]["json"]["customProperties"]
+        for r in records
+        if r["aspectName"] == "dataProcessInstanceProperties"
+    ]
+    assert [props.get("model version 4242@2") for props in properties] == [
+        None,
+        "created before this run was logged",
+    ]
+
+    def last_inputs(records: List[Dict[str, Any]]) -> List[str]:
+        inputs = [
+            r["aspect"]["json"]["inputEdges"]
+            for r in records
+            if r["entityUrn"] == EVALUATION_READER
+            and r["aspectName"] == "dataProcessInstanceInput"
+        ]
+        return [edge["destinationUrn"] for edge in inputs[-1]]
+
+    # Its stand-in edge is cleared by the next full read of its artifacts.
+    assert last_inputs(runs.run1) == [f"{_MODEL_URN_PREFIX}4242,PROD)"]
+    assert last_inputs(runs.run2) == []

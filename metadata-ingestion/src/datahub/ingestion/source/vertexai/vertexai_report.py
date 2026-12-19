@@ -15,10 +15,10 @@ _COUNTER_LOCK = threading.Lock()
 class VertexAISourceReport(StaleEntityRemovalSourceReport):
     """Report of a Vertex AI ingestion.
 
-    Each Vertex AI model or dataset reference that a task run's artifacts name adds
-    to exactly one of the reference counters below. The exceptions are in the
-    connector docs, "Pipeline task run model links". The other counters count per
-    task run, pipeline run or model version.
+    Each Vertex AI model or dataset reference that a task run's or an experiment
+    execution's artifacts name adds to exactly one of the reference counters below.
+    The exceptions are in the connector docs, "Pipeline task run model links". The
+    other counters count per task run, pipeline run or model version.
 
     model_links_producer_task_run: model references linked as an output of the task
         run, because the task run is the producer picked for that model version.
@@ -26,23 +26,34 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         pipeline run, because no single task run can be named. One per version,
         counted when the model step writes the version, whether or not the pipeline
         run's output is written.
-    model_links_user: model references linked as an input of the task run. A typed
-        output of a task run that is not the picked producer of the version is a
-        use too, and so is the output of an importer step.
+    model_links_user: model references linked as an input of the task run or
+        experiment execution. A typed output of a task run that is not the picked
+        producer of the version is a use too, and so is the output of an importer
+        step.
+    model_links_experiment_output: model references in an experiment execution's
+        outputs, pinned to a version this ingestion wrote, linked as an output of
+        the execution. The execution is never the version's source run.
+    model_refs_experiment_output_unpinned: references without a version ID, so an
+        alias, `default` or a bare model, in an experiment execution's outputs. They
+        link nothing.
     model_refs_not_written_this_run: model references that link nothing because no
         version written by the model step of the project and region being read
         matches them: another project or region, or a model or version that was not
         read (except a model whose version list Google refuses or cannot find, see
         model_refs_version_list_lost), was filtered out or was deleted. It also
-        counts every model reference of a task run that kept its stored links this
-        run, because the model step was held back, or lost to a temporary or
-        project-wide error or to an error that is not Google's, or because the run
-        references a model that step kept as it was after such an error, or one that
-        a listing wrote and a later listing of it could not read, or a Vertex AI
-        dataset that the training read kept and did not write: one a kept training
-        job used, or any dataset of a region whose dataset list or training job list
-        was lost to a temporary error or to an error that is not Google's, or where
-        an AutoML job's config could not be parsed.
+        counts every model reference of a task run or experiment execution that kept
+        its stored links this run, because the model step was held back, or lost to
+        a temporary or project-wide error or to an error that is not Google's, or
+        because the run references a model that step kept as it was after such an
+        error, or one that a listing wrote and a later listing of it could not read,
+        or a Vertex AI dataset that the training read kept and did not write: one a
+        kept training job used, or any dataset of a region whose dataset list or
+        training job list was lost to a temporary error or to an error that is not
+        Google's, or where an AutoML job's config could not be parsed.
+    external_dataset_refs_not_written_this_run: links to datasets outside Vertex AI
+        (Cloud Storage, BigQuery and the other platforms) of a task run or
+        experiment execution that kept its stored links this run, for the causes
+        model_refs_not_written_this_run lists. One per dataset on each side.
     model_refs_version_list_lost: model references to a model whose version read
         failed in this ingestion with an error of Google's that is not temporary (a
         refusal, a not-found answer or another lasting kind, also when a stop on the
@@ -56,9 +67,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         an importer's output is counted here.
     model_refs_alias_newer_than_step: references without a version ID, so an alias,
         `default` or a bare model, that would link as a use of a written version
-        created at or after the step started, or with no creation or start time
-        known. No link is written: Vertex AI keeps no history of where an alias
-        pointed, so the version the step used cannot be told.
+        created at or after the step started (for an experiment execution, at or
+        after the execution was created), or with no creation or start time known.
+        No link is written: Vertex AI keeps no history of where an alias pointed, so
+        the version the step used cannot be told.
     model_refs_typed_output_unresolved: model references in a typed google.VertexModel
         output of a step that is not the producer picked for the version, where the
         version has no creation time, the step has no start time, or the version was
@@ -80,15 +92,15 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_producer_ambiguous: written versions with no training job, no producer
         label and several task runs that could have produced them, so no producer
         is linked.
-    vertex_dataset_refs_linked: Vertex AI dataset references from pipeline task
-        artifacts that became links to a dataset written for the project and region
-        being read.
+    vertex_dataset_refs_linked: Vertex AI dataset references from the artifacts of a
+        pipeline task or experiment execution that became links to a dataset written
+        for the project and region being read.
     vertex_dataset_refs_not_written_this_run: Vertex AI dataset references that link
         nothing because no dataset of the project and region being read was
         written for them: another project or region, or a dataset that was not read
-        or was filtered out. It also counts every dataset reference of a task run
-        that kept its stored links this run, for the reasons under
-        model_refs_not_written_this_run.
+        or was filtered out. It also counts every dataset reference of a task run or
+        experiment execution that kept its stored links this run, for the reasons
+        under model_refs_not_written_this_run.
     artifact_refs_not_a_model: references to a Vertex AI resource that is neither a
         model nor a dataset, such as an endpoint.
     artifact_refs_unparseable: references that are neither a Vertex AI resource name
@@ -96,10 +108,11 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_versions_without_producer: with include_pipelines on, written versions with
         no training job, no producer label and no task run that could have
         produced them.
-    model_links_task_runs_held: task runs held until the model step finished. Each
-        is written with its links after that step, or after phase 1 when no model
-        step runs (models and evaluations both off); written without model edges
-        when the model list was lost to a lasting error of Google's; or kept as
+    model_links_task_runs_held: task runs and experiment executions held until the
+        model step finished. Each is written with its links after that step, or
+        after phase 1 when no model step runs (models and evaluations both off);
+        written without model edges when the model list was lost to a lasting
+        error of Google's; or kept as
         stored (its input and output stay) for the reasons under
         model_refs_not_written_this_run, or after a connector error in the writing
         of the region (the warning "Pipeline task run links not fully written").
@@ -108,8 +121,8 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         that is not Google's ends the read of the project keeps what it had stored,
         and its model and Vertex AI dataset references are not counted; the entry
         for the project reports it.
-    model_links_task_runs_held_peak: the most task runs held at once in any one
-        project and region.
+    model_links_task_runs_held_peak: the most task runs and experiment executions
+        held at once in any one project and region.
     """
 
     urns_carried_forward: int = 0
@@ -134,6 +147,9 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_refs_alias_newer_than_step: int = 0
     model_refs_untyped_output_unresolved: int = 0
     model_refs_typed_output_unresolved: int = 0
+    model_links_experiment_output: int = 0
+    model_refs_experiment_output_unpinned: int = 0
+    external_dataset_refs_not_written_this_run: int = 0
     model_producer_run_not_read: int = 0
     model_producer_ambiguous: int = 0
     vertex_dataset_refs_linked: int = 0
@@ -238,6 +254,18 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     def report_model_refs_typed_output_unresolved(self) -> None:
         with _COUNTER_LOCK:
             self.model_refs_typed_output_unresolved += 1
+
+    def report_model_links_experiment_output(self) -> None:
+        with _COUNTER_LOCK:
+            self.model_links_experiment_output += 1
+
+    def report_model_refs_experiment_output_unpinned(self) -> None:
+        with _COUNTER_LOCK:
+            self.model_refs_experiment_output_unpinned += 1
+
+    def report_external_dataset_refs_not_written_this_run(self, count: int) -> None:
+        with _COUNTER_LOCK:
+            self.external_dataset_refs_not_written_this_run += count
 
     def report_model_producer_run_not_read(self) -> None:
         with _COUNTER_LOCK:

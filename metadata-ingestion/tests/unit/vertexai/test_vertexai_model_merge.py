@@ -136,7 +136,8 @@ def test_full_writes_merge_stored_links() -> None:
     graph = StoredAspectsGraph()
     source = _source(graph)
     urns = _urns(source)
-    jobs, used_by = ["urn:job:old"], ["urn:dj:old"]
+    # A stored duplicate is written once.
+    jobs, used_by = ["urn:job:old"], ["urn:dj:old", "urn:dj:old"]
     _store(
         graph,
         urns["model"],
@@ -150,18 +151,14 @@ def test_full_writes_merge_stored_links() -> None:
     tracker = source.model_usage_tracker
     tracker.track_model_training_job(urns["model"], "urn:job:new")
     tracker.track_model_group_training_job(urns["group"], "urn:job:new")
-    tracker.track_model_usage(urns["model"], "urn:dj:new")
 
     written = _run(source)
 
     model = single_aspect(written[urns["model"]], MLModelPropertiesClass)
     group = single_aspect(written[urns["group"]], MLModelGroupPropertiesClass)
-    jobs = ["urn:job:old", "urn:job:new"]
-    assert (model.trainingJobs, model.downstreamJobs) == (
-        jobs,
-        ["urn:dj:old", "urn:dj:new"],
-    )
-    assert (group.trainingJobs, group.downstreamJobs) == (jobs, ["urn:dj:old"])
+    merged = (["urn:job:old", "urn:job:new"], ["urn:dj:old"])
+    assert (model.trainingJobs, model.downstreamJobs) == merged
+    assert (group.trainingJobs, group.downstreamJobs) == merged
     # The rest of a full write still comes from Vertex AI, not from DataHub.
     assert model.name == f"{gen_mock_model(1).display_name}_1"
     assert group.name == gen_mock_model(1).display_name
@@ -427,7 +424,7 @@ def test_stored_aspects_read_in_one_batched_read() -> None:
     )
     tracker = source.model_usage_tracker
     for n in (1, 2):
-        tracker.track_model_usage(other.format(n=n), "urn:dj:new")
+        tracker.track_model_training_job(other.format(n=n), "urn:job:new")
     tracker.track_model_group_training_job(_urns(source, 2)["group"], "urn:job:new")
 
     _run(source, versions=versions)
@@ -510,12 +507,16 @@ _EXECUTION = "urn:li:dataProcessInstance:proj-one.execution.exec-a"
 def test_a_stored_task_run_link_is_dropped_once_and_other_links_stay() -> None:
     graph = StoredAspectsGraph()
     model = _urns(_source(graph))["model"]
-    stored = MLModelPropertiesClass(name="kept", downstreamJobs=[_TASK_RUN, _EXECUTION])
+    stored = MLModelPropertiesClass(
+        name="kept",
+        trainingJobs=["urn:job:old"],
+        downstreamJobs=[_TASK_RUN, _EXECUTION],
+    )
     _store(graph, model, stored)
 
     def run() -> Dict[str, List[_Aspect]]:
         source = _source(graph)
-        source.model_usage_tracker.track_model_usage(model, _EXECUTION)
+        source.model_usage_tracker.track_model_training_job(model, "urn:job:old")
         return _run(source, listed=())
 
     first = single_aspect(run()[model], MLModelPropertiesClass)
@@ -532,10 +533,13 @@ def test_linked_version_written_nothing_stays_in_stale_state_with_its_group() ->
         graph,
         urns["model"],
         MLModelPropertiesClass(
-            name="kept", downstreamJobs=["urn:dj:old"], groups=[urns["group"]]
+            name="kept",
+            trainingJobs=["urn:job:old"],
+            downstreamJobs=["urn:dj:old"],
+            groups=[urns["group"]],
         ),
     )
-    source.model_usage_tracker.track_model_usage(urns["model"], "urn:dj:old")
+    source.model_usage_tracker.track_model_training_job(urns["model"], "urn:job:old")
     carry = source.model_extractor._carry = MagicMock()
 
     written = _run(source, listed=())
