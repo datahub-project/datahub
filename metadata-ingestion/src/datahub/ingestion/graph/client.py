@@ -123,6 +123,7 @@ from datahub.utilities.urns.structured_properties_urn import (
 from datahub.utilities.urns.urn import guess_entity_type
 
 if TYPE_CHECKING:
+    from datahub.ingestion.connection_registry.claims import ConnectionClaim
     from datahub.ingestion.sink.datahub_rest import (
         DatahubRestSink,
         DatahubRestSinkConfig,
@@ -309,6 +310,39 @@ class PlatformInstanceSnapshot(TypedDict, total=False):
     entries: List[PlatformInstanceSnapshotEntry]
     # Claims left out of entries because recipes disagree on their instance.
     conflicted: List[PlatformInstanceSnapshotConflicted]
+
+
+class PlatformInstanceClaimOutcome(TypedDict, total=False):
+    """What the server did with one claim a run reported."""
+
+    namespace: str
+    # CREATE, JOIN, MOVE, CONFLICT, REJECTED, OUTRANKED, AGREE, WITHDRAW, DROP_OUT or
+    # NOTHING, as the server's claim planner decided; DELETED, UNAUTHORIZED,
+    # REJECTED_KEY or FAILED when it was not planned.
+    outcome: str
+    written: bool
+    unchanged: bool
+    # Notes for the run report, set when they apply.
+    rejected: Optional[str]
+    outranked: Optional[str]
+    envConflict: Optional[str]
+    sharedInstance: Optional[str]
+    conflicted: Optional[str]
+    error: Optional[str]
+
+
+class PlatformInstanceRunResult(TypedDict, total=False):
+    """The body of POST /openapi/v3/platform-instances/runs."""
+
+    claims: List[PlatformInstanceClaimOutcome]
+    # Namespaces of claims this pipeline no longer presents, taken off them.
+    released: List[str]
+    # Namespaces of claims no pipeline presents any more.
+    retired: List[str]
+    failed: List[str]
+    unauthorized: List[str]
+    # Why nothing was released, when the run's claim set could not be trusted.
+    notReleased: Optional[str]
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -2230,6 +2264,39 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             version = str(max(1, envelope.get("version") or 0))
         aspect = aspect_type.from_obj(post_json_transform(envelope["value"]))
         return aspect, version
+
+    def report_platform_instance_claims(
+        self,
+        pipeline: str,
+        claims: Sequence["ConnectionClaim"],
+        complete: bool,
+        platforms: Optional[Sequence[str]] = None,
+    ) -> Optional[PlatformInstanceRunResult]:
+        """Reports the connections one run of ``pipeline`` read. The server decides and
+        writes the claims and releases those a complete run no longer presents.
+        Returns None when the server predates the endpoint.
+        """
+        url = f"{self._gms_server}/openapi/v3/platform-instances/runs"
+        body = {
+            "pipeline": pipeline,
+            "complete": complete,
+            "platforms": list(platforms) if platforms is not None else None,
+            "claims": [
+                {
+                    "platform": claim.key.platform,
+                    "namespace": claim.key.namespace,
+                    "instance": claim.instance,
+                    "env": claim.env,
+                    "fingerprints": list(claim.fingerprints),
+                }
+                for claim in claims
+            ],
+        }
+        response = self._session.post(url, json=body)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
