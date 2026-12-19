@@ -488,6 +488,22 @@ export class SearchPage extends BasePage {
     await expect(chip.getByTestId('active-filter-operator')).toHaveText(new RegExp(operatorLabel, 'i'));
   }
 
+  /**
+   * The line under a column result's title that names its dataset: "of <dataset> (<full field spec>)".
+   * Shown when the showSchemaFieldParentInSearch flag is on.
+   */
+  columnResultParentLine(): Locator {
+    return this.page.getByTestId('entity-title-second-line');
+  }
+
+  /** Follow the field-spec part of a column result's dataset line. */
+  async openColumnFromResult(fullFieldSpec: string): Promise<void> {
+    await this.columnResultParentLine()
+      .getByTestId('schema-field-path-link')
+      .filter({ hasText: fullFieldSpec })
+      .click();
+  }
+
   async expectTextVisible(text: string): Promise<void> {
     await expect(this.page.getByText(text).first()).toBeVisible({ timeout: 10000 });
   }

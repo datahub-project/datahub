@@ -840,6 +840,11 @@ type FeatureFlagsConfig {
   showHasSiblingsFilter: Boolean!
 
   """
+  If turned on, column results in search and the search bar name their dataset and link to the column
+  """
+  showSchemaFieldParentInSearch: Boolean!
+
+  """
   If turned on, ingestion sources can be sorted and filtered by their latest run
   """
   showIngestionSourceLastRunControls: Boolean!
