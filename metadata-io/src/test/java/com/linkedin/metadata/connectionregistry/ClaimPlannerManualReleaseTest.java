@@ -109,6 +109,21 @@ public class ClaimPlannerManualReleaseTest {
   }
 
   @Test
+  public void testUnclaimKeepsTheRecipesThatStillDisagree() {
+    Store store = new Store();
+    store.run("other", "prod_b");
+    store.manual("prod_a", "PROD");
+
+    store.unclaim();
+    store.run("next", "prod_c");
+
+    // "other" still ingests the server as prod_b: forgetting it would let prod_c resolve
+    // unopposed until its next run.
+    assertEquals(disagreeing(store.claim()), List.of("other=prod_b"));
+    assertTrue(isConflicted(store.claim()));
+  }
+
+  @Test
   public void testARetiredClaimKeepsItsEnvWhileItsInstanceStillResolves() {
     Store store = new Store();
     store.runIn("sf-dev", "dev_a", "DEV", "server:x");

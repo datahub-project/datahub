@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -58,6 +59,9 @@ public class PlatformInstanceClaimService {
 
   /** The outcome of one versioned write. */
   private record Written(@Nonnull ClaimPlan plan, boolean written) {}
+
+  /** The caller may not write the claim as it now stands. */
+  private static final class NotAllowed extends Exception {}
 
   /** A planned write GMS did not store; the plan's warnings still belong in the outcome. */
   private static final class WriteFailed extends Exception {
@@ -156,8 +160,14 @@ public class PlatformInstanceClaimService {
         return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.DELETED, null);
       }
       Written written =
-          write(caller, urn, existing -> ClaimPlanner.planManualClaim(intent, existing));
+          write(
+              caller,
+              urn,
+              exists -> authorizer.mayUpdate(caller, urn, exists),
+              existing -> ClaimPlanner.planManualClaim(intent, existing));
       return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
+    } catch (NotAllowed e) {
+      return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
       return ClaimOutcome.failed(intent.namespace(), e.plan, e.getMessage());
@@ -218,11 +228,16 @@ public class PlatformInstanceClaimService {
       }
       Written written =
           write(
-              caller, urn, existing -> ClaimPlanner.planConnectorClaim(claim, existing, pipeline));
+              caller,
+              urn,
+              exists -> authorizer.mayUpdate(caller, urn, exists),
+              existing -> ClaimPlanner.planConnectorClaim(claim, existing, pipeline));
       if (written.plan().releaseAfter()) {
         release(caller, urn, pipeline, Set.of(claim.platform()), releases);
       }
       return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
+    } catch (NotAllowed e) {
+      return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to claim {}", claim.namespace(), e);
       return ClaimOutcome.failed(claim.namespace(), e.plan, e.getMessage());
@@ -298,12 +313,29 @@ public class PlatformInstanceClaimService {
       @Nonnull Urn urn,
       @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
       throws Exception {
+    return write(caller, urn, exists -> true, decide);
+  }
+
+  /**
+   * As {@link #write(OperationContext, Urn, Function)}, checking {@code mayWrite} against what each
+   * attempt read: a caller allowed only to create may not act on a claim made in between.
+   */
+  @Nonnull
+  private Written write(
+      @Nonnull OperationContext caller,
+      @Nonnull Urn urn,
+      @Nonnull Predicate<Boolean> mayWrite,
+      @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
+      throws Exception {
     for (int attempt = 1; ; attempt++) {
       EnvelopedAspect envelope = readEnvelope(urn);
       DataPlatformConnectionInfo existing =
           envelope == null || envelope.getValue() == null
               ? null
               : new DataPlatformConnectionInfo(envelope.getValue().data());
+      if (!mayWrite.test(existing != null)) {
+        throw new NotAllowed();
+      }
       ClaimPlan plan = decide.apply(existing);
       if (plan.write() == null) {
         return new Written(plan, false);
