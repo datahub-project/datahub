@@ -378,7 +378,9 @@ bash .github/scripts/check_smoke_duplicates.sh --inventory > /tmp/smoke-clones.j
 
 The default compares the working tree (including untracked files) with HEAD. Set BASE to a locally available commit to compare a branch. Inventory writes the full JSON report, including source snippets, to stdout.
 
-PR lint compares the merge checkout with its first parent, falling back to the event base for a non-merge checkout. New pairs produce warnings at both locations. A broken scan, missing base or empty scope fails the step. Locally, set `REPORT_DIR` to keep the JSON and HTML reports.
+PR lint compares the merge checkout with its first parent, falling back to the event base for a non-merge checkout. New pairs produce warnings at both locations. **Same-repository PRs fail on new pairs. Fork PRs remain informational.** If the head repository is unavailable, the check stays informational because it cannot confirm a same-repository PR. A broken scan, missing base or empty scope fails in either mode.
+
+If blocked, extract the shared code or update both copies where appropriate, then run the comparison command in the summary. Local scans report findings without failing. Locally, set `REPORT_DIR` to keep the JSON and HTML reports.
 
 The run's Summary tab shows the totals and the base, a table of new pairs with their line ranges, lines and tokens, the 20 largest existing pairs, and the command to reproduce the comparison locally. The `smoke-test-duplication-report` artifact holds jscpd's HTML report, which shows the code of every pair.
 

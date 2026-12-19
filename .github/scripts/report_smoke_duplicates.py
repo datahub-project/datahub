@@ -48,9 +48,13 @@ def table(pairs: list[Pair]) -> str:
     return "\n".join(rows)
 
 
-def summary(totals: dict[str, Any], new: list[Pair], existing: list[Pair], base: str) -> str:
+def summary(
+    totals: dict[str, Any], new: list[Pair], existing: list[Pair], base: str, mode: str, advice: str
+) -> str:
     lines = [
         "### Smoke test Python duplication",
+        "",
+        f"Mode: {mode}",
         "",
         "| Metric | Value |",
         "| --- | --- |",
@@ -66,6 +70,8 @@ def summary(totals: dict[str, Any], new: list[Pair], existing: list[Pair], base:
         table(new) if new else "No new duplicates.",
         "",
     ]
+    if advice:
+        lines += [advice, ""]
     if existing:
         top = sorted(
             existing,
@@ -103,6 +109,19 @@ def main() -> None:
         raise ValueError("Incomplete jscpd comparison")
 
     in_actions = os.getenv("GITHUB_ACTIONS") == "true"
+    head = os.getenv("PR_HEAD_REPO")
+    target = os.getenv("TARGET_REPO")
+    # Require positive identification before blocking a contributor.
+    same_repo = in_actions and bool(head) and head == target
+    if not in_actions:
+        mode = "informational: local scan"
+    elif not head or not target:
+        mode = "informational: unknown PR origin"
+    elif same_repo:
+        mode = "blocking: same-repo PR"
+    else:
+        mode = "informational: fork PR"
+    print(f"Mode: {mode}")
     for pair in new:
         a, b = location(pair["firstFile"]), location(pair["secondFile"])
         if not in_actions:
@@ -118,9 +137,16 @@ def main() -> None:
         f"{totals['sources']} files. {totals['duplicatedLines']} duplicated lines "
         f"({totals['percentage']:.2f}%). Base {base}."
     )
+    advice = ""
+    if same_repo and new:
+        advice = "Extract the shared code or update both copies where appropriate, then rerun the comparison."
     if in_actions:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-            output.write(summary(totals, new, existing, base))
+            output.write(summary(totals, new, existing, base, mode, advice))
+    if advice:
+        print(f"::error::{advice}")
+        print(f"BASE={base} bash .github/scripts/check_smoke_duplicates.sh")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

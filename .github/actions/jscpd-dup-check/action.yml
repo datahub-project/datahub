@@ -5,6 +5,8 @@ runs:
   steps:
     - shell: bash
       env:
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        TARGET_REPO: ${{ github.repository }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         REPORT_DIR: ${{ runner.temp }}/jscpd-report
       run: bash "$GITHUB_ACTION_PATH/check.sh"

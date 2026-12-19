@@ -52,6 +52,7 @@ count() {
 git init -q -b main
 git config user.name Tester
 git config user.email tester@example.org
+export TARGET_REPO=example/project PR_HEAD_REPO=example/project
 export GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=$summary
 for i in {1..30}; do echo "value_$i = transform($i, scale=10)"; done > smoke-test/a.py
 git add smoke-test/a.py
@@ -65,6 +66,9 @@ cp smoke-test/a.py smoke-test/ignored.txt
 git commit --allow-empty -qm topic
 
 run bash check.sh
+has "$log" 'blocking: same-repo PR'
+has "$summary" 'blocking: same-repo PR'
+echo "ok: same-repo PR without new pairs passes"
 has "$log" '^New pairs: 0 among 0 total pairs in 1 files\.'
 count "$log" '^::warning' 0
 echo "ok: ignored and out-of-scope copies are not reported"
@@ -87,7 +91,23 @@ expect_fail "unreadable report" 'JSONDecodeError' python3 "$report" /dev/null "$
 
 cp smoke-test/a.py 'smoke-test/b,c.py'
 rm "$summary"
+expect_fail "same-repo PR with a new pair" 'Extract the shared code or update both copies' bash check.sh
+for output in "$summary" "$log"; do
+  has "$output" 'blocking: same-repo PR'
+  has "$output" 'Extract the shared code or update both copies'
+  has "$output" "^BASE=$PR_BASE bash \.github/scripts/check_smoke_duplicates\.sh$"
+done
+run env -u PR_HEAD_REPO GITHUB_STEP_SUMMARY="$repo/unknown" bash check.sh
+has "$log" 'informational: unknown PR origin'
+has "$repo/unknown" 'informational: unknown PR origin'
+count "$log" '^::warning file=' 2
+echo "ok: absent head repository cannot trigger enforcement"
+
+export PR_HEAD_REPO=contributor/project
+rm "$summary"
 run env REPORT_DIR="$repo/reports" bash check.sh
+has "$log" 'informational: fork PR'
+has "$summary" 'informational: fork PR'
 count "$log" '^::warning file=smoke-test/' 2
 has "$log" '^::warning file=smoke-test/b%2Cc\.py,line=1,endLine=30::New duplicate of smoke-test/a\.py:1-30$'
 count "$log" '^\|' 0
