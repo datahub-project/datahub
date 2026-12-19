@@ -19,7 +19,9 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
     claim_platform_instance_connections,
+    claimants,
     is_conflicted,
+    server_identity,
 )
 from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig
 from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
@@ -75,7 +77,7 @@ def test_failed_fingerprint_query_claims_without_it() -> None:
 
     source._claim_platform_instance_connections(inspector)
 
-    assert _stored(graph)["mysql://db.internal:3306"].fingerprints == []
+    assert server_identity(_stored(graph)["mysql://db.internal:3306"]) == []
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
@@ -264,7 +266,7 @@ def test_glue_keeps_its_claim_when_the_account_cannot_be_read() -> None:
 
     claim = _stored(graph)["glue://eu-west-1:123456789012"]
     assert claim.state != DataPlatformConnectionClaimStateClass.RETIRED
-    assert claim.claimedBy == ["glue-lake"]
+    assert claimants(claim) == ["glue-lake"]
     assert failed.report.platform_instance_claims.claims_incomplete is not None
 
 
@@ -339,8 +341,8 @@ def test_unity_claims_the_workspace_with_the_metastore_id(
     graph = unity_source.ctx.graph
     assert isinstance(graph, _FakeGraph)
     info = _stored(graph)["databricks://adb-1234.azuredatabricks.net"]
-    assert info.fingerprints == ["databricks:metastore:ms-1"]
-    assert info.claimedBy == ["uc-prod"]
+    assert server_identity(info) == ["databricks:metastore:ms-1"]
+    assert claimants(info) == ["uc-prod"]
 
 
 def test_unity_claims_the_workspace_when_the_metastore_cannot_be_read(
@@ -355,7 +357,8 @@ def test_unity_claims_the_workspace_when_the_metastore_cannot_be_read(
     graph = unity_source.ctx.graph
     assert isinstance(graph, _FakeGraph)
     assert (
-        _stored(graph)["databricks://adb-1234.azuredatabricks.net"].fingerprints == []
+        server_identity(_stored(graph)["databricks://adb-1234.azuredatabricks.net"])
+        == []
     )
     claims = unity_source.report.platform_instance_claims
     assert claims.fingerprint_unavailable is not None
@@ -396,7 +399,7 @@ def test_redshift_reads_its_namespace_id_on_a_connection_of_its_own() -> None:
         "redshift://main.us-east-1:5439",
     }
     assert all(
-        info.fingerprints == ["redshift:namespace:ns-1"] for info in stored.values()
+        server_identity(info) == ["redshift:namespace:ns-1"] for info in stored.values()
     )
 
 
@@ -444,7 +447,7 @@ def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
     connection.close.assert_called_once()
     graph = source.ctx.graph
     assert isinstance(graph, _FakeGraph)
-    assert _stored(graph)["redshift://main.us-east-1:5439"].fingerprints == []
+    assert server_identity(_stored(graph)["redshift://main.us-east-1:5439"]) == []
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
@@ -491,7 +494,7 @@ def test_athena_claims_its_account_and_the_region_endpoint() -> None:
     }
     for claim in stored.values():
         assert claim.instance == make_dataplatform_instance_urn("athena", "analytics")
-        assert claim.fingerprints == ["aws:account:123456789012"]
+        assert server_identity(claim) == ["aws:account:123456789012"]
 
 
 def test_athena_reads_the_account_from_sts_without_a_role() -> None:
