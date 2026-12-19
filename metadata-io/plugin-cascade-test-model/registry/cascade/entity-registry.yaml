@@ -1,0 +1,25 @@
+id: cascade-test-model
+entities:
+  - name: datasetMetadata
+    keyAspect: datasetMetadataKey
+    aspects:
+      - datasetMetadataInfo
+  - name: dataset
+    aspects:
+      - datasetMetadataRef
+plugins:
+  mcpSideEffects:
+    - className: 'com.mycompany.cascade.DatasetMetadataCascadeSideEffect'
+      enabled: true
+      supportedOperations:
+        - CREATE
+        - CREATE_ENTITY
+        - UPSERT
+        - DELETE
+      # Watching the key aspect on DELETE means "tell me when the record is deleted": a hard delete
+      # of the record then also delivers the previous datasetMetadataInfo as a DELETE.
+      supportedEntityAspectNames:
+        - entityName: datasetMetadata
+          aspectName: datasetMetadataKey
+        - entityName: datasetMetadata
+          aspectName: datasetMetadataInfo
