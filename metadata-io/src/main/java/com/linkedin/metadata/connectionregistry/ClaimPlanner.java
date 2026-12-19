@@ -265,8 +265,7 @@ public final class ClaimPlanner {
    * Removes a manual claim. With recipes on it, it is handed back in place: only the origin
    * changes, so the recipes' claim, those that disagree and the server each read are kept, and
    * {@code established} is settled as for any write. With no recipe holding it there is nobody to
-   * hand it back to, and a manual claim would block every recipe: RETIRE without a write means
-   * delete it.
+   * hand it back to, and a manual claim would block every recipe, so it is withdrawn (RETIRE).
    */
   @Nonnull
   public static ClaimPlan planUnclaim(@Nullable DataPlatformConnectionInfo existing) {

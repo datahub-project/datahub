@@ -133,13 +133,16 @@ public class PlatformInstanceClaimService {
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull ClaimIntent intent) {
-    if (!isCanonical.test(intent.platform(), intent.namespace())) {
+    if (!isKeyed(intent)) {
       return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.REJECTED_KEY, null);
     }
     Urn urn = intent.connectionUrn();
     try {
       if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
         return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+      }
+      if (isRemoved(urn)) {
+        return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.DELETED, null);
       }
       Written written =
           write(caller, urn, existing -> ClaimPlanner.planManualClaim(intent, existing));
@@ -179,20 +182,22 @@ public class PlatformInstanceClaimService {
       @Nonnull ClaimIntent claim,
       @Nonnull Releases releases) {
     Urn urn = claim.connectionUrn();
-    if (!isCanonical.test(claim.platform(), claim.namespace())) {
+    if (!isKeyed(claim)) {
       return ClaimOutcome.refused(
           claim.namespace(),
           ClaimOutcome.REJECTED_KEY,
           "The namespace is not in the form DataHub computes for its platform; upgrade the client.");
     }
     try {
+      // Authorized first: telling a caller who may not update it that the connection is
+      // soft-deleted would reveal that it exists.
+      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
+        return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+      }
       // A soft-deleted claim drops out of the registry, but writing the claim does not touch its
       // status, so the write would look accepted while the connection no longer resolves.
       if (isRemoved(urn)) {
         return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.DELETED, null);
-      }
-      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
-        return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.UNAUTHORIZED, null);
       }
       Written written =
           write(
@@ -220,6 +225,7 @@ public class PlatformInstanceClaimService {
       @Nonnull Releases releases) {
     Set<String> platformIds =
         platforms == null ? null : platforms.stream().map(Urn::getId).collect(Collectors.toSet());
+    int hidden = 0;
     for (PlatformInstanceRegistryCache.Claim candidate : cache.getClaims()) {
       Urn urn = candidate.getUrn();
       if (presented.contains(urn)
@@ -228,10 +234,21 @@ public class PlatformInstanceClaimService {
         continue;
       }
       if (!authorizer.mayUpdate(caller, urn, true)) {
-        releases.unauthorized().add(urn.toString());
+        // The candidates come from a cache read as the system; any caller may name any pipeline,
+        // so a connection the caller may not read is counted, never named.
+        if (authorizer.mayRead(caller, urn)) {
+          releases.unauthorized().add(urn.toString());
+        } else {
+          hidden++;
+        }
         continue;
       }
       release(caller, urn, pipeline, platforms, releases);
+    }
+    if (hidden > 0) {
+      releases
+          .unauthorized()
+          .add(hidden + (hidden == 1 ? " connection" : " connections") + " you may not read");
     }
   }
 
@@ -315,6 +332,16 @@ public class PlatformInstanceClaimService {
         DATA_PLATFORM_CONNECTION_ENTITY_NAME,
         urn,
         DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME);
+  }
+
+  /**
+   * Whether the claim is keyed as consumers compute it: the connection id hashes the platform with
+   * the namespace, and every consumer takes the platform from the namespace's scheme, so a claim
+   * whose platform differs from that scheme would sit under an id nobody looks up.
+   */
+  private boolean isKeyed(@Nonnull ClaimIntent intent) {
+    return intent.namespace().startsWith(intent.platform().getId() + "://")
+        && isCanonical.test(intent.platform(), intent.namespace());
   }
 
   private boolean isRemoved(@Nonnull Urn urn) {

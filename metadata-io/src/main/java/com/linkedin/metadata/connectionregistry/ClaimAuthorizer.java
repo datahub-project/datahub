@@ -16,4 +16,12 @@ public interface ClaimAuthorizer {
    *     from updating one
    */
   boolean mayUpdate(@Nonnull OperationContext caller, @Nonnull Urn connection, boolean exists);
+
+  /**
+   * Whether the caller may learn that the connection exists. A run is answered with the claims it
+   * could not release, and naming one the caller may not read would reveal it.
+   */
+  default boolean mayRead(@Nonnull OperationContext caller, @Nonnull Urn connection) {
+    return mayUpdate(caller, connection, true);
+  }
 }

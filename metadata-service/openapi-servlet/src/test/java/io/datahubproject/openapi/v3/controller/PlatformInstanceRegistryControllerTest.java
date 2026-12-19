@@ -465,6 +465,45 @@ public class PlatformInstanceRegistryControllerTest {
         .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
   }
 
+  @Test
+  public void testARunWithAMalformedClaimIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("malformed-run", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+    java.util.List<String> nullFingerprint = new java.util.ArrayList<>();
+    nullFingerprint.add(null);
+
+    for (RunReport.ReportedClaim malformed :
+        List.of(
+            new RunReport.ReportedClaim(null, "postgres://pg.internal:5432", "pg_a", "PROD", null),
+            new RunReport.ReportedClaim("postgres", null, "pg_a", "PROD", null),
+            new RunReport.ReportedClaim(
+                "postgres", "postgres://pg.internal:5432", "pg_a", "PROD", nullFingerprint))) {
+      ResponseEntity<RunResult> response =
+          controller.reportRun(
+              new MockHttpServletRequest(),
+              new RunReport("pg_recipe", true, null, List.of(malformed)));
+      assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+    }
+    verify(service, never())
+        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+  }
+
+  @Test
+  public void testAMalformedManualClaimIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("malformed-manual", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<ClaimOutcome> response =
+        controller.claimManually(
+            new MockHttpServletRequest(),
+            new RunReport.ReportedClaim("postgres", " ", "pg_a", "PROD", List.of()));
+
+    assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+    verify(service, never()).claimManually(any(), any(), any());
+  }
+
   private static final RunReport.ReportedClaim MANUAL_CLAIM =
       new RunReport.ReportedClaim(
           "postgres", "postgres://pg.internal:5432", "pg_a", "PROD", List.of());
