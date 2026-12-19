@@ -21,6 +21,7 @@ import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntityFieldType;
 import com.datahub.authorization.EntitySpec;
+import com.datahub.authorization.PolicyEngine;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -39,11 +40,12 @@ import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
-import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnection;
-import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ClaimedConnections;
-import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.ConflictedEntry;
-import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Entry;
-import io.datahubproject.openapi.v3.controller.PlatformInstanceRegistryController.Snapshot;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnection;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ConflictedEntry;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Entry;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -275,13 +277,21 @@ public class PlatformInstanceRegistryControllerTest {
                     filter(
                         EntityFieldType.DOMAIN, PolicyMatchCondition.EQUALS, "urn:li:domain:a")));
 
-    assertTrue(PlatformInstanceRegistryController.coversEveryConnection(readPolicy(null)));
-    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(owners));
-    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(ownersAndNamedUser));
+    assertTrue(
+        PolicyEngine.grantsEveryEntityOfType(
+            readPolicy(null), DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    assertFalse(PolicyEngine.grantsEveryEntityOfType(owners, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    assertFalse(
+        PolicyEngine.grantsEveryEntityOfType(
+            ownersAndNamedUser, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
     // allUsers grants every actor, so the owner flag beside it narrows nothing.
-    assertTrue(PlatformInstanceRegistryController.coversEveryConnection(ownersAndAllUsers));
-    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(otherType));
-    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(byDomain));
+    assertTrue(
+        PolicyEngine.grantsEveryEntityOfType(
+            ownersAndAllUsers, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    assertFalse(
+        PolicyEngine.grantsEveryEntityOfType(otherType, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    assertFalse(
+        PolicyEngine.grantsEveryEntityOfType(byDomain, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
   }
 
   @Test
@@ -301,35 +311,41 @@ public class PlatformInstanceRegistryControllerTest {
     DataHubPolicyInfo inactive = readPolicy(null).setState(PoliciesConfig.INACTIVE_POLICY_STATE);
 
     assertFalse(
-        PlatformInstanceRegistryController.coversEveryConnection(
-            readPolicy(new DataHubResourceFilter().setFilter(typeAndUrn))));
+        PolicyEngine.grantsEveryEntityOfType(
+            readPolicy(new DataHubResourceFilter().setFilter(typeAndUrn)),
+            DATA_PLATFORM_CONNECTION_ENTITY_NAME));
     assertFalse(
-        PlatformInstanceRegistryController.coversEveryConnection(
+        PolicyEngine.grantsEveryEntityOfType(
             readPolicy(
                 new DataHubResourceFilter()
                     .setFilter(
                         filter(
                             EntityFieldType.TYPE,
                             PolicyMatchCondition.NOT_EQUALS,
-                            DATA_PLATFORM_CONNECTION_ENTITY_NAME)))));
-    assertFalse(PlatformInstanceRegistryController.coversEveryConnection(inactive));
+                            DATA_PLATFORM_CONNECTION_ENTITY_NAME))),
+            DATA_PLATFORM_CONNECTION_ENTITY_NAME));
+    assertFalse(
+        PolicyEngine.grantsEveryEntityOfType(inactive, DATA_PLATFORM_CONNECTION_ENTITY_NAME));
     // The legacy form: a type, and a URN list unless allResources is set.
     assertFalse(
-        PlatformInstanceRegistryController.coversEveryConnection(
-            readPolicy(new DataHubResourceFilter().setType("dataset").setAllResources(true))));
+        PolicyEngine.grantsEveryEntityOfType(
+            readPolicy(new DataHubResourceFilter().setType("dataset").setAllResources(true)),
+            DATA_PLATFORM_CONNECTION_ENTITY_NAME));
     assertFalse(
-        PlatformInstanceRegistryController.coversEveryConnection(
+        PolicyEngine.grantsEveryEntityOfType(
             readPolicy(
                 new DataHubResourceFilter()
                     .setType(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
                     .setResources(new StringArray(CLAIM_A.getUrn().toString()))
-                    .setAllResources(false))));
+                    .setAllResources(false)),
+            DATA_PLATFORM_CONNECTION_ENTITY_NAME));
     assertTrue(
-        PlatformInstanceRegistryController.coversEveryConnection(
+        PolicyEngine.grantsEveryEntityOfType(
             readPolicy(
                 new DataHubResourceFilter()
                     .setType(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
-                    .setAllResources(true))));
+                    .setAllResources(true)),
+            DATA_PLATFORM_CONNECTION_ENTITY_NAME));
   }
 
   /** An active policy granting every privilege READ on a connection needs. */
@@ -379,10 +395,10 @@ public class PlatformInstanceRegistryControllerTest {
     Entry a = Entry.builder().platform("snowflake").key("a").instance("prod_a").env("PROD").build();
     Entry b = Entry.builder().platform("postgres").key("b").instance(null).env("DEV").build();
 
-    Snapshot first = PlatformInstanceRegistryController.buildSnapshot(List.of(a, b), true);
-    Snapshot reordered = PlatformInstanceRegistryController.buildSnapshot(List.of(b, a), true);
+    Snapshot first = PlatformInstanceSnapshots.buildSnapshot(List.of(a, b), true);
+    Snapshot reordered = PlatformInstanceSnapshots.buildSnapshot(List.of(b, a), true);
     Snapshot changed =
-        PlatformInstanceRegistryController.buildSnapshot(
+        PlatformInstanceSnapshots.buildSnapshot(
             List.of(a, Entry.builder().platform("postgres").key("b").instance("pg").build()), true);
 
     assertEquals(first.getVersion(), reordered.getVersion());
@@ -391,7 +407,7 @@ public class PlatformInstanceRegistryControllerTest {
     // A producer rebuilding its claim with new key rules changes what clients warn about.
     assertNotEquals(
         first.getVersion(),
-        PlatformInstanceRegistryController.buildSnapshot(
+        PlatformInstanceSnapshots.buildSnapshot(
                 List.of(
                     Entry.builder()
                         .platform("snowflake")
@@ -405,21 +421,21 @@ public class PlatformInstanceRegistryControllerTest {
             .getVersion());
     assertNotEquals(
         first.getVersion(),
-        PlatformInstanceRegistryController.buildSnapshot(List.of(a, b), false).getVersion());
+        PlatformInstanceSnapshots.buildSnapshot(List.of(a, b), false).getVersion());
   }
 
   @Test
   public void testSnapshotIsBuiltOncePerCacheRefreshAndFilter() {
-    PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();
+    PlatformInstanceSnapshots snapshots = new PlatformInstanceSnapshots();
     List<Claim> claims =
         List.of(claim("snowflake", 'a', List.of()), claim("postgres", 'b', List.of()));
     List<Claim> refreshed = List.copyOf(new ArrayList<>(claims));
 
-    Snapshot all = controller.snapshotFor(claims, null);
+    Snapshot all = snapshots.snapshotFor(claims, null);
 
-    assertSame(controller.snapshotFor(claims, null), all);
-    assertEquals(controller.snapshotFor(claims, Set.of("postgres")).getEntries().size(), 1);
-    assertNotSame(controller.snapshotFor(refreshed, null), all);
+    assertSame(snapshots.snapshotFor(claims, null), all);
+    assertEquals(snapshots.snapshotFor(claims, Set.of("postgres")).getEntries().size(), 1);
+    assertNotSame(snapshots.snapshotFor(refreshed, null), all);
   }
 
   @Test
@@ -427,7 +443,7 @@ public class PlatformInstanceRegistryControllerTest {
     List<Claim> claims =
         List.of(claim("snowflake", 'a', List.of()), claim("postgres", 'b', List.of()));
 
-    List<Entry> entries = PlatformInstanceRegistryController.toEntries(claims, Set.of("postgres"));
+    List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, Set.of("postgres"));
 
     assertEquals(
         entries,
@@ -450,21 +466,21 @@ public class PlatformInstanceRegistryControllerTest {
             .build();
     List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), conflicted);
 
-    List<Entry> entries = PlatformInstanceRegistryController.toEntries(claims, null);
+    List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, null);
     List<ClaimedConnection> adhoc =
-        PlatformInstanceRegistryController.listing(claims, "pg-adhoc", null, true).getConnections();
+        PlatformInstanceSnapshots.listing(claims, "pg-adhoc", null, true).getConnections();
 
     assertEquals(entries.stream().map(Entry::getKey).toList(), List.of("b".repeat(64)));
     // Listed apart, so a consumer can say why the connection did not resolve.
     assertEquals(
-        PlatformInstanceRegistryController.toConflicted(claims, null).stream()
+        PlatformInstanceSnapshots.toConflicted(claims, null).stream()
             .map(c -> c.getKey() + " " + c.getClaimedBy())
             .toList(),
         List.of("c".repeat(64) + " [pg-core]"));
-    Snapshot without = PlatformInstanceRegistryController.buildSnapshot(entries, true);
+    Snapshot without = PlatformInstanceSnapshots.buildSnapshot(entries, true);
     Snapshot with =
-        PlatformInstanceRegistryController.buildSnapshot(
-            entries, PlatformInstanceRegistryController.toConflicted(claims, null), true);
+        PlatformInstanceSnapshots.buildSnapshot(
+            entries, PlatformInstanceSnapshots.toConflicted(claims, null), true);
     assertNotEquals(with.getVersion(), without.getVersion());
     // The disagreeing pipeline still finds it, so it can leave the conflict when it stops.
     assertEquals(
@@ -485,11 +501,9 @@ public class PlatformInstanceRegistryControllerTest {
     List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), withdrawn);
 
     assertEquals(
-        PlatformInstanceRegistryController.toEntries(claims, null).stream()
-            .map(Entry::getKey)
-            .toList(),
+        PlatformInstanceSnapshots.toEntries(claims, null).stream().map(Entry::getKey).toList(),
         List.of("b".repeat(64)));
-    assertEquals(PlatformInstanceRegistryController.toConflicted(claims, null), List.of());
+    assertEquals(PlatformInstanceSnapshots.toConflicted(claims, null), List.of());
   }
 
   @Test
@@ -504,16 +518,16 @@ public class PlatformInstanceRegistryControllerTest {
             .build();
     List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), disputed);
 
-    List<Entry> entries = PlatformInstanceRegistryController.toEntries(claims, null);
+    List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, null);
 
     // Still served, so working lineage keeps resolving; only the disputed one says why.
     assertEquals(entries.size(), 2);
     assertEquals(entries.get(0).getConflicts(), null);
     assertEquals(entries.get(1).getConflicts(), others);
     assertNotEquals(
-        PlatformInstanceRegistryController.buildSnapshot(entries, true).getVersion(),
-        PlatformInstanceRegistryController.buildSnapshot(
-                PlatformInstanceRegistryController.toEntries(
+        PlatformInstanceSnapshots.buildSnapshot(entries, true).getVersion(),
+        PlatformInstanceSnapshots.buildSnapshot(
+                PlatformInstanceSnapshots.toEntries(
                     List.of(
                         claim("postgres", 'b', List.of("pg-core")),
                         claim("postgres", 'd', List.of("pg-core"))),
@@ -542,10 +556,8 @@ public class PlatformInstanceRegistryControllerTest {
             .build();
 
     assertNotEquals(
-        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(joined), true)
-            .getVersion(),
-        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(split), true)
-            .getVersion());
+        PlatformInstanceSnapshots.buildSnapshot(List.of(), List.of(joined), true).getVersion(),
+        PlatformInstanceSnapshots.buildSnapshot(List.of(), List.of(split), true).getVersion());
   }
 
   @Test
@@ -577,10 +589,8 @@ public class PlatformInstanceRegistryControllerTest {
             .conflicts(List.of())
             .build();
     assertNotEquals(
-        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(single), true)
-            .getVersion(),
-        PlatformInstanceRegistryController.buildSnapshot(List.of(), List.of(many), true)
-            .getVersion());
+        PlatformInstanceSnapshots.buildSnapshot(List.of(), List.of(single), true).getVersion(),
+        PlatformInstanceSnapshots.buildSnapshot(List.of(), List.of(many), true).getVersion());
   }
 
   @Test
@@ -592,10 +602,9 @@ public class PlatformInstanceRegistryControllerTest {
             claim("postgres", 'c', List.of("mysql-core")));
 
     List<ClaimedConnection> all =
-        PlatformInstanceRegistryController.listing(claims, "mysql-core", null, true)
-            .getConnections();
+        PlatformInstanceSnapshots.listing(claims, "mysql-core", null, true).getConnections();
     List<ClaimedConnection> mysqlOnly =
-        PlatformInstanceRegistryController.listing(claims, "mysql-core", Set.of("mysql"), true)
+        PlatformInstanceSnapshots.listing(claims, "mysql-core", Set.of("mysql"), true)
             .getConnections();
 
     assertEquals(

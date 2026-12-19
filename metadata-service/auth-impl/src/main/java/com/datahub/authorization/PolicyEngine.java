@@ -366,7 +366,37 @@ public class PolicyEngine {
    * Get filter object from policy resource filter. Make sure it is backward compatible by
    * constructing PolicyMatchFilter object from other fields if the filter field is not set
    */
-  private PolicyMatchFilter getFilter(DataHubResourceFilter policyResourceFilter) {
+  /**
+   * Whether {@code policy} grants its privileges on every entity of {@code entityType}: it is
+   * active, its resource filter, read as {@link #isResourceMatch} reads it, names only that type,
+   * and it does not grant only to the owners of some resources. Read from the policy alone, so the
+   * answer neither depends on nor reveals which entities exist. A filter on anything but the type
+   * (a URN, an exclusion, a tag, a domain) means some entities may not match, so it does not count.
+   */
+  public static boolean grantsEveryEntityOfType(
+      @Nonnull DataHubPolicyInfo policy, @Nonnull String entityType) {
+    if (!PoliciesConfig.ACTIVE_POLICY_STATE.equals(policy.getState())) {
+      return false;
+    }
+    // A policy for all users grants every actor whether or not it also names owners. With named
+    // users, groups or roles plus owners, the policy alone cannot tell whether an actor matched by
+    // name or only as the owner of some entities.
+    DataHubActorFilter actors = policy.getActors();
+    if (actors != null && actors.isResourceOwners() && !actors.isAllUsers()) {
+      return false;
+    }
+    if (PoliciesConfig.PLATFORM_POLICY_TYPE.equals(policy.getType()) || !policy.hasResources()) {
+      return true;
+    }
+    return getFilter(policy.getResources()).getCriteria().stream()
+        .allMatch(
+            criterion ->
+                EntityFieldType.TYPE.name().equals(criterion.getField())
+                    && criterion.getCondition() == PolicyMatchCondition.EQUALS
+                    && criterion.getValues().contains(entityType));
+  }
+
+  private static PolicyMatchFilter getFilter(DataHubResourceFilter policyResourceFilter) {
     if (policyResourceFilter.hasFilter()) {
       return policyResourceFilter.getFilter();
     }
