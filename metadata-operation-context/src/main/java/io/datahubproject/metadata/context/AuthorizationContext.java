@@ -15,6 +15,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.policy.DataHubPolicyInfo;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -56,6 +57,26 @@ public class AuthorizationContext implements ContextInterface {
   @Builder.Default
   private final ConcurrentHashMap<EntitySpec, Map<EntityFieldType, FieldResolver>>
       sessionResourceFieldOverrides = new ConcurrentHashMap<>();
+
+  /**
+   * Record one field override for a resource, keeping overrides already recorded for its other
+   * fields (e.g. proposed domains and a proposed platform instance in the same request).
+   */
+  public void putSessionResourceFieldOverride(
+      @Nonnull EntitySpec resourceSpec,
+      @Nonnull EntityFieldType field,
+      @Nonnull FieldResolver resolver) {
+    sessionResourceFieldOverrides.compute(
+        resourceSpec,
+        (spec, previous) -> {
+          Map<EntityFieldType, FieldResolver> merged = new EnumMap<>(EntityFieldType.class);
+          if (previous != null) {
+            merged.putAll(previous);
+          }
+          merged.put(field, resolver);
+          return merged;
+        });
+  }
 
   /**
    * Request-scoped cache of session actor identity (groups + direct roles). Populated once per

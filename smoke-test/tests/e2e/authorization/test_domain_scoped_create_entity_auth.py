@@ -37,6 +37,7 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DomainPropertiesClass,
     DomainsClass,
+    StatusClass,
 )
 from tests.e2e.privileges.utils import (
     clear_polices,
@@ -785,9 +786,13 @@ class TestDomainScopedCreateEntityAuth:
 
 
 def _create_instance_scoped_container_edit_policy(
-    admin_session, *, name: str, instance_urn: str
+    admin_session,
+    *,
+    name: str,
+    instance_urn: str,
+    privileges: tuple[str, ...] = ("EDIT_ENTITY",),
 ) -> str:
-    """Active EDIT_ENTITY policy on containers whose stored platform instance is ``instance_urn``."""
+    """Active policy on containers whose stored platform instance is ``instance_urn``."""
     response = admin_session.post(
         f"{get_frontend_url()}/api/v2/graphql",
         json={
@@ -816,7 +821,7 @@ def _create_instance_scoped_container_edit_policy(
                             ]
                         },
                     },
-                    "privileges": ["EDIT_ENTITY"],
+                    "privileges": list(privileges),
                     "actors": {
                         "users": [TEST_USER_URN],
                         "resourceOwners": False,
@@ -895,5 +900,213 @@ def test_first_domain_on_instance_scoped_container_succeeds(
         domains = graph_client.get_aspect(container_urn, DomainsClass)
         assert domains is not None
         assert DOMAIN_A_URN in [str(d) for d in (domains.domains or [])]
+    finally:
+        remove_policy(policy_urn, admin_session)
+
+
+_INSTANCE_PLATFORM = "urn:li:dataPlatform:mysql"
+
+
+def _instance_urn(name: str) -> str:
+    return f"urn:li:dataPlatformInstance:({_INSTANCE_PLATFORM},{name}_{_UNIQUE})"
+
+
+def _user_write_container(
+    setup: dict, api: str, container_urn: str, aspects: list
+) -> tuple[bool, Optional[int], str]:
+    """Write ``aspects`` to a container as the restricted user, in one request."""
+    if api == API_OPENAPI:
+        body: dict[str, Any] = {"urn": container_urn}
+        for aspect in aspects:
+            body[aspect.ASPECT_NAME] = {"value": aspect.to_obj()}
+        resp = _user_session().post(
+            f"{get_frontend_url()}/openapi/v3/entity/container",
+            params={"async": "false"},
+            json=[body],
+        )
+        detail = f"openapi status={resp.status_code} body={resp.text[:400]}"
+        return resp.status_code in (200, 201), resp.status_code, detail
+    try:
+        setup["rest_emitter"].emit_mcps(
+            [
+                MetadataChangeProposalWrapper(entityUrn=container_urn, aspect=aspect)
+                for aspect in aspects
+            ]
+        )
+        return True, 200, "restli ok"
+    except OperationalError as exc:
+        raw = exc.info.get("status")
+        status = int(str(raw)) if str(raw).isdigit() else None
+        return False, status, f"restli status={status} body={exc.message}"
+    except HTTPError as exc:
+        status = exc.response.status_code if exc.response is not None else None
+        return False, status, f"restli status={status}"
+
+
+def _admin_container(
+    graph_client, setup: dict, suffix: str, instance: Optional[str]
+) -> str:
+    """Container written by the admin; without ``instance`` it is stored with none."""
+    urn = _track_urn(setup, f"urn:li:container:dpi-gate-{suffix}-{_UNIQUE}")
+    graph_client.emit_mcp(
+        MetadataChangeProposalWrapper(
+            entityUrn=urn, aspect=ContainerPropertiesClass(name=f"{suffix}-{_UNIQUE}")
+        )
+    )
+    if instance is not None:
+        graph_client.emit_mcp(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn,
+                aspect=DataPlatformInstanceClass(
+                    platform=_INSTANCE_PLATFORM, instance=instance
+                ),
+            )
+        )
+    return urn
+
+
+@pytest.mark.parametrize("api", [API_RESTLI, API_OPENAPI])
+def test_instance_scoped_token_repairs_container_without_instance(
+    domain_create_auth_setup, graph_client, api
+):
+    """A container stored without an instance is repaired by a write that sets the instance.
+
+    The user's only grant is EDIT_ENTITY on containers in instance X. The container was created
+    without an instance, so its stored instance matches nothing. A request that sets instance X
+    together with another aspect is matched against the proposed instance and allowed.
+    """
+    setup = domain_create_auth_setup
+    admin_session = setup["admin_session"]
+    instance = _instance_urn(f"repair_{api}")
+    repaired = _admin_container(graph_client, setup, f"repair-{api}", None)
+    still_locked = _admin_container(graph_client, setup, f"locked-{api}", None)
+    wait_for_writes_to_sync()
+
+    policy_urn = _create_instance_scoped_container_edit_policy(
+        admin_session,
+        name=f"{POLICY_PREFIX} instance repair {api}",
+        instance_urn=instance,
+    )
+    try:
+        _, detail = _wait_until(
+            lambda: _user_write_container(
+                setup,
+                api,
+                repaired,
+                [
+                    DataPlatformInstanceClass(
+                        platform=_INSTANCE_PLATFORM, instance=instance
+                    ),
+                    ContainerPropertiesClass(name=f"repaired-{api}-{_UNIQUE}"),
+                ],
+            ),
+            want_allowed=True,
+            description=f"{api} write that sets the instance on a container without one",
+        )
+        logger.info("repair: %s", detail)
+        wait_for_writes_to_sync()
+
+        stored = graph_client.get_aspect(repaired, DataPlatformInstanceClass)
+        assert stored is not None and stored.instance == instance
+
+        # The policy is active (the repair went through), and a container without an
+        # instance is still locked for writes that don't set one.
+        allowed, status, detail = _user_write_container(
+            setup, api, still_locked, [StatusClass(removed=False)]
+        )
+        assert not allowed, f"precondition: expected lock-out, got {detail}"
+        _assert_auth_denied(status, detail, api=api)
+
+        allowed, _, detail = _user_write_container(
+            setup, api, repaired, [StatusClass(removed=False)]
+        )
+        assert allowed, f"write after repair denied: {detail}"
+    finally:
+        remove_policy(policy_urn, admin_session)
+
+
+def test_instance_scoped_token_cannot_claim_container_with_other_instance(
+    domain_create_auth_setup, graph_client
+):
+    """A container that has another instance stored can't be moved into the user's instance."""
+    setup = domain_create_auth_setup
+    admin_session = setup["admin_session"]
+    own = _instance_urn("claim_own")
+    other = _instance_urn("claim_other")
+    probe = _admin_container(graph_client, setup, "claim-probe", None)
+    target = _admin_container(graph_client, setup, "claim-target", other)
+    wait_for_writes_to_sync()
+
+    policy_urn = _create_instance_scoped_container_edit_policy(
+        admin_session, name=f"{POLICY_PREFIX} instance claim", instance_urn=own
+    )
+    try:
+        # Wait until the policy is active, so the denial below isn't a cold cache.
+        _wait_until(
+            lambda: _user_write_container(
+                setup,
+                API_RESTLI,
+                probe,
+                [DataPlatformInstanceClass(platform=_INSTANCE_PLATFORM, instance=own)],
+            ),
+            want_allowed=True,
+            description="instance-scoped policy active",
+        )
+
+        allowed, status, detail = _user_write_container(
+            setup,
+            API_RESTLI,
+            target,
+            [
+                DataPlatformInstanceClass(platform=_INSTANCE_PLATFORM, instance=own),
+                ContainerPropertiesClass(name=f"claimed-{_UNIQUE}"),
+            ],
+        )
+        assert not allowed, f"claim of another instance's container allowed: {detail}"
+        _assert_auth_denied(status, detail, api=API_RESTLI)
+        wait_for_writes_to_sync()
+        stored = graph_client.get_aspect(target, DataPlatformInstanceClass)
+        assert stored is not None and stored.instance == other
+    finally:
+        remove_policy(policy_urn, admin_session)
+
+
+def test_instance_scoped_create_needs_no_create_only_policy(
+    domain_create_auth_setup, graph_client
+):
+    """A new container whose first request carries the instance needs only the instance policy."""
+    setup = domain_create_auth_setup
+    admin_session = setup["admin_session"]
+    instance = _instance_urn("create")
+    policy_urn = _create_instance_scoped_container_edit_policy(
+        admin_session,
+        name=f"{POLICY_PREFIX} instance create",
+        instance_urn=instance,
+        privileges=("CREATE_ENTITY", "EDIT_ENTITY"),
+    )
+    try:
+
+        def _attempt() -> tuple[bool, Optional[int], str]:
+            # Fresh URN per attempt: a retry must still be a create.
+            urn = _track_urn(
+                setup, f"urn:li:container:dpi-gate-create-{uuid.uuid4().hex[:6]}"
+            )
+            return _user_write_container(
+                setup,
+                API_RESTLI,
+                urn,
+                [
+                    ContainerPropertiesClass(name=f"created-{_UNIQUE}"),
+                    DataPlatformInstanceClass(
+                        platform=_INSTANCE_PLATFORM, instance=instance
+                    ),
+                ],
+            )
+
+        _wait_until(
+            _attempt,
+            want_allowed=True,
+            description="create a container whose first request sets the instance",
+        )
     finally:
         remove_policy(policy_urn, admin_session)

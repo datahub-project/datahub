@@ -5,6 +5,8 @@ import static com.linkedin.metadata.authorization.ApiOperation.CREATE;
 import static com.linkedin.metadata.authorization.ApiOperation.READ;
 import static com.linkedin.metadata.authorization.ApiOperation.UPDATE;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -14,6 +16,11 @@ import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.authorization.AuthUtil;
+import com.datahub.authorization.EntityFieldType;
+import com.datahub.plugins.auth.authorization.Authorizer;
+import com.linkedin.common.DataPlatformInstance;
+import com.linkedin.common.Status;
+import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataMap;
@@ -26,6 +33,8 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.DatasetAspect;
+import com.linkedin.metadata.aspect.DatasetAspectArray;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.browse.BrowseResult;
 import com.linkedin.metadata.browse.BrowseResultEntity;
@@ -45,10 +54,15 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.service.DocumentAuthorizationUtils;
+import com.linkedin.metadata.snapshot.DatasetSnapshot;
+import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.test.metadata.aspect.TestEntityRegistry;
+import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import com.linkedin.util.Pair;
+import io.datahubproject.metadata.context.AuthorizationContext;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Map;
@@ -838,5 +852,146 @@ public class EntityAuthorizationUtilsTest {
         .setUrn(urn)
         .setEntityName(Constants.DATASET_ENTITY_NAME)
         .setAspects(aspects);
+  }
+
+  private static final Urn OWN_INSTANCE =
+      UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:hive,team_a)");
+
+  /** Real authorization context and a stored dataPlatformInstance without an instance. */
+  private AuthorizationContext stubStoredInstanceWithoutInstance() {
+    AuthorizationContext authorizationContext =
+        AuthorizationContext.builder().authorizer(Authorizer.EMPTY).build();
+    when(opContext.getAuthorizationContext()).thenReturn(authorizationContext);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(new TestEntityRegistry());
+    when(aspectRetriever.getLatestAspectObjects(any(), any(), any()))
+        .thenReturn(
+            Map.of(
+                DATASET_URN,
+                Map.of(
+                    Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME,
+                    new Aspect(
+                        new DataPlatformInstance()
+                            .setPlatform(UrnUtils.getUrn("urn:li:dataPlatform:hive"))
+                            .data()))));
+    when(aspectRetriever.entityExists(any(), any())).thenReturn(Map.of(DATASET_URN, true));
+    authUtilMock.when(AuthUtil::isRestApiAuthorizationEnabled).thenReturn(true);
+    authUtilMock
+        .when(() -> AuthUtil.isAPIAuthorizedUrns(any(), eq(ENTITY), anyCollection(), anyMap()))
+        .thenReturn(Map.of());
+    return authorizationContext;
+  }
+
+  private static DataPlatformInstance ownInstance() {
+    return new DataPlatformInstance()
+        .setPlatform(UrnUtils.getUrn("urn:li:dataPlatform:hive"))
+        .setInstance(OWN_INSTANCE);
+  }
+
+  private static Set<String> seededInstance(AuthorizationContext authorizationContext) {
+    return authorizationContext
+        .getSessionResourceFieldOverrides()
+        .get(
+            new com.datahub.authorization.EntitySpec(
+                DATASET_URN.getEntityType(), DATASET_URN.toString()))
+        .get(EntityFieldType.DATA_PLATFORM_INSTANCE)
+        .getFieldValuesFuture()
+        .join()
+        .getValues();
+  }
+
+  @Test
+  public void testIngestAuthorization_seedsProposedInstanceForEntityWithoutInstance() {
+    AuthorizationContext authorizationContext = stubStoredInstanceWithoutInstance();
+    MetadataChangeProposal instance =
+        new MetadataChangeProposal()
+            .setEntityType("dataset")
+            .setEntityUrn(DATASET_URN)
+            .setAspectName(Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(GenericRecordUtils.serializeAspect(ownInstance()));
+    MetadataChangeProposal status =
+        new MetadataChangeProposal()
+            .setEntityType("dataset")
+            .setEntityUrn(DATASET_URN)
+            .setAspectName(Constants.STATUS_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+
+    EntityAuthorizationUtils.isAPIAuthorizedIngest(
+        opContext, new TestEntityRegistry(), List.of(instance, status));
+
+    assertEquals(seededInstance(authorizationContext), Set.of(OWN_INSTANCE.toString()));
+  }
+
+  @Test
+  public void testBatchItemsAuthorization_seedsProposedInstance() {
+    AuthorizationContext authorizationContext = stubStoredInstanceWithoutInstance();
+    AspectSpec aspectSpec = mock(AspectSpec.class);
+    when(aspectSpec.getName()).thenReturn(Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME);
+    BatchItem item =
+        TestMCP.builder()
+            .urn(DATASET_URN)
+            .entitySpec(mock(EntitySpec.class))
+            .aspectSpec(aspectSpec)
+            .recordTemplate(ownInstance())
+            .changeType(ChangeType.UPSERT)
+            .build();
+
+    EntityAuthorizationUtils.isAPIAuthorizedBatchItems(opContext, List.of(item));
+
+    assertEquals(seededInstance(authorizationContext), Set.of(OWN_INSTANCE.toString()));
+  }
+
+  @Test
+  public void testUpsertEntities_seedsInstanceFromSnapshot() throws Exception {
+    AuthorizationContext authorizationContext = stubStoredInstanceWithoutInstance();
+    DatasetAspectArray aspects = new DatasetAspectArray();
+    aspects.add(DatasetAspect.create(ownInstance()));
+    Snapshot snapshot =
+        Snapshot.create(
+            new DatasetSnapshot()
+                .setUrn(DatasetUrn.createFromUrn(DATASET_URN))
+                .setAspects(aspects));
+
+    EntityAuthorizationUtils.isAPIAuthorizedUpsertEntities(opContext, List.of(snapshot));
+
+    assertEquals(seededInstance(authorizationContext), Set.of(OWN_INSTANCE.toString()));
+  }
+
+  @Test
+  public void testUpsertEntities_doesNotSeedUrnInSeveralSnapshots() throws Exception {
+    AuthorizationContext authorizationContext = stubStoredInstanceWithoutInstance();
+    DatasetAspectArray withInstance = new DatasetAspectArray();
+    withInstance.add(DatasetAspect.create(ownInstance()));
+    DatasetAspectArray withoutInstance = new DatasetAspectArray();
+    withoutInstance.add(DatasetAspect.create(new Status().setRemoved(false)));
+    DatasetUrn urn = DatasetUrn.createFromUrn(DATASET_URN);
+    // Each snapshot commits on its own, so the other one could land without the instance.
+    Snapshot first = Snapshot.create(new DatasetSnapshot().setUrn(urn).setAspects(withoutInstance));
+    Snapshot second = Snapshot.create(new DatasetSnapshot().setUrn(urn).setAspects(withInstance));
+
+    EntityAuthorizationUtils.isAPIAuthorizedUpsertEntities(opContext, List.of(first, second));
+
+    assertTrue(authorizationContext.getSessionResourceFieldOverrides().isEmpty());
+  }
+
+  @Test
+  public void testIngestAuthorization_restApiDisabledDoesNotSeed() {
+    AuthorizationContext authorizationContext =
+        AuthorizationContext.builder().authorizer(Authorizer.EMPTY).build();
+    when(opContext.getAuthorizationContext()).thenReturn(authorizationContext);
+    authUtilMock.when(AuthUtil::isRestApiAuthorizationEnabled).thenReturn(false);
+    MetadataChangeProposal instance =
+        new MetadataChangeProposal()
+            .setEntityType("dataset")
+            .setEntityUrn(DATASET_URN)
+            .setAspectName(Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(GenericRecordUtils.serializeAspect(ownInstance()));
+
+    EntityAuthorizationUtils.isAPIAuthorizedIngest(
+        opContext, new TestEntityRegistry(), List.of(instance));
+
+    assertTrue(authorizationContext.getSessionResourceFieldOverrides().isEmpty());
   }
 }
