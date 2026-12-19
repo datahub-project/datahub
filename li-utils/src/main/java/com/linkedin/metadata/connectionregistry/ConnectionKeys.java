@@ -17,7 +17,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -73,6 +72,7 @@ public final class ConnectionKeys {
           "^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
   // {region}:{account id}, the key of a Glue catalog and of an Athena account. Athena's endpoint
   // names only the region, so its host key is shared by every account there.
+  private static final Map<String, Pattern> ARNS = Map.of("glue", GLUE_ARN, "athena", ATHENA_ARN);
   private static final Pattern AWS_REGION_ACCOUNT = Pattern.compile("^[a-z0-9-]+:[0-9]{12}$");
   private static final Pattern SNOWFLAKE_DOMAIN =
       Pattern.compile("\\.snowflakecomputing\\.(?:com|cn)$");
@@ -141,15 +141,21 @@ public final class ConnectionKeys {
     if (raw.isEmpty() || platforms() == null) {
       return null;
     }
-    String hint = platform != null ? platformId(platform) : null;
+    // A blank platform names none, as in the Python normalizer.
+    String hint =
+        platform != null && !AddressGrammar.stripSpace(platform).isEmpty()
+            ? platformId(platform)
+            : null;
 
-    Matcher glue = GLUE_ARN.matcher(raw);
-    if (glue.find()) {
-      return "glue://" + glue.group(1).toLowerCase(Locale.ROOT) + ":" + glue.group(2);
-    }
-    Matcher athena = ATHENA_ARN.matcher(raw);
-    if (athena.find()) {
-      return "athena://" + athena.group(1).toLowerCase(Locale.ROOT) + ":" + athena.group(2);
+    for (Map.Entry<String, Pattern> arn : ARNS.entrySet()) {
+      Matcher match = arn.getValue().matcher(raw);
+      if (match.find()) {
+        // An ARN gets the same region and account check as glue://region:account.
+        String authority = AddressGrammar.asciiLower(match.group(1)) + ":" + match.group(2);
+        return AWS_REGION_ACCOUNT.matcher(authority).matches()
+            ? arn.getKey() + "://" + authority
+            : null;
+      }
     }
 
     raw = AddressGrammar.stripJdbc(raw);
@@ -221,7 +227,7 @@ public final class ConnectionKeys {
   }
 
   private static String platformId(String name) {
-    name = AddressGrammar.stripSpace(name).toLowerCase(Locale.ROOT);
+    name = AddressGrammar.asciiLower(AddressGrammar.stripSpace(name));
     if (name.startsWith("urn:li:dataplatform:")) {
       name = name.substring("urn:li:dataplatform:".length());
     }
@@ -229,7 +235,7 @@ public final class ConnectionKeys {
   }
 
   private static String normalizeAuthority(String platform, String authority) {
-    authority = stripTrailing(AddressGrammar.stripSpace(authority).toLowerCase(Locale.ROOT), '.');
+    authority = stripTrailing(AddressGrammar.asciiLower(AddressGrammar.stripSpace(authority)), '.');
     if (authority.isEmpty()) {
       return "";
     }

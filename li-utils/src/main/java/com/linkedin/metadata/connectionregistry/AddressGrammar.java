@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -210,8 +209,8 @@ final class AddressGrammar {
     }
     // Not equalsIgnoreCase: it folds characters such as U+017F to "s", which Python's
     // lower() does not.
-    if (isRfc3986Scheme(prefix) || prefix.toLowerCase(Locale.ROOT).equals(JTDS_SCHEME)) {
-      return new Scheme(prefix.toLowerCase(Locale.ROOT), text.substring(sep + 3));
+    if (isRfc3986Scheme(prefix) || asciiLower(prefix).equals(JTDS_SCHEME)) {
+      return new Scheme(asciiLower(prefix), text.substring(sep + 3));
     }
     return new Scheme(null, text);
   }
@@ -345,7 +344,7 @@ final class AddressGrammar {
       while (i < tail.length() && isAlpha(tail.charAt(i))) {
         i++;
       }
-      if (!IDENTITY_PARAMETERS.contains(tail.substring(nameStart, i).toLowerCase(Locale.ROOT))) {
+      if (!IDENTITY_PARAMETERS.contains(asciiLower(tail.substring(nameStart, i)))) {
         continue;
       }
       i = skipSpace(tail, i);
@@ -493,7 +492,7 @@ final class AddressGrammar {
         }
         value = text.substring(j, end);
       }
-      properties.put(name.toLowerCase(Locale.ROOT), value);
+      properties.put(asciiLower(name), value);
       i = end;
     }
     return properties;
@@ -711,11 +710,7 @@ final class AddressGrammar {
     List<Integer> ends = userInfoEnds(body, QUERY_START);
     for (int start : ends.subList(1, ends.size() - 1)) {
       OracleServer other = oracleServer(body, start);
-      if (other != null
-          && !other
-              .host()
-              .toLowerCase(Locale.ROOT)
-              .equals(server.host().toLowerCase(Locale.ROOT))) {
+      if (other != null && !asciiLower(other.host()).equals(asciiLower(server.host()))) {
         return "";
       }
     }
@@ -751,7 +746,7 @@ final class AddressGrammar {
   }
 
   static boolean startsWithIgnoreCase(String text, String prefix) {
-    return text.toLowerCase(Locale.ROOT).startsWith(prefix);
+    return asciiLower(text).startsWith(prefix);
   }
 
   static boolean isDigits(String value) {
