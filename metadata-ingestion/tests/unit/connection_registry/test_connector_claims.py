@@ -196,6 +196,45 @@ def test_kafka_claims_an_unbracketed_ipv6_bootstrap_address_as_the_client_reads_
     assert report.claims_incomplete is None
 
 
+@pytest.mark.parametrize(
+    "bootstrap, namespace",
+    [
+        ("[2001:db8::5]:19092", "kafka://[2001:db8::5]:19092"),
+        ("2001:db8::abcd", "kafka://[2001:db8::abcd]:9092"),
+    ],
+)
+def test_kafka_claims_an_ipv6_bootstrap_entry_in_each_form_the_client_reads(
+    bootstrap: str, namespace: str
+) -> None:
+    report = ConnectionClaimReport()
+
+    claims = build_kafka_connection_claims(
+        _kafka_config(bootstrap), _cluster("Xk2qLmN0"), report
+    )
+
+    assert [c.key.namespace for c in claims] == [namespace]
+    assert report.claims_incomplete is None
+
+
+def test_kafka_claims_the_bootstrap_the_consumer_uses() -> None:
+    # consumer_config overrides connection.bootstrap for the consumer, so the claim
+    # follows it: the fingerprint read is that cluster's.
+    report = ConnectionClaimReport()
+    config = KafkaSourceConfig.model_validate(
+        {
+            "connection": {
+                "bootstrap": "old.internal:9092",
+                "consumer_config": {"bootstrap.servers": "new.internal:9092"},
+            },
+            "platform_instance": "events",
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://new.internal:9092"]
+
+
 def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
     # A broker the run cannot key is a key it did not present: releasing on this run
     # would take that broker's claim away from the cluster.
