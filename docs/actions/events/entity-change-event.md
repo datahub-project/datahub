@@ -237,7 +237,9 @@ This event is emitted when a Structured Property has been added to an entity on 
   "modifier": "urn:li:structuredProperty:prop1",
   "parameters": {
     "propertyUrn": "urn:li:structuredProperty:prop1",
-    "propertyValues": "[\"value1\"]"
+    "propertyValues": "[\"value1\"]",
+    "sourceDetails": "{}",
+    "attributedValues": "[{\"source\":null,\"value\":\"value1\",\"operation\":\"ADD\"}]"
   },
   "version": 0,
   "auditStamp": {
@@ -272,6 +274,22 @@ This event is emitted when a Structured Property has been removed from an entity
 
 This event is emitted when a Structured Property's values have been modified on an entity in DataHub.
 
+Each attribution source (a person in the UI, an automation, an ingestion source) can hold its own
+values for a property, including values that are stored but not applied. The event fires when the
+applied values change, and also when only a stored value that is not applied changes; then
+`propertyValues` is unchanged.
+
+- `propertyValues`: the applied values.
+- `attributedValues`: one object per value each source holds, with its `source` (`null` for a
+  value set without one), its `value`, and its `sourceDetails` when it has any. The values this
+  change added or removed also carry an `operation` of `ADD` or `REMOVE`; a removed value is listed
+  with the source that held it.
+- `sourceDetails`: the source details of the source that changed, and empty when several sources
+  changed at once.
+
+The Add and Remove events carry the same parameters; in a Remove event, `propertyValues` holds the
+values that applied before the property was removed.
+
 #### Sample Event
 
 ```json
@@ -283,7 +301,9 @@ This event is emitted when a Structured Property's values have been modified on 
   "modifier": "urn:li:structuredProperty:prop1",
   "parameters": {
     "propertyUrn": "urn:li:structuredProperty:prop1",
-    "propertyValues": "[\"value1\",\"value2\"]"
+    "propertyValues": "[\"value1\"]",
+    "sourceDetails": "{}",
+    "attributedValues": "[{\"source\":null,\"value\":\"value1\"},{\"source\":\"urn:li:dataHubAction:my_action\",\"value\":\"value2\",\"operation\":\"ADD\"}]"
   },
   "version": 0,
   "auditStamp": {

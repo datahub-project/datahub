@@ -27,6 +27,7 @@ import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
@@ -310,6 +311,49 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
             .findAny()
             .isPresent());
 
+    authUtilMockedStatic.verify(
+        () ->
+            AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+                any(),
+                eq(TEST_DATASET_URN),
+                eq(Set.of(UrnUtils.getUrn("urn:li:structuredProperty:p1"))),
+                any()));
+  }
+
+  @Test
+  public void testSourceOnlyPatchAuthorizesTheProperty() {
+    StructuredProperties current = props(Map.of("urn:li:structuredProperty:p1", List.of("v1")));
+    stubCurrentAspect(
+        TEST_DATASET_URN, STRUCTURED_PROPERTIES_ASPECT_NAME, new Aspect(current.data()));
+    Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
+
+    MetadataChangeProposal mcp =
+        new StructuredPropertiesPatchBuilder()
+            .urn(TEST_DATASET_URN)
+            .setStringProperty(
+                UrnUtils.getUrn("urn:li:structuredProperty:p1"),
+                "v2",
+                UrnUtils.getUrn("urn:li:dataHubAction:automation"))
+            .build();
+    BatchItem patchItem = PatchItemImpl.builder().build(mcp, AUDIT_STAMP, TEST_REGISTRY);
+
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+                    any(), any(), anyCollection(), any()))
+        .thenReturn(false);
+
+    Assert.assertTrue(
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                Collections.singletonList(patchItem),
+                retrieverContext,
+                mockAuthSession)
+            .findAny()
+            .isPresent(),
+        "a value stored but not applied still needs the property privilege");
     authUtilMockedStatic.verify(
         () ->
             AuthUtil.isAPIAuthorizedForStructuredPropertyModification(

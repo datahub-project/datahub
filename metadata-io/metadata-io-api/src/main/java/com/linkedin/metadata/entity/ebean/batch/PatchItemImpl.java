@@ -208,8 +208,13 @@ public class PatchItemImpl implements PatchMCP {
       return applyGenericPatch(recordTemplate, aspectRetriever);
     }
     if (genericJsonPatch != null
-        && (!genericJsonPatch.getArrayPrimaryKeys().isEmpty()
-            || genericJsonPatch.isForceGenericPatch())) {
+        && (genericJsonPatch.isForceGenericPatch()
+            || (!genericJsonPatch.getArrayPrimaryKeys().isEmpty()
+                && !aspectRetriever
+                    .getEntityRegistry()
+                    .getAspectTemplateEngine()
+                    .appliesArrayPrimaryKeys(
+                        getAspectName(), genericJsonPatch.getArrayPrimaryKeys())))) {
       return applyGenericPatch(recordTemplate, aspectRetriever);
     }
     return applyTemplatePatch(recordTemplate, aspectRetriever);

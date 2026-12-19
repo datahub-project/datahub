@@ -2107,7 +2107,9 @@ public class PlatformEventGeneratorHookTest {
                 "propertyValues",
                 "[\"testValue\"]",
                 "sourceDetails",
-                "{}"),
+                "{}",
+                "attributedValues",
+                "[{\"source\":null,\"value\":\"testValue\",\"operation\":\"ADD\"}]"),
             actorUrn);
 
     verifyProducePlatformEvent(mockProducer, platformEvent);
@@ -2151,7 +2153,9 @@ public class PlatformEventGeneratorHookTest {
                 "propertyValues",
                 "[\"testValue\"]",
                 "sourceDetails",
-                "{}"),
+                "{}",
+                "attributedValues",
+                "[{\"source\":null,\"value\":\"testValue\",\"operation\":\"REMOVE\"}]"),
             actorUrn);
 
     verifyProducePlatformEvent(mockProducer, platformEvent);
@@ -2205,7 +2209,10 @@ public class PlatformEventGeneratorHookTest {
                 "propertyValues",
                 "[\"newValue\"]",
                 "sourceDetails",
-                "{}"),
+                "{}",
+                "attributedValues",
+                "[{\"source\":null,\"value\":\"newValue\",\"operation\":\"ADD\"},"
+                    + "{\"source\":null,\"value\":\"oldValue\",\"operation\":\"REMOVE\"}]"),
             actorUrn);
 
     verifyProducePlatformEvent(mockProducer, platformEvent);

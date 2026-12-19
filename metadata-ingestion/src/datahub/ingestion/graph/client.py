@@ -2018,10 +2018,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         parallel append can still drop values.
 
         When there is something to append, the merged list is written as a manual edit, the
-        same way an edit in the UI is: if the property's current value was written by an
-        automation (for example propagation), its attribution is removed and the property
-        keeps all of its values. When every value is already present nothing is written at
-        all, so an automation's attribution is left as it is.
+        same way an edit in the UI is: the appended values are recorded as set directly, and
+        values another source, such as an automation, assigned stay recorded under that
+        source. When every value is already present nothing is written at all.
         The server still enforces the property definition, so appending to a single-value
         property that already has a value fails.
 

@@ -7,6 +7,7 @@ import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.metadata.models.AspectSpec;
 import jakarta.json.JsonPatch;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -42,6 +43,13 @@ public class AspectTemplateEngine {
 
   public boolean hasTemplate(String aspectSpecName) {
     return _aspectTemplateMap.containsKey(aspectSpecName);
+  }
+
+  /** Whether the aspect's template applies a patch that names these array primary keys. */
+  public boolean appliesArrayPrimaryKeys(
+      String aspectSpecName, Map<String, List<String>> arrayPrimaryKeys) {
+    Template<? extends RecordTemplate> template = _aspectTemplateMap.get(aspectSpecName);
+    return template != null && template.appliesArrayPrimaryKeys(arrayPrimaryKeys);
   }
 
   /**

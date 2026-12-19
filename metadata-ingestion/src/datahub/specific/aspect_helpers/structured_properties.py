@@ -1,14 +1,15 @@
-import warnings
+import time
 from typing import List, Optional, Union
 
 from typing_extensions import Self
 
+from datahub.emitter.mce_builder import SYSTEM_ACTOR
 from datahub.emitter.mcp_patch_builder import (
     UNIT_SEPARATOR,
     MetadataPatchProposal,
 )
-from datahub.errors import DataHubDeprecationWarning
 from datahub.metadata.schema_classes import (
+    MetadataAttributionClass,
     StructuredPropertiesClass,
     StructuredPropertyValueAssignmentClass,
 )
@@ -17,23 +18,13 @@ from datahub.utilities.urns.structured_properties_urn import (
     make_structured_property_urn,
 )
 
-# The server keeps at most one entry per property (StructuredPropertiesValidator), so sets and
-# whole-property removes are keyed on the property urn alone: a set replaces the existing entry
-# whoever wrote it, instead of appending a second entry that the server rejects.
+# Sets and whole-property removes are keyed on the property urn alone: they address the
+# property's applied values, whichever source assigned them.
 _PROPERTIES_APK = {"properties": ["propertyUrn"]}
-# Only a source-scoped remove needs the attribution source in the key, to match the entry only
-# when that source wrote it.
-_PROPERTIES_SOURCE_KEY_FIELDS = ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
-
-
-def _warn_attribution_source_ignored() -> None:
-    warnings.warn(
-        "attribution_source is deprecated and ignored: it is not recorded on the stored value."
-        " To record an attribution, pass it on the assignment to set_structured_property_manual.",
-        DataHubDeprecationWarning,
-        # Point at the caller of set_/add_structured_property, not at this module.
-        stacklevel=3,
-    )
+# Source-scoped operations key on the source too: they address what that source assigned.
+_PROPERTIES_SOURCE_APK = {
+    "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
+}
 
 
 class HasStructuredPropertiesPatch(MetadataPatchProposal):
@@ -45,29 +36,45 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
     ) -> Self:
         """Add or update a structured property.
 
-        Replaces any existing value of the property, including one set by another source or in
-        the UI.
+        Without ``attribution_source``, sets the property's values, replacing the values that
+        apply now, including ones set by another source or in the UI.
+
+        With ``attribution_source``, sets the values that source assigns. Values other sources
+        assigned are kept. Whether this source's values apply depends on the property: a
+        multi-valued property applies every source's values; a single-valued one applies the
+        values set without a source, for example in the UI, before any source's. A source's
+        values that do not apply are stored and apply once the values ahead of them are removed.
+        Such a write is sent as its own request, in call order with the requests around it.
 
         Args:
             key: the name of the property (either bare or urn form)
             value: the value of the property (for multi-valued properties, this can be a list)
-            attribution_source: Deprecated and ignored; passing it emits a
-                ``DataHubDeprecationWarning``. To record an attribution, pass it on the
-                assignment to ``set_structured_property_manual``.
+            attribution_source: the source assigning the values, for example an action urn
 
         Returns:
             The patch builder instance.
         """
-        if attribution_source is not None:
-            _warn_attribution_source_ignored()
         property_urn = make_structured_property_urn(key)
+        values = value if isinstance(value, list) else [value]
+        if attribution_source is not None:
+            return self.set_structured_property_manual(
+                StructuredPropertyValueAssignmentClass(
+                    propertyUrn=property_urn,
+                    values=values,
+                    attribution=MetadataAttributionClass(
+                        source=str(attribution_source),
+                        actor=SYSTEM_ACTOR,
+                        time=int(time.time() * 1000),
+                    ),
+                )
+            )
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "add",
             path=("properties", property_urn),
             value=StructuredPropertyValueAssignmentClass(
                 propertyUrn=property_urn,
-                values=value if isinstance(value, list) else [value],
+                values=values,
             ),
             array_primary_keys=_PROPERTIES_APK,
         )
@@ -82,11 +89,12 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
 
         Args:
             key: the name of the property (either bare or urn form)
-            attribution_source: When set, the entry is removed only if that source wrote it.
-                When omitted, the property is removed whoever wrote it.
+            attribution_source: When set, removes only the values that source assigned; if they
+                applied, values another source assigned apply instead. When omitted, removes
+                the values that apply now, whoever set them.
 
-        A source-scoped remove is keyed differently from the other operations, so it is sent
-        as its own request, in call order with the requests around it.
+        A source-scoped remove is keyed differently from the operations without a source, so
+        it is sent as its own request, in call order with the requests around it.
 
         Returns:
             The patch builder instance.
@@ -106,7 +114,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
             "remove",
             path=("properties", property_urn, str(attribution_source)),
             value={},
-            array_primary_keys={"properties": _PROPERTIES_SOURCE_KEY_FIELDS},
+            array_primary_keys=_PROPERTIES_SOURCE_APK,
         )
         return self
 
@@ -118,30 +126,39 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
     ) -> Self:
         """Add a structured property.
 
-        Currently equivalent to set_structured_property: it replaces the property's values.
-        To append values while keeping the existing ones, use
-        ``DataHubGraph.add_structured_property_values``.
+        Currently equivalent to set_structured_property: it replaces the values, the property's
+        or, with ``attribution_source``, that source's. To append values while keeping the
+        existing ones, use ``DataHubGraph.add_structured_property_values``.
 
         Args:
             key: the name of the property (either bare or urn form)
             value: the value of the property (for multi-valued properties, pass a list; it replaces the existing values)
-            attribution_source: Deprecated and ignored, as in ``set_structured_property``.
+            attribution_source: the source assigning the values, as in ``set_structured_property``.
 
         Returns:
             The patch builder instance.
         """
-        if attribution_source is not None:
-            _warn_attribution_source_ignored()
-        return self.set_structured_property(key, value)
+        return self.set_structured_property(key, value, attribution_source)
 
     def set_structured_property_manual(
         self, property: StructuredPropertyValueAssignmentClass
     ) -> Self:
         """Add or update a structured property, using a StructuredPropertyValueAssignmentClass object.
 
-        Replaces the property's existing entry, whoever wrote it, with ``property`` as given,
-        including its attribution.
+        When ``property.attribution`` has a source, sets the values that source assigns, as
+        ``set_structured_property`` does with ``attribution_source``. Otherwise sets the
+        property's values, replacing the values that apply now, whoever set them.
         """
+        source = property.attribution.source if property.attribution else None
+        if source:
+            self._add_patch(
+                StructuredPropertiesClass.ASPECT_NAME,
+                "add",
+                path=("properties", property.propertyUrn, source),
+                value=property,
+                array_primary_keys=_PROPERTIES_SOURCE_APK,
+            )
+            return self
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "add",
@@ -156,6 +173,6 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
     ) -> Self:
         """Add a structured property, using a StructuredPropertyValueAssignmentClass object.
 
-        Currently equivalent to set_structured_property_manual: overwrites all values for the given property.
+        Currently equivalent to set_structured_property_manual: overwrites the values it sets.
         """
         return self.set_structured_property_manual(property)

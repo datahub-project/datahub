@@ -116,8 +116,16 @@ To add & remove structured properties for a dataset:
 
 </Tabs>
 
-A patch sets the whole value list of a structured property, so `add_structured_property` replaces
-the values a property already has. To append values to a multi-valued property and keep the existing
+Each source that writes a property, such as a person in the UI, an automation or an ingestion
+source, keeps its own values. Pass `attribution_source` to `set_structured_property`, or an
+attribution with a `source` to `set_structured_property_manual`, to set the values that source
+assigns; `remove_structured_property(key, attribution_source=...)` removes them. Values set without
+a source take precedence over a source's values on a single-valued property, and a source's values
+that do not apply are stored until the values ahead of them are removed. A multi-valued property
+applies every source's values.
+
+A patch without a source sets the whole value list of a structured property, so
+`add_structured_property` replaces the values a property already has. To append values to a multi-valued property and keep the existing
 ones, use `DataHubGraph.add_structured_property_values`:
 
 ```python

@@ -20,6 +20,7 @@ import com.linkedin.assertion.AssertionRunEvent;
 import com.linkedin.assertion.AssertionRunStatus;
 import com.linkedin.assertion.BatchSpec;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -49,6 +50,8 @@ import com.linkedin.metadata.search.query.request.TestSearchFieldConfig;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.r2.RemoteInvocationException;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -61,6 +64,7 @@ import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.stream.Collectors;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
@@ -504,6 +508,88 @@ public class SearchDocumentTransformerTest {
 
     assertTrue(transformed.isPresent());
     assertEquals(transformed.get().get("urn").asText(), entityUrn);
+  }
+
+  @Test
+  public void testStructuredPropertyAttributionIsIndexedPerAttributedValue() throws Exception {
+    AspectSpec aspectSpec =
+        ENTITY_REGISTRY
+            .getEntitySpec(DATASET_ENTITY_NAME)
+            .getAspectSpec(STRUCTURED_PROPERTIES_ASPECT_NAME);
+    assertEquals(
+        aspectSpec.getSearchableFieldSpecs().stream()
+            .filter(spec -> spec.getPath().toString().contains("attribution"))
+            .collect(
+                Collectors.toMap(
+                    spec -> spec.getSearchableAnnotation().getFieldName(),
+                    spec -> spec.getPath().toString())),
+        Map.of(
+            "structuredPropertyAttributionDates",
+            "/properties/*/attributedValues/*/attribution/time",
+            "structuredPropertyAttributionActors",
+            "/properties/*/attributedValues/*/attribution/actor",
+            "structuredPropertyAttributionSources",
+            "/properties/*/attributedValues/*/attribution/source"));
+
+    Urn automation = UrnUtils.getUrn("urn:li:dataHubAction:automation");
+    Urn ingestion = UrnUtils.getUrn("urn:li:dataHubIngestionSource:source");
+    Urn actor = UrnUtils.getUrn("urn:li:corpuser:datahub");
+    StructuredProperties structuredProperties =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(UrnUtils.getUrn("urn:li:structuredProperty:labels"))
+                        .setValues(
+                            new PrimitivePropertyValueArray(
+                                PrimitivePropertyValue.create("a"),
+                                PrimitivePropertyValue.create("b"),
+                                PrimitivePropertyValue.create("c")))
+                        .setAttribution(
+                            new MetadataAttribution()
+                                .setSource(automation)
+                                .setActor(actor)
+                                .setTime(5L))
+                        .setAttributedValues(
+                            new AttributedPropertyValueArray(
+                                new AttributedPropertyValue()
+                                    .setValue(PrimitivePropertyValue.create("a")),
+                                new AttributedPropertyValue()
+                                    .setValue(PrimitivePropertyValue.create("b"))
+                                    .setAttribution(
+                                        new MetadataAttribution()
+                                            .setSource(automation)
+                                            .setActor(actor)
+                                            .setTime(1L)),
+                                new AttributedPropertyValue()
+                                    .setValue(PrimitivePropertyValue.create("c"))
+                                    .setAttribution(
+                                        new MetadataAttribution()
+                                            .setSource(ingestion)
+                                            .setActor(actor)
+                                            .setTime(2L))))));
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+
+    ObjectNode document =
+        transformer
+            .transformAspect(
+                TestOperationContexts.systemContextNoSearchAuthorization(),
+                UrnUtils.getUrn(DATASET_URN),
+                structuredProperties,
+                aspectSpec,
+                false,
+                AuditStampUtils.createDefaultAuditStamp())
+            .orElseThrow();
+
+    assertEquals(
+        document.get("structuredPropertyAttributionSources").toString(),
+        "[\"" + automation + "\",\"" + ingestion + "\"]",
+        "one per attributed value with an attribution; the deprecated field is not indexed");
+    assertEquals(
+        document.get("structuredPropertyAttributionActors").toString(),
+        "[\"" + actor + "\",\"" + actor + "\"]");
+    assertEquals(document.get("structuredPropertyAttributionDates").toString(), "[1,2]");
   }
 
   /**
