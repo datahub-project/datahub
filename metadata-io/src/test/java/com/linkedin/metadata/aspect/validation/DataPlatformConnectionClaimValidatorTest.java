@@ -15,10 +15,13 @@ import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionConflictArray;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionHolder;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionHolderArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
@@ -29,10 +32,12 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import javax.annotation.Nullable;
 import org.testng.annotations.Test;
 
@@ -216,6 +221,130 @@ public class DataPlatformConnectionClaimValidatorTest {
   }
 
   @Test
+  public void testListingAnotherClaimantDoesNotMakeAWriterTheOnlyClaimant() {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod", "sf-prod-usage"));
+    DataPlatformConnectionInfo proposed =
+        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod", "sf-prod-usage"));
+
+    assertEquals(validate(proposed, previous).size(), 1);
+  }
+
+  @Test
+  public void testAManualClaimIsHandedBackOnlyUnchanged() throws Exception {
+    DataPlatformConnectionInfo previous =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
+            .setClaimedBy(new StringArray("sf-prod"));
+    DataPlatformConnectionInfo handedBack =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"));
+    // Only the claimants' own servers are its fingerprints once it is a connector claim.
+    handedBack.setFingerprints(new StringArray());
+
+    assertTrue(validateHandBack(handedBack.copy(), previous).isEmpty());
+    // Unmarked, it is a connector lowering a manual claim's precedence.
+    assertEquals(validate(handedBack.copy(), previous).size(), 1);
+    assertEquals(
+        validateHandBack(handedBack.copy().setClaimedBy(new StringArray("other")), previous).size(),
+        1);
+  }
+
+  @Test
+  public void testADisputedClaimIsEstablishedOnlyIfItResolvedBefore() throws Exception {
+    DataPlatformConnectionInfo disputed =
+        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray("sf-prod"))
+            .setConflicts(
+                new DataPlatformConnectionConflictArray(
+                    new DataPlatformConnectionConflict().setPipeline("other").setInstance(PROD_B)))
+            .setEstablished(true);
+
+    assertEquals(validate(disputed.copy(), null).size(), 1);
+    assertTrue(
+        validate(
+                disputed.copy(),
+                claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
+                    .setClaimedBy(new StringArray("sf-prod"))
+                    .setEstablished(true))
+            .isEmpty());
+    assertTrue(validate(disputed.copy().setEstablished(false), null).isEmpty());
+  }
+
+  @Test
+  public void testEstablishedRuleMatchesTheSharedVectors() throws Exception {
+    JsonNode cases =
+        new ObjectMapper()
+            .readTree(
+                Path.of(
+                        "../metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+                    .toFile())
+            .get("establishedRule");
+    for (JsonNode vector : cases) {
+      JsonNode previous = vector.get("previous");
+      assertEquals(
+          DataPlatformConnectionClaimValidator.mayBeEstablished(
+              previous.isNull() ? null : vectorClaim(previous),
+              vectorClaim(vector.get("proposed"))),
+          vector.get("established").asBoolean(),
+          vector.get("name").asText());
+    }
+  }
+
+  private static DataPlatformConnectionInfo vectorClaim(JsonNode node) {
+    DataPlatformConnectionInfo info =
+        claim(vectorInstance(node.get("instance")), DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setClaimedBy(new StringArray(strings(node.get("claimedBy"))))
+            .setEstablished(node.has("established") && node.get("established").asBoolean())
+            .setState(
+                DataPlatformConnectionClaimState.valueOf(
+                    node.has("state") ? node.get("state").asText() : "ACTIVE"));
+    DataPlatformConnectionHolderArray holders = new DataPlatformConnectionHolderArray();
+    if (node.has("holders")) {
+      node.get("holders")
+          .fields()
+          .forEachRemaining(
+              h ->
+                  holders.add(
+                      new DataPlatformConnectionHolder()
+                          .setPipeline(h.getKey())
+                          .setFingerprints(new StringArray(strings(h.getValue())))));
+    }
+    DataPlatformConnectionConflictArray conflicts = new DataPlatformConnectionConflictArray();
+    int i = 0;
+    for (JsonNode c :
+        node.has("conflicts") ? node.get("conflicts") : new ObjectMapper().createArrayNode()) {
+      DataPlatformConnectionConflict conflict =
+          new DataPlatformConnectionConflict()
+              .setPipeline("other_" + i++)
+              .setFingerprints(new StringArray(strings(c.get("fingerprints"))));
+      Urn instance = vectorInstance(c.get("instance"));
+      if (instance != null) {
+        conflict.setInstance(instance);
+      }
+      conflicts.add(conflict);
+    }
+    return info.setHolders(holders).setConflicts(conflicts);
+  }
+
+  @Nullable
+  private static Urn vectorInstance(JsonNode instance) {
+    return instance == null || instance.isNull()
+        ? null
+        : UrnUtils.getUrn(
+            "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,"
+                + instance.asText()
+                + ")");
+  }
+
+  private static List<String> strings(JsonNode array) {
+    List<String> values = new java.util.ArrayList<>();
+    array.forEach(v -> values.add(v.asText()));
+    return values;
+  }
+
+  @Test
   public void testConnectorCannotMoveAManualClaimItIsListedOn() {
     DataPlatformConnectionInfo previous =
         claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
@@ -331,6 +460,29 @@ public class DataPlatformConnectionClaimValidatorTest {
 
   private static List<AspectValidationException> validate(
       Urn urn, DataPlatformConnectionInfo proposed, @Nullable DataPlatformConnectionInfo previous) {
+    return validate(urn, proposed, previous, null);
+  }
+
+  private static List<AspectValidationException> validateHandBack(
+      DataPlatformConnectionInfo proposed, DataPlatformConnectionInfo previous) {
+    SystemMetadata marked =
+        new SystemMetadata()
+            .setProperties(
+                new StringMap(
+                    Map.of(DataPlatformConnectionClaimValidator.HAND_BACK_PROPERTY, "true")));
+    return validate(
+        UrnUtils.getUrn(
+            "urn:li:dataPlatformConnection:" + ConnectionKeys.connectionId("snowflake", NAMESPACE)),
+        proposed,
+        previous,
+        marked);
+  }
+
+  private static List<AspectValidationException> validate(
+      Urn urn,
+      DataPlatformConnectionInfo proposed,
+      @Nullable DataPlatformConnectionInfo previous,
+      @Nullable SystemMetadata systemMetadata) {
     ChangeItemImpl.ChangeItemImplBuilder builder =
         ChangeItemImpl.builder()
             .changeType(ChangeType.UPSERT)
@@ -338,6 +490,9 @@ public class DataPlatformConnectionClaimValidatorTest {
             .aspectName(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME)
             .recordTemplate(proposed)
             .auditStamp(AuditStampUtils.createDefaultAuditStamp());
+    if (systemMetadata != null) {
+      builder.systemMetadata(systemMetadata);
+    }
     if (previous != null) {
       SystemAspect prev = mock(SystemAspect.class);
       when(prev.getRecordTemplate()).thenReturn(previous);
