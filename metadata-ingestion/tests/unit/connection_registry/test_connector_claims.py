@@ -1,4 +1,3 @@
-from typing import Dict
 from unittest import mock
 
 from sqlalchemy import create_engine
@@ -15,12 +14,7 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
     FingerprintQuery,
     read_fingerprint,
 )
-from datahub.metadata.schema_classes import DataPlatformConnectionInfoClass
 from tests.unit.connection_registry.test_claims import _FakeGraph
-
-
-def _stored(graph: _FakeGraph) -> Dict[str, DataPlatformConnectionInfoClass]:
-    return {info.connectionNamespace: info for info, _ in graph.store.values()}
 
 
 def test_fingerprint_is_read_on_its_own_connection() -> None:
@@ -46,7 +40,7 @@ def test_failed_fingerprint_query_claims_without_it() -> None:
 
     source._claim_platform_instance_connections(inspector)
 
-    assert _stored(graph)["mysql://db.internal:3306"].fingerprints == []
+    assert graph.reported["mysql://db.internal:3306"].fingerprints == ()
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 

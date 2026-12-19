@@ -2,10 +2,7 @@ import pytest
 from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.connection_registry.claims import (
-    ConnectionClaimReport,
-    claimants,
-)
+from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
@@ -13,7 +10,6 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
     build_sql_connection_claims,
 )
 from datahub.ingestion.source_report.ingestion_stage import PLATFORM_INSTANCE_CLAIMS
-from datahub.metadata.schema_classes import DataPlatformConnectionClaimStateClass
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
 
@@ -161,9 +157,10 @@ def test_source_run_claims_its_connection() -> None:
 
     source._claim_platform_instance_connections()
 
-    [(info, _)] = graph.store.values()
-    assert info.connectionNamespace == "mysql://db.internal:3306"
-    assert claimants(info) == ["mysql-core"]
+    [run] = graph.runs
+    assert run.pipeline == "mysql-core"
+    assert list(graph.reported) == ["mysql://db.internal:3306"]
+    assert graph.reported["mysql://db.internal:3306"].instance == "core"
     assert len(source.report.platform_instance_claims.claims_written) == 1
     assert any(
         PLATFORM_INSTANCE_CLAIMS in stage
@@ -191,7 +188,9 @@ def test_a_run_through_localhost_warns_that_nothing_was_claimed() -> None:
 
     source._claim_platform_instance_connections()
 
-    assert graph.store == {}
+    # Nothing is claimed; the run still reports, so the pipeline's old claims are
+    # released.
+    assert graph.runs[0].claims == []
     assert len(source.report.warnings) == 1
 
 
@@ -205,7 +204,7 @@ def test_dry_run_neither_claims_nor_retires() -> None:
 
     source._claim_platform_instance_connections()
 
-    assert graph.writes == []
+    assert graph.runs == []
     assert source.report.platform_instance_claims.claims_skipped is not None
 
 
@@ -229,9 +228,9 @@ def test_turning_claims_off_retires_the_pipelines_claims() -> None:
     turned_off.ctx.graph = graph  # type: ignore[assignment]
     turned_off._claim_platform_instance_connections()
 
-    [(info, _)] = graph.store.values()
-    assert info.state == DataPlatformConnectionClaimStateClass.RETIRED
-    assert claimants(info) == []
+    # The second run presents nothing, so the server releases the pipeline's claims.
+    assert [run.claims for run in graph.runs][1] == []
+    assert graph.runs[1].complete is True
 
 
 def test_a_failed_release_with_claiming_turned_off_is_no_warning() -> None:
@@ -244,7 +243,7 @@ def test_a_failed_release_with_claiming_turned_off_is_no_warning() -> None:
     )
     claiming.ctx.graph = graph  # type: ignore[assignment]
     claiming._claim_platform_instance_connections()
-    graph.fail_writes = True
+    graph.error = RuntimeError("registry unavailable")
 
     turned_off = MySQLSource(
         MySQLConfig(
@@ -264,8 +263,7 @@ def test_a_failed_release_with_claiming_turned_off_is_no_warning() -> None:
 
 
 def test_failed_claim_write_is_a_warning() -> None:
-    graph = _FakeGraph()
-    graph.fail_writes = True
+    graph = _FakeGraph(error=RuntimeError("registry unavailable"))
     source = MySQLSource(
         MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
         PipelineContext(run_id="t", pipeline_name="mysql-core"),
