@@ -1,6 +1,7 @@
 import threading
+from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any, List
+from typing import Any, Iterator, List, Optional, Set
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,7 +11,9 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.informatica.config import InformaticaSourceConfig
 from datahub.ingestion.source.informatica.models import (
+    ActivityRunState,
     ExportJobState,
+    IdmcActivityLogEntry,
     IdmcConnection,
     IdmcMapping,
     IdmcMappingTask,
@@ -19,12 +22,14 @@ from datahub.ingestion.source.informatica.models import (
     InformaticaLoginError,
     LineageTable,
     MappingLineageInfo,
+    MappingTaskV2Id,
     TaskflowDefinition,
     TaskflowStep,
     V2Id,
     V3Guid,
 )
 from datahub.ingestion.source.informatica.source import (
+    RUN_STATE_RESULTS,
     STATUS_LOOKUP_BATCH_SIZE,
     InformaticaSource,
     OrchestrateState,
@@ -38,6 +43,10 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     DataJobInputOutputClass,
+    DataProcessInstancePropertiesClass,
+    DataProcessInstanceRelationshipsClass,
+    DataProcessInstanceRunEventClass,
+    DataProcessTypeClass,
     OwnershipTypeClass,
     StatusClass,
 )
@@ -1705,3 +1714,212 @@ class TestSourceLifecycle:
         source.report.taskflows_with_steps = 0
         source._summarize_taskflow_steps()
         assert source.report.warnings == []
+
+
+def _run_row(task_id: str, run_id: int, started: datetime, **extra: Any) -> dict:
+    return {
+        "id": f"log-{task_id}-{run_id}",
+        "type": "MTT",
+        "objectId": task_id,
+        "objectName": "nightly_copy",
+        "runId": run_id,
+        "startTimeUtc": started.isoformat(),
+        "endTimeUtc": (started + timedelta(minutes=2)).isoformat(),
+        "state": 1,
+        **extra,
+    }
+
+
+def _mapping_task(task_id: str = "t1", path: str = "/Explore/P") -> IdmcMappingTask:
+    return IdmcMappingTask(
+        v2_id=V2Id(f"guid-{path}"),
+        name="nightly_copy",
+        path=path,
+        task_id=MappingTaskV2Id(task_id),
+    )
+
+
+def _aspects(wus: List[MetadataWorkUnit]) -> List[Any]:
+    return [
+        wu.metadata.aspect
+        for wu in wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    ]
+
+
+def _run_events(wus: List[MetadataWorkUnit]) -> List[DataProcessInstanceRunEventClass]:
+    return [a for a in _aspects(wus) if isinstance(a, DataProcessInstanceRunEventClass)]
+
+
+class TestExecutionHistory:
+    @staticmethod
+    def _source(
+        *tasks: IdmcMappingTask, listed: Optional[List[IdmcMappingTask]] = None
+    ) -> InformaticaSource:
+        source = _make_source(include_execution_history=True, execution_history_days=7)
+        for mt in listed or tasks:
+            if mt.task_id:
+                source._mt_task_id_counts[mt.task_id] += 1
+        for mt in tasks:
+            list(source._emit_mapping_task(mt))
+        return source
+
+    @staticmethod
+    def _run(source: InformaticaSource, rows: List[dict]) -> List[MetadataWorkUnit]:
+        entries = [IdmcActivityLogEntry.from_api_response(r) for r in rows]
+        with patch.object(source.client, "iter_activity_log", return_value=entries):
+            return list(source._extract_execution_history())
+
+    def test_run_becomes_instance_of_mapping_task_job(self):
+        source = self._source(_mapping_task())
+        job_urn = source._mt_task_id_to_job_urn[MappingTaskV2Id("t1")]
+        started = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+
+        wus = self._run(
+            source,
+            [
+                _run_row(
+                    "t1",
+                    5,
+                    started,
+                    state=3,
+                    errorMsg="x" * 5000,
+                    runContextType="SCHEDULER",
+                    successTargetRows=0,
+                    failedTargetRows=5,
+                )
+            ],
+        )
+
+        aspects = _aspects(wus)
+        relationships = next(
+            a for a in aspects if isinstance(a, DataProcessInstanceRelationshipsClass)
+        )
+        assert relationships.parentTemplate == job_urn
+        props = next(
+            a for a in aspects if isinstance(a, DataProcessInstancePropertiesClass)
+        )
+        assert props.type == DataProcessTypeClass.BATCH_SCHEDULED
+        assert props.customProperties["state"] == "FAILED"
+        assert props.customProperties["successTargetRows"] == "0"
+        assert props.customProperties["failedTargetRows"] == "5"
+        assert props.customProperties["errorMessage"].startswith("x" * 1000)
+        assert len(props.customProperties["errorMessage"]) < 1100
+        started_ms = int(started.timestamp() * 1000)
+        events = {e.status: e for e in _run_events(wus)}
+        assert events["STARTED"].timestampMillis == started_ms
+        assert events["COMPLETE"].timestampMillis == started_ms + 120_000
+        assert events["COMPLETE"].durationMillis == 120_000
+        assert events["COMPLETE"].result is not None
+        assert events["COMPLETE"].result.type == "FAILURE"
+        assert source.report.execution_runs_emitted == 1
+
+    def test_completed_with_errors_is_success_with_warning_type(self):
+        source = self._source(_mapping_task())
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+        wus = self._run(source, [_run_row("t1", 1, started, state=2)])
+        complete = next(e for e in _run_events(wus) if e.status == "COMPLETE")
+        assert complete.result is not None
+        assert complete.result.type == "SUCCESS"
+        assert complete.result.nativeResultType == "WARNING"
+        props = next(
+            a
+            for a in _aspects(wus)
+            if isinstance(a, DataProcessInstancePropertiesClass)
+        )
+        assert props.type == DataProcessTypeClass.BATCH_AD_HOC
+
+    def test_platform_instance_keeps_runs_of_two_orgs_apart(self):
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+        run_urns: Set[str] = set()
+        for instance in ("org_a", "org_b"):
+            source = _make_source(
+                include_execution_history=True, platform_instance=instance
+            )
+            source._mt_task_id_counts[MappingTaskV2Id("t1")] += 1
+            list(source._emit_mapping_task(_mapping_task()))
+            run_urns.update(
+                wu.get_urn() for wu in self._run(source, [_run_row("t1", 1, started)])
+            )
+        assert len(run_urns) == 2
+
+    def test_every_known_state_has_a_result(self):
+        assert set(RUN_STATE_RESULTS) == set(ActivityRunState) - {
+            ActivityRunState.UNKNOWN
+        }
+
+    @pytest.mark.parametrize(
+        "row_overrides, days_ago, counter",
+        [
+            ({"type": "MTT_TEST"}, 0, "execution_runs_skipped_other_type"),
+            (
+                {"objectId": "not-ingested"},
+                0,
+                "execution_runs_skipped_task_not_ingested",
+            ),
+            ({}, 30, "execution_runs_outside_window"),
+        ],
+    )
+    def test_skipped_runs_are_counted(self, row_overrides, days_ago, counter):
+        source = self._source(_mapping_task())
+        started = datetime.now(timezone.utc) - timedelta(days=days_ago, hours=1)
+        assert self._run(source, [_run_row("t1", 1, started, **row_overrides)]) == []
+        assert getattr(source.report, counter) == 1
+
+    @pytest.mark.parametrize(
+        "row_overrides",
+        [
+            {"startTimeUtc": None},
+            {"endTimeUtc": None},
+            {"runId": None},
+            {"objectId": None},
+            {"state": 9},
+        ],
+    )
+    def test_incomplete_runs_are_reported_not_emitted(self, row_overrides):
+        source = self._source(_mapping_task())
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+        assert self._run(source, [_run_row("t1", 1, started, **row_overrides)]) == []
+        assert len(source.report.execution_runs_invalid) == 1
+        assert any(
+            "could not be read" in (w.title or "") for w in source.report.warnings
+        )
+
+    def test_namesake_excluded_by_filter_still_makes_runs_ambiguous(self):
+        # The by-name v2 lookup gives same-named MTs one task id. If only one
+        # is ingested, its namesake's runs must not be attached to it.
+        kept = _mapping_task(path="/Explore/A")
+        filtered = _mapping_task(path="/Explore/B")
+        source = self._source(kept, listed=[kept, filtered])
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+
+        assert (
+            self._run(source, [_run_row("t1", 1, started), _run_row("t1", 2, started)])
+            == []
+        )
+        assert len(source.report.execution_runs_skipped_ambiguous_tasks) == 1
+        assert any("same-named" in (w.title or "") for w in source.report.warnings)
+
+    def test_failure_mid_scan_keeps_runs_already_read(self):
+        source = self._source(_mapping_task())
+        started = datetime.now(timezone.utc) - timedelta(hours=1)
+
+        def entries() -> Iterator[IdmcActivityLogEntry]:
+            yield IdmcActivityLogEntry.from_api_response(_run_row("t1", 1, started))
+            raise InformaticaApiError("HTTP 503")
+
+        with patch.object(source.client, "iter_activity_log", side_effect=entries):
+            wus = list(source._extract_execution_history())
+
+        assert _run_events(wus)
+        assert source.report.execution_runs_emitted == 1
+        assert any(
+            "activity log" in (w.title or "").lower() for w in source.report.warnings
+        )
+
+    def test_mapping_task_without_task_id_is_reported(self):
+        mt = _mapping_task()
+        mt.task_id = None
+        source = self._source(mt)
+        self._run(source, [])
+        assert len(source.report.mapping_tasks_without_task_id) == 1
