@@ -17,6 +17,7 @@ import {
     FIELD_TO_LABEL,
     GLOSSARY_TERMS_FILTER_NAME,
     HAS_ACTIVE_INCIDENTS_FILTER_NAME,
+    HAS_LOGICAL_PARENT_FILTER_NAME,
     HAS_SIBLINGS_FILTER_NAME,
     LAST_MODIFIED_FILTER_NAME,
     ORIGIN_FILTER_NAME,
@@ -218,6 +219,16 @@ const HAS_SIBLINGS_FILTER: FilterField = {
     type: FieldType.BOOLEAN,
 };
 
+// Not in DEFAULT_FILTER_FIELDS: it is offered only through its flag-gated renderer, but still needs a label
+// when it appears as an active filter.
+const HAS_LOGICAL_PARENT_FILTER: FilterField = {
+    field: HAS_LOGICAL_PARENT_FILTER_NAME,
+    get displayName() {
+        return FIELD_TO_LABEL[HAS_LOGICAL_PARENT_FILTER_NAME];
+    },
+    type: FieldType.BOOLEAN,
+};
+
 const DAY_IN_MILLIS = 24 * 60 * 60 * 1000;
 
 export const LAST_MODIFIED_FILTER: FilterField = {
@@ -301,4 +312,5 @@ export const ALL_FILTER_FIELDS: FilterField[] = [
     ENTITY_TYPE_FILTER,
     TYPE_NAMES_FILTER,
     BROWSE_FILTER,
+    HAS_LOGICAL_PARENT_FILTER,
 ];
