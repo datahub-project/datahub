@@ -7,7 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Testing Your Context
 
-<FeatureAvailability selfHostedPartial/>
+<FeatureAvailability selfHostedPartial stage="public-beta"/>
 
 :::info Static tests run anywhere; evals need a harness
 The static tests run offline, with any DataHub or none. The evals need an eval harness installed next to `ctx`: DataHub Cloud provides one, or you can write your own. See [What works with open-source DataHub](context-as-code.md#what-works-with-open-source-datahub-and-what-cloud-adds).

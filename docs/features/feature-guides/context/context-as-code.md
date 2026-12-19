@@ -7,7 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Context as Code (ctx)
 
-<FeatureAvailability selfHostedPartial/>
+<FeatureAvailability selfHostedPartial stage="public-beta"/>
 
 AI agents answer from the context they are given: how a metric is defined, which table to trust, which join to avoid, why a decision was made. When that context lives in many places (wiki pages, notebooks, chat threads, copies in DataHub), the copies disagree, and agents answer confidently from whichever one they find first.
 

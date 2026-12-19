@@ -7,7 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Publishing to DataHub
 
-<FeatureAvailability selfHostedPartial/>
+<FeatureAvailability selfHostedPartial stage="public-beta"/>
 
 :::info Publishes to any DataHub
 `ctx deploy` publishes pages to open-source DataHub and to DataHub Cloud. Publishing evals for DataHub to run, and certifying pages, need DataHub Cloud. See [What works with open-source DataHub](context-as-code.md#what-works-with-open-source-datahub-and-what-cloud-adds).

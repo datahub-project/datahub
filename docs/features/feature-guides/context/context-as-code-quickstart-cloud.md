@@ -7,7 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Quickstart: Context as Code on DataHub Cloud
 
-<FeatureAvailability saasOnly/>
+<FeatureAvailability saasOnly stage="public-beta"/>
 
 `ctx` keeps what your AI agents need to know about your data as files in git, where your team reviews and tests every change before it's published to DataHub.
 

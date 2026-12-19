@@ -7,7 +7,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Quickstart: Context as Code
 
-<FeatureAvailability/>
+<FeatureAvailability stage="public-beta"/>
 
 `ctx` is an open-source command-line tool for keeping what your AI agents need to know about your data, such as which table to use and which filter everyone forgets, as files in git. You check and review those files like code, and publish them to DataHub, where agents find them.
 
