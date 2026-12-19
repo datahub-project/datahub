@@ -1473,6 +1473,8 @@ stops ingesting a server, so you only need it for a recipe that was deleted with
 Such a recipe stays on the claim, and when it disagreed on the platform instance, every run of
 the other recipes keeps warning until it is released. When the pipeline was the last one on the claim, the claim is
 retired. A pipeline that still runs and reaches the server adds itself back on its next run.
+DataHub decides and writes the change, as it does for a run; `release` needs the Manage Metadata
+Ingestion privilege.
 
 ```shell
 datahub platform-instance release pg.internal --platform postgres --pipeline old_postgres_recipe
