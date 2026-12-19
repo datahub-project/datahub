@@ -326,4 +326,77 @@ public class PlatformInstanceRegistryTest {
       assertEquals(text, vector.getString("text"), vector.getString("name"));
     }
   }
+
+  @Test
+  public void testResolutionLadderMatchesTheSharedVectors() throws Exception {
+    // The Python resolver reads these vectors too, so both build the same URN for a dataset.
+    JSONArray cases =
+        new JSONObject(
+                Files.readString(
+                    Path.of(
+                        "../../../metadata-ingestion/tests/unit/connection_registry/"
+                            + "namespace_test_vectors.json")))
+            .getJSONArray("resolutionLadder");
+    assertTrue(cases.length() > 0);
+    String keyId = ConnectionKeys.connectionKey("pg.internal:5432", "postgres").id();
+    for (int i = 0; i < cases.length(); i++) {
+      JSONObject vector = cases.getJSONObject(i);
+      JSONObject claimJson = vector.optJSONObject("claim");
+      Claim claim =
+          claimJson == null
+              ? null
+              : new Claim(
+                  claimJson.isNull("instance") ? null : claimJson.getString("instance"),
+                  claimJson.isNull("env") ? null : claimJson.getString("env"),
+                  claimJson.getBoolean("disputed") ? "other uses pg_other" : null);
+      boolean conflicted = vector.getBoolean("conflicted");
+      PlatformInstanceRegistry registry =
+          new PlatformInstanceRegistry() {
+            @Override
+            public Claim get(String platform, String connectionId) {
+              return platform.equals("postgres") && connectionId.equals(keyId) ? claim : null;
+            }
+
+            @Override
+            public String conflict(String platform, String connectionId) {
+              return conflicted && platform.equals("postgres") && connectionId.equals(keyId)
+                  ? "one uses pg_a, other uses pg_other"
+                  : null;
+            }
+          };
+      String configured =
+          vector.isNull("configuredInstance") ? null : vector.getString("configuredInstance");
+
+      PlatformInstanceResolution.Result result =
+          PlatformInstanceResolution.resolve(
+              registry,
+              vector.getString("namespace"),
+              vector.getString("platform"),
+              configured,
+              new PlatformInstanceResolution.ResolvedEnv(
+                  vector.getString("env"), vector.getBoolean("envExplicit")),
+              "dataset");
+
+      JSONObject expect = vector.getJSONObject("expect");
+      String name = vector.getString("name");
+      assertEquals(
+          result.platformInstance(),
+          expect.isNull("instance") ? null : expect.getString("instance"),
+          name);
+      assertEquals(result.env(), expect.getString("env"), name);
+      assertEquals(result.outcome(), outcome(expect.getString("outcome")), name);
+    }
+  }
+
+  private static PlatformInstanceResolution.Outcome outcome(String name) {
+    return switch (name) {
+      case "configured" -> PlatformInstanceResolution.Outcome.CONFIGURED;
+      case "drift" -> PlatformInstanceResolution.Outcome.DRIFT;
+      case "registry" -> PlatformInstanceResolution.Outcome.REGISTRY;
+      case "registryDisputed" -> PlatformInstanceResolution.Outcome.REGISTRY_DISPUTED;
+      case "conflicted" -> PlatformInstanceResolution.Outcome.CONFLICTED;
+      case "miss" -> PlatformInstanceResolution.Outcome.MISS;
+      default -> throw new IllegalArgumentException("Unknown outcome " + name);
+    };
+  }
 }
