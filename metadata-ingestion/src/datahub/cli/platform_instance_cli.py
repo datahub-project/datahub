@@ -10,9 +10,12 @@ import click
 
 from datahub.configuration.common import OperationalError
 from datahub.ingestion.connection_registry.claims import (
-    is_conflicted,
-    is_disputed,
+    Resolution as ClaimResolution,
+    claimants,
+    disagreeing,
     release_pipeline_claim,
+    resolution as claim_resolution,
+    server_identity,
 )
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
@@ -44,15 +47,27 @@ class ClaimRow:
     state: str
     origin: str
     claimed_by: List[str]
+    # The server the claim names: what was stated with a manual claim, otherwise every
+    # identity its holders read.
     fingerprints: List[str]
     deleted: bool
     # Pipelines that ingest this server with another instance (None: no instance).
     conflicts: Dict[str, Optional[str]] = field(default_factory=dict)
-    # True while recipes disagree on the instance (no instance counts as one).
-    disputed: bool = False
-    # True while that disagreement keeps consumers from resolving it: the claim never
-    # resolved with every recipe agreeing. A disputed claim otherwise keeps resolving.
-    conflicted: bool = False
+    # What consumers do with the claim, as GMS decides it for the snapshot.
+    resolution: str = ClaimResolution.RESOLVES.value
+
+    @property
+    def disputed(self) -> bool:
+        """Recipes disagree on the instance (no instance counts as one)."""
+        return self.resolution in (
+            ClaimResolution.RESOLVES_DISPUTED.value,
+            ClaimResolution.CONFLICTED.value,
+        )
+
+    @property
+    def conflicted(self) -> bool:
+        """The disagreement keeps consumers from resolving the claim."""
+        return self.resolution == ClaimResolution.CONFLICTED.value
 
 
 @dataclass(frozen=True)
@@ -96,13 +111,16 @@ def _claim_row(
         env=str(info.env) if info.env is not None else None,
         state=str(info.state),
         origin=str(info.origin),
-        claimed_by=list(info.claimedBy),
-        fingerprints=list(info.fingerprints),
+        claimed_by=claimants(info),
+        fingerprints=server_identity(info),
         deleted=deleted,
-        conflicts={c.pipeline: _instance_id(c.instance) for c in info.conflicts},
-        disputed=is_disputed(info),
-        conflicted=is_conflicted(info),
+        conflicts={p.pipeline: _instance_id(p.instance) for p in disagreeing(info)},
+        resolution=claim_resolution(info).value,
     )
+
+
+def _row_json(row: ClaimRow) -> Dict[str, object]:
+    return {**asdict(row), "disputed": row.disputed, "conflicted": row.conflicted}
 
 
 def list_claims(
@@ -202,6 +220,11 @@ def _verdict(
             "registry. Give every recipe the same platform_instance, or pin the server "
             "with a manual claim. See https://docs.datahub.com/docs/platform-instances/"
         )
+    if claim is not None and claim.resolution == ClaimResolution.WITHDRAWN.value:
+        return (
+            "The recipe that held this claim dropped its platform instance, so "
+            "consumers build URNs without one, as they would with no claim."
+        )
     if claim is not None and claim.deleted:
         return (
             "The claim is soft-deleted: consumers ignore it and connectors do not "
@@ -274,7 +297,7 @@ def list_command(
         )
         raise SystemExit(1)
     if output_format == "json":
-        click.echo(json.dumps([asdict(row) for row in rows], indent=2))
+        click.echo(json.dumps([_row_json(row) for row in rows], indent=2))
         return
     if not rows:
         click.echo("No claims found.")
@@ -306,7 +329,8 @@ def resolve_command(address: str, platform: Optional[str], output_format: str) -
     graph = get_default_graph(ClientMode.CLI)
     resolution = resolve_address(graph, address, platform)
     if output_format == "json":
-        click.echo(json.dumps(asdict(resolution), indent=2))
+        claim = _row_json(resolution.claim) if resolution.claim else None
+        click.echo(json.dumps({**asdict(resolution), "claim": claim}, indent=2))
     else:
         _echo_resolution(resolution)
     if resolution.key is None:
