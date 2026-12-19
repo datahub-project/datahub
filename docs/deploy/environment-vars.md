@@ -169,6 +169,16 @@ See [MCP/MCL Events - Aspect Size Validation](../advanced/mcp-mcl.md#aspect-size
 | `GRAPH_SERVICE_LIMIT_RESULTS_API_DEFAULT` | `5000`          | Default API result limit                                                    | GMS               |
 | `GRAPH_SERVICE_LIMIT_RESULTS_STRICT`      | `false`         | Throw exception if strict is true, otherwise override with default and warn | GMS               |
 
+### Custom Relationships
+
+Custom relationship types (`relationshipType` entities) are relationships defined at runtime,
+unlike the built-in relationships defined in the metadata model. They need the Elasticsearch or
+OpenSearch graph service and are always disabled on Neo4j.
+
+| Environment Variable                      | Default | Description                                                                                                                                                                                                                                                                                    | Components        |
+| ----------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `STRUCTURED_PROPERTY_GRAPH_EDGES_ENABLED` | `true`  | Enable custom relationships. When off, or when `GRAPH_SERVICE_IMPL` is `neo4j`, creating a relationship type is rejected and custom relationship edges are no longer added or removed in the graph. After turning it back on, run [restore indices](../how/restore-indices.md) to rebuild them | GMS, MAE Consumer |
+
 ## Search Service Configuration
 
 | Environment Variable                                           | Default                | Description                                                                                                                                                                                                                                                                                                                                                                                                          | Components |
