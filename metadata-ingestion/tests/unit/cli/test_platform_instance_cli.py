@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from datahub.cli.platform_instance_cli import platform_instance
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.connection_registry.claims import claimants, disagreeing
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -17,8 +18,8 @@ from datahub.ingestion.graph.client import DataHubGraph, StoredConnectionClaim
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
-    DataPlatformConnectionConflictClass,
     DataPlatformConnectionInfoClass,
+    DataPlatformConnectionParticipantClass,
     StatusClass,
 )
 
@@ -37,15 +38,25 @@ def _info(
     state: str = DataPlatformConnectionClaimStateClass.ACTIVE,
     claimed_by: Optional[List[str]] = None,
 ) -> DataPlatformConnectionInfoClass:
+    instance_urn = (
+        f"urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,{instance})"
+    )
     return DataPlatformConnectionInfoClass(
         platform="urn:li:dataPlatform:postgres",
         connectionNamespace=_key(address).namespace,
-        instance=f"urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,{instance})",
+        instance=instance_urn,
         env="PROD",
-        claimedBy=claimed_by if claimed_by is not None else ["pipeline-a"],
+        participants=[
+            DataPlatformConnectionParticipantClass(
+                pipeline=pipeline,
+                instance=instance_urn,
+                env="PROD",
+                fingerprints=["postgres:sysid:1"],
+            )
+            for pipeline in (claimed_by if claimed_by is not None else ["pipeline-a"])
+        ],
         origin=DataPlatformConnectionClaimOriginClass.CONNECTOR,
         state=state,
-        fingerprints=["postgres:sysid:1"],
     )
 
 
@@ -236,9 +247,11 @@ def test_list_filters_by_state_and_pipeline() -> None:
 
 def _conflicted(address: str) -> DataPlatformConnectionInfoClass:
     info = _info(address, "orders_prod", claimed_by=["pipeline-a"])
-    info.conflicts = [
-        DataPlatformConnectionConflictClass(pipeline="pipeline-adhoc", instance=None)
-    ]
+    info.participants.append(
+        DataPlatformConnectionParticipantClass(
+            pipeline="pipeline-adhoc", env="PROD", fingerprints=["postgres:sysid:1"]
+        )
+    )
     return info
 
 
@@ -293,6 +306,31 @@ def test_resolve_explains_a_server_recipes_disagree_on() -> None:
     assert "different platform instances" in resolution["verdict"]
 
 
+def test_resolve_explains_a_withdrawn_claim() -> None:
+    graph = _FakeGraph()
+    withdrawn = _info(
+        "pg.internal:5432", "orders_prod", DataPlatformConnectionClaimStateClass.RETIRED
+    )
+    withdrawn.instance = None
+    withdrawn.participants[0].instance = None
+    graph.add(withdrawn, in_snapshot=False)
+
+    resolution = json.loads(
+        _run(
+            graph,
+            "resolve",
+            "pg.internal",
+            "--platform",
+            "postgres",
+            "--format",
+            "json",
+        ).output
+    )
+
+    assert resolution["claim"]["resolution"] == "WITHDRAWN"
+    assert "dropped its platform instance" in resolution["verdict"]
+
+
 def _release(graph: _FakeGraph, pipeline: str) -> Any:
     return _run(
         graph,
@@ -313,8 +351,8 @@ def test_release_of_a_deleted_recipe_lets_the_server_resolve_again() -> None:
 
     assert result.exit_code == 0, result.output
     stored = graph.stored[_key("pg.internal:5432").urn]
-    assert stored.conflicts == []
-    assert stored.claimedBy == ["pipeline-a"]
+    assert disagreeing(stored) == []
+    assert claimants(stored) == ["pipeline-a"]
     assert stored.state == DataPlatformConnectionClaimStateClass.ACTIVE
     assert "resolve the server again" in result.output
 
@@ -327,9 +365,9 @@ def test_release_of_the_last_claimant_retires_the_claim_and_keeps_conflicts() ->
 
     assert result.exit_code == 0, result.output
     stored = graph.stored[_key("pg.internal:5432").urn]
-    assert stored.claimedBy == []
+    assert claimants(stored) == []
     assert stored.state == DataPlatformConnectionClaimStateClass.RETIRED
-    assert [c.pipeline for c in stored.conflicts] == ["pipeline-adhoc"]
+    assert [c.pipeline for c in disagreeing(stored)] == ["pipeline-adhoc"]
     assert "still disagree" in result.output
 
 
