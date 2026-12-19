@@ -9,6 +9,7 @@ import com.linkedin.common.FabricType;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.dataprocess.RunResultType;
 import com.linkedin.dataset.FineGrainedLineage;
+import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
@@ -632,13 +633,18 @@ public class OpenLineageEventToDatahubTest {
 
   @Test
   public void testToConnectionKeyReadsAnArnInAnyCase() {
-    // The claim key folds case, so an ARN written in upper case must still reach it.
+    // The region keeps its case, so a configured `connections` key written the way the job
+    // writes it still matches; the registry folds case itself when it builds the claim key.
+    String glue = OpenLineageToDataHub.toConnectionKey("ARN:AWS:GLUE:US-EAST-1:111122223333");
+    assertEquals("arn:aws:glue:US-EAST-1:111122223333", glue);
     assertEquals(
-        "arn:aws:glue:us-east-1:111122223333",
-        OpenLineageToDataHub.toConnectionKey("ARN:AWS:GLUE:US-EAST-1:111122223333"));
+        "glue://us-east-1:111122223333", ConnectionKeys.connectionKey(glue, "glue").namespace());
+    String athena =
+        OpenLineageToDataHub.toConnectionKey("Arn:Aws:Athena:US-East-1:111122223333:workgroup/x");
+    assertEquals("arn:aws:athena:US-East-1:111122223333", athena);
     assertEquals(
-        "arn:aws:athena:us-east-1:111122223333",
-        OpenLineageToDataHub.toConnectionKey("Arn:Aws:Athena:US-East-1:111122223333:workgroup/x"));
+        "athena://us-east-1:111122223333",
+        ConnectionKeys.connectionKey(athena, "athena").namespace());
   }
 
   @Test

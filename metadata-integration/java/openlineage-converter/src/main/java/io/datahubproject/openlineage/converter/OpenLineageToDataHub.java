@@ -76,7 +76,6 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -334,14 +333,13 @@ public class OpenLineageToDataHub {
     }
     Matcher glueArn = GLUE_ARN_PATTERN.matcher(olNamespace);
     if (glueArn.find()) {
-      return "arn:aws:glue:" + glueArn.group(1).toLowerCase(Locale.ROOT) + ":" + glueArn.group(2);
+      // The region keeps its case: a configured `connections` key matches the job's own spelling,
+      // and the registry folds case itself when it builds the claim key.
+      return "arn:aws:glue:" + glueArn.group(1) + ":" + glueArn.group(2);
     }
     Matcher athenaArn = ATHENA_ARN_PATTERN.matcher(olNamespace);
     if (athenaArn.find()) {
-      return "arn:aws:athena:"
-          + athenaArn.group(1).toLowerCase(Locale.ROOT)
-          + ":"
-          + athenaArn.group(2);
+      return "arn:aws:athena:" + athenaArn.group(1) + ":" + athenaArn.group(2);
     }
     if (olNamespace.contains(SCHEME_SEPARATOR)) {
       return olNamespace;
