@@ -24,6 +24,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.maven.artifact.versioning.ComparableVersion;
@@ -99,10 +100,12 @@ public class PluginEntityRegistryLoader {
           try {
             Path rootPath = Paths.get(this.pluginDirectory);
             int rootDepth = rootPath.getNameCount();
-            List<Path> paths =
-                Files.walk(rootPath, 2)
-                    .filter(x -> x.getNameCount() - rootDepth == 2)
-                    .collect(Collectors.toList());
+            List<Path> paths;
+            try (Stream<Path> walk = Files.walk(rootPath, 2)) {
+              paths =
+                  walk.filter(x -> x.getNameCount() - rootDepth == 2)
+                      .collect(Collectors.toList());
+            }
             log.debug("Size of list {}", paths.size());
             if (log.isDebugEnabled()) {
               log.debug(
@@ -302,3 +305,4 @@ public class PluginEntityRegistryLoader {
     patchRegistries.put(registryName, nameTree);
   }
 }
+

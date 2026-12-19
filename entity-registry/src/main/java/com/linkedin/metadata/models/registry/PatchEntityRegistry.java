@@ -138,11 +138,13 @@ public class PatchEntityRegistry implements EntityRegistry {
     Path entityRegistryRootLoc = Paths.get(entityRegistryRoot);
     if (Files.isDirectory(entityRegistryRootLoc)) {
       // Look for entity-registry.yml or entity-registry.yaml in the root folder
-      List<Path> yamlFiles =
-          Files.walk(entityRegistryRootLoc, 1)
-              .filter(Files::isRegularFile)
-              .filter(f -> f.endsWith("entity-registry.yml") || f.endsWith("entity-registry.yaml"))
-              .collect(Collectors.toList());
+      List<Path> yamlFiles;
+      try (Stream<Path> walk = Files.walk(entityRegistryRootLoc, 1)) {
+        yamlFiles =
+            walk.filter(Files::isRegularFile)
+                .filter(f -> f.endsWith("entity-registry.yml") || f.endsWith("entity-registry.yaml"))
+                .collect(Collectors.toList());
+      }
       if (yamlFiles.isEmpty()) {
         throw new EntityRegistryException(
             String.format(
@@ -413,3 +415,4 @@ public class PatchEntityRegistry implements EntityRegistry {
     return new EventSpecBuilder().buildEventSpec(eventName, eventSchema.get());
   }
 }
+
