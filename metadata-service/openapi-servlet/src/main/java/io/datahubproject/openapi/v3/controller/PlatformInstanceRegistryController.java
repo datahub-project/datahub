@@ -9,6 +9,10 @@ import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntityFieldType;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.authorization.ApiGroup;
@@ -71,6 +75,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlatformInstanceRegistryController {
 
   private static final int MAX_MEMOIZED_FILTERS = 64;
+
+  // Sorted properties make the serialized snapshot, and so its version, independent of field
+  // declaration order.
+  private static final ObjectMapper CANONICAL_JSON =
+      JsonMapper.builder().enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).build();
 
   private record SnapshotMemo(List<Claim> claims, Map<Optional<Set<String>>, Snapshot> byFilter) {}
 
@@ -364,37 +373,18 @@ public class PlatformInstanceRegistryController {
         unsorted.stream()
             .sorted(Comparator.comparing(Entry::getPlatform).thenComparing(Entry::getKey))
             .toList();
-    // Completeness is part of the version, so a 304 never answers for a body that says otherwise.
-    StringBuilder canonical =
-        new StringBuilder().append(NORMALIZER_VERSION).append(complete ? "" : "|partial");
-    for (Entry e : entries) {
-      canonical.append("\nE");
-      appendField(canonical, e.getPlatform());
-      appendField(canonical, e.getKey());
-      appendField(canonical, e.getInstance());
-      appendField(canonical, e.getEnv());
-      appendField(canonical, e.getState());
-      appendField(
-          canonical,
-          e.getNormalizerVersion() == null ? null : String.valueOf(e.getNormalizerVersion()));
-      if (e.getConflicts() != null) {
-        canonical.append('~');
-        appendConflicts(canonical, e.getConflicts());
-      }
-    }
-    for (ConflictedEntry c : conflicted) {
-      canonical.append("\nC");
-      appendField(canonical, c.getPlatform());
-      appendField(canonical, c.getKey());
-      appendField(canonical, c.getInstance());
-      appendCount(canonical, c.getClaimedBy().size());
-      for (String pipeline : c.getClaimedBy()) {
-        appendField(canonical, pipeline);
-      }
-      appendConflicts(canonical, c.getConflicts());
+    // The version hashes the body it stands for, completeness included, so a 304 never answers
+    // for a body that differs in any field.
+    String canonical;
+    try {
+      canonical =
+          CANONICAL_JSON.writeValueAsString(
+              new HashedSnapshot(NORMALIZER_VERSION, complete, entries, conflicted));
+    } catch (JsonProcessingException e) {
+      throw new IllegalStateException("Could not serialize the platform instance snapshot", e);
     }
     return Snapshot.builder()
-        .version(ConnectionKeys.sha256Hex(canonical.toString()).substring(0, 16))
+        .version(ConnectionKeys.sha256Hex(canonical).substring(0, 16))
         .normalizerVersion(NORMALIZER_VERSION)
         .entries(entries)
         .conflicted(conflicted)
@@ -402,35 +392,12 @@ public class PlatformInstanceRegistryController {
         .build();
   }
 
-  /**
-   * Pipeline names and instances are free text, so each is written with its length: two different
-   * lists of pipelines can then never hash alike, as ["a,b"] and ["a", "b"] would when joined.
-   */
-  /**
-   * A count ends in '#', which no length or count contains, so it cannot run into the length of the
-   * field after it: one 111-character name and eleven names must not hash alike.
-   */
-  private static void appendCount(@Nonnull StringBuilder canonical, int count) {
-    canonical.append(count).append('#');
-  }
-
-  private static void appendField(@Nonnull StringBuilder canonical, @Nullable String value) {
-    if (value == null) {
-      canonical.append('-');
-    } else {
-      canonical.append(value.length()).append(':').append(value);
-    }
-  }
-
-  private static void appendConflicts(
-      @Nonnull StringBuilder canonical,
-      @Nonnull List<PlatformInstanceRegistryCache.Conflict> conflicts) {
-    appendCount(canonical, conflicts.size());
-    for (PlatformInstanceRegistryCache.Conflict other : conflicts) {
-      appendField(canonical, other.getPipeline());
-      appendField(canonical, other.getInstance());
-    }
-  }
+  /** What the snapshot version hashes: the body without the version itself. */
+  private record HashedSnapshot(
+      int normalizerVersion,
+      boolean complete,
+      List<Entry> entries,
+      List<ConflictedEntry> conflicted) {}
 
   @Value
   @Builder
