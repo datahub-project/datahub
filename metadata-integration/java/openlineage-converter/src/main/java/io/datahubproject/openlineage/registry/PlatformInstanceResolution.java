@@ -2,8 +2,11 @@ package io.datahubproject.openlineage.registry;
 
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
+import java.util.Collections;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -25,16 +28,15 @@ public final class PlatformInstanceResolution {
   /** The instance and env to build the dataset URN with. */
   public record Result(@Nullable String platformInstance, @Nonnull String env) {}
 
-  // Bounded so a long-running GMS does not grow it without limit; past the bound drift is only
-  // logged at debug.
-  // Keyed by connection id, configured and claimed instance, so one drifting server is reported
-  // once however many datasets reach it.
-  private static final Set<String> REPORTED_DRIFT = ConcurrentHashMap.newKeySet();
-  private static final int MAX_REPORTED_DRIFT = 1000;
-  // Connection ids already reported as conflicted, bounded the same way.
-  private static final Set<String> REPORTED_CONFLICTS = ConcurrentHashMap.newKeySet();
-  // Connection ids already reported as resolving through a disputed claim, bounded the same way.
-  private static final Set<String> REPORTED_DISPUTED = ConcurrentHashMap.newKeySet();
+  // What each registry has already warned about, so one connection is reported once however many
+  // datasets reach it. Kept per registry, so one job's registry does not silence another's in the
+  // same JVM, and dropped with it. Keyed by what was said, so a claim that changes is reported
+  // again.
+  private static final Map<PlatformInstanceRegistry, Set<String>> REPORTED =
+      Collections.synchronizedMap(new WeakHashMap<>());
+  // Bounded so a long-running GMS does not grow it without limit; past the bound it is only logged
+  // at debug.
+  private static final int MAX_REPORTED = 3000;
 
   private PlatformInstanceResolution() {}
 
@@ -55,11 +57,11 @@ public final class PlatformInstanceResolution {
     PlatformInstanceRegistry.Claim claim = found.get().claim();
     if (configuredInstance != null) {
       if (!configuredInstance.equals(claim.instance())) {
-        reportDrift(found.get().keyId(), label, configuredInstance, claim.instance());
+        reportDrift(registry, found.get().keyId(), label, configuredInstance, claim.instance());
       }
       return new Result(configuredInstance, env.value());
     }
-    reportDisputed(claim.disputed(), found.get().keyId(), label);
+    reportDisputed(registry, claim.disputed(), found.get().keyId(), label);
     String resolvedEnv = env.explicit() ? env.value() : claimEnv(claim, env.value());
     return new Result(claim.instance(), resolvedEnv);
   }
@@ -82,7 +84,7 @@ public final class PlatformInstanceResolution {
       }
       PlatformInstanceRegistry.Claim claim = registry.get(key.platform(), key.id());
       if (claim == null && reportMiss) {
-        reportConflict(registry.conflict(key.platform(), key.id()), key.id(), label);
+        reportConflict(registry, registry.conflict(key.platform(), key.id()), key.id(), label);
       }
       return Optional.ofNullable(claim).map(c -> new Found(key.id(), c));
     } catch (RuntimeException | LinkageError e) {
@@ -105,11 +107,12 @@ public final class PlatformInstanceResolution {
    * Says why a connection did not resolve when recipes disagree on its instance, so whoever owns
    * this job's lineage can find the cause instead of seeing a plain miss.
    */
-  private static void reportConflict(@Nullable String conflict, String keyId, String label) {
+  private static void reportConflict(
+      PlatformInstanceRegistry registry, @Nullable String conflict, String keyId, String label) {
     if (conflict == null) {
       return;
     }
-    if (REPORTED_CONFLICTS.size() < MAX_REPORTED_DRIFT && REPORTED_CONFLICTS.add(keyId)) {
+    if (firstReport(registry, "conflict|" + keyId + "|" + conflict)) {
       log.warn(
           "Platform instance not resolved for {}: {}. See"
               + " https://docs.datahub.com/docs/platform-instances/",
@@ -125,11 +128,12 @@ public final class PlatformInstanceResolution {
    * claim keeps the instance it had so working lineage stays. Logged once per connection so the
    * owner of this job's lineage can see that the other recipe's tables may not match.
    */
-  private static void reportDisputed(@Nullable String disputed, String keyId, String label) {
+  private static void reportDisputed(
+      PlatformInstanceRegistry registry, @Nullable String disputed, String keyId, String label) {
     if (disputed == null) {
       return;
     }
-    if (REPORTED_DISPUTED.size() < MAX_REPORTED_DRIFT && REPORTED_DISPUTED.add(keyId)) {
+    if (firstReport(registry, "disputed|" + keyId + "|" + disputed)) {
       log.info(
           "Platform instance for {} {}. See https://docs.datahub.com/docs/platform-instances/",
           label,
@@ -141,16 +145,25 @@ public final class PlatformInstanceResolution {
 
   // Logs name the dataset, never the connection: a namespace parsed the wrong way could put
   // user info in the key, so nothing read from it is shown.
-  private static void reportDrift(String keyId, String label, String configured, String claimed) {
+  private static void reportDrift(
+      PlatformInstanceRegistry registry,
+      String keyId,
+      String label,
+      String configured,
+      String claimed) {
     String message =
         String.format(
             "%s: configured platform instance '%s', registry claim '%s'",
             label, configured, claimed);
-    String reported = keyId + "|" + configured + "|" + claimed;
-    if (REPORTED_DRIFT.size() < MAX_REPORTED_DRIFT && REPORTED_DRIFT.add(reported)) {
+    if (firstReport(registry, "drift|" + keyId + "|" + configured + "|" + claimed)) {
       log.warn("Platform instance drift (config wins) {}", message);
     } else {
       log.debug("Platform instance drift (config wins) {}", message);
     }
+  }
+
+  private static boolean firstReport(PlatformInstanceRegistry registry, String what) {
+    Set<String> reported = REPORTED.computeIfAbsent(registry, r -> ConcurrentHashMap.newKeySet());
+    return reported.size() < MAX_REPORTED && reported.add(what);
   }
 }

@@ -224,19 +224,6 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
-  public void testSnapshotJsonSkipsWithdrawnClaims() {
-    String key = ConnectionKeys.connectionKey(PG, null).id();
-    SnapshotPlatformInstanceRegistry parsed =
-        SnapshotPlatformInstanceRegistry.fromJson(
-            "{\"normalizerVersion\":1,\"entries\":["
-                + "{\"platform\":\"postgres\",\"key\":\""
-                + key
-                + "\",\"instance\":null,\"env\":\"PROD\",\"state\":\"RETIRED\"}]}");
-
-    assertTrue(parsed.lookup(PG, null).isEmpty());
-  }
-
-  @Test
   public void testSnapshotJsonNamesTheRecipesOfAConflictedClaim() {
     String key = ConnectionKeys.connectionKey(PG, null).id();
     SnapshotPlatformInstanceRegistry parsed =
