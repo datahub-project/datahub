@@ -53,6 +53,12 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   /** Longest wait before a lookup retries a first load that failed. */
   private static final Duration MAX_LOAD_RETRY_BACKOFF = Duration.ofSeconds(10);
 
+  /**
+   * How old the claims may be when no refresh interval is set. Without a floor, every dataset
+   * lookup in an OpenLineage event would scan every claim.
+   */
+  @VisibleForTesting static final Duration ON_DEMAND_MAX_AGE = Duration.ofSeconds(1);
+
   private final EntityService<?> entityService;
   private final OperationContext systemOperationContext;
   private final int refreshIntervalSeconds;
@@ -64,13 +70,16 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
 
   @Nullable private volatile List<Claim> claims;
 
+  // Guarded by this. When the claims were last loaded on demand, with no refresh interval set.
+  private long onDemandLoadedMillis;
+
   // Guarded by this. Set while the first load keeps failing, so lookups in between fail fast.
   @Nullable private Throwable lastLoadFailure;
   private long lastLoadFailureMillis;
 
   /**
-   * @param refreshIntervalSeconds how often to reload; 0 or less reads primary storage on every
-   *     call instead of caching.
+   * @param refreshIntervalSeconds how often to reload; 0 or less reloads on demand instead, at
+   *     most once per {@link #ON_DEMAND_MAX_AGE}.
    * @param retiredClaimTtlDays days a RETIRED claim keeps resolving after its last write; 0 or less
    *     keeps it forever.
    */
@@ -112,7 +121,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   @Nonnull
   public List<Claim> getClaims() {
     if (refreshIntervalSeconds <= 0) {
-      return load();
+      return loadOnDemand();
     }
     List<Claim> current = claims;
     if (current == null) {
@@ -123,6 +132,18 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
           current = loadFirst();
         }
       }
+    }
+    return current;
+  }
+
+  private synchronized List<Claim> loadOnDemand() {
+    long now = clock.millis();
+    List<Claim> current = claims;
+    if (current == null || now - onDemandLoadedMillis >= ON_DEMAND_MAX_AGE.toMillis()) {
+      current = load();
+      claims = current;
+      // Timed from before the load, so a slow load is not counted as fresh for longer.
+      onDemandLoadedMillis = now;
     }
     return current;
   }
