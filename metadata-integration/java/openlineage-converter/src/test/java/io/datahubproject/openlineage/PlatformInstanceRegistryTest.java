@@ -217,6 +217,52 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testAnArnInsideAnotherNamespaceIsNotReadAsGlue() {
+    String namespace = "postgres://db.example:5432/?application_name=" + GLUE_ARN;
+
+    DatasetUrn urn =
+        urn(
+            namespace,
+            "sales.orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(GLUE_ARN, new Claim("glue_east", null))));
+
+    assertEquals(OpenLineageToDataHub.toConnectionKey(namespace), namespace);
+    assertEquals(urn.getPlatformEntity().getPlatformNameEntity(), "postgres");
+  }
+
+  @Test
+  public void testAnArnDatasetFollowsItsClaimThroughADisputeAndBack() {
+    // The platform switch can go back: a claim that stops resolving (here, recipes on another
+    // server) leaves the ARN as the platform until it resolves again.
+    String athenaArn = "arn:aws:athena:us-east-1:123456789012";
+    String namespace = athenaArn + ":datacatalog/AwsDataCatalog";
+    ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(athenaArn, null);
+    String index = SnapshotPlatformInstanceRegistry.index(key.platform(), key.id());
+    Claim resolving = new Claim("athena_east", null);
+
+    List<String> platforms = new ArrayList<>();
+    for (SnapshotPlatformInstanceRegistry snapshot :
+        List.of(
+            new SnapshotPlatformInstanceRegistry(Map.of(index, resolving)),
+            new SnapshotPlatformInstanceRegistry(
+                Map.of(index, new Claim("athena_east", null, "sf-b uses athena_west"))),
+            new SnapshotPlatformInstanceRegistry(
+                Map.of(), Map.of(index, "sf-a uses athena_east, sf-b uses athena_west")),
+            new SnapshotPlatformInstanceRegistry(Map.of(index, resolving)))) {
+      platforms.add(
+          urn(
+                  namespace,
+                  "sales.orders",
+                  DatahubOpenlineageConfig.builder().platformInstanceRegistry(snapshot))
+              .getPlatformEntity()
+              .getPlatformNameEntity());
+    }
+
+    assertEquals(platforms, List.of("athena", "athena", namespace, "athena"));
+  }
+
+  @Test
   public void testGlueSymlinkInAnotherPartitionResolvesThroughTheCatalogArn() {
     String govArn = "arn:aws-us-gov:glue:us-gov-west-1:123456789012";
     OpenLineage.Dataset dataset =

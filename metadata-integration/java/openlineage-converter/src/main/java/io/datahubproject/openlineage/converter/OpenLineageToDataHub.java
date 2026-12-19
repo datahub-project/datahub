@@ -165,9 +165,10 @@ public class OpenLineageToDataHub {
   // (group 1) and account (group 2) from arn:aws:glue:{region}:{account}. Both are needed to
   // identify the catalog — account alone isn't unique across regions. Any AWS partition (aws,
   // aws-cn, aws-us-gov) matches: the region already tells them apart. Case-insensitive, like the
-  // claim key it is looked up under.
+  // claim key it is looked up under. Anchored at the start, so an ARN inside another namespace
+  // (a query parameter, say) is not read as one.
   private static final Pattern GLUE_ARN_PATTERN =
-      Pattern.compile("(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([^:]+)", Pattern.CASE_INSENSITIVE);
+      Pattern.compile("^(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([^:]+)", Pattern.CASE_INSENSITIVE);
   // An Athena ARN namespace, arn:aws:athena:{region}:{account}:..., which names the account its
   // tables live in.
   private static final Pattern ATHENA_ARN_PATTERN =
@@ -432,10 +433,10 @@ public class OpenLineageToDataHub {
   /** The DataHub platform an ARN namespace names, or null when it is not a Glue or Athena ARN. */
   @Nullable
   private static String arnPlatform(String namespace) {
-    if (GLUE_ARN_PATTERN.matcher(namespace).find()) {
+    if (GLUE_ARN_PATTERN.matcher(namespace).lookingAt()) {
       return "glue";
     }
-    if (ATHENA_ARN_PATTERN.matcher(namespace).find()) {
+    if (ATHENA_ARN_PATTERN.matcher(namespace).lookingAt()) {
       return "athena";
     }
     return null;
@@ -446,13 +447,13 @@ public class OpenLineageToDataHub {
       return null;
     }
     Matcher glueArn = GLUE_ARN_PATTERN.matcher(olNamespace);
-    if (glueArn.find()) {
+    if (glueArn.lookingAt()) {
       // The region keeps its case: a configured `connections` key matches the job's own spelling,
       // and the registry folds case itself when it builds the claim key.
       return "arn:aws:glue:" + glueArn.group(1) + ":" + glueArn.group(2);
     }
     Matcher athenaArn = ATHENA_ARN_PATTERN.matcher(olNamespace);
-    if (athenaArn.find()) {
+    if (athenaArn.lookingAt()) {
       return "arn:aws:athena:" + athenaArn.group(1) + ":" + athenaArn.group(2);
     }
     if (olNamespace.contains(SCHEME_SEPARATOR)) {
