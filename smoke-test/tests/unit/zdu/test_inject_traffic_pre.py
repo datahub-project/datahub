@@ -8,12 +8,13 @@ import pytest
 
 from tests.unit.zdu.traffic_helpers import (
     ctx_with_distinct_indices as _ctx_with_distinct_indices,
+    ctx_with_single_index,
+    run_with_missing_third_row,
     traffic_datahub,  # noqa: F401
     traffic_es,  # noqa: F401
     traffic_mysql,  # noqa: F401
 )
-from tests.zdu.framework.context import IndexState, TestContext, UpgradeBlockingResult
-from tests.zdu.framework.mysql_client import EbeanAspectV2Row
+from tests.zdu.framework.context import TestContext
 from tests.zdu.framework.phases.inject_traffic_pre import InjectTrafficPrePhase
 from utilities.domains import Domain
 
@@ -60,18 +61,7 @@ class TestInjectTrafficPrePhaseHappyPath:
         mysql: MagicMock,
         es: MagicMock,
     ) -> None:
-        ctx = TestContext()
-        ctx.upgrade_blocking = UpgradeBlockingResult(
-            indices=[
-                IndexState(
-                    alias="dashboardindex_v2",
-                    old_backing_index_name="dashboardindex_v2",
-                    next_index_name="dashboardindex_v2",
-                    source_doc_count=100,
-                    status="COMPLETED",
-                )
-            ]
-        )
+        ctx = ctx_with_single_index()
         result = phase.run(ctx)
         assert result.status == "passed"
         assert len(ctx.gap_urns) == 3
@@ -101,23 +91,7 @@ class TestInjectTrafficPrePhaseFailures:
         mysql: MagicMock,
         es: MagicMock,
     ) -> None:
-        rows = [
-            EbeanAspectV2Row(
-                urn=f"urn-{i}",
-                aspect="embed",
-                version=0,
-                metadata="{}",
-                systemmetadata="{}",
-                createdon="2026-01-01 00:00:00",
-                createdby="urn:li:corpuser:datahub",
-            )
-            for i in range(2)
-        ] + [None]
-        mysql.get_aspect_raw.side_effect = rows
-
-        ctx = _ctx_with_distinct_indices()
-        result = phase.run(ctx)
-        assert result.status == "failed"
+        ctx, result = run_with_missing_third_row(phase, mysql)
         assert "missing from MySQL" in (result.error or "")
 
     def test_ingest_failure_fails_phase(
@@ -175,21 +149,6 @@ class TestInjectTrafficPrePhaseFailures:
         es: MagicMock,
     ) -> None:
         # All three ingests succeed, but MySQL says one is missing.
-        rows = [
-            EbeanAspectV2Row(
-                urn=f"urn-{i}",
-                aspect="embed",
-                version=0,
-                metadata="{}",
-                systemmetadata="{}",
-                createdon="2026-01-01 00:00:00",
-                createdby="urn:li:corpuser:datahub",
-            )
-            for i in range(2)
-        ] + [None]
-        mysql.get_aspect_raw.side_effect = rows
-        ctx = _ctx_with_distinct_indices()
-        result = phase.run(ctx)
-        assert result.status == "failed"
+        ctx, result = run_with_missing_third_row(phase, mysql)
         # All 3 URNs were ingested before the MySQL check failed
         assert len(ctx.gap_urns) == 3
