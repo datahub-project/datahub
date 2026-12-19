@@ -1,6 +1,8 @@
 """Lineage recovered from executed Spark physical plans."""
 
+import base64
 from datetime import datetime, timezone
+from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -19,6 +21,7 @@ from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
     extract_spark_lineage,
 )
+from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 
 WS = "11111111-1111-1111-1111-111111111111"
 LH = "22222222-2222-2222-2222-222222222222"
@@ -517,3 +520,109 @@ def test_notebook_runs_keep_going_past_an_unreadable_start_time() -> None:
     )
 
     assert [r.id for r in runs] == ["bad", "number", "recent"]
+
+
+def _catalog_namespace(*parts: str) -> str:
+    # Fabric's catalog namespace: lowercase, unpadded base32hex of the parts.
+    return base64.b32hexencode("%".join(parts).encode()).decode().lower().rstrip("=")
+
+
+def _catalog_write_plans(namespace: str) -> List[str]:
+    read = f"""== Physical Plan ==
+* Project (2)
++- * ColumnarToRow (1)
+
+(1) Scan parquet
+Location: PreparedDeltaFileIndex [{_onelake("Tables/silver/orders")}]
+"""
+    # saveAsTable runs as a replace that names the table, then an overwrite of
+    # the staged table that names nothing.
+    replace = f"""== Physical Plan ==
+AtomicReplaceTableAsSelect (1)
+
+
+(1) AtomicReplaceTableAsSelect
+Arguments: org.apache.spark.sql.delta.catalog.DeltaCatalog@7597f89b, {namespace}.gold_orders, Project [id#1 AS id#2], [provider=delta]
+"""
+    overwrite = """== Physical Plan ==
+OverwriteByExpressionExecV1 (1)
+
+
+(1) OverwriteByExpressionExecV1
+Arguments: org.apache.spark.sql.delta.catalog.AbstractDeltaCatalog$StagedDeltaTableV2@7eb1e55d, Project [id#1 AS id#2]
+"""
+    return [read, replace, overwrite]
+
+
+def _resolver(workspace_name: str, item_name: str) -> Optional[Tuple[str, str]]:
+    return (WS, LH) if (workspace_name, item_name) == ("sales", "lh_gold") else None
+
+
+def test_catalog_write_is_resolved_to_the_named_table() -> None:
+    plans = _catalog_write_plans(
+        _catalog_namespace("default", "sales", "lh_gold", "gold")
+    )
+
+    lineage = extract_spark_lineage(plans, _resolver)
+
+    assert lineage == {
+        SparkTableRef(WS, LH, "gold_orders", "gold"): {
+            SparkTableRef(WS, LH, "orders", "silver")
+        }
+    }
+
+
+def test_catalog_write_to_a_schemaless_lakehouse() -> None:
+    plans = _catalog_write_plans(_catalog_namespace("default", "sales", "lh_gold"))
+
+    lineage = extract_spark_lineage(plans, _resolver)
+
+    assert list(lineage) == [SparkTableRef(WS, LH, "gold_orders", None)]
+
+
+def test_catalog_write_to_an_unknown_item_is_skipped() -> None:
+    plans = _catalog_write_plans(
+        _catalog_namespace("default", "other", "lh_gold", "gold")
+    )
+
+    assert extract_spark_lineage(plans, _resolver) == {}
+
+
+def test_catalog_write_without_a_resolver_is_skipped() -> None:
+    plans = _catalog_write_plans(
+        _catalog_namespace("default", "sales", "lh_gold", "gold")
+    )
+
+    assert extract_spark_lineage(plans) == {}
+
+
+def test_source_resolves_item_names_and_refuses_shared_ones() -> None:
+    source = FabricOneLakeSource.__new__(FabricOneLakeSource)
+    other_ws = "33333333-3333-3333-3333-333333333333"
+    source._workspace_display_names = {WS: "Sales", other_ws: "Ops"}
+    source._lakehouse_names = {
+        (WS, LH): "LH_Gold",
+        (other_ws, "a"): "lh_dup",
+        (other_ws, "b"): "lh_dup",
+    }
+
+    resolve = source._catalog_item_resolver()
+
+    assert resolve("sales", "lh_gold") == (WS, LH)
+    assert resolve("ops", "lh_dup") is None
+    assert resolve("sales", "missing") is None
+
+
+def test_catalog_write_under_an_execute_header_is_resolved() -> None:
+    namespace = _catalog_namespace("default", "sales", "lh_gold", "gold")
+    plan = f"""== Physical Plan ==
+Execute CreateDataSourceTableAsSelectCommand (1)
+
+
+(1) Execute CreateDataSourceTableAsSelectCommand
+Arguments: `{namespace}`.`gold_orders`, ErrorIfExists, [id]
+"""
+
+    lineage = extract_spark_lineage([plan], _resolver)
+
+    assert list(lineage) == [SparkTableRef(WS, LH, "gold_orders", "gold")]

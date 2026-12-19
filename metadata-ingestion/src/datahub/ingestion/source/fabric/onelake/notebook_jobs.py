@@ -28,6 +28,7 @@ from datahub.ingestion.source.fabric.common.utils import (
 )
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
+    CatalogResolver,
     SparkTableRef,
     extract_spark_lineage,
 )
@@ -87,6 +88,7 @@ class NotebookProcessEmitter:
         normalize_name: Callable[[str], str],
         owners_fn: OwnersFn,
         keep_earlier_jobs: bool = False,
+        resolve_catalog: Optional[CatalogResolver] = None,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -101,6 +103,8 @@ class NotebookProcessEmitter:
         # Incremental lineage adds to what earlier runs wrote instead of
         # replacing it, so a job not seen in this window still holds valid edges.
         self._keep_earlier_jobs = keep_earlier_jobs
+        # Maps a Spark catalog write's workspace and item names to their ids.
+        self._resolve_catalog = resolve_catalog
 
     def emit(
         self, pending: List[PendingNotebook]
@@ -300,6 +304,19 @@ class NotebookProcessEmitter:
         # execute only some cells, so lineage is the union over all of them.
         raw: Dict[SparkTableRef, Set[SparkTableRef]] = {}
         complete = bool(sessions)
+        unresolved: Set[Tuple[str, str]] = set()
+        resolve_catalog: Optional[CatalogResolver] = None
+        if self._resolve_catalog is not None:
+            known = self._resolve_catalog
+
+            def resolve_catalog(
+                workspace_name: str, item_name: str
+            ) -> Optional[Tuple[str, str]]:
+                ids = known(workspace_name, item_name)
+                if ids is None:
+                    unresolved.add((workspace_name, item_name))
+                return ids
+
         for session in sessions:
             self._report.report_notebook_spark_session_scanned()
             try:
@@ -330,8 +347,23 @@ class NotebookProcessEmitter:
                     log=False,
                 )
                 complete = False
-            for output, inputs in extract_spark_lineage(plans.plans).items():
+            for output, inputs in extract_spark_lineage(
+                plans.plans, resolve_catalog
+            ).items():
                 raw.setdefault(output, set()).update(inputs)
+
+        if unresolved:
+            # A write whose target is unknown may be one an earlier run's job
+            # holds, so those jobs are kept rather than removed as stale.
+            complete = False
+            self._report.warning(
+                title="Spark Catalog Write Not Resolved",
+                message="A notebook wrote to a lakehouse this run did not list, so "
+                "that write has no lineage. Jobs from earlier runs are kept.",
+                context=f"notebook={nb.display_name}, targets="
+                + ", ".join(f"{w}/{i}" for w, i in sorted(unresolved)),
+                log=False,
+            )
 
         # Case/space variants of one output table normalize to a single URN and
         # job id, so merge their input sets by that URN. Otherwise each variant

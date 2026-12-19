@@ -95,6 +95,9 @@ from datahub.ingestion.source.fabric.onelake.notebook_jobs import (
     NotebookProcessEmitter,
     PendingNotebook,
 )
+from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
+    CatalogResolver,
+)
 from datahub.ingestion.source.fabric.onelake.notebooks import (
     FabricNotebook,
     decode_notebook_definition,
@@ -339,6 +342,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # per workspace/item and reused across all shortcuts in the run.
         self._workspace_display_names: Dict[str, Optional[str]] = {}
         self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
+        # Spark writes only to lakehouses, so only they resolve catalog writes.
+        self._lakehouse_names: Dict[Tuple[str, str], Optional[str]] = {}
         # Notebooks are deferred until every workspace is scanned, so their
         # process view is emitted after the tables it links to.
         self._pending_notebooks: list[PendingNotebook] = []
@@ -596,6 +601,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     self._item_display_names[(workspace.id, lakehouse.id)] = (
                         lakehouse.name
                     )
+                    self._lakehouse_names[(workspace.id, lakehouse.id)] = lakehouse.name
                     # Filter lakehouses
                     if not self.config.lakehouse_pattern.allowed(lakehouse.name):
                         self.report.report_lakehouse_filtered(lakehouse.name)
@@ -1618,8 +1624,28 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             normalize_name=self._norm,
             owners_fn=self._owners,
             keep_earlier_jobs=self.config.incremental_lineage,
+            resolve_catalog=self._catalog_item_resolver(),
         )
         yield from emitter.emit(self._pending_notebooks)
+
+    def _catalog_item_resolver(self) -> CatalogResolver:
+        """Resolve a Spark catalog write's workspace and item names to ids.
+
+        Fabric names a table written with saveAsTable by workspace and item
+        name, not id. A name shared by two items cannot be resolved safely.
+        """
+        by_name: Dict[Tuple[str, str], Optional[Tuple[str, str]]] = {}
+        for (workspace_id, item_id), item_name in self._lakehouse_names.items():
+            workspace_name = self._workspace_display_names.get(workspace_id)
+            if not workspace_name or not item_name:
+                continue
+            key = (workspace_name.lower(), item_name.lower())
+            by_name[key] = None if key in by_name else (workspace_id, item_id)
+
+        def resolve(workspace_name: str, item_name: str) -> Optional[Tuple[str, str]]:
+            return by_name.get((workspace_name.lower(), item_name.lower()))
+
+        return resolve
 
     def _emit_deferred_shortcut_datasets(self) -> Iterable[Dataset]:
         """Yield shortcut datasets once their origin table may have been ingested.
