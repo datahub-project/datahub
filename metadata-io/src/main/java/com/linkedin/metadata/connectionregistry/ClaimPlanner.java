@@ -282,7 +282,16 @@ public final class ClaimPlanner {
               holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
     }
     if (ClaimParticipants.claimants(existing).isEmpty()) {
-      return ClaimPlan.of(ClaimTransition.RETIRE);
+      // No recipe holds the pinned instance, so nothing takes the claim back. It is withdrawn:
+      // retired without an instance, it resolves like no claim and the next recipe's run takes it
+      // over. Writing that, rather than deleting, keeps it a versioned write: a recipe that joins
+      // meanwhile forces a retry instead of being lost.
+      DataPlatformConnectionInfo withdrawn = copy(existing);
+      withdrawn.removeInstance();
+      withdrawn.setState(DataPlatformConnectionClaimState.RETIRED);
+      withdrawn.setOrigin(CONNECTOR);
+      withdrawn.setParticipants(new DataPlatformConnectionParticipantArray());
+      return plan(ClaimTransition.RETIRE, existing, settle(existing, withdrawn), null, null, null);
     }
     DataPlatformConnectionInfo handedBack = copy(existing);
     handedBack.setOrigin(CONNECTOR);

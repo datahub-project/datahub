@@ -8,7 +8,6 @@ import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
@@ -182,7 +181,7 @@ public class PlatformInstanceRegistryController {
     if (!mayManageClaims(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
-    return ResponseEntity.ok(claimService.claimManually(caller, toIntent(claim)));
+    return ResponseEntity.ok(claimService.claimManually(caller, CLAIM_AUTHORIZER, toIntent(claim)));
   }
 
   @PostMapping(
@@ -199,8 +198,11 @@ public class PlatformInstanceRegistryController {
     if (!mayManageClaims(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
-    return ResponseEntity.ok(
-        claimService.unclaim(caller, UrnUtils.getUrn(connection.connection())));
+    Urn urn = connectionUrn(connection);
+    if (urn == null) {
+      return ResponseEntity.badRequest().build();
+    }
+    return ResponseEntity.ok(claimService.unclaim(caller, CLAIM_AUTHORIZER, urn));
   }
 
   /**
@@ -210,6 +212,19 @@ public class PlatformInstanceRegistryController {
   private static boolean mayManageClaims(OperationContext caller) {
     return AuthUtil.isAPIAuthorizedEntityType(
         caller, ApiOperation.CREATE, INGESTION_SOURCE_ENTITY_NAME);
+  }
+
+  @Nullable
+  private static Urn connectionUrn(@Nullable ConnectionRef ref) {
+    if (ref == null || ref.connection() == null || ref.connection().isBlank()) {
+      return null;
+    }
+    try {
+      Urn urn = Urn.createFromString(ref.connection());
+      return DATA_PLATFORM_CONNECTION_ENTITY_NAME.equals(urn.getEntityType()) ? urn : null;
+    } catch (java.net.URISyntaxException e) {
+      return null;
+    }
   }
 
   private static ClaimIntent toIntent(RunReport.ReportedClaim claim) {

@@ -2306,7 +2306,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         self, connection_urn: str
     ) -> Optional[PlatformInstanceClaimOutcome]:
         """Hands a manual claim back to the recipes that ingest the connection, or
-        deletes it when none does. Returns None when the server predates the
+        withdraws it when none does. Returns None when the server predates the
         endpoint."""
         return self._post_platform_instances(
             "claims/unclaim", {"connection": connection_urn}
