@@ -3,6 +3,7 @@ package com.linkedin.metadata.aspect.validation;
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
@@ -17,6 +18,7 @@ import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipantArray;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
@@ -27,6 +29,7 @@ import com.linkedin.metadata.utils.AuditStampUtils;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
+import javax.annotation.Nullable;
 import org.testng.annotations.Test;
 
 public class DataPlatformConnectionClaimValidatorTest {
@@ -36,7 +39,7 @@ public class DataPlatformConnectionClaimValidatorTest {
       AspectPluginConfig.builder()
           .className(DataPlatformConnectionClaimValidator.class.getName())
           .enabled(true)
-          .supportedOperations(List.of("UPSERT"))
+          .supportedOperations(List.of("UPSERT", "PATCH"))
           .supportedEntityAspectNames(
               List.of(
                   AspectPluginConfig.EntityAspectName.builder()
@@ -95,6 +98,47 @@ public class DataPlatformConnectionClaimValidatorTest {
                                     "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg)")))));
 
     assertEquals(validate(SYSTEM, URN, proposed).size(), 1);
+  }
+
+  @Test
+  public void testANonSystemProposalIsRefusedBeforeItIsQueued() {
+    // An async write is validated as proposed with the caller's identity, then committed by the
+    // consumer as the system; the pre-commit check alone would let it through.
+    List<AspectValidationException> errors =
+        proposed(OperationFingerprint.EMPTY, ChangeType.UPSERT, claim(PROD_A));
+
+    assertEquals(errors.size(), 1);
+    assertEquals(errors.get(0).getSubType(), ValidationSubType.AUTHORIZATION);
+  }
+
+  @Test
+  public void testANonSystemPatchIsRefused() {
+    List<AspectValidationException> errors =
+        proposed(OperationFingerprint.EMPTY, ChangeType.PATCH, null);
+
+    assertEquals(errors.size(), 1);
+    assertEquals(errors.get(0).getSubType(), ValidationSubType.AUTHORIZATION);
+  }
+
+  @Test
+  public void testASystemProposalPasses() {
+    assertTrue(proposed(SYSTEM, ChangeType.UPSERT, claim(PROD_A)).isEmpty());
+  }
+
+  private static List<AspectValidationException> proposed(
+      OperationFingerprint writer,
+      ChangeType changeType,
+      @Nullable DataPlatformConnectionInfo aspect) {
+    BatchItem item = mock(BatchItem.class);
+    when(item.getUrn()).thenReturn(URN);
+    when(item.getAspectName()).thenReturn(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME);
+    when(item.getChangeType()).thenReturn(changeType);
+    when(item.getRecordTemplate()).thenReturn(aspect);
+    DataPlatformConnectionClaimValidator validator = new DataPlatformConnectionClaimValidator();
+    validator.setConfig(CONFIG);
+    return validator
+        .validateProposed(writer, List.of(item), mock(RetrieverContext.class), null)
+        .toList();
   }
 
   private static DataPlatformConnectionInfo claim(Urn instance) {

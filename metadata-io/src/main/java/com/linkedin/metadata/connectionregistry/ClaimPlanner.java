@@ -56,6 +56,14 @@ public final class ClaimPlanner {
     info.setParticipants(new DataPlatformConnectionParticipantArray(byPipeline.values()));
     if (info.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL) {
       String env = ClaimParticipants.connectorEnv(info);
+      // A claim whose last holder left still resolves its instance until it is taken over or
+      // expires, so it keeps the env those holders agreed on.
+      if (env == null
+          && ClaimParticipants.claimants(info).isEmpty()
+          && previous != null
+          && Objects.equals(instanceOf(previous), instanceOf(info))) {
+        env = envOf(previous);
+      }
       setEnv(info, env);
       info.setFingerprints(new StringArray());
     }

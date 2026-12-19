@@ -109,6 +109,20 @@ public class ClaimPlannerManualReleaseTest {
   }
 
   @Test
+  public void testARetiredClaimKeepsItsEnvWhileItsInstanceStillResolves() {
+    Store store = new Store();
+    store.runIn("sf-dev", "dev_a", "DEV", "server:x");
+
+    store.release("sf-dev");
+
+    // A retired claim still resolves its instance, and an alias to it resolves the same way: with
+    // no env the consumer's default PROD would replace the DEV its tables were ingested with.
+    assertEquals(store.claim().getState(), RETIRED);
+    assertEquals(name(store.claim().getInstance()), "dev_a");
+    assertEquals(ClaimPlanner.envOf(store.claim()), "DEV");
+  }
+
+  @Test
   public void testConflictStaysWhenTheClaimantStopsUntilTheOtherTakesOver() {
     Store store = new Store();
     store.run("sf-prod", "prod_a");
