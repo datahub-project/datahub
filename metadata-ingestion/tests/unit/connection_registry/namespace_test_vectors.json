@@ -961,6 +961,18 @@
       "expected": null
     },
     {
+      "input": "awsathena://athena.us-east-1.amazonaws.com:99999",
+      "expected": null
+    },
+    {
+      "input": "awsathena://athena.us-east-1.amazonaws.com:443",
+      "expected": "athena://athena.us-east-1.amazonaws.com"
+    },
+    {
+      "input": "jdbc:sqlserver://SQLPROD01\\Reporting:1433",
+      "expected": "mssql://sqlprod01\\reporting:1433"
+    },
+    {
       "input": "postgres://DB.\u00c9XAMPLE.com",
       "expected": "postgres://db.\u00c9xample.com:5432"
     },
