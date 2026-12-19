@@ -14,6 +14,7 @@ import com.linkedin.search.template.RankingBooleanValue;
 import com.linkedin.search.template.RankingKeywordMatch;
 import com.linkedin.search.template.RankingKeywordPresence;
 import com.linkedin.search.template.RankingNormalization;
+import com.linkedin.search.template.RankingNormalizationType;
 import com.linkedin.search.template.RankingSignal;
 import com.linkedin.search.template.RankingSignalKind;
 import com.linkedin.search.template.RankingValueAggregation;
@@ -25,15 +26,130 @@ import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 
 /**
- * Rules for an inline ranking signal list, checked at write time, and the rules on a {@code
- * keywordMatch} once its word lists resolve, checked at load.
+ * Rules for an inline ranking signal list, in either ranking stage, checked at write time, and the
+ * rules on a {@code keywordMatch} once its word lists resolve, checked at load. {@link
+ * #checkSignals} holds the rules both stages share; {@link #checkEngineStageSignals} and {@link
+ * #checkWindowStageSignals} add the rules of one stage.
  */
 public final class RankingSignalRules {
   private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
   private static final Set<String> RESERVED_NAMES =
       Set.of("entityType", MappingConstants.ENTITY_TYPE_FIELD, MappingConstants.SCORE_FIELD);
 
+  /**
+   * Largest age, in days, an engine-stage age signal's normalization may name: about a century.
+   * Ages become date math on the engine's {@code now}, which a larger one would overflow.
+   */
+  public static final double MAX_AGE_DAYS = 36_500;
+
+  /** Normalizations that map a range onto {@code [outputMin, outputMax]}. */
+  private static final Set<RankingNormalizationType> CURVES =
+      Set.of(
+          RankingNormalizationType.LINEAR,
+          RankingNormalizationType.SIGMOID,
+          RankingNormalizationType.LOG_SIGMOID,
+          RankingNormalizationType.LINEAR_DECAY);
+
   private RankingSignalRules() {}
+
+  /**
+   * The engine-stage ({@code ranking.rescore}) rules on top of {@link #checkSignals}, for a {@code
+   * signals} or {@code add} list:
+   *
+   * <ul>
+   *   <li>{@code SYSTEM_TAG} is not an engine-stage kind.
+   *   <li>A {@code SCORE} signal takes no {@code entityTypes} or {@code excludedEntityTypes}: the
+   *       query score is not restricted by entity type.
+   *   <li>An age signal's {@code inputMin}, {@code inputMax} and {@code scale} are at most {@link
+   *       #MAX_AGE_DAYS} days in magnitude.
+   *   <li>A curve normalization's {@code outputMin} and {@code outputMax}, when set, are positive.
+   *   <li>{@code valueAggregation} does not combine with {@code NONE}, which reads the value
+   *       through {@code field_value_factor} without aggregating.
+   *   <li>Every weight the signal compiles to at its own boost is within the engine stage's weight
+   *       bounds ({@link SignalRescoreCompiler#MIN_WEIGHT} to {@link
+   *       SignalRescoreCompiler#MAX_WEIGHT}).
+   * </ul>
+   *
+   * @throws SearchTemplateException naming the rule
+   */
+  public static void checkEngineStageSignals(List<RankingSignal> signals) {
+    if (signals == null) {
+      return;
+    }
+    for (RankingSignal signal : signals) {
+      checkEngineStageSignal(signal);
+    }
+  }
+
+  /**
+   * The window-stage (top-level ranking) rules on top of {@link #checkSignals}: a {@code
+   * NON_PRODUCTION_NAME} signal takes no {@code keywordMatch}, since its word lists are
+   * engine-stage only.
+   *
+   * @throws SearchTemplateException naming the rule
+   */
+  public static void checkWindowStageSignals(List<RankingSignal> signals) {
+    if (signals == null) {
+      return;
+    }
+    for (RankingSignal signal : signals) {
+      if (signal.getKind() == RankingSignalKind.NON_PRODUCTION_NAME
+          && signal.hasKeywordMatch()
+          && signal.getKeywordMatch() != null) {
+        throw new SearchTemplateException(
+            "Search template ranking keywordMatch on NON_PRODUCTION_NAME is only for"
+                + " ranking.rescore");
+      }
+    }
+  }
+
+  private static void checkEngineStageSignal(RankingSignal signal) {
+    RankingSignalKind kind = signal.getKind();
+    if (kind == RankingSignalKind.SYSTEM_TAG) {
+      throw new SearchTemplateException(
+          "Search template ranking.rescore does not support kind " + kind);
+    }
+    if (kind == RankingSignalKind.SCORE
+        && ((signal.hasEntityTypes() && signal.getEntityTypes() != null)
+            || (signal.hasExcludedEntityTypes() && signal.getExcludedEntityTypes() != null))) {
+      throw new SearchTemplateException(
+          "Search template ranking.rescore SCORE signal does not take entity types");
+    }
+    RankingNormalization norm = signal.hasNormalization() ? signal.getNormalization() : null;
+    RankingNormalizationType type = norm == null ? null : norm.getType();
+    if (type == RankingNormalizationType.NONE
+        && signal.hasValueAggregation()
+        && signal.getValueAggregation() != null) {
+      throw new SearchTemplateException(
+          "Search template ranking.rescore valueAggregation does not apply to NONE");
+    }
+    if (type != null && CURVES.contains(type)) {
+      requirePositive("outputMin", norm.hasOutputMin() ? norm.getOutputMin() : null);
+      requirePositive("outputMax", norm.hasOutputMax() ? norm.getOutputMax() : null);
+    }
+    if (kind == RankingSignalKind.FIELD_AGE_DAYS && norm != null) {
+      requireAge("inputMin", norm.hasInputMin() ? norm.getInputMin() : null);
+      requireAge("inputMax", norm.hasInputMax() ? norm.getInputMax() : null);
+      requireAge("scale", norm.hasScale() ? norm.getScale() : null);
+    }
+    if (type != null) {
+      SignalRescoreCompiler.checkWeights(signal);
+    }
+  }
+
+  private static void requirePositive(String name, @Nullable Double value) {
+    if (value != null && !(value > 0)) {
+      throw new SearchTemplateException(
+          "Search template ranking.rescore " + name + " must be positive");
+    }
+  }
+
+  private static void requireAge(String name, @Nullable Double days) {
+    if (days != null && !(Math.abs(days) <= MAX_AGE_DAYS)) {
+      throw new SearchTemplateException(
+          "Search template ranking.rescore age " + name + " must be at most " + MAX_AGE_DAYS);
+    }
+  }
 
   public static void checkSignals(
       List<RankingSignal> signals,
@@ -195,19 +311,32 @@ public final class RankingSignalRules {
     }
   }
 
+  /**
+   * {@code FIELD_KEYWORD} requires {@code keywordMatch} and matches its field with it. {@code
+   * NON_PRODUCTION_NAME} may set it as its word list, with no {@code presence}: a name is always
+   * present. Other kinds may not set it.
+   */
   private static void checkKeywordMatch(RankingSignal signal, RankingSignalKind kind) {
     boolean present = signal.hasKeywordMatch() && signal.getKeywordMatch() != null;
-    if (kind != RankingSignalKind.FIELD_KEYWORD) {
+    boolean nameWords = kind == RankingSignalKind.NON_PRODUCTION_NAME;
+    if (kind != RankingSignalKind.FIELD_KEYWORD && !nameWords) {
       if (present) {
         throw new SearchTemplateException(
-            "Search template ranking keywordMatch requires a keyword signal");
+            "Search template ranking keywordMatch is not valid on " + kind);
       }
       return;
     }
     if (!present) {
+      if (nameWords) {
+        return;
+      }
       throw new SearchTemplateException("Search template ranking keywordMatch is required");
     }
     RankingKeywordMatch match = signal.getKeywordMatch();
+    if (nameWords && match.hasPresence()) {
+      throw new SearchTemplateException(
+          "Search template ranking keywordMatch presence does not apply to a name signal");
+    }
     if (match.hasOperator()
         && (match.getOperator() == null
             || match.getOperator() == RankingBooleanOperator.$UNKNOWN)) {

@@ -26,6 +26,7 @@ import com.linkedin.search.template.RankingSignalKind;
 import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateWordList;
 import com.linkedin.search.template.SearchTemplateWordListMap;
 import io.datahubproject.metadata.context.OperationContext;
@@ -388,6 +389,85 @@ public class SearchTemplateWordListsTest extends SearchTemplateFixture {
         List.of("gold"));
   }
 
+  /**
+   * A list reference in the engine stage resolves at load as one in the window stage does, on a
+   * {@code NON_PRODUCTION_NAME} signal as on a keyword signal.
+   */
+  @Test
+  public void testAListReferenceResolvesInTheEngineStage() {
+    RankingSignal nonProd = nonProduction("nonProd", "nonProd");
+    SearchTemplateProperties parent = body("Ranked", MATCH_ALL, null);
+    parent.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    parent.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(new RankingSignalArray(List.of(nonProd)))));
+    parent.setLists(lists(Map.of("nonProd", values("sandbox", "scratch"))));
+    store(PARENT, parent);
+
+    RankingKeywordMatch resolved =
+        loader
+            .load(opContext, PARENT)
+            .getRanking()
+            .getRescore()
+            .getSignals()
+            .get(0)
+            .getKeywordMatch();
+    assertEquals(resolved.getValues(), List.of("sandbox", "scratch"));
+    assertFalse(resolved.hasValuesList());
+
+    SearchTemplateProperties replaced = parentOf("Replaces", PARENT);
+    replaced.setLists(lists(Map.of("nonProd", values("tmp"))));
+    assertEquals(
+        preview("replaced", replaced)
+            .getRanking()
+            .getRescore()
+            .getSignals()
+            .get(0)
+            .getKeywordMatch()
+            .getValues(),
+        List.of("tmp"));
+  }
+
+  /**
+   * An engine stage read through {@code ranking.template} resolves against the target's lists, as a
+   * window stage does. A signal added beside the reference belongs to the referring template and
+   * resolves against its lists.
+   */
+  @Test
+  public void testAReferencedEngineStageResolvesAgainstItsOwnLists() {
+    SearchTemplateProperties target = body("Target", MATCH_ALL, null);
+    target.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    target.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(
+                        new RankingSignalArray(List.of(nonProduction("inTarget", "marks"))))));
+    target.setLists(lists(Map.of("marks", values("gold"))));
+    store(PARENT, target);
+    SearchTemplateProperties referrer = body("Referrer", MATCH_ALL, null);
+    referrer.setCapabilities(
+        new StringArray(List.of("rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE)));
+    referrer.setRanking(
+        new SearchTemplateRanking()
+            .setTemplate(PARENT)
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setAdd(new RankingSignalArray(List.of(nonProduction("added", "marks"))))));
+    referrer.setLists(lists(Map.of("marks", values("silver"))));
+    store(CHILD, referrer);
+
+    List<RankingSignal> engine =
+        loader.load(opContext, CHILD).getRanking().getRescore().getSignals();
+    assertEquals(engine.size(), 2);
+    assertEquals(engine.get(0).getName(), "inTarget");
+    assertEquals(engine.get(0).getKeywordMatch().getValues(), List.of("gold"));
+    assertEquals(engine.get(1).getName(), "added");
+    assertEquals(engine.get(1).getKeywordMatch().getValues(), List.of("silver"));
+  }
+
   /** An empty list is a list, but a signal side read from it has no word, so the load fails. */
   @Test
   public void testAListThatResolvesEmptyFailsTheSignal() {
@@ -679,6 +759,20 @@ public class SearchTemplateWordListsTest extends SearchTemplateFixture {
         .filter(signal -> name.equals(signal.getName()))
         .findFirst()
         .orElseThrow(() -> new AssertionError("no signal " + name + " in " + ranking));
+  }
+
+  /** A {@code NON_PRODUCTION_NAME} signal whose marking words are the list {@code list}. */
+  private static RankingSignal nonProduction(String name, String list) {
+    return new RankingSignal()
+        .setName(name)
+        .setKind(RankingSignalKind.NON_PRODUCTION_NAME)
+        .setBoost(1.0)
+        .setKeywordMatch(listed(list, null))
+        .setNormalization(
+            new RankingNormalization()
+                .setType(RankingNormalizationType.BOOLEAN)
+                .setTrueValue(0.5)
+                .setFalseValue(1.0));
   }
 
   private static RankingSignal keyword(RankingKeywordMatch match) {

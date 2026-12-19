@@ -9,6 +9,7 @@ import com.linkedin.search.template.RankingSignalArray;
 import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateWordList;
 import com.linkedin.search.template.SearchTemplateWordListMap;
 import java.util.ArrayDeque;
@@ -239,9 +240,9 @@ public final class SearchTemplateWordLists {
   }
 
   /**
-   * Replaces each {@code keywordMatch} list reference with the named list's words, in the ranking's
-   * {@code signals} and {@code add}, on a copy. A ranking without a reference is returned as it is.
-   * A missing list fails.
+   * Replaces each {@code keywordMatch} list reference with the named list's words, in both ranking
+   * stages ({@code signals} and {@code add}, and those of {@code rescore}), on a copy. A ranking
+   * without a reference is returned as it is. A missing list fails.
    */
   @Nullable
   public static SearchTemplateRanking resolveRanking(
@@ -256,11 +257,24 @@ public final class SearchTemplateWordLists {
     if (resolved.hasAdd() && resolved.getAdd() != null) {
       resolved.setAdd(resolveSignals(resolved.getAdd(), lists));
     }
+    if (resolved.hasRescore() && resolved.getRescore() != null) {
+      SearchTemplateRankingRescore rescore = resolved.getRescore();
+      if (rescore.hasSignals() && rescore.getSignals() != null) {
+        rescore.setSignals(resolveSignals(rescore.getSignals(), lists));
+      }
+      if (rescore.hasAdd() && rescore.getAdd() != null) {
+        rescore.setAdd(resolveSignals(rescore.getAdd(), lists));
+      }
+    }
     return resolved;
   }
 
   private static boolean referencesList(@Nonnull SearchTemplateRanking ranking) {
-    return referencesList(ranking.getSignals()) || referencesList(ranking.getAdd());
+    SearchTemplateRankingRescore rescore = ranking.hasRescore() ? ranking.getRescore() : null;
+    return referencesList(ranking.getSignals())
+        || referencesList(ranking.getAdd())
+        || (rescore != null
+            && (referencesList(rescore.getSignals()) || referencesList(rescore.getAdd())));
   }
 
   private static boolean referencesList(@Nullable List<RankingSignal> signals) {
