@@ -139,7 +139,10 @@ def main() -> None:
     )
     advice = ""
     if same_repo and new:
-        advice = "Extract the shared code or update both copies where appropriate, then rerun the comparison."
+        advice = (
+            "Extract the shared code or update both copies where appropriate, "
+            "then rerun the comparison."
+        )
     if in_actions:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
             output.write(summary(totals, new, existing, base, mode, advice))
