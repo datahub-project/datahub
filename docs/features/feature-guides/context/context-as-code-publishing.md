@@ -13,7 +13,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 `ctx deploy` publishes pages to open-source DataHub and to DataHub Cloud. Publishing evals for DataHub to run, and certifying pages, need DataHub Cloud. See [What works with open-source DataHub](context-as-code.md#what-works-with-open-source-datahub-and-what-cloud-adds).
 :::
 
-Once `ctx.yaml` sets `deploy: merge`, each merge to `main` publishes the repository's pages to DataHub, through the **ctx deploy** workflow. A new repository starts with `deploy: dry_run`, so merges only preview what would be published until you change that (see [Publish for the first time](context-as-code.md#step-4-publish-for-the-first-time)). Ask DataHub, the DataHub MCP server and your own agents then read them from DataHub. The repository's evals are published with them. This page explains what a published page looks like, how evals are published, how git stays the record, and how to retire the copies of your pages that already exist in DataHub.
+Once `ctx.yaml` sets `deploy: merge`, each merge to `main` publishes the repository's pages to DataHub, through the **ctx deploy** workflow. A new repository starts with `deploy: dry_run`, so merges only preview what would be published until you change that (see [Publish for the first time](context-as-code.md#step-4-publish-for-the-first-time)). The DataHub MCP server, your own agents and, on DataHub Cloud, Ask DataHub then read them from DataHub. The repository's evals are published with them. This page explains what a published page looks like, how evals are published, how git stays the record, and how to retire the copies of your pages that already exist in DataHub.
 
 ## What deploy publishes
 
@@ -37,7 +37,7 @@ Before publishing, deploy looks up every owner of every page, metric and semanti
 - An email or URN DataHub has no user or group for yet is linked as written, and shows once DataHub has it.
 - A bare user id DataHub has no user for, or a value that names no one (such as `Jane Doe`), is not linked: it stays in the document's frontmatter record, and the deploy log, `ctx deploy --dry-run` and the CI job summary list it. Once DataHub has the owner, the next deploy links it, unless the page is kept with `--keep`.
 - A GitHub `@user` or `@org/team` is looked up as a DataHub user or group; map names that differ under `owners.map` in `ctx.yaml`. One that matches nothing is listed.
-- A placeholder (`TODO(owner)`, or the `@TODO/...` teams `ctx init` writes in `CODEOWNERS`) is skipped quietly.
+- A placeholder (`TODO(owner)`, or the teams `ctx init` writes in `CODEOWNERS`: `@TODO/<domain>-owners` and `@context-admins`) is skipped quietly.
 
 If DataHub can't be asked (the token can't view users, or the lookup fails), deploy warns and links owners written as an email or URN as they are. An unknown glossary term is kept in the frontmatter record and not linked.
 
@@ -84,7 +84,7 @@ publish:
         evals: false
 ```
 
-`ctx upgrade` sets `evals: false`, with a comment, in a repository whose evals were imported from DataHub, so that upgrading doesn't replace fixes made to them in DataHub. Set it to `true` when the repository should own them.
+`ctx import evals` sets `evals: true` when the target doesn't set it, so deploy publishes the evals it imported and puts back edits made to them in DataHub. Set `evals: false` to leave them to DataHub. In a repository whose evals were imported but whose `datahub` target doesn't set `evals`, `ctx upgrade` adds `evals: false`, with a comment, so that upgrading doesn't replace fixes made to them in DataHub.
 
 **Eval owners.** An eval's owners resolve like a page's (see [What deploy publishes](#what-deploy-publishes)): an email or URN, a DataHub user id, or a GitHub `@user` or `@org/team`, and an eval that names no owner takes its owners from `CODEOWNERS`. Deploy leaves out an owner that names no DataHub user or group, with a warning, and adds it on a later deploy once it exists. Owners added in DataHub are kept.
 
@@ -104,7 +104,7 @@ Proposing a change in DataHub that arrives in the repository as a pull request i
 
 ### Drift checks
 
-The **ctx drift** workflow runs every hour. It runs `ctx deploy --check`, which compares every published page with its file and writes nothing. While `ctx.yaml` sets `deploy: dry_run`, there is nothing published to compare, so the check passes and leaves the issue alone. When DataHub differs from the repository, the workflow opens or updates one GitHub issue, **DataHub differs from the repo**. It closes the issue when DataHub matches again.
+The **ctx drift** workflow runs every hour. It runs `ctx deploy --check`, which compares every published page with its file and writes nothing. While `ctx.yaml` sets `deploy: dry_run`, there is nothing published to compare, so the check passes and leaves the issue alone. When DataHub differs from the repository, the workflow opens or updates one GitHub issue, **DataHub differs from the repo**. It closes the issue when DataHub matches again. The same workflow keeps a second issue, **ctx tooling is out of date**, open while `ctx upgrade` would update the repository's workflows.
 
 The issue has one collapsible section per page that differs. Each section shows:
 
@@ -126,7 +126,7 @@ publish:
         # drift_diff: never        # never show it; run ctx deploy --check --diff locally instead
 ```
 
-A GitHub issue holds at most 65,536 characters, so a long diff is cut: a page's text after 200 lines, owners, tags and terms after 20 per field, and the pages that don't fit. Each cut says how much was left out. Run the check locally to see all of it:
+A GitHub issue holds at most 65,536 characters, so a long diff is cut: a page's text after 200 lines or 12,000 characters, owners, tags and terms after 20 per field, and the pages that don't fit. Each cut says how much was left out. Run the check locally to see all of it:
 
 ```bash
 ctx deploy --check          # exit 0: DataHub matches the repository; exit 1: it differs, and the pages are listed
