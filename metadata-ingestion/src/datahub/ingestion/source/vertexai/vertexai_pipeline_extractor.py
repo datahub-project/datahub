@@ -863,9 +863,10 @@ class VertexAIPipelineExtractor:
             # longer links is replaced.
             yield from self._gen_edge_aspects(run.run_urn, input_urns, output_urns)
 
-        # A kept model's versions are not read, so a labelled run may still have
-        # produced one of them; its stored output stays as it is.
-        if write and not scope.kept_model_ids:
+        # A model kept for now has versions not read, so a labelled run may still have
+        # produced one of them; its stored output stays as it is. A model lost for good
+        # does not hold it back.
+        if write and not (scope.kept_model_ids - scope.lost_model_ids):
             yield from self._gen_pipeline_run_producer_edges(scope)
 
     def _keeps_stored_aspects(

@@ -66,6 +66,7 @@ from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
 )
 from datahub.metadata.schema_classes import (
     DataProcessInstanceInputClass,
+    DataProcessInstanceOutputClass,
     MLModelGroupPropertiesClass,
     MLModelPropertiesClass,
 )
@@ -2215,6 +2216,46 @@ def _join_written_edges(
         if isinstance(aspect, DataProcessInstanceInputClass):
             written[wu.get_urn()] = [e.destinationUrn for e in aspect.inputEdges or []]
     return written
+
+
+_OTHER_VERSION = replace(
+    _version("1", billing_id=BILLING_ID),
+    urn=f"urn:li:mlModel:(urn:li:dataPlatform:vertexai,{PROJECT}.model.m01_1,PROD)",
+    model_id="m01",
+)
+
+
+def _pipeline_run_output(other_model_error: Optional[Exception]) -> Optional[List[str]]:
+    """The pipeline run's output after one ingestion in which it produced 4242@2,
+    and m01@1 too when m01's version list is read."""
+    source = _links_source()
+    tracker = source.model_usage_tracker
+    tracker.record_pipeline_run(_run_record())
+    written = [_version("2", billing_id=BILLING_ID)]
+    if other_model_error is None:
+        written.append(_OTHER_VERSION)
+    else:
+        _write_models(source, [_listed_model(1, other_model_error)])
+    for version in written:
+        tracker.record_written_version(version)
+        tracker.scope.producers[version.urn] = PIPELINE_RUN
+    for wu in source.pipeline_extractor.gen_held_task_run_aspects(
+        tracker.scope, write=True, datasets_lost_for_now=False
+    ):
+        aspect = getattr(wu.metadata, "aspect", None)
+        if wu.get_urn() == PIPELINE_RUN and isinstance(
+            aspect, DataProcessInstanceOutputClass
+        ):
+            return [edge.destinationUrn for edge in aspect.outputEdges or []]
+    return None
+
+
+def test_only_a_model_kept_for_now_freezes_the_pipeline_run_outputs() -> None:
+    assert _pipeline_run_output(None) == sorted([_version_urn("2"), _OTHER_VERSION.urn])
+    # Lost for good: the output is rewritten without m01's version, whose stored
+    # trainingJobs still names the run until m01 can be read again.
+    assert _pipeline_run_output(PermissionDenied(_REFUSED)) == [_version_urn("2")]
+    assert _pipeline_run_output(_throttled()) is None
 
 
 def test_refusal_stop_keeps_the_models_it_skipped_for_good() -> None:
