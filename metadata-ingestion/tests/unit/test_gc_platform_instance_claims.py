@@ -1,16 +1,10 @@
-from typing import Dict, List, Optional, Sequence, Set, Tuple, Type
+from typing import Dict, List, Optional, Set, Tuple, Type, TypeVar
+from unittest.mock import MagicMock
 
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.rest_emitter import EmitMode
-from datahub.ingestion.connection_registry.claims import (
-    Resolution,
-    claimants,
-    disagreeing,
-    resolution,
-)
+import requests
+
 from datahub.ingestion.graph.client import (
-    ClaimedConnectionUrns,
-    PlatformInstanceSnapshot,
+    PlatformInstanceRunResult,
     StoredConnectionClaim,
 )
 from datahub.ingestion.source.gc.platform_instance_claims_cleanup import (
@@ -23,8 +17,9 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionInfoClass,
     DataPlatformConnectionParticipantClass,
-    StatusClass,
 )
+
+T = TypeVar("T")
 
 CLAIM = "urn:li:dataPlatformConnection:(urn:li:dataPlatform:postgres,abc)"
 OLD_SOURCE = "urn:li:dataHubIngestionSource:old-postgres"
@@ -60,12 +55,17 @@ def _claim(
 
 
 class _FakeGraph:
+    """Claims as listed; GMS decides each release, and a test says what it stored."""
+
     def __init__(self, claim: DataPlatformConnectionInfoClass, sources: Set[str]):
         self.stored = {CLAIM: claim}
         self.sources = sources
-        self.written: List[MetadataChangeProposalWrapper] = []
         self.lookup_fails = False
         self.misrouted = False
+        self.releases: List[Tuple[str, Optional[List[str]]]] = []
+        self.release_result: PlatformInstanceRunResult = {"released": [CLAIM]}
+        self.after: Dict[str, DataPlatformConnectionInfoClass] = {}
+        self.release_error: Optional[Exception] = None
 
     def get_platform_instance_claims(
         self, include_soft_deleted: bool = False
@@ -79,40 +79,20 @@ class _FakeGraph:
             return False
         return entity_urn in self.sources or entity_urn in self.stored
 
-    def get_aspect_with_version(
-        self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
-    ) -> Tuple[Optional[DataPlatformConnectionInfoClass], str]:
-        return self.stored.get(entity_urn), "1"
-
-    def emit_mcp(
-        self,
-        mcp: MetadataChangeProposalWrapper,
-        *,
-        emit_mode: Optional[EmitMode] = None,
-    ) -> object:
-        assert mcp.entityUrn is not None
-        assert isinstance(mcp.aspect, DataPlatformConnectionInfoClass)
-        self.written.append(mcp)
-        self.stored[mcp.entityUrn] = mcp.aspect
-        return None
-
-    def is_version_conflict(self, error: Exception) -> bool:
-        return False
-
     def get_aspect(
-        self, entity_urn: str, aspect_type: Type[StatusClass]
-    ) -> Optional[StatusClass]:
-        return None
+        self, entity_urn: str, aspect_type: Type[T], version: int = 0
+    ) -> Optional[T]:
+        found = self.stored.get(entity_urn)
+        return found if isinstance(found, aspect_type) else None
 
-    def get_platform_instance_snapshot(
-        self, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[PlatformInstanceSnapshot]:
-        return None
-
-    def get_claims_listing(
-        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[ClaimedConnectionUrns]:
-        return None
+    def release_platform_instance_pipeline(
+        self, pipeline: str, connections: Optional[List[str]] = None
+    ) -> Optional[PlatformInstanceRunResult]:
+        self.releases.append((pipeline, connections))
+        if self.release_error is not None:
+            raise self.release_error
+        self.stored.update(self.after)
+        return self.release_result
 
 
 def _clean(
@@ -132,33 +112,31 @@ def test_a_deleted_source_listed_as_a_conflict_is_released() -> None:
     graph = _FakeGraph(
         _claim([NEW_SOURCE], {OLD_SOURCE: "other_name"}), sources={NEW_SOURCE}
     )
+    graph.after = {CLAIM: _claim([NEW_SOURCE], {})}
 
     report = _clean(graph)
 
-    stored = graph.stored[CLAIM]
-    assert disagreeing(stored) == []
-    assert resolution(stored) == Resolution.RESOLVES
+    assert graph.releases == [(OLD_SOURCE, [CLAIM])]
     assert list(report.platform_instance_claims_released) == [
         f"{OLD_SOURCE} from {CLAIM}"
     ]
     assert list(report.platform_instance_claims_conflicted) == []
 
 
-def test_a_deleted_claimant_retires_the_claim_until_the_new_source_takes_it_over() -> (
-    None
-):
-    # A source set up with the wrong instance, then replaced by a new source.
+def test_a_claim_still_disputed_after_the_release_is_reported() -> None:
+    # A source set up with the wrong instance, then replaced by a new source: GMS
+    # retires the claim, which stays unresolved until the new source's next run.
     graph = _FakeGraph(
         _claim([OLD_SOURCE], {NEW_SOURCE: "right_name"}), sources={NEW_SOURCE}
     )
+    retired = _claim([], {NEW_SOURCE: "right_name"})
+    retired.state = DataPlatformConnectionClaimStateClass.RETIRED
+    graph.after = {CLAIM: retired}
+    graph.release_result = {"retired": [CLAIM]}
 
     report = _clean(graph)
 
-    stored = graph.stored[CLAIM]
-    assert claimants(stored) == []
-    assert stored.state == DataPlatformConnectionClaimStateClass.RETIRED
-    # Still unresolved: the new source's next run takes the claim over.
-    assert resolution(stored) == Resolution.CONFLICTED
+    assert graph.releases == [(OLD_SOURCE, [CLAIM])]
     assert list(report.platform_instance_claims_conflicted) == [CLAIM]
 
 
@@ -169,7 +147,7 @@ def test_existing_sources_and_other_pipeline_names_are_left_alone() -> None:
 
     report = _clean(graph)
 
-    assert graph.written == []
+    assert graph.releases == []
     assert list(report.platform_instance_claims_disputed) == [CLAIM]
     assert list(report.platform_instance_claims_conflicted) == [CLAIM]
     assert list(report.platform_instance_claims_unverified_pipelines) == [
@@ -177,17 +155,48 @@ def test_existing_sources_and_other_pipeline_names_are_left_alone() -> None:
     ]
 
 
-def test_dry_run_reports_without_writing() -> None:
+def test_dry_run_reports_without_asking_gms() -> None:
     graph = _FakeGraph(
         _claim([NEW_SOURCE], {OLD_SOURCE: "other_name"}), sources={NEW_SOURCE}
     )
 
     report = _clean(graph, dry_run=True)
 
-    assert graph.written == []
+    assert graph.releases == []
     assert len(report.platform_instance_claims_released) == 1
-    # Reported as the claim would be after the release, which no longer disagrees.
+    # Reported as the claim would be without the deleted source, which no longer
+    # disagrees.
     assert list(report.platform_instance_claims_conflicted) == []
+
+
+def test_a_release_gms_refuses_is_reported_not_raised() -> None:
+    graph = _FakeGraph(
+        _claim([NEW_SOURCE], {OLD_SOURCE: "other_name"}), sources={NEW_SOURCE}
+    )
+    graph.release_result = {"unauthorized": [CLAIM]}
+
+    report = _clean(graph)
+
+    assert list(report.platform_instance_claims_released) == []
+    assert len(report.warnings) == 1
+
+
+def test_a_token_without_the_privilege_stops_the_cleanup_with_one_warning() -> None:
+    graph = _FakeGraph(
+        _claim([NEW_SOURCE], {OLD_SOURCE: "other_name"}), sources={NEW_SOURCE}
+    )
+    graph.stored["urn:li:dataPlatformConnection:(urn:li:dataPlatform:postgres,def)"] = (
+        _claim([NEW_SOURCE], {OLD_SOURCE: "other_name"})
+    )
+    response = MagicMock()
+    response.status_code = 403
+    graph.release_error = requests.HTTPError(response=response)
+
+    report = _clean(graph)
+
+    assert len(graph.releases) == 1
+    assert len(report.warnings) == 1
+    assert "Manage Metadata Ingestion" in str(report.warnings)
 
 
 def test_nothing_is_released_when_lookups_miss_a_claim_just_listed() -> None:
@@ -200,7 +209,7 @@ def test_nothing_is_released_when_lookups_miss_a_claim_just_listed() -> None:
 
     report = _clean(graph)
 
-    assert graph.written == []
+    assert graph.releases == []
     assert list(report.platform_instance_claims_released) == []
     assert len(report.warnings) == 1
 
@@ -213,5 +222,5 @@ def test_a_source_that_cannot_be_looked_up_is_not_taken_for_deleted() -> None:
 
     report = _clean(graph)
 
-    assert graph.written == []
+    assert graph.releases == []
     assert len(report.warnings) == 1

@@ -1,27 +1,32 @@
 import logging
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Protocol
+from typing import Dict, List, Optional, Protocol, Type
 
+import requests
 from pydantic import Field
 
 from datahub.configuration.common import ConfigModel
+from datahub.emitter.mce_builder import Aspect
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.claims import (
-    ClaimsGraph,
     Resolution,
-    release_pipeline_claim,
     resolution,
-    without_pipeline,
 )
-from datahub.ingestion.graph.client import StoredConnectionClaim
-from datahub.metadata.schema_classes import DataPlatformConnectionInfoClass
+from datahub.ingestion.graph.client import (
+    PlatformInstanceRunResult,
+    StoredConnectionClaim,
+)
+from datahub.metadata.schema_classes import (
+    DataPlatformConnectionInfoClass,
+    DataPlatformConnectionParticipantClass,
+)
 from datahub.metadata.urns import DataHubIngestionSourceUrn
 from datahub.utilities.lossy_collections import LossyList
 
 logger = logging.getLogger(__name__)
 
 
-class ClaimsCleanupGraph(ClaimsGraph, Protocol):
+class ClaimsCleanupGraph(Protocol):
     """The part of ``DataHubGraph`` the cleanup uses."""
 
     def get_platform_instance_claims(
@@ -29,6 +34,18 @@ class ClaimsCleanupGraph(ClaimsGraph, Protocol):
     ) -> Optional[List[StoredConnectionClaim]]: ...
 
     def exists(self, entity_urn: str) -> bool: ...
+
+    def get_aspect(
+        self, entity_urn: str, aspect_type: Type[Aspect], version: int = 0
+    ) -> Optional[Aspect]: ...
+
+    def release_platform_instance_pipeline(
+        self, pipeline: str, connections: Optional[List[str]] = None
+    ) -> Optional[PlatformInstanceRunResult]: ...
+
+
+class _NotAllowed(Exception):
+    """GMS refused the cleanup's token every release: it lacks the privilege."""
 
 
 class PlatformInstanceClaimsCleanupConfig(ConfigModel):
@@ -88,6 +105,15 @@ class PlatformInstanceClaimsCleanup:
                 continue
             try:
                 self._clean(claim)
+            except _NotAllowed as e:
+                self.report.warning(
+                    title="Platform instance claims not cleaned up",
+                    message="DataHub refused to take deleted ingestion sources off "
+                    "platform instance claims. The garbage collection token needs the "
+                    "Manage Metadata Ingestion privilege.",
+                    exc=e,
+                )
+                return
             except Exception as e:
                 self.report.warning(
                     title="Platform instance claim not cleaned up",
@@ -108,12 +134,25 @@ class PlatformInstanceClaimsCleanup:
             if self.dry_run:
                 logger.info(f"Dry run: would release {entry}")
                 self.report.platform_instance_claims_released.append(entry)
-                info = without_pipeline(info, pipeline) or info
+                info = _without(info, pipeline)
                 continue
-            written = release_pipeline_claim(self.graph, claim.urn, pipeline)
-            if written is not None:
-                info = written
+            result = self._release(pipeline, claim.urn)
+            if result is None:
+                return
+            if result.get("unauthorized") or result.get("failed"):
+                self.report.warning(
+                    title="Platform instance claim not cleaned up",
+                    message="DataHub refused to take a deleted ingestion source off a "
+                    "platform instance claim. The next run tries again.",
+                    context=f"{entry}: {result.get('failed') or 'not allowed'}",
+                )
+                continue
+            if result.get("released") or result.get("retired"):
                 self.report.platform_instance_claims_released.append(entry)
+                info = (
+                    self.graph.get_aspect(claim.urn, DataPlatformConnectionInfoClass)
+                    or info
+                )
         state = resolution(info)
         if state in (Resolution.RESOLVES_DISPUTED, Resolution.CONFLICTED):
             self.report.platform_instance_claims_disputed.append(claim.urn)
@@ -124,6 +163,18 @@ class PlatformInstanceClaimsCleanup:
                     self.report.platform_instance_claims_unverified_pipelines.append(
                         f"{pipeline} on {claim.urn}"
                     )
+
+    def _release(
+        self, pipeline: str, claim_urn: str
+    ) -> Optional[PlatformInstanceRunResult]:
+        """GMS decides the release with the planner a run uses; None when it has no
+        endpoint for it."""
+        try:
+            return self.graph.release_platform_instance_pipeline(pipeline, [claim_urn])
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 403:
+                raise _NotAllowed(str(e)) from e
+            raise
 
     def _is_deleted_source(self, pipeline: str) -> bool:
         if _source_urn(pipeline) is None:
@@ -149,6 +200,19 @@ class PlatformInstanceClaimsCleanup:
                     context=claim_urn,
                 )
         return self._lookups_work
+
+
+def _without(
+    info: DataPlatformConnectionInfoClass, pipeline: str
+) -> DataPlatformConnectionInfoClass:
+    """The claim as a dry run reports it: without the pipeline's record. GMS may also
+    retire it, which only this approximation leaves out."""
+    kept: List[DataPlatformConnectionParticipantClass] = [
+        p for p in info.participants if p.pipeline != pipeline
+    ]
+    copy = DataPlatformConnectionInfoClass.from_obj(info.to_obj())
+    copy.participants = kept
+    return copy
 
 
 def _pipelines(info: DataPlatformConnectionInfoClass) -> List[str]:
