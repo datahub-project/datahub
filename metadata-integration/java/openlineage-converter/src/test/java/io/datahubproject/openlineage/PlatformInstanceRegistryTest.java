@@ -16,10 +16,15 @@ import io.datahubproject.openlineage.registry.PlatformInstanceResolution;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
 import io.openlineage.client.OpenLineage;
 import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryTest {
@@ -287,5 +292,38 @@ public class PlatformInstanceRegistryTest {
         PlatformInstanceResolution.resolve(conflicted, PG, "postgres", null, env, "t")
             .platformInstance());
     assertEquals(asked.get(), 1);
+  }
+
+  @Test
+  public void testConflictDescriptionsMatchTheSharedVectors() throws Exception {
+    // The Python resolver reads these vectors too, so a run log and a Spark log say the same.
+    JSONArray cases =
+        new JSONObject(
+                Files.readString(
+                    Path.of(
+                        "../../../metadata-ingestion/tests/unit/connection_registry/"
+                            + "namespace_test_vectors.json")))
+            .getJSONArray("conflictDescriptions");
+    assertTrue(cases.length() > 0);
+    for (int i = 0; i < cases.length(); i++) {
+      JSONObject vector = cases.getJSONObject(i);
+      String instance = vector.isNull("instance") ? null : vector.getString("instance");
+      List<String> claimedBy = new ArrayList<>();
+      vector.getJSONArray("claimedBy").forEach(pipeline -> claimedBy.add((String) pipeline));
+      List<SnapshotPlatformInstanceRegistry.PipelineUse> conflicts = new ArrayList<>();
+      JSONArray others = vector.getJSONArray("conflicts");
+      for (int j = 0; j < others.length(); j++) {
+        JSONObject other = others.getJSONObject(j);
+        conflicts.add(
+            new SnapshotPlatformInstanceRegistry.PipelineUse(
+                other.getString("pipeline"),
+                other.isNull("instance") ? null : other.getString("instance")));
+      }
+      String text =
+          vector.getString("kind").equals("conflicted")
+              ? SnapshotPlatformInstanceRegistry.describeConflict(instance, claimedBy, conflicts)
+              : SnapshotPlatformInstanceRegistry.describeDisputed(instance, conflicts);
+      assertEquals(text, vector.getString("text"), vector.getString("name"));
+    }
   }
 }
