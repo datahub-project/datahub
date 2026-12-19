@@ -909,3 +909,32 @@ def test_lineage_error_keeps_process_without_lineage(
     assert [w.title for w in source.get_report().warnings] == [
         "Failed to resolve Boomi process lineage"
     ]
+
+
+def test_unused_operation_mappings_are_warned() -> None:
+    source = _source(
+        include_undeployed_processes=True,
+        include_execution_history=False,
+        operation_to_dataset={
+            "op-missing": {"platform": "hubspot", "name": "contacts"}
+        },
+    )
+    with requests_mock.Mocker() as mock:
+        _register(mock, [_process_record("p1", "Orders Sync")])
+        mock.get(f"{BASE_URL}/Component/p1", text=XML)
+        _flows(source)
+
+    warnings = source.get_report().warnings
+    assert [w.title for w in warnings] == ["Unused operation_to_dataset entries"]
+    assert "op-missing" in str(warnings[0].context)
+
+
+def test_operation_to_dataset_without_lineage_is_warned() -> None:
+    source = _source(
+        include_lineage=False,
+        operation_to_dataset={"op-1": {"platform": "hubspot", "name": "contacts"}},
+    )
+
+    assert [w.title for w in source.get_report().warnings] == [
+        "operation_to_dataset is ignored"
+    ]

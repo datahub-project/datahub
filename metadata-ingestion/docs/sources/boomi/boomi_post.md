@@ -80,9 +80,26 @@ connection_to_platform:
     default_schema: public
 ```
 
+##### Mapping operations
+
+Use `operation_to_dataset` for operations whose target cannot be read from the connection or operation, such as HTTP Client, REST or application connectors whose endpoints are not tables. Keys are operation component IDs. Each entry names the dataset the operation reads or writes, and wins over everything read from the connection and operation, including the skips described below. The direction comes from the operation; set `direction` (`read` or `write`) when the operation type does not say. Mapped operations get table lineage only; a Map next to one is counted as `mapped_operation` in `column_lineage_maps_skipped`. Keys of `operation_to_dataset` and `connection_to_platform` match component IDs ignoring case and surrounding whitespace, and platforms are lowercased. Entries that match no connector shape in the processes read are listed in one warning at the end of the run.
+
+```yaml
+operation_to_dataset:
+  "1a2b3c4d-0000-0000-0000-000000000003":
+    platform: hubspot
+    name: contacts
+    # platform_instance and env are optional; env defaults to the source's env.
+  "1a2b3c4d-0000-0000-0000-000000000004":
+    platform: salesforce
+    platform_instance: crm
+    name: Account
+    direction: write
+```
+
 ##### Not supported
 
-SAP (`sapjco`), HTTP (`http`), FTP (`ftp`), SFTP (`officialboomi-X3979C-sftpv2-prod`, `officialboomi-X3979C-sftpvx-prod`), Disk (`disk-sdk`) and mail connectors address function modules, URLs, files and mailboxes rather than tables, so by default they get no lineage and are counted per subType in `lineage_skipped_subtypes`. An entry in `connection_type_platform_map` for the subType, or in `connection_to_platform` for the connection, overrides this and uses the operation's object type ID as the table name. Any other connector that is not mapped and has no JDBC URL in its connection is counted under `unsupported_connector` in `lineage_edges_unresolved`, with one warning per subType.
+SAP (`sapjco`), HTTP (`http`), FTP (`ftp`), SFTP (`officialboomi-X3979C-sftpv2-prod`, `officialboomi-X3979C-sftpvx-prod`), Disk (`disk-sdk`) and mail connectors address function modules, URLs, files and mailboxes rather than tables, so by default they get no lineage and are counted per subType in `lineage_skipped_subtypes`. An entry in `connection_type_platform_map` for the subType, or in `connection_to_platform` for the connection, overrides this and uses the operation's object type ID as the table name. To name the dataset per operation instead, use `operation_to_dataset`. Any other connector that is not mapped and has no JDBC URL in its connection is counted under `unsupported_connector` in `lineage_edges_unresolved`, with one warning per subType.
 
 When an operation has no table or SQL cannot be parsed, the edge is skipped rather than guessed, and counted by reason in `lineage_edges_unresolved`. When a connection, operation or profile cannot be read, the process's inputs and outputs are left out of this run altogether, so the lineage stored by an earlier run is kept instead of being replaced by a partial set. These processes are listed in `lineage_processes_incomplete`.
 
@@ -136,7 +153,7 @@ The source plugin makes one request per process to read its component XML, so an
 ### Limitations
 
 - Column lineage does not look inside User-Defined Function components, scripting, process properties, Set Properties shapes or document caches. A function's inputs are linked to all of its outputs.
-- Column lineage needs a connector with a resolved dataset on both sides of a Map: a database, Salesforce, a connector whose connection holds a JDBC URL, or a mapped connector. Maps that read JSON, XML or flat files from HTTP, file or other non-dataset connectors are skipped.
+- Column lineage needs a connector with a resolved dataset on both sides of a Map: a database, Salesforce, a connector whose connection holds a JDBC URL, or a mapped connector. Operations mapped with `operation_to_dataset` get no column lineage. Maps that read JSON, XML or flat files from HTTP, file or other non-dataset connectors are skipped.
 - A field is linked through the nearest Connector shapes around a Map only. Data that passes through several Maps in a row, or through a sub-process, gets no column lineage.
 - Lineage is read from the current component versions, not the version deployed to each environment.
 - Connectors without built-in support, such as Amazon S3 and NetSuite, only get lineage when their connection holds a JDBC URL, or through `connection_type_platform_map` or `connection_to_platform`. These generic paths are experimental.

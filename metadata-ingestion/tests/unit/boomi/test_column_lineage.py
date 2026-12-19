@@ -1099,3 +1099,20 @@ def test_json_array_items_are_not_a_nesting_level() -> None:
     xml = original[:start] + data_elements + original[end:]
 
     assert parse_profile_component(xml).fields["5"].depth == 1
+
+
+def test_map_next_to_a_mapped_operation_keeps_table_lineage_only() -> None:
+    lineage, report = _resolve(
+        RNA_PROCESS,
+        _components(),
+        operation_to_dataset={RNA_GET: {"platform": "hubspot", "name": "contacts"}},
+    )
+
+    assert lineage.input_datasets == [
+        "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+    ]
+    assert lineage.output_datasets == [MY_TABLE]
+    assert lineage.column_lineage == []
+    assert not lineage.incomplete
+    assert report.lineage_operations_mapped == 1
+    assert dict(report.column_lineage_maps_skipped) == {"mapped_operation": 1}

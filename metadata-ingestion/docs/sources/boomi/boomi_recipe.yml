@@ -38,6 +38,12 @@ source:
         platform_instance: erp
         database: my_db
         default_schema: dbo
+    # Per-operation datasets for HTTP, REST or application connectors,
+    # keyed by operation component ID.
+    operation_to_dataset:
+      "1a2b3c4d-0000-0000-0000-000000000003":
+        platform: hubspot
+        name: contacts
 
     # Run history. Requires the View Results privilege; set to false if the
     # token lacks it. Boomi purges executions after 30 days by default.
