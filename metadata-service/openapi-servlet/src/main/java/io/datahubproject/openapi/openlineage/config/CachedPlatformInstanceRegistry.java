@@ -47,24 +47,27 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
       Map<String, String> conflicts = new HashMap<>();
       for (PlatformInstanceRegistryCache.Claim claim : claims) {
         String key = SnapshotPlatformInstanceRegistry.index(claim.getPlatform(), claim.getKey());
-        // A conflicted claim is left out of /snapshot's entries too: events from that server build
-        // their URNs as if no claim existed, and the reason is kept so it can be reported.
-        if (claim.isConflicted()) {
-          conflicts.put(
-              key,
-              SnapshotPlatformInstanceRegistry.describeConflict(
-                  claim.getInstance(), claim.getClaimedBy(), uses(claim)));
-          continue;
+        switch (claim.getResolution()) {
+          case CONFLICTED ->
+              // Left out of /snapshot's entries too: events from that server build their URNs as
+              // if no claim existed, and the reason is kept so it can be reported.
+              conflicts.put(
+                  key,
+                  SnapshotPlatformInstanceRegistry.describeConflict(
+                      claim.getInstance(), claim.getClaimedBy(), uses(claim)));
+          case RESOLVES -> byKey.put(key, new Claim(claim.getInstance(), claim.getEnv(), null));
+          case RESOLVES_DISPUTED ->
+              byKey.put(
+                  key,
+                  new Claim(
+                      claim.getInstance(),
+                      claim.getEnv(),
+                      SnapshotPlatformInstanceRegistry.describeDisputed(
+                          claim.getInstance(), uses(claim))));
+          case WITHDRAWN -> {
+            // Resolves like no claim.
+          }
         }
-        if (SnapshotPlatformInstanceRegistry.isWithdrawn(claim.getState(), claim.getInstance())) {
-          continue;
-        }
-        String disputed =
-            claim.isDisputed()
-                ? SnapshotPlatformInstanceRegistry.describeDisputed(
-                    claim.getInstance(), uses(claim))
-                : null;
-        byKey.put(key, new Claim(claim.getInstance(), claim.getEnv(), disputed));
       }
       current = new Index(claims, byKey, conflicts);
       index = current;
