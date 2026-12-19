@@ -83,6 +83,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -243,10 +244,6 @@ public class OpenLineageToDataHub {
         log.warn("Unable to create URI from namespace: {} and dataset {}.", namespace, datasetName);
         return Optional.empty();
       }
-    } else if (ATHENA_ARN_PATTERN.matcher(namespace).find()) {
-      // An ARN has no scheme, so the URI branch above cannot read it; its platform is Athena, and
-      // toConnectionKey keeps the account for the registry.
-      platform = "athena";
     } else {
       platform = namespace;
       // Bare-namespace FS datasets (e.g. "file", "dbfs") have no scheme, so they don't flow through
@@ -294,16 +291,26 @@ public class OpenLineageToDataHub {
     String env = resolvedEnv.value();
     PlatformInstanceRegistry registry = mappingConfig.getPlatformInstanceRegistry();
     if (registry != null && connectionKey != null) {
+      // An ARN namespace has no scheme, so its dataset platform is the ARN itself. Its claim is
+      // under the service's platform, which the URN takes only when that claim resolves: without
+      // one the URN stays what it was before the registry.
+      String arnPlatform = arnPlatform(namespace);
+      String lookupPlatform = arnPlatform != null ? arnPlatform : platform;
       PlatformInstanceResolution.Result resolved =
           PlatformInstanceResolution.resolve(
               registry,
               connectionKey,
-              platform,
+              lookupPlatform,
               platformInstance,
               resolvedEnv,
-              platform + " dataset " + datasetName);
+              lookupPlatform + " dataset " + datasetName);
       platformInstance = resolved.platformInstance();
       env = resolved.env();
+      if (arnPlatform != null
+          && (resolved.outcome() == PlatformInstanceResolution.Outcome.REGISTRY
+              || resolved.outcome() == PlatformInstanceResolution.Outcome.REGISTRY_DISPUTED)) {
+        platform = arnPlatform;
+      }
     }
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
     return Optional.of(urn);
@@ -327,6 +334,18 @@ public class OpenLineageToDataHub {
    * Returns null when no connection key applies. This is the single place that decides, per
    * protocol, how a namespace maps to a key — extend it here for new protocols.
    */
+  /** The DataHub platform an ARN namespace names, or null when it is not a Glue or Athena ARN. */
+  @Nullable
+  private static String arnPlatform(String namespace) {
+    if (GLUE_ARN_PATTERN.matcher(namespace).find()) {
+      return "glue";
+    }
+    if (ATHENA_ARN_PATTERN.matcher(namespace).find()) {
+      return "athena";
+    }
+    return null;
+  }
+
   public static String toConnectionKey(String olNamespace) {
     if (olNamespace == null) {
       return null;
