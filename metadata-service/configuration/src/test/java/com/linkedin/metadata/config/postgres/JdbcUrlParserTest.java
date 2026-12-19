@@ -310,4 +310,58 @@ public class JdbcUrlParserTest {
     assertEquals(
         JdbcUrlParser.createUrlWithoutDatabase(url), "jdbc:mariadb://host:3306/?useSSL=false");
   }
+
+  @Test
+  public void parseJdbcUrl_hostlessPostgresWithAtAndColonInQueryParams() {
+    String url =
+        "jdbc:postgresql:///datahub?targetPrincipal=sa@proj.iam.gserviceaccount.com"
+            + "&adminEndpoint=service.googleapis.com:443&currentSchema=app";
+    JdbcUrlParser.JdbcInfo info = JdbcUrlParser.parseJdbcUrl(url);
+
+    assertEquals(info.databaseType, DatabaseType.POSTGRES);
+    assertEquals(info.host, "localhost");
+    assertEquals(info.port, 5432);
+    assertEquals(info.database, "datahub");
+    assertEquals(info.currentSchema, "app");
+  }
+
+  @Test
+  public void extractUrlQueryParameterIgnoreCase_extractsAndDecodes() {
+    String url =
+        "jdbc:postgresql:///datahub?InstanceName=projects%2Fp%2Flocations%2Fr&sslmode=require";
+    assertEquals(
+        JdbcUrlParser.extractUrlQueryParameterIgnoreCase(url, "instancename"),
+        "projects/p/locations/r");
+    assertNull(JdbcUrlParser.extractUrlQueryParameterIgnoreCase(url, "missing"));
+    assertNull(
+        JdbcUrlParser.extractUrlQueryParameterIgnoreCase(
+            "jdbc:postgresql:///datahub", "instancename"));
+    assertNull(JdbcUrlParser.extractUrlQueryParameterIgnoreCase(null, "instancename"));
+  }
+
+  @Test
+  public void removeQueryParameterIgnoreCase_removesMatchingAndDropsEmptyQuestionMark() {
+    assertEquals(
+        JdbcUrlParser.removeQueryParameterIgnoreCase(
+            "jdbc:postgresql:///datahub?instanceName=primary", "INSTANCENAME"),
+        "jdbc:postgresql:///datahub");
+    assertEquals(
+        JdbcUrlParser.removeQueryParameterIgnoreCase(
+            "jdbc:postgresql:///datahub?sslmode=require&instanceName=primary&currentSchema=app",
+            "instancename"),
+        "jdbc:postgresql:///datahub?sslmode=require&currentSchema=app");
+    assertEquals(
+        JdbcUrlParser.removeQueryParameterIgnoreCase("jdbc:postgresql:///datahub", "instanceName"),
+        "jdbc:postgresql:///datahub");
+  }
+
+  @Test
+  public void parseJdbcUrl_percentEncodedCredentialsWithSlashAndQuestionMark() {
+    String url = "jdbc:mysql://user:pa%2Fss%3F@localhost:3306/testdb";
+    JdbcUrlParser.JdbcInfo info = JdbcUrlParser.parseJdbcUrl(url);
+    assertEquals(info.databaseType, DatabaseType.MYSQL);
+    assertEquals(info.host, "localhost");
+    assertEquals(info.port, 3306);
+    assertEquals(info.database, "testdb");
+  }
 }
