@@ -260,7 +260,9 @@ class WarehouseSchemaKey(WarehouseKey):
     SourceCapability.LINEAGE_FINE,
     "View definitions are parsed when `extract_views` is enabled. When "
     "`shortcuts.include_lineage` is enabled and the origin table was ingested, "
-    "shortcut columns are mapped onto the origin columns with the same name.",
+    "shortcut columns are mapped onto the origin columns with the same name. "
+    "When `include_notebook_execution` is enabled, notebook jobs carry column "
+    "lineage traced through their Spark plans.",
 )
 @capability(
     SourceCapability.USAGE_STATS,
@@ -1691,6 +1693,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             resolve_catalog=self._catalog_item_resolver(),
             pipeline_steps=self._pipeline_notebook_steps,
             pipeline_steps_complete=self._pipeline_notebook_steps_complete,
+            include_column_lineage=self.config.include_notebook_column_lineage,
         )
         yield from emitter.emit(self._pending_notebooks)
 

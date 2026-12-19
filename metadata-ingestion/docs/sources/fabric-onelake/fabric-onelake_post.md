@@ -394,6 +394,36 @@ source:
     notebook_execution_history_days: 7
 ```
 
+##### Column-Level Lineage from Notebooks
+
+With `include_notebook_column_lineage` (on by default, used only when `include_notebook_execution` is on), each notebook job also carries column-level lineage, read from the same Spark plans as the table lineage. Spark gives every column an id that stays the same across a notebook run, so a written column is followed back through the run's earlier steps to the table columns it comes from: renames, casts and other expressions, aggregates, window functions, unpivots (`stack`) and cached DataFrames. No notebook code is parsed.
+
+A column gets no column lineage when:
+
+- it is built only from literals;
+- it comes from data that was never read from a table, such as `createDataFrame` or pandas;
+- it is computed in a part of the write's query that Spark does not print.
+
+Column edges only name tables that are already table-level inputs of the job.
+
+###### Getting Lineage for More Than 25 Columns
+
+Spark prints at most `spark.sql.debug.maxToStringFields` items of a list in a plan, 25 by default. A write with more columns lists the first 25 and ends with `... N more fields`, and those other columns have no column lineage. The run report shows a "Spark Plan Columns Not Printed" warning naming each such table and how many columns were left out.
+
+Raise the setting in the Spark configuration the notebooks run with. Any of these works; only runs after the change are affected:
+
+- **Environment (recommended):** in the workspace's Fabric Environment, open **Spark compute > Spark properties**, add `spark.sql.debug.maxToStringFields` with a value larger than your widest table, for example `1000`, and publish the environment. Notebooks that use it, or all notebooks if it is the workspace default environment, pick it up on their next session.
+- **Notebook session:** add a first cell with
+
+  ```text
+  %%configure
+  {"conf": {"spark.sql.debug.maxToStringFields": "1000"}}
+  ```
+
+- **In code:** run `spark.conf.set("spark.sql.debug.maxToStringFields", "1000")` before the cells that write tables.
+
+Larger values make Spark's plans, and so its event logs and the Spark UI, longer.
+
 ##### Linking Notebooks to the Pipelines That Run Them
 
 A Fabric Data Factory pipeline runs a notebook through a notebook activity (`TridentNotebook`). With `include_pipeline_links: true` (off by default, requires `include_notebook_execution: true`), the connector reads the Data Pipeline definitions in each scanned workspace and adds each activity that runs a notebook as an upstream job of that notebook's per-table jobs. Lineage then reads pipeline activity, notebook job, output table. The tables stay on the notebook's jobs only, so each table keeps one producer.
