@@ -1484,7 +1484,8 @@ datahub platform-instance release pg.internal --platform postgres --pipeline old
 load balancer or a DNS alias that no recipe uses. The alias points at the server's claim and
 resolves to that claim's current instance and env, so it follows a renamed instance. A server
 can have any number of aliases. An alias cannot replace a claim a connector made, and cannot
-point at another alias. `alias remove` deletes an alias and leaves connector claims alone.
+point at another alias. `alias remove` withdraws an alias, so a recipe that reaches the address
+may claim it, and leaves connector claims alone.
 
 ```shell
 datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --platform postgres
@@ -1499,8 +1500,9 @@ claim and resolves even when they disagree. `--no-instance` states that the serv
 no platform instance. Claiming a server a recipe already claimed keeps that recipe on the claim, as
 a claimant when it uses the same instance and as a conflict otherwise. A manual claim for another
 instance has to be removed first. `unclaim` removes a manual claim; the recipes that use its
-instance get it back as their own claim. If none does, the claim is removed and the next recipe to
-run claims the server again.
+instance get it back as their own claim. If none does, the claim is withdrawn and the next recipe
+to run claims the server again. DataHub decides each of these as it does for a recipe's run, and
+they need the Manage Metadata Ingestion privilege.
 
 ```shell
 datahub platform-instance claim pg.internal --platform postgres --instance orders_prod --env PROD

@@ -682,6 +682,27 @@ class TestPlatformInstanceClaims:
         assert first.kwargs["json"] == {"connections": [urn]}
         assert everywhere.kwargs["json"] == {}
 
+    def test_aliases_are_added_and_removed_by_connection(self) -> None:
+        session = MagicMock()
+        session.post.return_value = self._response(200, {"outcome": "CREATE"})
+        alias = "urn:li:dataPlatformConnection:(urn:li:dataPlatform:postgres,lb)"
+        target = "urn:li:dataPlatformConnection:(urn:li:dataPlatform:postgres,pg)"
+
+        graph = _graph(session)
+        graph.add_platform_instance_alias("postgres", "postgres://lb:5432", target)
+        graph.remove_platform_instance_alias(alias)
+
+        added, removed = session.post.call_args_list
+        base = "http://localhost:8080/openapi/v3/platform-instances/"
+        assert added.args[0] == base + "aliases"
+        assert added.kwargs["json"] == {
+            "platform": "postgres",
+            "namespace": "postgres://lb:5432",
+            "aliasOf": target,
+        }
+        assert removed.args[0] == base + "aliases/remove"
+        assert removed.kwargs["json"] == {"connection": alias}
+
     def test_a_server_without_the_run_endpoint_answers_none(self) -> None:
         session = MagicMock()
         session.post.return_value = self._response(404)

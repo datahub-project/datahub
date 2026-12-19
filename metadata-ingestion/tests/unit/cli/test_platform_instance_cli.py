@@ -9,12 +9,11 @@ from click.testing import CliRunner
 from datahub.cli.platform_instance_cli import platform_instance
 from datahub.ingestion.connection_registry.admin import (
     RegistryAdminError,
-    add_alias,
     list_claims,
-    plan_alias,
     release_pipeline,
     resolve_address,
 )
+from datahub.ingestion.connection_registry.claims import ConnectionClaim
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -23,6 +22,7 @@ from datahub.ingestion.connection_registry.namespace import (
 from datahub.ingestion.graph.client import (
     ClaimedConnectionUrns,
     DataHubGraph,
+    PlatformInstanceClaimOutcome,
     PlatformInstanceRunResult,
     PlatformInstanceSnapshot,
     StoredConnectionClaim,
@@ -79,8 +79,6 @@ class _FakeGraph:
         self.stored: Dict[str, DataPlatformConnectionInfoClass] = {}
         self.removed: Dict[str, bool] = {}
         self.release_error: Optional[requests.HTTPError] = None
-        self.refuse_writes = False
-        self.hard_deleted: List[str] = []
         self.snapshot: Optional[PlatformInstanceSnapshot] = {
             "normalizerVersion": NORMALIZER_VERSION,
             "entries": [],
@@ -89,6 +87,11 @@ class _FakeGraph:
         self.releases: List[Tuple[str, Optional[List[str]]]] = []
         self.release_result: Optional[PlatformInstanceRunResult] = None
         self.after_release: Dict[str, DataPlatformConnectionInfoClass] = {}
+        # Manual claims and aliases: the calls made, what GMS answers per action (a
+        # write by default) and the claims it stores.
+        self.calls: List[Tuple[str, Any]] = []
+        self.outcomes: Dict[str, PlatformInstanceClaimOutcome] = {}
+        self.after: Dict[str, DataPlatformConnectionInfoClass] = {}
 
     def add(
         self,
@@ -121,6 +124,31 @@ class _FakeGraph:
             return StatusClass(removed=self.removed[entity_urn])  # type: ignore[return-value]
         return None
 
+    def _decide(self, action: str, request: Any) -> PlatformInstanceClaimOutcome:
+        self.calls.append((action, request))
+        self.stored.update(self.after)
+        return self.outcomes.get(action, {"outcome": "CREATE", "written": True})
+
+    def claim_platform_instance_manually(
+        self, claim: ConnectionClaim
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        return self._decide("claim", claim)
+
+    def unclaim_platform_instance(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        return self._decide("unclaim", connection_urn)
+
+    def add_platform_instance_alias(
+        self, platform: str, namespace: str, alias_of: str
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        return self._decide("alias", (platform, namespace, alias_of))
+
+    def remove_platform_instance_alias(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        return self._decide("remove_alias", connection_urn)
+
     def release_platform_instance_pipeline(
         self, pipeline: str, connections: Optional[List[str]] = None
     ) -> Optional[PlatformInstanceRunResult]:
@@ -129,11 +157,6 @@ class _FakeGraph:
             raise self.release_error
         self.stored.update(self.after_release)
         return self.release_result
-
-    def hard_delete_entity(self, urn: str) -> None:
-        self.hard_deleted.append(urn)
-        del self.stored[urn]
-        del self.removed[urn]
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
@@ -565,73 +588,82 @@ def _alias(graph: _FakeGraph, *args: str) -> Any:
     return _run(graph, "alias", *args, "--platform", "postgres")
 
 
-def test_alias_points_every_extra_address_at_the_claimed_server() -> None:
+def _alias_info(address: str, target: str) -> DataPlatformConnectionInfoClass:
+    return DataPlatformConnectionInfoClass(
+        platform="urn:li:dataPlatform:postgres",
+        connectionNamespace=_key(address).namespace,
+        participants=[],
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+        state=DataPlatformConnectionClaimStateClass.ACTIVE,
+        aliasOf=_key(target).urn,
+    )
+
+
+def test_alias_add_asks_gms_with_both_addresses_normalized() -> None:
     graph = _FakeGraph()
     graph.add(_info(_SERVER, "orders_prod"))
+    graph.after = {_key(_BALANCER).urn: _alias_info(_BALANCER, _SERVER)}
 
-    for address in (_BALANCER, "pg-ro.prod:5432"):
-        result = _alias(
-            graph, "add", address, "--to", f"jdbc:postgresql://{_SERVER}/app"
-        )
-        assert result.exit_code == 0, result.output
-        stored = graph.stored[_key(address).urn]
-        assert stored.aliasOf == _key(_SERVER).urn
-        assert stored.instance is None
-        assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
+    result = _alias(graph, "add", _BALANCER, "--to", f"jdbc:postgresql://{_SERVER}/app")
+
+    assert result.exit_code == 0, result.output
+    assert graph.calls == [
+        ("alias", ("postgres", f"postgres://{_BALANCER}", _key(_SERVER).urn))
+    ]
+
+
+def test_alias_refuses_one_address_named_twice_without_asking_gms() -> None:
+    graph = _FakeGraph()
+
+    assert _alias(graph, "add", _SERVER, "--to", "PG.internal").exit_code == 1
+    assert graph.calls == []
+
+
+def test_alias_reports_why_gms_refused_it() -> None:
+    graph = _FakeGraph()
+    graph.outcomes["alias"] = {
+        "outcome": "REJECTED",
+        "rejected": "postgres://pg-lb.prod:5432 is itself an alias of another server",
+    }
+    refused = _alias(graph, "add", "pg-ro.prod", "--to", _BALANCER)
+    graph.outcomes["alias"] = {"outcome": "UNAUTHORIZED"}
+    unauthorized = _alias(graph, "add", "pg-ro.prod", "--to", _SERVER)
+
+    assert refused.exit_code == 1
+    assert "itself an alias" in refused.output
+    assert unauthorized.exit_code == 1
+    assert "not allowed" in unauthorized.output
+
+
+def test_list_shows_what_an_alias_points_at() -> None:
+    graph = _FakeGraph()
+    graph.add(_info(_SERVER, "orders_prod"))
+    graph.add(_alias_info(_BALANCER, _SERVER), in_snapshot=False)
 
     [row] = [
         r
         for r in json.loads(_run(graph, "list", "--format", "json").output)
         if r["namespace"] == f"postgres://{_BALANCER}"
     ]
+
     assert row["alias_of"] == _key(_SERVER).urn
 
 
-def test_alias_needs_a_claimed_server_that_is_not_an_alias() -> None:
-    graph = _FakeGraph()
-    assert _alias(graph, "add", _BALANCER, "--to", _SERVER).exit_code == 1
-
-    graph.add(_info(_SERVER, "orders_prod"))
-    assert _alias(graph, "add", _BALANCER, "--to", _SERVER).exit_code == 0
-    assert _alias(graph, "add", "pg-ro.prod", "--to", _BALANCER).exit_code == 1
-    assert _alias(graph, "add", _SERVER, "--to", "PG.internal").exit_code == 1
-
-
-def test_alias_never_replaces_a_connector_claim() -> None:
+def test_remove_removes_aliases_only() -> None:
     graph = _FakeGraph()
     graph.add(_info(_SERVER, "orders_prod"))
-    graph.add(_info(_BALANCER, "other_prod"))
-
-    assert _alias(graph, "add", _BALANCER, "--to", _SERVER).exit_code == 1
-    assert graph.stored[_key(_BALANCER).urn].aliasOf is None
-
-
-def test_alias_reports_a_write_datahub_refuses() -> None:
-    graph = _FakeGraph()
-    graph.add(_info(_SERVER, "orders_prod"))
-    graph.refuse_writes = True
-
-    result = _alias(graph, "add", _BALANCER, "--to", _SERVER)
-
-    assert result.exit_code == 1
-    assert "refused" in result.output
-
-
-def test_remove_deletes_aliases_only() -> None:
-    graph = _FakeGraph()
-    graph.add(_info(_SERVER, "orders_prod"))
-    _alias(graph, "add", _BALANCER, "--to", _SERVER)
+    graph.add(_alias_info(_BALANCER, _SERVER), in_snapshot=False)
 
     assert _alias(graph, "remove", _SERVER).exit_code == 1
+    assert graph.calls == []
     assert _alias(graph, "remove", _BALANCER).exit_code == 0
-    assert _key(_BALANCER).urn not in graph.stored
-    assert _key(_SERVER).urn in graph.stored
+    assert graph.calls == [("remove_alias", _key(_BALANCER).urn)]
 
 
 def test_resolve_explains_an_alias_whose_server_resolves_to_nothing() -> None:
     graph = _FakeGraph()
     graph.add(_info(_SERVER, "orders_prod"), in_snapshot=False)
-    _alias(graph, "add", _BALANCER, "--to", _SERVER)
+    graph.add(_alias_info(_BALANCER, _SERVER), in_snapshot=False)
 
     resolution = json.loads(
         _run(
@@ -646,11 +678,11 @@ def test_resolve_explains_an_alias_whose_server_resolves_to_nothing() -> None:
 def test_list_shows_an_alias_of_a_conflicted_server_as_conflicted() -> None:
     graph = _FakeGraph()
     server = _info(_SERVER, "orders_prod")
-    graph.add(server)
-    _alias(graph, "add", _BALANCER, "--to", _SERVER)
     server.participants.append(
         DataPlatformConnectionParticipantClass(pipeline="pipeline-b", env="PROD")
     )
+    graph.add(server)
+    graph.add(_alias_info(_BALANCER, _SERVER), in_snapshot=False)
 
     rows = json.loads(_run(graph, "list", "--conflicted", "--format", "json").output)
 
@@ -665,135 +697,68 @@ def _claim(graph: _FakeGraph, *args: str) -> Any:
     return _run(graph, *args, "--platform", "postgres")
 
 
-def _orders_prod() -> str:
-    return "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,orders_prod)"
+def _manual(info: DataPlatformConnectionInfoClass) -> DataPlatformConnectionInfoClass:
+    manual = DataPlatformConnectionInfoClass.from_obj(info.to_obj())
+    manual.origin = DataPlatformConnectionClaimOriginClass.MANUAL
+    return manual
 
 
-def test_claim_makes_a_manual_claim_for_a_server_no_recipe_claims() -> None:
+def test_claim_asks_gms_for_a_manual_claim() -> None:
     graph = _FakeGraph()
+    graph.after = {
+        _key(_SERVER).urn: _manual(_info(_SERVER, "orders_prod", claimed_by=[]))
+    }
 
     result = _claim(
         graph, "claim", _SERVER, "--instance", "orders_prod", "--env", "prod"
     )
 
     assert result.exit_code == 0, result.output
-    stored = graph.stored[_key(_SERVER).urn]
-    assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
-    assert stored.instance == _orders_prod()
-    assert stored.env == "PROD"
-    assert claimants(stored) == []
-
-
-def test_claim_overrides_a_conflicted_claim_and_unclaim_hands_it_back() -> None:
-    graph = _FakeGraph()
-    graph.add(_conflicted(_SERVER))
-
-    assert _claim(graph, "claim", _SERVER, "--instance", "orders_prod").exit_code == 0
-    manual = graph.stored[_key(_SERVER).urn]
-    assert manual.origin == DataPlatformConnectionClaimOriginClass.MANUAL
-    assert claimants(manual) == ["pipeline-a"]
-    assert [c.pipeline for c in disagreeing(manual)] == ["pipeline-adhoc"]
-
-    result = _claim(graph, "unclaim", _SERVER)
-
-    assert result.exit_code == 0, result.output
-    handed_back = graph.stored[_key(_SERVER).urn]
-    assert handed_back.origin == DataPlatformConnectionClaimOriginClass.CONNECTOR
-    assert claimants(handed_back) == ["pipeline-a"]
-    assert [c.pipeline for c in disagreeing(handed_back)] == ["pipeline-adhoc"]
-    assert "disagree" in result.output
-
-
-def test_unclaim_hands_the_claim_back_in_place_and_keeps_it_established() -> None:
-    graph = _FakeGraph()
-    established = _info(_SERVER, "orders_prod", claimed_by=["pipeline-a"])
-    established.participants.append(
-        DataPlatformConnectionParticipantClass(pipeline="pipeline-adhoc", env="PROD")
+    [(action, claim)] = graph.calls
+    assert action == "claim"
+    assert claim == ConnectionClaim(
+        key=_key(_SERVER), instance="orders_prod", env="PROD"
     )
-    established.established = True
-    graph.add(established)
-    assert resolution(established) == Resolution.RESOLVES_DISPUTED
-
-    assert _claim(graph, "claim", _SERVER, "--instance", "orders_prod").exit_code == 0
-    assert _claim(graph, "unclaim", _SERVER).exit_code == 0
-
-    handed_back = graph.stored[_key(_SERVER).urn]
-    assert handed_back.origin == DataPlatformConnectionClaimOriginClass.CONNECTOR
-    assert handed_back.established
-    assert resolution(handed_back) == Resolution.RESOLVES_DISPUTED
-    assert graph.hard_deleted == []
-    write = graph.written[-1]
-    assert write.headers == {"If-Version-Match": "1"}
-    assert write.systemMetadata is not None
-    assert write.systemMetadata.properties == {HAND_BACK_PROPERTY: "true"}
 
 
-def test_claim_for_another_instance_lists_the_recipes_as_conflicts() -> None:
+def test_claim_says_how_to_clear_a_manual_claim_in_the_way() -> None:
     graph = _FakeGraph()
-    graph.add(_info(_SERVER, "orders_prod", claimed_by=["pipeline-a"]))
+    graph.add(_manual(_info(_SERVER, "orders_prod")))
+    graph.outcomes["claim"] = {
+        "outcome": "REJECTED",
+        "rejected": "postgres://pg.internal:5432: already claimed manually for orders_prod",
+    }
 
-    assert _claim(graph, "claim", _SERVER, "--no-instance").exit_code == 0
+    result = _claim(graph, "claim", _SERVER, "--instance", "other")
 
-    stored = graph.stored[_key(_SERVER).urn]
-    assert stored.instance is None
-    assert claimants(stored) == []
-    assert [(c.pipeline, c.instance) for c in disagreeing(stored)] == [
-        ("pipeline-a", _orders_prod())
-    ]
-    assert stored.fingerprints == []
-
-
-def _claimed_from_one_server() -> DataPlatformConnectionInfoClass:
-    claimed = _info(_SERVER, "orders_prod", claimed_by=["pipeline-a"])
-    claimed.participants[0].fingerprints = ["postgres:system:one"]
-    return claimed
-
-
-def test_claim_and_unclaim_keep_the_server_each_recipe_read() -> None:
-    graph = _FakeGraph()
-    graph.add(_claimed_from_one_server())
-
-    assert _claim(graph, "claim", _SERVER, "--instance", "orders_prod").exit_code == 0
-    assert _claim(graph, "unclaim", _SERVER).exit_code == 0
-
-    handed_back = graph.stored[_key(_SERVER).urn]
-    assert [(h.pipeline, h.fingerprints) for h in handed_back.participants] == [
-        ("pipeline-a", ["postgres:system:one"])
-    ]
-    assert server_identity(handed_back) == ["postgres:system:one"]
-
-    other = _FakeGraph()
-    other.add(_claimed_from_one_server())
-    assert _claim(other, "claim", _SERVER, "--no-instance").exit_code == 0
-    manual = other.stored[_key(_SERVER).urn]
-    assert [(c.pipeline, c.fingerprints) for c in disagreeing(manual)] == [
-        ("pipeline-a", ["postgres:system:one"])
-    ]
-
-
-def test_claim_refuses_to_replace_a_manual_claim_or_an_alias() -> None:
-    graph = _FakeGraph()
-    graph.add(_info(_SERVER, "orders_prod"))
-    _alias(graph, "add", _BALANCER, "--to", _SERVER)
-    assert _claim(graph, "claim", _BALANCER, "--instance", "x").exit_code == 1
-
-    assert _claim(graph, "claim", _SERVER, "--instance", "orders_prod").exit_code == 0
-    assert _claim(graph, "claim", _SERVER, "--instance", "other").exit_code == 1
-    assert graph.stored[_key(_SERVER).urn].instance == _orders_prod()
+    assert result.exit_code == 1
+    assert "already claimed manually" in result.output
+    assert "unclaim" in result.output
     assert (
         _run(graph, "claim", _SERVER, "--no-instance", "--instance", "x").exit_code == 2
     )
 
 
-def test_unclaim_removes_only_manual_claims() -> None:
+def test_unclaim_reports_the_recipes_the_claim_goes_back_to() -> None:
+    graph = _FakeGraph()
+    graph.add(_manual(_conflicted(_SERVER)))
+    graph.after = {_key(_SERVER).urn: _conflicted(_SERVER)}
+
+    result = _claim(graph, "unclaim", _SERVER)
+
+    assert result.exit_code == 0, result.output
+    assert graph.calls == [("unclaim", _key(_SERVER).urn)]
+    assert "disagree" in result.output
+
+
+def test_unclaim_takes_only_manual_claims_to_gms() -> None:
     graph = _FakeGraph()
     graph.add(_info(_SERVER, "orders_prod"))
-    assert _claim(graph, "unclaim", _SERVER).exit_code == 1
-    assert _key(_SERVER).urn in graph.stored
+    graph.add(_alias_info(_BALANCER, _SERVER), in_snapshot=False)
 
-    _claim(graph, "claim", _BALANCER, "--instance", "lb_prod")
-    assert _claim(graph, "unclaim", _BALANCER).exit_code == 0
-    assert _key(_BALANCER).urn not in graph.stored
+    assert _claim(graph, "unclaim", _SERVER).exit_code == 1
+    assert _claim(graph, "unclaim", _BALANCER).exit_code == 1
+    assert graph.calls == []
 
 
 # The admin actions called directly, without the CLI.
@@ -836,24 +801,3 @@ def test_an_address_without_a_key_is_a_result_not_an_error() -> None:
 
     assert result.key is None
     assert "bigquery" in result.verdict
-
-
-def test_plan_alias_never_replaces_a_claim_of_its_own() -> None:
-    target = _key(_SERVER).urn
-    claimed = _info(_BALANCER, "orders_prod")
-
-    assert plan_alias(_key(_BALANCER), target, claimed).transition == (
-        Transition.REJECTED
-    )
-    assert plan_alias(_key(_BALANCER), target, None).transition == Transition.CREATE
-
-
-def test_an_alias_is_written_only_over_the_version_it_read() -> None:
-    graph = _FakeGraph()
-    graph.add(_info(_SERVER, "orders_prod"))
-
-    added = add_alias(graph, _BALANCER, _SERVER, "postgres")
-
-    assert added.changed and added.previous_target is None
-    # -1: the write fails if a connector claimed the address since it was read.
-    assert graph.written[-1].headers == {"If-Version-Match": "-1"}

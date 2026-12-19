@@ -538,4 +538,65 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(result.unauthorized(), List.of(claim.connectionUrn().toString()));
     assertEquals(writes.size(), written);
   }
+
+  @Test
+  public void testAnAliasOfAClaimedServerIsWritten() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    Urn alias = intent(OTHER_NAMESPACE, null).connectionUrn();
+
+    ClaimOutcome outcome =
+        service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+
+    assertEquals(outcome.outcome(), "CREATE");
+    assertTrue(outcome.written());
+    assertEquals(stored.get(alias).getAliasOf(), target.connectionUrn());
+  }
+
+  @Test
+  public void testAnAliasOfAnUnclaimedOrSoftDeletedServerIsRefused() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+
+    ClaimOutcome unclaimed =
+        service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+    run("sf-prod", true, target);
+    removed.add(target.connectionUrn());
+    int written = writes.size();
+    ClaimOutcome softDeleted =
+        service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+
+    assertEquals(unclaimed.outcome(), "REJECTED");
+    assertEquals(softDeleted.outcome(), ClaimOutcome.DELETED);
+    assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testRemovingAnAliasWithdrawsIt() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    Urn alias = intent(OTHER_NAMESPACE, null).connectionUrn();
+    service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+
+    ClaimOutcome outcome = service.removeAlias(CALLER, ANYONE, alias);
+
+    assertEquals(outcome.outcome(), "RETIRE");
+    assertFalse(stored.get(alias).hasAliasOf());
+  }
+
+  @Test
+  public void testAnAliasTheCallerMayNotUpdateIsRefused() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    int written = writes.size();
+    ClaimAuthorizer nobody = (c, urn, exists) -> false;
+
+    ClaimOutcome added =
+        service.addAlias(CALLER, nobody, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+    ClaimOutcome removedAlias =
+        service.removeAlias(CALLER, nobody, intent(OTHER_NAMESPACE, null).connectionUrn());
+
+    assertEquals(added.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(removedAlias.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(writes.size(), written);
+  }
 }
