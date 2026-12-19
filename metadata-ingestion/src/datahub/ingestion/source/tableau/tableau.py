@@ -1211,22 +1211,20 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
         self.report: TableauSourceReport = TableauSourceReport()
         self.server: Optional[Server] = None
         self._platform_instance_resolver: Optional[PlatformInstanceResolver] = None
+        self._platform_instance_resolver_loaded = False
         self._authenticate(self.config.site)
 
     def _get_platform_instance_resolver(self) -> Optional[PlatformInstanceResolver]:
-        if not self.config.resolve_platform_instances_from_registry:
-            return None
-        if self._platform_instance_resolver is None:
-            self._platform_instance_resolver = PlatformInstanceResolver.from_graph(
+        # Loaded once for every site. None skips the database server query that
+        # resolution needs.
+        if not self._platform_instance_resolver_loaded:
+            self._platform_instance_resolver = PlatformInstanceResolver.for_consumer(
                 self.ctx.graph,
+                self.config,
                 report=self.report.platform_instance_registry,
-                registry_overrides_config=self.config.registry_overrides_config,
                 source_report=self.report,
             )
-        # Without claims nothing can resolve, so the extra database server query that
-        # resolution needs is not worth running.
-        if not self._platform_instance_resolver.has_claims:
-            return None
+            self._platform_instance_resolver_loaded = True
         return self._platform_instance_resolver
 
     def _authenticate(self, site_content_url: str) -> None:
