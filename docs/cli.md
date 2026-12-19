@@ -1484,8 +1484,9 @@ datahub platform-instance release pg.internal --platform postgres --pipeline old
 load balancer or a DNS alias that no recipe uses. The alias points at the server's claim and
 resolves to that claim's current instance and env, so it follows a renamed instance. A server
 can have any number of aliases. An alias cannot replace a claim a connector made, and cannot
-point at another alias. `alias remove` withdraws an alias, so a recipe that reaches the address
-may claim it, and leaves connector claims alone.
+point at another alias. A manual claim does not replace an alias either: remove the alias first.
+`alias remove` withdraws an alias, so a recipe that reaches the address may claim it, and leaves
+connector claims alone.
 
 ```shell
 datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --platform postgres

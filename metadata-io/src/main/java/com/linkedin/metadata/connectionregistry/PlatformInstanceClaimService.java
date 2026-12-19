@@ -276,11 +276,15 @@ public class PlatformInstanceClaimService {
       @Nonnull Urn platform,
       @Nonnull String namespace,
       @Nonnull Urn target) {
-    if (!isCanonical.test(platform, namespace)) {
+    ClaimIntent address = new ClaimIntent(platform, namespace, null, null, List.of());
+    if (!isKeyed(address)) {
       return ClaimOutcome.refused(namespace, ClaimOutcome.REJECTED_KEY, null);
     }
-    Urn urn = new ClaimIntent(platform, namespace, null, null, List.of()).connectionUrn();
+    Urn urn = address.connectionUrn();
     try {
+      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
+        return ClaimOutcome.refused(namespace, ClaimOutcome.UNAUTHORIZED, null);
+      }
       if (isRemoved(urn)) {
         return ClaimOutcome.refused(
             namespace, ClaimOutcome.DELETED, "the address's claim is soft-deleted");
@@ -288,9 +292,6 @@ public class PlatformInstanceClaimService {
       if (authorizer.mayRead(caller, target) && isRemoved(target)) {
         return ClaimOutcome.refused(
             namespace, ClaimOutcome.DELETED, "the alias target's claim is soft-deleted");
-      }
-      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
-        return ClaimOutcome.refused(namespace, ClaimOutcome.UNAUTHORIZED, null);
       }
       // A target the caller may not see is treated as unclaimed, so the answer tells them
       // nothing about it: neither that it exists nor its address.

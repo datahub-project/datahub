@@ -485,11 +485,11 @@ def add_alias(
     if target_key.id == key.id:
         raise RegistryAdminError(f"Both addresses normalize to {key.namespace}.")
     before = graph.get_aspect(key.urn, DataPlatformConnectionInfoClass)
-    outcome = _accepted(
-        graph.add_platform_instance_alias(key.platform, key.namespace, target_key.urn),
-        key.namespace,
-        "the alias",
-    )
+    with _needs_privilege():
+        response = graph.add_platform_instance_alias(
+            key.platform, key.namespace, target_key.urn
+        )
+    outcome = _accepted(response, key.namespace, "the alias")
     if outcome.get("unchanged"):
         return AliasAdded(key.namespace, target_key.namespace, changed=False)
     previous = before.aliasOf if before is not None else None
@@ -511,9 +511,9 @@ def remove_alias(
         raise RegistryAdminError(
             f"{key.namespace} is a claim, not an alias; this command only removes aliases."
         )
-    _accepted(
-        graph.remove_platform_instance_alias(key.urn), key.namespace, "the removal"
-    )
+    with _needs_privilege():
+        response = graph.remove_platform_instance_alias(key.urn)
+    _accepted(response, key.namespace, "the removal")
     return AliasRemoved(key.namespace, before.aliasOf)
 
 
@@ -531,16 +531,14 @@ def claim_server(
         make_dataplatform_instance_urn(key.platform, instance) if instance else None
     )
     before = graph.get_aspect(key.urn, DataPlatformConnectionInfoClass)
-    try:
-        outcome = _accepted(
-            graph.claim_platform_instance_manually(
-                ConnectionClaim(
-                    key=key, instance=instance, env=env.upper() if env else None
-                )
-            ),
-            key.namespace,
-            "the claim",
+    with _needs_privilege():
+        response = graph.claim_platform_instance_manually(
+            ConnectionClaim(
+                key=key, instance=instance, env=env.upper() if env else None
+            )
         )
+    try:
+        outcome = _accepted(response, key.namespace, "the claim")
     except RegistryAdminError as e:
         if before is not None and before.aliasOf:
             raise
@@ -578,7 +576,9 @@ def unclaim_server(
             ", not manually. Use `datahub platform-instance release` to take a pipeline "
             "off it."
         )
-    _accepted(graph.unclaim_platform_instance(key.urn), key.namespace, "the unclaim")
+    with _needs_privilege():
+        response = graph.unclaim_platform_instance(key.urn)
+    _accepted(response, key.namespace, "the unclaim")
     if claimants(before):
         return ManualClaimRemoved(
             key.namespace,

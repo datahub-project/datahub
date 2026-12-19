@@ -454,8 +454,9 @@ _NOTICES: Tuple[_Notice, ...] = (
         warning=True,
         title="Platform instance claim rejected",
         message=(
-            "This connection is claimed by hand for a different platform "
-            "instance. Consumers keep resolving to that claim."
+            "DataHub kept this connection's claim as it is: it is claimed by hand for "
+            "a different platform instance, or it is an alias of another address. "
+            "Consumers keep resolving to that claim."
         ),
     ),
     _Notice(

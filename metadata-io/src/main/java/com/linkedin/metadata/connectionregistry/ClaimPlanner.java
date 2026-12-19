@@ -121,11 +121,14 @@ public final class ClaimPlanner {
       @Nullable DataPlatformConnectionInfo existing,
       @Nonnull String pipeline) {
     if (existing != null && existing.hasAliasOf()) {
-      // An alias stores no instance, so a recipe reporting none would look like it agrees while
-      // dropping the pointer. Only an admin replaces an alias.
+      // An alias belongs to whoever made it: a recipe neither joins nor withdraws it. One with no
+      // instance has nothing to disagree with, since an alias stores no instance of its own.
+      if (intent.instance() == null) {
+        return ClaimPlan.of(ClaimTransition.NOTHING);
+      }
       return rejected(
           String.format(
-              "%s is an alias of %s; remove the alias or claim it manually to change it",
+              "%s is an alias of %s; remove the alias to change it",
               intent.namespace(), existing.getAliasOf()));
     }
     Urn instance = intent.instance();
@@ -244,10 +247,15 @@ public final class ClaimPlanner {
   @Nonnull
   public static ClaimPlan planManualClaim(
       @Nonnull ClaimIntent intent, @Nullable DataPlatformConnectionInfo existing) {
+    if (existing != null && existing.hasAliasOf()) {
+      return rejected(
+          String.format(
+              "%s is an alias of %s; remove the alias first",
+              intent.namespace(), existing.getAliasOf()));
+    }
     Urn instance = intent.instance();
     String env = intent.env();
     if (existing != null
-        && !existing.hasAliasOf()
         && existing.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL
         && existing.getState() == DataPlatformConnectionClaimState.ACTIVE
         && (!Objects.equals(instanceOf(existing), instance)

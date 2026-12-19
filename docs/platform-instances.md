@@ -372,8 +372,9 @@ datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --plat
 An alias points at the server's claim and resolves to that claim's current instance and env, so it
 follows a renamed instance. A server can have any number of aliases, and each address can be an
 alias of one server. An alias cannot replace a claim a connector made, and cannot point at another
-alias. A connector that later claims an alias's address is rejected and says so in its report;
-remove the alias with `datahub platform-instance alias remove <address>` to let it claim.
+alias. A connector that later claims an alias's address for an instance is rejected and says so
+in its report, and a manual claim of it is refused; remove the alias with
+`datahub platform-instance alias remove <address>` first. A recipe with no instance leaves it alone.
 
 ### Known limitations
 

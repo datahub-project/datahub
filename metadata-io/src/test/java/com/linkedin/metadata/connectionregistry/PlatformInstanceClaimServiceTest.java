@@ -630,4 +630,40 @@ public class PlatformInstanceClaimServiceTest {
         absent.rejected().replace(missing.connectionUrn().toString(), "<target>"));
     assertEquals(writes.size(), written);
   }
+
+  @Test
+  public void testAnAliasTheCallerMayNotUpdateIsNotToldTheAddressIsSoftDeleted() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    Urn alias = intent(OTHER_NAMESPACE, null).connectionUrn();
+    removed.add(alias);
+
+    ClaimOutcome outcome =
+        service.addAlias(
+            CALLER,
+            (caller, connection, exists) -> false,
+            PLATFORM,
+            OTHER_NAMESPACE,
+            target.connectionUrn());
+
+    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+  }
+
+  @Test
+  public void testAnAliasUnderAnotherPlatformsNamespaceIsRefused() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    int written = writes.size();
+
+    ClaimOutcome outcome =
+        service.addAlias(
+            CALLER,
+            ANYONE,
+            UrnUtils.getUrn("urn:li:dataPlatform:postgresql"),
+            OTHER_NAMESPACE,
+            target.connectionUrn());
+
+    assertEquals(outcome.outcome(), ClaimOutcome.REJECTED_KEY);
+    assertEquals(writes.size(), written);
+  }
 }

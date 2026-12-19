@@ -97,15 +97,27 @@ public class ClaimPlannerAliasTest {
   }
 
   @Test
-  public void testAManualClaimReplacesAnAlias() {
+  public void testARecipeWithoutAnInstanceLeavesAnAliasAlone() {
+    Store store = new Store();
+    store.stored = aliasOf(TARGET);
+
+    ClaimPlan plan = store.run("p", null);
+
+    assertEquals(plan.transition(), ClaimTransition.NOTHING);
+    assertNull(plan.rejected());
+    assertEquals(store.writes, 0);
+  }
+
+  @Test
+  public void testAManualClaimDoesNotReplaceAnAlias() {
     Store store = new Store();
     store.stored = aliasOf(TARGET);
 
     ClaimPlan plan = store.manual("prod_b", "PROD");
 
-    assertEquals(plan.transition(), ClaimTransition.MOVE);
-    assertFalse(store.stored.hasAliasOf());
-    assertEquals(ClaimPlanner.instanceOf(store.stored), ClaimFixtures.instance("prod_b"));
+    assertEquals(plan.transition(), ClaimTransition.REJECTED);
+    assertNotNull(plan.rejected());
+    assertTrue(store.stored.hasAliasOf());
   }
 
   @Test
