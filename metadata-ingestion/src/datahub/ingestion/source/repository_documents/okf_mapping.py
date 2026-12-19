@@ -15,6 +15,7 @@ from datahub.ingestion.source.repository_documents.okf_frontmatter import (
     is_okf_concept,
 )
 from datahub.ingestion.source.repository_documents.okf_metadata import (
+    parse_extensions,
     parse_stamp,
     parse_status,
     parse_timestamp,
@@ -39,7 +40,7 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import Urn
 from datahub.specific.document import DocumentPatchBuilder
 
-MAPPING_VERSION = "6"
+MAPPING_VERSION = "7"
 # The frontmatter keys whose values are references to other entities.
 OkfReferenceKey = Literal["owners", "tags", "glossary_terms"]
 
@@ -54,6 +55,17 @@ NATIVE_MAPPINGS: Dict[str, str] = {
     "type": "subTypes",
     **{str(key): target for key, target in REFERENCE_MAPPINGS.items()},
 }
+# Keys with their own okfProperties field. With NATIVE_MAPPINGS and the
+# aliases below, everything else is a producer extension and goes to
+# okfProperties.extensions.
+OKF_PROPERTY_KEYS = frozenset(
+    {"id", "description", "status", "stale_after", "generated", "verified"}
+)
+# OKF 0.3 spellings of mapped keys, accepted as aliases.
+MAPPED_KEY_ALIASES = frozenset(
+    {"x-datahub-id", "x-datahub-owners", "x-datahub-glossary_terms"}
+)
+MAPPED_KEYS = OKF_PROPERTY_KEYS | frozenset(NATIVE_MAPPINGS) | MAPPED_KEY_ALIASES
 EMAIL_PATTERN = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
 
@@ -197,6 +209,9 @@ def map_okf(
                 else None
             ),
             verified=parse_verified(values, path=file_path, report=report),
+            extensions=parse_extensions(
+                values, mapped_keys=MAPPED_KEYS, path=file_path, report=report
+            ),
             raw=frontmatter.raw,
             revision=revision,
         ),

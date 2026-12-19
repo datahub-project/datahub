@@ -466,6 +466,13 @@ type OkfProperties {
   verified: [OkfStamp!]
 
   """
+  Producer extensions: the frontmatter keys that no other field maps, such as x-domain or audience, keyed as written.
+  Scalars are strings, a list of scalars is joined with ", ", and nested objects become dotted keys (x-team.lead) up to three levels.
+  Searchable and filterable as key=value through the okfExtensions field.
+  """
+  extensions: [StringMapEntry!]
+
+  """
   The frontmatter keys as a JSON object, parsed from `raw` when read
   """
   frontmatter: String

@@ -1402,6 +1402,9 @@ public class DocumentMapperTest {
             .setStaleAfter(LAST_OBSERVED_TIME)
             .setGenerated(generated)
             .setVerified(new OkfStampArray(java.util.List.of(verified)))
+            .setExtensions(
+                new com.linkedin.data.template.StringMap(
+                    java.util.Map.of("audience", "analysts", "reviewed", "2026-01-01")))
             .setRaw(raw)
             .setRevision(revision);
     addAspectToResponse(entityResponse, OKF_PROPERTIES_ASPECT_NAME, properties);
@@ -1425,6 +1428,13 @@ public class DocumentMapperTest {
     assertEquals(mapped.getVerified().get(0).getBy(), "human:alice");
     assertEquals(mapped.getVerified().get(0).getAt(), INGESTION_TIME);
     assertEquals(mapped.getFrontmatter(), frontmatter);
+    assertEquals(
+        mapped.getExtensions().stream()
+            .collect(
+                java.util.stream.Collectors.toMap(
+                    com.linkedin.datahub.graphql.generated.StringMapEntry::getKey,
+                    com.linkedin.datahub.graphql.generated.StringMapEntry::getValue)),
+        java.util.Map.of("audience", "analysts", "reviewed", "2026-01-01"));
     assertEquals(mapped.getRaw(), raw);
     assertNotNull(mapped.getRevision());
     assertEquals(mapped.getRevision().getRef(), "main");
@@ -1475,6 +1485,7 @@ public class DocumentMapperTest {
     assertNull(mapped.getDeclaredId());
     assertNull(mapped.getStatus());
     assertNull(mapped.getStaleAfter());
+    assertNull(mapped.getExtensions());
     assertNull(mapped.getGenerated().getAt());
     assertNull(mapped.getVerified().get(0).getAt());
     assertNull(mapped.getRevision().getRef());

@@ -1696,6 +1696,16 @@ def test_okf_maps_metadata_and_preserves_frontmatter(newline: str) -> None:
     assert okf.revision.commit == "abc123"
     assert okf.revision.blobSha == "blob123"
     assert "frontmatter" not in okf.to_obj()
+    # Unmapped keys become searchable extensions; the nested object is
+    # flattened and its null value left out.
+    assert okf.extensions == {
+        "okfVersion": "1",
+        "audience": "analysts",
+        "depends_on": "table:events",
+        "reviewed": "2026-01-01",
+        "extra.enabled": "true",
+        "extra.count": "3",
+    }
     values = _raw_frontmatter_values(okf)
     assert values["audience"] == "analysts"
     assert values["depends_on"] == ["table:events"]

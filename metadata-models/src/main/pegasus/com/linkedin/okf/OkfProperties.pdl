@@ -3,7 +3,7 @@ namespace com.linkedin.okf
 /** An okfProperties without `raw` means the document is not (or no longer) an OKF concept; readers treat it like an absent aspect. When `raw` is present, `bundle`, `conceptId` and `type` are always set. */
 @Aspect = {
   "name": "okfProperties",
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 record OkfProperties {
   /** Bundle identity and format version. Concept identifiers are scoped to this bundle. */
@@ -97,6 +97,26 @@ record OkfProperties {
 
   /** Independent verification events, normalized to a list. */
   verified: optional array[OkfStamp]
+
+  /**
+   * Producer extensions: the frontmatter keys that no other field or aspect maps, such as `x-domain` or `audience`, keyed as written.
+   * Scalar values are stored as strings (booleans and numbers in their JSON form); a list of scalars is joined with ", ".
+   * Nested objects are flattened into dotted keys (`x-team.lead`) up to three levels. Lists with non-scalar items, nulls and empty values are left out.
+   * Derived from `raw` at import; `raw` stays the only source of truth.
+   * Search indexes each entry as `key=value`, so `okfExtensions` filters on `domain=finance` like `customProperties`.
+   */
+  @Searchable = {
+    "/*": {
+      "fieldName": "okfExtensions",
+      "fieldType": "TEXT",
+      "queryByDefault": true,
+      "v3": {
+        "queryByDefault": false,
+        "copyToOther": true
+      }
+    }
+  }
+  extensions: optional map[string, string]
 
   /** The original YAML frontmatter block, verbatim including delimiters. The only stored copy of the frontmatter: typed fields above are read from it, and write-back edits it in place. */
   raw: optional string
