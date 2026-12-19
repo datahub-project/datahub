@@ -1,4 +1,6 @@
-from typing import Any
+import ipaddress
+import re
+from typing import Any, Optional, Tuple
 
 from pydantic import Field, field_validator, model_validator
 
@@ -9,7 +11,6 @@ from datahub.configuration.env_vars import (
     get_kafka_schema_registry_url,
 )
 from datahub.configuration.kafka_consumer_config import KafkaOAuthCallbackResolver
-from datahub.configuration.validate_host_port import validate_host_port
 
 
 def _get_schema_registry_url() -> str:
@@ -74,7 +75,7 @@ class _KafkaConnectionConfig(ConfigModel):
     @classmethod
     def bootstrap_host_colon_port_comma(cls, val: str) -> str:
         for entry in val.split(","):
-            validate_host_port(entry)
+            parse_kafka_bootstrap_entry(entry)
         return val
 
 
@@ -129,3 +130,38 @@ class KafkaProducerConnectionConfig(_KafkaConnectionConfig):
     @classmethod
     def resolve_callback(cls, value: dict) -> dict:
         return _resolve_kafka_oauth_callback(value)
+
+
+# librdkafka's port for a bootstrap entry that names none.
+KAFKA_DEFAULT_PORT = 9092
+
+_HOSTNAME = re.compile(r"^[\w\-\.]+$")
+
+
+def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
+    """One bootstrap entry as librdkafka reads it: ``host``, ``host:port``, ``[ipv6]``
+    or ``[ipv6]:port``, and an unbracketed entry with several colons as one IPv6 host
+    on the default port. Raises ValueError for an entry the client can't read, so
+    validation and connection claims agree on which server an entry names."""
+    entry = entry.strip()
+    if entry.startswith("["):
+        host, bracket, rest = entry[1:].partition("]")
+        if not bracket:
+            raise ValueError(f"unclosed bracket in {entry}")
+        ipaddress.IPv6Address(host)
+        if not rest:
+            return host, None
+        if not rest.startswith(":") or not rest[1:].isdigit():
+            raise ValueError(f"port must be all digits, found {rest[1:]}")
+        return host, int(rest[1:])
+    if entry.count(":") > 1:
+        ipaddress.IPv6Address(entry)
+        return entry, None
+    host, _, port = entry.partition(":")
+    if not _HOSTNAME.match(host):
+        raise ValueError(f"host contains bad characters, found {host}")
+    if not port:
+        return host, None
+    if not port.isdigit():
+        raise ValueError(f"port must be all digits, found {port}")
+    return host, int(port)

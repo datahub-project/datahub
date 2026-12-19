@@ -1,0 +1,33 @@
+import pytest
+from pydantic import ValidationError
+
+from datahub.configuration.kafka import KafkaConsumerConnectionConfig
+
+
+@pytest.mark.parametrize(
+    "bootstrap",
+    [
+        "broker1:9092,broker2:9093",
+        "broker1",
+        "[2001:db8::5]:19092",
+        "[2001:db8::5]",
+        "2001:db8::abcd",
+    ],
+)
+def test_bootstrap_accepts_what_the_kafka_client_reads(bootstrap: str) -> None:
+    KafkaConsumerConnectionConfig.model_validate({"bootstrap": bootstrap})
+
+
+@pytest.mark.parametrize(
+    "bootstrap",
+    [
+        "2001:db8::65535",
+        "[2001:db8::5",
+        "[not-ipv6]:9092",
+        "broker1:port",
+        "bad host:9092",
+    ],
+)
+def test_bootstrap_rejects_what_the_kafka_client_cannot_read(bootstrap: str) -> None:
+    with pytest.raises(ValidationError):
+        KafkaConsumerConnectionConfig.model_validate({"bootstrap": bootstrap})

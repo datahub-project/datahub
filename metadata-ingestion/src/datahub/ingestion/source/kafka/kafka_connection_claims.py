@@ -4,6 +4,10 @@ from typing import Dict, List, Optional, Tuple
 
 from confluent_kafka.admin import ClusterMetadata
 
+from datahub.configuration.kafka import (
+    KAFKA_DEFAULT_PORT,
+    parse_kafka_bootstrap_entry,
+)
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
@@ -22,9 +26,12 @@ def build_kafka_connection_claims(
     """One claim per broker: the bootstrap servers this recipe lists and every broker
     the cluster advertises. A producer or consumer job may list any of them, and looks
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
-    addresses = [
-        _bootstrap_address(a.strip()) for a in config.connection.bootstrap.split(",")
-    ]
+    # consumer_config wins over connection.bootstrap for the consumer, so the claim
+    # names the cluster whose metadata and fingerprint this run reads.
+    bootstrap = config.connection.consumer_config.get(
+        "bootstrap.servers", config.connection.bootstrap
+    )
+    addresses = [_bootstrap_address(a) for a in str(bootstrap).split(",")]
     addresses.extend(
         _broker_address(broker.host, broker.port)
         for broker in metadata.brokers.values()
@@ -71,14 +78,14 @@ def _broker_address(host: Optional[str], port: int) -> str:
     return f"{host}:{port}"
 
 
-# librdkafka's port for a bootstrap entry that names none.
-_KAFKA_DEFAULT_PORT = 9092
-
-
 def _bootstrap_address(entry: str) -> str:
     """A bootstrap entry as the Kafka client reads it, so the claim names the server the
-    recipe connects to. librdkafka takes an unbracketed entry with several colons as one
-    IPv6 host on the default port, whatever its last group looks like."""
-    if entry.count(":") > 1 and not entry.startswith("["):
-        return _broker_address(entry, _KAFKA_DEFAULT_PORT)
-    return entry
+    recipe connects to. An entry the client can't read is kept as written, gets no key,
+    and marks the run incomplete."""
+    try:
+        host, port = parse_kafka_bootstrap_entry(entry)
+    except ValueError:
+        return entry.strip()
+    if ":" in host:
+        return _broker_address(host, port or KAFKA_DEFAULT_PORT)
+    return host if port is None else f"{host}:{port}"
