@@ -3290,6 +3290,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       aspectsBatch.getItems().stream()
                           .filter(item -> !item.getAspectSpec().isTimeseries())
                           .collect(Collectors.toList()))
+                  // A caller that asked to fail on rejection still does after the rebuild.
+                  .failsOnRejection(aspectsBatch.failsOnRejection())
                   // Items here are a strict subset of aspectsBatch, which should have
                   // already been validated during the original AspectBatch construction
                   .failsOnRejection(aspectsBatch.failsOnRejection())

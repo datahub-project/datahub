@@ -75,9 +75,18 @@ public class PlatformInstanceClaimService {
 
   /** Collects what a run's releases did. */
   private record Releases(
-      List<String> released, List<String> retired, List<String> failed, List<String> unauthorized) {
+      List<String> released,
+      List<String> retired,
+      List<String> failed,
+      List<String> unauthorized,
+      Map<Urn, Urn> leftClaims) {
     Releases() {
-      this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+      this(
+          new ArrayList<>(),
+          new ArrayList<>(),
+          new ArrayList<>(),
+          new ArrayList<>(),
+          new LinkedHashMap<>());
     }
   }
 
@@ -131,6 +140,9 @@ public class PlatformInstanceClaimService {
               : unique.isEmpty()
                   ? null
                   : unique.values().stream().map(ClaimIntent::platform).collect(Collectors.toSet());
+      releases
+          .leftClaims()
+          .forEach((urn, platform) -> release(caller, urn, pipeline, Set.of(platform), releases));
       releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
     }
     return new RunResult(
@@ -233,7 +245,9 @@ public class PlatformInstanceClaimService {
               exists -> authorizer.mayUpdate(caller, urn, exists),
               existing -> ClaimPlanner.planConnectorClaim(claim, existing, pipeline));
       if (written.plan().releaseAfter()) {
-        release(caller, urn, pipeline, Set.of(claim.platform()), releases);
+        // Released with the run's other releases, so a run that releases nothing leaves the
+        // recipe on the claim too.
+        releases.leftClaims().put(urn, claim.platform());
       }
       return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
     } catch (NotAllowed e) {

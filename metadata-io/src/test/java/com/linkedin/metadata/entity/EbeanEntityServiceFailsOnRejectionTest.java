@@ -125,6 +125,33 @@ public class EbeanEntityServiceFailsOnRejectionTest {
   }
 
   @Test(dataProvider = "writePaths")
+  public void testAPreCommitRejectionFailsAProposalThatFailsOnRejection(
+      boolean optimisticLocking, boolean scopedRetry) {
+    // ingestProposal rebuilds the batch before it writes; the flag has to survive that.
+    final Service service = service("proposal", optimisticLocking, scopedRetry, List.of());
+    final Urn user = UrnUtils.getUrn("urn:li:corpuser:proposal" + optimisticLocking + scopedRetry);
+    service.write(user, CORP_USER_INFO, userInfo("first"), ChangeType.UPSERT, false);
+
+    assertThrows(
+        ValidationException.class,
+        () -> service.propose(user, CORP_USER_INFO, userInfo("second"), ChangeType.CREATE, true));
+    assertEquals(service.storedUserInfo(user).getFullName(), "first");
+  }
+
+  @Test(dataProvider = "writePaths")
+  public void testAPreCommitRejectionIsLeftOutOfAProposalWithoutTheFlag(
+      boolean optimisticLocking, boolean scopedRetry) {
+    final Service service = service("proposaloff", optimisticLocking, scopedRetry, List.of());
+    final Urn user =
+        UrnUtils.getUrn("urn:li:corpuser:proposaloff" + optimisticLocking + scopedRetry);
+    service.write(user, CORP_USER_INFO, userInfo("first"), ChangeType.UPSERT, false);
+
+    service.propose(user, CORP_USER_INFO, userInfo("second"), ChangeType.CREATE, false);
+
+    assertEquals(service.storedUserInfo(user).getFullName(), "first");
+  }
+
+  @Test(dataProvider = "writePaths")
   public void testAnOversizedAspectFailsABatchThatFailsOnRejection(
       boolean optimisticLocking, boolean scopedRetry) {
     final Service service =
@@ -231,6 +258,30 @@ public class EbeanEntityServiceFailsOnRejectionTest {
               .build(opContext),
           true,
           true);
+    }
+
+    List<IngestResult> propose(
+        final Urn urn,
+        final String aspectName,
+        final RecordTemplate value,
+        final ChangeType changeType,
+        final boolean failsOnRejection) {
+      return entityService.ingestProposal(
+          opContext,
+          AspectsBatchImpl.builder()
+              .one(
+                  ChangeItemImpl.builder()
+                      .urn(urn)
+                      .aspectName(aspectName)
+                      .changeType(changeType)
+                      .recordTemplate(value)
+                      .systemMetadata(AspectGenerationUtils.createSystemMetadata())
+                      .auditStamp(AUDIT_STAMP)
+                      .build(opContext.getAspectRetriever()),
+                  opContext.getRetrieverContext())
+              .failsOnRejection(failsOnRejection)
+              .build(opContext),
+          false);
     }
 
     RecordTemplate stored(final Urn urn, final String aspectName) {
