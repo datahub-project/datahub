@@ -188,7 +188,8 @@ public final class DataHubUpgradeResultConditionalPersist {
     return Math.min(500L, 20L * (attempt + 1));
   }
 
-  private static boolean isOptimisticLockConflict(ValidationException e) {
+  /** Whether {@code e} is a refused If-Version-Match: another writer got in first. */
+  public static boolean isOptimisticLockConflict(ValidationException e) {
     if (isVersionMismatchMessage(e.getMessage())) {
       return true;
     }
