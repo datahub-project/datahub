@@ -209,6 +209,7 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
         self._semantic_dataset_urns: GuardedSet[str] = GuardedSet()
         self._topic_dataset_urns: GuardedSet[str] = GuardedSet()
         self._topic_urn_by_key: GuardedDict[str, str] = GuardedDict()
+        self._topic_views: GuardedDict[str, GuardedSet[str]] = GuardedDict()
         self._topic_ingested_keys: GuardedSet[str] = GuardedSet()
         self._physical_dataset_urns: GuardedSet[str] = GuardedSet()
         self._model_dataset_urns: GuardedSet[str] = GuardedSet()
@@ -645,9 +646,6 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
         self._topic_dataset_urns.add(topic_urn)
         self._topic_urn_by_key[topic_key] = topic_urn
 
-        # Clear any stale reverse edges from prior runs.
-        yield from self._clear_upstream_lineage(topic_urn)
-
         topic_props: Dict[str, str] = {
             "modelId": model_id,
             "topicName": topic_name,
@@ -667,7 +665,9 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
         )
         self.report.increment_counter("topics_emitted")
 
-        topic_view_urns: Set[str] = set()
+        topic_view_urns = self._topic_views.compute_if_absent(
+            topic_urn, lambda _: GuardedSet()
+        )
         views_raw = topic.get("views", [])
         views = views_raw if isinstance(views_raw, list) else []
 
@@ -882,10 +882,6 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
             )
             topic_view_urns.add(semantic_urn)
             self.report.increment_counter("views_emitted")
-
-        # Topic is built from its views — emit topic upstream lineage
-        if topic_view_urns:
-            yield from self._emit_upstream_lineage(topic_urn, topic_view_urns)
 
     # ------------------------------------------------------------------
     # Top-level ingestion stages
@@ -1450,7 +1446,6 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         # Pass 2: emit view datasets (with complete field lists) and lineage
-        topic_to_inferred_views: Dict[str, Set[str]] = {}
         for field_ref in fields_by_dashboard:
             semantic_view_urn = self._semantic_dataset_urn(model_id, field_ref.view)
             view_topic_urns = view_to_topic_urns.get(field_ref.view, set())
@@ -1476,10 +1471,11 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
                     schema_fields=inferred_schema_fields or None,
                 )
                 self.report.increment_counter("views_emitted")
-                for topic_urn in view_topic_urns:
-                    topic_to_inferred_views.setdefault(topic_urn, set()).add(
-                        semantic_view_urn
-                    )
+            for topic_urn in view_topic_urns:
+                topic_views = self._topic_views.compute_if_absent(
+                    topic_urn, lambda _: GuardedSet()
+                )
+                topic_views.add(semantic_view_urn)
 
             if not self.config.include_column_lineage:
                 continue
@@ -1518,10 +1514,6 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.increment_counter("fine_grained_lineage_edges_derived")
             else:
                 self.report.increment_counter("fine_grained_lineage_edges_unresolved")
-
-        # Emit topic upstream lineage for inferred views
-        for topic_urn, view_urns in topic_to_inferred_views.items():
-            yield from self._emit_upstream_lineage(topic_urn, view_urns)
 
     def _process_document_worker(
         self, document: Dict[str, Any]
@@ -1766,6 +1758,12 @@ class OmniSource(StatefulIngestionSourceBase, TestableSource):
 
             with self.report.new_stage("Ingesting Omni documents"):
                 yield from self._ingest_documents()
+
+            # A lineage proposal replaces the entire aspect. Wait until all
+            # document workers have contributed their views to each topic.
+            for topic_urn, view_urns in sorted(self._topic_views.items()):
+                yield from self._clear_upstream_lineage(topic_urn)
+                yield from self._emit_upstream_lineage(topic_urn, set(view_urns))
         except Exception as exc:
             self.report.failure(
                 title="Omni source error",
