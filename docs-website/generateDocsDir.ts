@@ -42,13 +42,22 @@ const MAX_RATE_LIMIT_WAIT_SECONDS = 60;
 const GITHUB_REQUEST_TIMEOUT_MS = 30000;
 const GITHUB_REQUEST_RETRIES = 1;
 
-const MyOctokit = Octokit.plugin(retry).plugin(throttling);
+// Install inside the retry hooks so each attempt gets a fresh deadline.
+// node-fetch 2's body timeout rejects but leaves a stalled socket open.
+const MyOctokit = Octokit.plugin((client) => {
+  client.hook.before("request", (options) => {
+    options.request.signal = AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS);
+  });
+  return {};
+})
+  .plugin(retry)
+  .plugin(throttling);
 const octokit = new MyOctokit({
   // Optional: a token raises GitHub's rate limit. CI passes it only on pushes.
   auth: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
-  request: {
-    // Passed through to node-fetch, which rejects once this many ms pass without a response.
-    timeout: GITHUB_REQUEST_TIMEOUT_MS,
+  // A request-level retries option in plugin-retry 3 also retries excluded
+  // statuses such as 403, bypassing the throttling plugin's decision.
+  retry: {
     retries: GITHUB_REQUEST_RETRIES,
   },
   throttle: {
@@ -686,6 +695,9 @@ custom_edit_url: https://github.com/datahub-project/datahub/blob/master/docs-web
       owner: "datahub-project",
       repo: "datahub",
     });
+    if (!Array.isArray(releases_list_full.data)) {
+      throw new Error("Expected an array from the GitHub releases API");
+    }
   } catch (error) {
     // Keep the page (sidebars.js references it) but don't fail the docs build.
     console.warn(`Skipping release list, GitHub API request failed: ${error}`);
