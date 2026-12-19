@@ -1,5 +1,4 @@
 import { DatePicker, MultiValueInput, SimpleSelect } from '@components';
-import dayjs from 'dayjs';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,6 +6,7 @@ import styled from 'styled-components';
 import { EntitySearchSelect } from '@app/entityV2/shared/EntitySearchSelect/EntitySearchSelect';
 import { notEmpty } from '@app/entityV2/shared/utils';
 import { DATE_TYPE_URN, NUMBER_TYPE_URN, URN_TYPE_URN } from '@app/sharedV2/constants';
+import dayjs from '@utils/dayjs';
 
 import { EntityType } from '@types';
 
