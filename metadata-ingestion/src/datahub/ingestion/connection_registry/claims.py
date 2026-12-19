@@ -843,8 +843,9 @@ def claim_connections(
         )
         return
     if pipeline_name is None:
-        # claimedBy is what lets a recipe move its own claim and what retires it once
-        # no recipe presents it. A claim no pipeline is listed on could be neither.
+        # Being a participant is what lets a recipe move its own claim, and what
+        # retires the claim once no recipe presents it. Without a pipeline name a
+        # claim could be neither.
         report.claims_skipped = (
             "The recipe sets no pipeline_name, so connections were not claimed. Set "
             "pipeline_name to let consumers resolve this connector's platform instance."
