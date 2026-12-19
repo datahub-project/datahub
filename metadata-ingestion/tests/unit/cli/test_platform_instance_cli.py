@@ -1,5 +1,5 @@
 import json
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -8,13 +8,24 @@ from click.testing import CliRunner
 
 from datahub.cli.platform_instance_cli import platform_instance
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.connection_registry.admin import (
+    RegistryAdminError,
+    list_claims,
+    release_pipeline,
+    resolve_address,
+)
 from datahub.ingestion.connection_registry.claims import claimants, disagreeing
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
     make_connection_key,
 )
-from datahub.ingestion.graph.client import DataHubGraph, StoredConnectionClaim
+from datahub.ingestion.graph.client import (
+    ClaimedConnectionUrns,
+    DataHubGraph,
+    PlatformInstanceSnapshot,
+    StoredConnectionClaim,
+)
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
@@ -67,7 +78,7 @@ class _FakeGraph:
         self.stored: Dict[str, DataPlatformConnectionInfoClass] = {}
         self.written: List[MetadataChangeProposalWrapper] = []
         self.removed: Dict[str, bool] = {}
-        self.snapshot: Optional[Dict[str, Any]] = {
+        self.snapshot: Optional[PlatformInstanceSnapshot] = {
             "normalizerVersion": NORMALIZER_VERSION,
             "entries": [],
         }
@@ -116,9 +127,14 @@ class _FakeGraph:
         return False
 
     def get_platform_instance_snapshot(
-        self, platforms: Optional[List[str]] = None
-    ) -> Optional[Dict[str, Any]]:
+        self, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[PlatformInstanceSnapshot]:
         return self.snapshot
+
+    def get_claims_listing(
+        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[ClaimedConnectionUrns]:
+        return None
 
     def get_platform_instance_claims(
         self, include_soft_deleted: bool = False
@@ -478,3 +494,41 @@ def test_graph_raises_on_another_bad_request() -> None:
 
     with pytest.raises(requests.HTTPError):
         DataHubGraph.get_platform_instance_claims(graph)
+
+
+# The admin actions called directly, without the CLI.
+
+
+def test_release_returns_the_claim_before_and_after() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+
+    result = release_pipeline(graph, "pg.internal", "pipeline-a", "postgres")
+
+    assert result.before.claimed_by == ["pipeline-a"]
+    assert result.before.conflicted
+    assert result.after.claimed_by == []
+    assert result.after.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert result.after.conflicts == {"pipeline-adhoc": None}
+
+
+def test_admin_errors_write_nothing() -> None:
+    graph = _FakeGraph()
+    graph.add(_info("pg.internal:5432", "orders_prod"))
+
+    with pytest.raises(RegistryAdminError, match="pipeline-a"):
+        release_pipeline(graph, "pg.internal", "pipeline-other", "postgres")
+    with pytest.raises(RegistryAdminError, match="--platform"):
+        release_pipeline(graph, "pg.internal", "pipeline-a", None)
+    assert graph.written == []
+
+    graph.snapshot = None
+    with pytest.raises(RegistryAdminError):
+        list_claims(graph)
+
+
+def test_an_address_without_a_key_is_a_result_not_an_error() -> None:
+    resolution = resolve_address(_FakeGraph(), "my-project", "bigquery")
+
+    assert resolution.key is None
+    assert "bigquery" in resolution.verdict
