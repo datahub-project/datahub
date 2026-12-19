@@ -11,9 +11,10 @@
                 "gitlab_repo": "example-group/data/analytics",
                 "gitlab_branch": "main",
                 "is_repo_root_document": "true",
+                "gitlab_index_path": "index.md",
                 "import_source_id": "gitlab.example-group.data.analytics._repo"
             },
-            "title": "analytics",
+            "title": "Analytics knowledge bundle",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://gitlab.example.com/example-group/data/analytics",
@@ -23,7 +24,7 @@
                 "state": "PUBLISHED"
             },
             "contents": {
-                "text": ""
+                "text": "# Analytics knowledge bundle\n\n- [Monthly active users](guides/mau.md)\n"
             },
             "created": {
                 "time": 1767225600000,
@@ -73,9 +74,13 @@
                 "gitlab_branch": "main",
                 "gitlab_directory_path": "guides",
                 "is_folder_document": "true",
+                "gitlab_index_path": "guides/index.md",
+                "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "gitlab_blob_sha": "1986b57e80f8d4b05729d1a916a97a03f6edb7c2",
+                "source_content_hash": "d66fbb3c5169b0f897e670c6740db76de9c8ac12838cfb2227f3af6bb7c0ab5e",
                 "import_source_id": "gitlab.example-group.data.analytics.guides._dir"
             },
-            "title": "guides",
+            "title": "Guides",
             "source": {
                 "sourceType": "NATIVE",
                 "externalUrl": "https://gitlab.example.com/example-group/data/analytics/-/tree/main/guides",
@@ -85,7 +90,7 @@
                 "state": "PUBLISHED"
             },
             "contents": {
-                "text": ""
+                "text": "# Guides\n\n* [Monthly active users](mau.md) - How MAU is counted.\n"
             },
             "created": {
                 "time": 1767225600000,
@@ -151,7 +156,7 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 }
             ]
@@ -259,14 +264,65 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "gitlab",
+                "gitlab_repo": "example-group/data/analytics",
+                "gitlab_branch": "main",
+                "gitlab_file_path": "metrics.md",
+                "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "gitlab.example-group.data.analytics.metrics",
+                "content_hash": "10756b9ad21592286bcba3bff27509d480adff7e4c85cafd08a791b207bd484b",
+                "source_content_hash": "8abff8b758687732bcbd5c371718392da3db095ca9530f57e3befb61fee4691a",
+                "extraction_algo_version": "2",
+                "gitlab_blob_sha": "f1b021227a02182b5d1984dd52f475f90188451d"
+            },
+            "title": "Metrics",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://gitlab.example.com/example-group/data/analytics/-/blob/main/metrics.md",
+                "externalId": "metrics.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "# Metrics\n\nEngagement metrics for the analytics product.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
+            }
         }
     },
     "systemMetadata": {
@@ -329,6 +385,24 @@
 },
 {
     "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:gitlab",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:gitlab,example-group/data/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
     "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.guides.mau-8ddb40f0f830c1d3",
     "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
@@ -336,6 +410,94 @@
         "json": {
             "platform": "urn:li:dataPlatform:gitlab",
             "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:gitlab,example-group/data/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "Analytics knowledge bundle",
+                    "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Metric Group"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a",
+    "changeType": "UPSERT",
+    "aspectName": "okfProperties",
+    "aspect": {
+        "json": {
+            "bundle": {
+                "location": "https://gitlab.example.com/example-group/data/analytics",
+                "rootPath": ".",
+                "okfVersion": "0.2"
+            },
+            "conceptId": "metrics",
+            "type": "Metric Group",
+            "description": "Product engagement metrics.",
+            "raw": "---\ntype: Metric Group\ntitle: Metrics\ndescription: Product engagement metrics.\n---\n",
+            "revision": {
+                "ref": "main",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "blobSha": "f1b021227a02182b5d1984dd52f475f90188451d"
+            }
         }
     },
     "systemMetadata": {
@@ -593,11 +755,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
@@ -705,11 +867,11 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
                 }
             ]
@@ -817,120 +979,12 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 },
                 {
-                    "id": "guides",
+                    "id": "Guides",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics.guides._dir-02b9793d265e3221"
-                }
-            ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "gitlab-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "gitlab-documents-golden"
-    }
-},
-{
-    "entityType": "document",
-    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.index-046ac7013bda3817",
-    "changeType": "UPSERT",
-    "aspectName": "documentInfo",
-    "aspect": {
-        "json": {
-            "customProperties": {
-                "import_source": "gitlab",
-                "gitlab_repo": "example-group/data/analytics",
-                "gitlab_branch": "main",
-                "gitlab_file_path": "index.md",
-                "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                "import_source_id": "gitlab.example-group.data.analytics.index",
-                "content_hash": "f508de285142d8aff109d44cd1c90b1520235e1c254f30a74561f1c1dd89ba4b",
-                "source_content_hash": "a088609cfb9a76190de426a31d2aa2d25b4ada2f36dc725611002db5b63c1188",
-                "extraction_algo_version": "2",
-                "gitlab_blob_sha": "f45872f0101a221b869987f6b2e63f9c3b89207b"
-            },
-            "title": "index.md",
-            "source": {
-                "sourceType": "NATIVE",
-                "externalUrl": "https://gitlab.example.com/example-group/data/analytics/-/blob/main/index.md",
-                "externalId": "index.md"
-            },
-            "status": {
-                "state": "PUBLISHED"
-            },
-            "contents": {
-                "text": "---\nokf_version: \"0.2\"\n---\n# Analytics knowledge bundle\n\n- [Monthly active users](guides/mau.md)\n"
-            },
-            "created": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            },
-            "lastModified": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            },
-            "parentDocument": {
-                "document": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
-            }
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "gitlab-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "gitlab-documents-golden"
-    }
-},
-{
-    "entityType": "document",
-    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.index-046ac7013bda3817",
-    "changeType": "UPSERT",
-    "aspectName": "dataPlatformInstance",
-    "aspect": {
-        "json": {
-            "platform": "urn:li:dataPlatform:gitlab",
-            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:gitlab,example-group/data/analytics)"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "gitlab-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "gitlab-documents-golden"
-    }
-},
-{
-    "entityType": "document",
-    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.index-046ac7013bda3817",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1767225600000,
-        "runId": "gitlab-documents-golden",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "gitlab-documents-golden"
-    }
-},
-{
-    "entityType": "document",
-    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.index-046ac7013bda3817",
-    "changeType": "UPSERT",
-    "aspectName": "browsePathsV2",
-    "aspect": {
-        "json": {
-            "path": [
-                {
-                    "id": "analytics",
-                    "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 }
             ]
         }
@@ -1037,10 +1091,61 @@
         "json": {
             "path": [
                 {
-                    "id": "analytics",
+                    "id": "Analytics knowledge bundle",
                     "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
                 }
             ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics.dau-2c0f11e606e83ca1",
+    "changeType": "UPSERT",
+    "aspectName": "documentInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "import_source": "gitlab",
+                "gitlab_repo": "example-group/data/analytics",
+                "gitlab_branch": "main",
+                "gitlab_file_path": "metrics/dau.md",
+                "gitlab_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "import_source_id": "gitlab.example-group.data.analytics.metrics.dau",
+                "content_hash": "469f85dee12c46ea14d4e9880c7019f7055b7a953c13617c00ef355e56fe0eba",
+                "source_content_hash": "901c1d71e123a9f4b502e1dab849b0b1fa1c0cddc23dc35ec2ba4be00f02d008",
+                "extraction_algo_version": "2",
+                "gitlab_blob_sha": "aec66a8c55e7df275b3530ce35a43f1c40edb59d"
+            },
+            "title": "Daily active users",
+            "source": {
+                "sourceType": "NATIVE",
+                "externalUrl": "https://gitlab.example.com/example-group/data/analytics/-/blob/main/metrics/dau.md",
+                "externalId": "metrics/dau.md"
+            },
+            "status": {
+                "state": "PUBLISHED"
+            },
+            "contents": {
+                "text": "# Definition\n\nDistinct users with at least one event in the UTC day.\n"
+            },
+            "created": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "lastModified": {
+                "time": 1767225600000,
+                "actor": "urn:li:corpuser:__ingestion"
+            },
+            "parentDocument": {
+                "document": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a"
+            }
         }
     },
     "systemMetadata": {
@@ -1058,6 +1163,116 @@
     "aspect": {
         "json": {
             "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics.dau-2c0f11e606e83ca1",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:gitlab",
+            "instance": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:gitlab,example-group/data/analytics)"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics.dau-2c0f11e606e83ca1",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics.dau-2c0f11e606e83ca1",
+    "changeType": "UPSERT",
+    "aspectName": "okfProperties",
+    "aspect": {
+        "json": {
+            "bundle": {
+                "location": "https://gitlab.example.com/example-group/data/analytics",
+                "rootPath": ".",
+                "okfVersion": "0.2"
+            },
+            "conceptId": "metrics/dau",
+            "type": "Metric",
+            "description": "Distinct users active in a UTC day.",
+            "raw": "---\ntype: Metric\ntitle: Daily active users\ndescription: Distinct users active in a UTC day.\n---\n",
+            "revision": {
+                "ref": "main",
+                "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "blobSha": "aec66a8c55e7df275b3530ce35a43f1c40edb59d"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics.dau-2c0f11e606e83ca1",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "Analytics knowledge bundle",
+                    "urn": "urn:li:document:gitlab.example-group.data.analytics._repo-7e8106bd86faa189"
+                },
+                {
+                    "id": "Metrics",
+                    "urn": "urn:li:document:gitlab.example-group.data.analytics.metrics-52eadc269b1caa3a"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1767225600000,
+        "runId": "gitlab-documents-golden",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "gitlab-documents-golden"
+    }
+},
+{
+    "entityType": "document",
+    "entityUrn": "urn:li:document:gitlab.example-group.data.analytics.metrics.dau-2c0f11e606e83ca1",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Metric"
+            ]
         }
     },
     "systemMetadata": {
