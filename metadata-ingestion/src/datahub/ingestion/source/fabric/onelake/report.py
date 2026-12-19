@@ -48,6 +48,7 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     notebook_runs_scanned: int = 0
     notebook_spark_sessions_scanned: int = 0
     notebook_spark_lineage_extracted: int = 0
+    pipeline_notebook_steps_found: int = 0
 
     # Filtered entities
     filtered_workspaces: LossyList[str] = field(default_factory=LossyList)
@@ -152,6 +153,9 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     def report_notebook_spark_session_scanned(self) -> None:
         """Increment Spark sessions inspected for plan-based lineage."""
         self.notebook_spark_sessions_scanned += 1
+
+    def report_pipeline_notebook_step_found(self) -> None:
+        self.pipeline_notebook_steps_found += 1
 
     def report_notebook_spark_lineage_extracted(self) -> None:
         """Record a notebook that produced lineage from its Spark plans."""

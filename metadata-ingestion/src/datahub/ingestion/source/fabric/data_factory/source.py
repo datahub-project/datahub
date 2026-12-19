@@ -41,6 +41,7 @@ from datahub.ingestion.source.fabric.common.sensitivity import (
     SensitivityLabelEmitter,
 )
 from datahub.ingestion.source.fabric.common.urn_generator import (
+    FABRIC_DATA_FACTORY_PLATFORM,
     FABRIC_ONELAKE_PLATFORM,
     make_activity_job_id,
     make_activity_job_urn,
@@ -94,7 +95,7 @@ from datahub.utilities.urns.data_process_instance_urn import (
 
 logger = logging.getLogger(__name__)
 
-PLATFORM = "fabric-data-factory"
+PLATFORM = FABRIC_DATA_FACTORY_PLATFORM
 
 # Earliest possible start date for activity run queries.
 # The Fabric queryActivityRuns API requires a lastUpdatedAfter timestamp;
