@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock
 
+import pydantic
 import pytest
 import yaml
 
@@ -10,11 +11,13 @@ from datahub.api.entities.structuredproperties.structuredproperties import (
     StructuredPropertySettings,
     TypeQualifierAllowedTypes,
 )
+from datahub.configuration.common import OperationalError
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     GenericAspectClass,
     PropertyValueClass,
     StructuredPropertyDefinitionClass,
+    StructuredPropertySettingsClass,
 )
 from datahub.specific.structured_property import StructuredPropertyPatchBuilder
 
@@ -66,6 +69,22 @@ def sample_yaml_file(tmp_path, sample_yaml_content):
 @pytest.fixture
 def mock_graph():
     return Mock(spec=DataHubGraph)
+
+
+def _aspects_by_class(*aspects):
+    """A get_aspect side_effect that returns the given aspect of the requested class."""
+    by_class = {type(aspect): aspect for aspect in aspects}
+    return lambda urn, aspect_type: by_class.get(aspect_type)
+
+
+def _emitted_settings(graph: Mock) -> StructuredPropertySettingsClass:
+    emitted = [
+        call.args[0].aspect
+        for call in graph.emit_mcp.call_args_list
+        if isinstance(call.args[0].aspect, StructuredPropertySettingsClass)
+    ]
+    assert len(emitted) == 1
+    return emitted[0]
 
 
 def test_structured_properties_basic_creation():
@@ -168,7 +187,7 @@ def test_structured_properties_from_datahub(mock_graph):
         ],
     )
 
-    mock_graph.get_aspect.return_value = mock_aspect
+    mock_graph.get_aspect.side_effect = _aspects_by_class(mock_aspect)
 
     props = StructuredProperties.from_datahub(
         mock_graph, "urn:li:structuredProperty:test_prop"
@@ -243,7 +262,7 @@ def test_structured_properties_list(mock_graph):
         valueType="urn:li:dataType:string",
         entityTypes=["urn:li:entityType:datahub.dataset"],
     )
-    mock_graph.get_aspect.return_value = mock_aspect
+    mock_graph.get_aspect.side_effect = _aspects_by_class(mock_aspect)
 
     props = list(StructuredProperties.list(mock_graph))
 
@@ -350,7 +369,7 @@ def test_structured_properties_version_from_datahub(mock_graph):
         version="v2",
     )
 
-    mock_graph.get_aspect.return_value = mock_aspect
+    mock_graph.get_aspect.side_effect = _aspects_by_class(mock_aspect)
 
     props = StructuredProperties.from_datahub(
         mock_graph, "urn:li:structuredProperty:test_prop_versioned"
@@ -503,3 +522,217 @@ def test_structured_property_patch_builder_combined_operations():
     # Verify version value
     version_op = next(op for op in patch_ops if op["path"] == "/version")
     assert version_op["value"] == "v2"
+
+
+@pytest.mark.parametrize(
+    "relationship_type",
+    ["reportsTo", "urn:li:relationshipType:reportsTo"],
+)
+def test_relationship_settings_in_generate_mcps(relationship_type):
+    props = StructuredProperties.model_validate(
+        {
+            "id": "manager",
+            "type": "urn",
+            "entity_types": ["corpuser"],
+            "structured_property_settings": {
+                "is_relationship": True,
+                "relationship_type": relationship_type,
+            },
+        }
+    )
+
+    settings_aspect = props.generate_mcps()[1].aspect
+    assert isinstance(settings_aspect, StructuredPropertySettingsClass)
+    assert settings_aspect.isRelationship is True
+    assert settings_aspect.relationshipType == "urn:li:relationshipType:reportsTo"
+
+
+def test_relationship_settings_default_to_not_a_relationship():
+    props = StructuredProperties(
+        id="plain",
+        type="string",
+        structured_property_settings=StructuredPropertySettings(is_hidden=True),
+    )
+
+    settings_aspect = props.generate_mcps()[1].aspect
+    assert isinstance(settings_aspect, StructuredPropertySettingsClass)
+    assert settings_aspect.isRelationship is False
+    assert settings_aspect.relationshipType is None
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"is_relationship": True},
+        {"relationship_type": "reportsTo"},
+        {"is_relationship": False, "relationship_type": "reportsTo"},
+        {"is_relationship": True, "relationship_type": "urn:li:corpuser:reportsTo"},
+    ],
+)
+def test_relationship_settings_validation(settings):
+    with pytest.raises(pydantic.ValidationError):
+        StructuredPropertySettings.model_validate(settings)
+
+
+def test_upsert_without_relationship_fields_sends_not_a_relationship(
+    tmp_path, mock_graph
+):
+    """upsert sends exactly what the YAML says: without relationship fields the
+    settings say isRelationship=false, and nothing is read from the server."""
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: manager
+  type: urn
+  entity_types:
+    - corpuser
+  structured_property_settings:
+    show_in_asset_summary: true
+"""
+    )
+
+    StructuredProperties.create(str(yaml_file), mock_graph)
+
+    mock_graph.get_aspect.assert_not_called()
+    emitted = _emitted_settings(mock_graph)
+    assert emitted.isRelationship is False
+    assert emitted.relationshipType is None
+    assert emitted.showInAssetSummary is True
+
+
+def test_upsert_immutable_relationship_error_gets_yaml_hint(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: manager
+  type: urn
+  structured_property_settings:
+    is_hidden: true
+"""
+    )
+    server_message = (
+        "structuredPropertySettings.isRelationship cannot be changed once set. "
+        "Create a new structured property instead."
+    )
+
+    def emit(mcp):
+        if isinstance(mcp.aspect, StructuredPropertySettingsClass):
+            raise OperationalError(
+                f"Unable to emit metadata to DataHub GMS: {server_message}",
+                {"message": server_message},
+            )
+
+    mock_graph.emit_mcp.side_effect = emit
+
+    with pytest.raises(OperationalError) as excinfo:
+        StructuredProperties.create(str(yaml_file), mock_graph)
+
+    assert server_message in excinfo.value.message
+    assert "is_relationship" in excinfo.value.message
+    assert "relationship_type" in excinfo.value.message
+    assert excinfo.value.info == {"message": server_message}
+
+
+def test_upsert_other_errors_are_unchanged(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text("- id: plain\n  type: string\n")
+    error = OperationalError("Unable to emit metadata to DataHub GMS", {})
+    mock_graph.emit_mcp.side_effect = error
+
+    with pytest.raises(OperationalError) as excinfo:
+        StructuredProperties.create(str(yaml_file), mock_graph)
+
+    assert excinfo.value is error
+
+
+def test_upsert_relationship_settings_from_yaml(tmp_path, mock_graph):
+    yaml_file = tmp_path / "properties.yaml"
+    yaml_file.write_text(
+        """
+- id: manager
+  type: urn
+  entity_types:
+    - corpuser
+  structured_property_settings:
+    is_relationship: true
+    relationship_type: reportsTo
+"""
+    )
+
+    StructuredProperties.create(str(yaml_file), mock_graph)
+
+    mock_graph.get_aspect.assert_not_called()
+    emitted = _emitted_settings(mock_graph)
+    assert emitted.isRelationship is True
+    assert emitted.relationshipType == "urn:li:relationshipType:reportsTo"
+
+
+def test_relationship_settings_round_trip_through_datahub(tmp_path, mock_graph):
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertyDefinitionClass(
+            qualifiedName="manager",
+            valueType="urn:li:dataType:datahub.urn",
+            entityTypes=["urn:li:entityType:datahub.corpuser"],
+        ),
+        StructuredPropertySettingsClass(
+            isRelationship=True,
+            relationshipType="urn:li:relationshipType:reportsTo",
+            showInAssetSummary=True,
+            hideInAssetSummaryWhenEmpty=True,
+            showInSearchFilters=True,
+        ),
+    )
+
+    props = StructuredProperties.from_datahub(
+        mock_graph, "urn:li:structuredProperty:manager"
+    )
+    yaml_file = tmp_path / "manager.yaml"
+    props.to_yaml(yaml_file)
+    with open(yaml_file) as f:
+        reloaded = StructuredProperties.model_validate(yaml.safe_load(f))
+
+    settings_aspect = reloaded.generate_mcps()[1].aspect
+    assert isinstance(settings_aspect, StructuredPropertySettingsClass)
+    assert settings_aspect.isRelationship is True
+    assert settings_aspect.relationshipType == "urn:li:relationshipType:reportsTo"
+    assert settings_aspect.showInAssetSummary is True
+    assert settings_aspect.hideInAssetSummaryWhenEmpty is True
+    assert settings_aspect.showInSearchFilters is True
+    assert settings_aspect.isHidden is False
+
+
+def test_from_datahub_relationship_without_type(mock_graph):
+    """Settings stored without a relationshipType still export, without the
+    relationship fields, instead of failing get/list."""
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertyDefinitionClass(
+            qualifiedName="legacy",
+            valueType="urn:li:dataType:datahub.urn",
+            entityTypes=["urn:li:entityType:datahub.corpuser"],
+        ),
+        StructuredPropertySettingsClass(isRelationship=True, isHidden=True),
+    )
+
+    props = StructuredProperties.from_datahub(
+        mock_graph, "urn:li:structuredProperty:legacy"
+    )
+
+    assert props.structured_property_settings is not None
+    assert props.structured_property_settings.is_hidden is True
+    assert props.structured_property_settings.is_relationship is None
+
+
+def test_from_datahub_without_settings(mock_graph):
+    mock_graph.get_aspect.side_effect = _aspects_by_class(
+        StructuredPropertyDefinitionClass(
+            qualifiedName="plain",
+            valueType="urn:li:dataType:datahub.string",
+            entityTypes=["urn:li:entityType:datahub.dataset"],
+        )
+    )
+
+    props = StructuredProperties.from_datahub(
+        mock_graph, "urn:li:structuredProperty:plain"
+    )
+
+    assert props.structured_property_settings is None
