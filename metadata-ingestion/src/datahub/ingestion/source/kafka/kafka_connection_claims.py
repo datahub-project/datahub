@@ -1,6 +1,6 @@
 """Connection claims for a Kafka cluster: every broker address a client may list."""
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from confluent_kafka.admin import ClusterMetadata
 
@@ -24,7 +24,8 @@ def build_kafka_connection_claims(
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
     addresses = [a.strip() for a in config.connection.bootstrap.split(",")]
     addresses.extend(
-        f"{broker.host}:{broker.port}" for broker in metadata.brokers.values()
+        _broker_address(broker.host, broker.port)
+        for broker in metadata.brokers.values()
     )
     fingerprints: Tuple[str, ...] = ()
     if metadata.cluster_id:
@@ -40,7 +41,15 @@ def build_kafka_connection_claims(
     claims: Dict[str, ConnectionClaim] = {}
     for address in addresses:
         key = make_connection_key(address, platform="kafka")
-        if key is not None and key.id not in claims:
+        if key is None:
+            # Not presenting a broker's key would release its claim on this run.
+            if not report.claims_incomplete:
+                report.claims_incomplete = (
+                    f"The broker address {address!r} could not be read, so no claim "
+                    "was released."
+                )
+            continue
+        if key.id not in claims:
             claims[key.id] = ConnectionClaim(
                 key=key,
                 instance=config.platform_instance,
@@ -48,3 +57,13 @@ def build_kafka_connection_claims(
                 fingerprints=fingerprints,
             )
     return drop_local_addresses(list(claims.values()), report)
+
+
+def _broker_address(host: Optional[str], port: int) -> str:
+    """host:port, with an IPv6 host bracketed so its port stays readable."""
+    # confluent_kafka declares the host as None until librdkafka fills it in; a
+    # missing host gives an address with no key, which marks the run incomplete.
+    host = host or ""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]:{port}"
+    return f"{host}:{port}"
