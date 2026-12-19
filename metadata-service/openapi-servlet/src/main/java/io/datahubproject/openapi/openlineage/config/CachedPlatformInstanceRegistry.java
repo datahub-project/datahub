@@ -54,7 +54,7 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
               conflicts.put(
                   key,
                   SnapshotPlatformInstanceRegistry.describeConflict(
-                      claim.getInstance(), claim.getClaimedBy(), uses(claim)));
+                      claim.getInstance(), claim.getResolvingClaimants(), uses(claim)));
           case RESOLVES -> byKey.put(key, new Claim(claim.getInstance(), claim.getEnv(), null));
           case RESOLVES_DISPUTED ->
               byKey.put(

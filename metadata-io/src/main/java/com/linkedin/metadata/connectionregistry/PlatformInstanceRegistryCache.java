@@ -18,10 +18,12 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -236,7 +238,45 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       }
       start = page.getNextStart();
     }
-    return List.copyOf(loaded.values());
+    return resolveAliases(List.copyOf(loaded.values()));
+  }
+
+  /**
+   * Gives each alias the current instance and env of the claim it names, so an alias follows a
+   * renamed instance. An alias whose target is missing, soft-deleted, of another platform or itself
+   * an alias resolves to nothing: it is left out, as an unclaimed connection would be.
+   */
+  @VisibleForTesting
+  @Nonnull
+  static List<Claim> resolveAliases(@Nonnull List<Claim> claims) {
+    Map<Urn, Claim> targets =
+        claims.stream()
+            .filter(c -> c.getAliasOf() == null)
+            .collect(Collectors.toMap(Claim::getUrn, c -> c, (a, b) -> a));
+    List<Claim> resolved = new ArrayList<>(claims.size());
+    for (Claim claim : claims) {
+      if (claim.getAliasOf() == null) {
+        resolved.add(claim);
+        continue;
+      }
+      Claim target = targets.get(claim.getAliasOf());
+      if (target == null || !Objects.equals(target.getPlatform(), claim.getPlatform())) {
+        log.debug("Alias {} names no live claim of its platform; leaving it out", claim.getUrn());
+        continue;
+      }
+      // An alias resolves exactly as its target does, whatever its own state: withdrawn,
+      // conflicted or disputed with it.
+      resolved.add(
+          claim.toBuilder()
+              .instance(target.getInstance())
+              .env(target.getEnv())
+              .state(target.getState())
+              .resolution(target.getResolution())
+              .conflicts(target.getConflicts())
+              .aliasTargetClaimedBy(target.getClaimedBy())
+              .build());
+    }
+    return List.copyOf(resolved);
   }
 
   private Map<Urn, List<EnvelopedAspect>> latest(Set<Urn> urns) {
@@ -283,6 +323,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
                 .toList())
         .resolution(resolution(info))
         .normalizerVersion(info.getNormalizerVersion())
+        .aliasOf(info.getAliasOf())
         .build();
   }
 
@@ -378,6 +419,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** The key rules version the claim was built with, or null when it was written by hand. */
     @Nullable Integer normalizerVersion;
 
+    /** The connection this one is another address of, or null for a claim of its own. */
+    @Nullable Urn aliasOf;
+
     /** The connection entity id: sha256 of platform | namespace. */
     public String getKey() {
       return urn.getId();
@@ -386,6 +430,21 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** Whether consumers use this claim's instance and env. */
     public boolean resolves() {
       return resolution == Resolution.RESOLVES || resolution == Resolution.RESOLVES_DISPUTED;
+    }
+
+    /**
+     * For an alias, the pipelines that hold its target's claim. Only describes the claim to
+     * consumers; it is kept apart from claimedBy so a pipeline's own lookup never lists an alias.
+     */
+    @Nullable List<String> aliasTargetClaimedBy;
+
+    /**
+     * The pipelines that hold the claim this connection resolves through: claimedBy, or for an
+     * alias its target's.
+     */
+    @Nonnull
+    public List<String> getResolvingClaimants() {
+      return aliasTargetClaimedBy != null ? aliasTargetClaimedBy : claimedBy;
     }
 
     /** Whether the pipeline is listed on this claim, as a claimant or as a conflict. */

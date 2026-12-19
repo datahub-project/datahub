@@ -1,20 +1,30 @@
 """Operator actions on the platform instance registry: list claims, explain how an
-address resolves, and take a pipeline off a claim. The `datahub platform-instance` CLI
+address resolves, take a pipeline off a claim, claim a server by hand, and make another
+address of a server an alias of its claim. The `datahub platform-instance` CLI
 is a thin layer over these; they return plain results and raise RegistryAdminError
 with a message fit to show the operator."""
 
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Dict, Iterator, List, Optional, Protocol, Sequence, Type
 
 import requests
 
 from datahub.emitter.mce_builder import Aspect
+from datahub.emitter.mce_builder import make_dataplatform_instance_urn
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.connection_registry.claims import (
+    HAND_BACK_PROPERTY,
+    ClaimPlan,
     Resolution as ClaimResolution,
+    Transition,
+    claim_manually,
     claimants,
     disagreeing,
     resolution as claim_resolution,
+    settle_claim,
+    write_versioned,
 )
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
@@ -31,6 +41,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
+    SystemMetadataClass,
 )
 from datahub.metadata.urns import DataPlatformInstanceUrn, DataPlatformUrn
 
@@ -60,6 +71,8 @@ class AdminGraph(Protocol):
     def release_platform_instance_pipeline(
         self, pipeline: str, connections: Optional[List[str]] = None
     ) -> Optional[PlatformInstanceRunResult]: ...
+
+    def hard_delete_entity(self, urn: str) -> object: ...
 
 
 class RegistryAdminError(Exception):
@@ -98,6 +111,8 @@ class ClaimRow:
     conflicts: Dict[str, Optional[str]] = field(default_factory=dict)
     # What consumers do with the claim, as GMS decides it for the snapshot.
     resolution: str = ClaimResolution.RESOLVES.value
+    # The connection this address is an alias of; it resolves to that claim's instance.
+    alias_of: Optional[str] = None
 
     @property
     def disputed(self) -> bool:
@@ -169,6 +184,7 @@ def claim_row(
         deleted=deleted,
         conflicts={p.pipeline: instance_id(p.instance) for p in disagreeing(info)},
         resolution=claim_resolution(info).value,
+        alias_of=info.aliasOf,
     )
 
 
@@ -213,11 +229,16 @@ def list_claims(
     stored = graph.get_platform_instance_claims(include_soft_deleted=include_deleted)
     if stored is None:
         raise RegistryAdminError(NO_REGISTRY)
+    by_urn = {claim.urn: claim.info for claim in stored}
     rows = []
     for claim in stored:
         if claim.removed and not include_deleted:
             continue
         row = claim_row(claim.urn, claim.info, deleted=claim.removed)
+        target = by_urn.get(row.alias_of) if row.alias_of else None
+        if target is not None:
+            # An alias has no conflicts of its own; GMS resolves it in its target's state.
+            row = replace(row, resolution=claim_resolution(target).value)
         if platform and row.platform != platform.lower():
             continue
         if claimed_by and claimed_by not in row.claimed_by + list(row.conflicts):
@@ -310,6 +331,12 @@ def _verdict(
             "The claim is soft-deleted: consumers ignore it and connectors do not "
             "recreate it. Hard-delete it to let the next run claim the address again."
         )
+    if claim is not None and claim.alias_of:
+        return (
+            f"This address is an alias of {claim.alias_of}, which resolves to nothing: "
+            "that claim is missing or soft-deleted, recipes disagree on its platform "
+            "instance, or GMS has not refreshed its claim cache yet."
+        )
     if claim is not None:
         return (
             "The claim is stored but not in the snapshot yet: GMS refreshes its claim "
@@ -362,3 +389,283 @@ def release_pipeline(
     if after is None:
         raise RegistryAdminError(f"The claim of {key.namespace} is gone.")
     return ReleaseResult(pipeline=pipeline, before=before, after=after)
+
+
+@dataclass(frozen=True)
+class AliasAdded:
+    namespace: str
+    target_namespace: str
+    # The target the address was an alias of before, when that changed.
+    previous_target: Optional[str] = None
+    # False when the address already was an alias of the target.
+    changed: bool = True
+
+
+@dataclass(frozen=True)
+class AliasRemoved:
+    namespace: str
+    target: str
+
+
+@dataclass(frozen=True)
+class ManualClaimMade:
+    namespace: str
+    instance_urn: Optional[str]
+    # The claim as stored after the write.
+    claim: DataPlatformConnectionInfoClass
+    # The claim a manual claim replaced, when recipes held it until now.
+    replaced: Optional[DataPlatformConnectionInfoClass] = None
+    # False when the same manual claim already existed.
+    changed: bool = True
+
+
+@dataclass(frozen=True)
+class ManualClaimRemoved:
+    namespace: str
+    # The manual claim that was removed.
+    removed: DataPlatformConnectionInfoClass
+    # The claim handed back to the recipes on it; None when none held it and it was
+    # deleted.
+    handed_back: Optional[DataPlatformConnectionInfoClass] = None
+    # Aliases of a deleted claim, which resolve to nothing until a recipe claims it.
+    orphaned_aliases: int = 0
+
+
+def _alias_key(address: str, platform: Optional[str]) -> ConnectionKey:
+    key = make_connection_key(address, platform)
+    if key is None:
+        raise RegistryAdminError(
+            f"No connection key can be built from {address!r}. Pass --platform for a "
+            "bare host."
+        )
+    return key
+
+
+def plan_alias(
+    key: ConnectionKey,
+    target_urn: str,
+    existing: Optional[DataPlatformConnectionInfoClass],
+) -> ClaimPlan:
+    """What making ``key`` an alias of ``target_urn`` does to the stored aspect."""
+    if existing is not None and not existing.aliasOf:
+        return ClaimPlan(
+            Transition.REJECTED,
+            rejected=(
+                f"{key.namespace} is claimed in its own right, for "
+                f"{instance_id(existing.instance) or 'no instance'} by "
+                f"{', '.join(claimants(existing)) or existing.origin}. An alias cannot "
+                "replace it."
+            ),
+        )
+    if existing is not None and existing.aliasOf == target_urn:
+        return ClaimPlan(Transition.NOTHING, unchanged=True)
+    alias = DataPlatformConnectionInfoClass(
+        platform=key.platform_urn,
+        connectionNamespace=key.namespace,
+        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+        aliasOf=target_urn,
+    )
+    return ClaimPlan(
+        Transition.CREATE if existing is None else Transition.MOVE, write=alias
+    )
+
+
+def _restore(graph: AdminGraph, urn: str, what: str) -> None:
+    try:
+        graph.emit_mcp(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=StatusClass(removed=False)
+            ),
+            emit_mode=EmitMode.SYNC_PRIMARY,
+        )
+    except OperationalError as e:
+        raise RegistryAdminError(f"DataHub refused {what}: {e}") from e
+
+
+def _is_removed(graph: AdminGraph, urn: str) -> bool:
+    status = graph.get_aspect(urn, StatusClass)
+    return status is not None and status.removed
+
+
+def add_alias(
+    graph: AdminGraph, address: str, target: str, platform: Optional[str]
+) -> AliasAdded:
+    """Makes ADDRESS resolve to whatever TARGET's claim resolves to."""
+    key = _alias_key(address, platform)
+    target_key = _alias_key(target, platform or key.platform)
+    if target_key.platform != key.platform:
+        raise RegistryAdminError(
+            f"{key.namespace} and {target_key.namespace} are different platforms."
+        )
+    if target_key.id == key.id:
+        raise RegistryAdminError(f"Both addresses normalize to {key.namespace}.")
+
+    target_info, _ = graph.get_aspect_with_version(
+        target_key.urn, DataPlatformConnectionInfoClass
+    )
+    if target_info is None:
+        raise RegistryAdminError(
+            f"{target_key.namespace} is not claimed. Name the address a connector "
+            "claimed: see `datahub platform-instance list`."
+        )
+    if target_info.aliasOf:
+        raise RegistryAdminError(
+            f"{target_key.namespace} is itself an alias of {target_info.aliasOf}; "
+            "name that connection instead."
+        )
+    if _is_removed(graph, target_key.urn):
+        raise RegistryAdminError(
+            f"The claim of {target_key.namespace} is soft-deleted."
+        )
+
+    restoring = _is_removed(graph, key.urn)
+    previous: List[Optional[str]] = []
+
+    def plan(existing: Optional[DataPlatformConnectionInfoClass]) -> ClaimPlan:
+        previous[:] = [existing.aliasOf if existing is not None else None]
+        return plan_alias(key, target_key.urn, existing)
+
+    # Written only if no connector claimed the address since it was read.
+    result = write_versioned(graph, key.urn, plan)
+    if result.plan.transition == Transition.REJECTED:
+        assert result.plan.rejected is not None
+        raise RegistryAdminError(result.plan.rejected)
+    if result.error is not None:
+        raise RegistryAdminError(
+            f"DataHub refused the alias: {result.error}"
+        ) from result.error
+    if restoring:
+        _restore(graph, key.urn, "the alias")
+    was = previous[0] if previous else None
+    if result.plan.unchanged and not restoring:
+        return AliasAdded(key.namespace, target_key.namespace, changed=False)
+    return AliasAdded(
+        key.namespace,
+        target_key.namespace,
+        previous_target=was if was is not None and was != target_key.urn else None,
+    )
+
+
+def remove_alias(
+    graph: AdminGraph, address: str, platform: Optional[str]
+) -> AliasRemoved:
+    key = _alias_key(address, platform)
+    existing, _ = graph.get_aspect_with_version(
+        key.urn, DataPlatformConnectionInfoClass
+    )
+    if existing is None:
+        raise RegistryAdminError(f"{key.namespace} has no claim.")
+    if not existing.aliasOf:
+        raise RegistryAdminError(
+            f"{key.namespace} is a claim, not an alias; this command only removes aliases."
+        )
+    # Hard-deleted, so a connector that later reaches the server here can claim it anew.
+    graph.hard_delete_entity(key.urn)
+    return AliasRemoved(key.namespace, existing.aliasOf)
+
+
+def claim_server(
+    graph: AdminGraph,
+    address: str,
+    instance: Optional[str],
+    env: Optional[str],
+    platform: Optional[str],
+) -> ManualClaimMade:
+    """Claims ADDRESS manually for INSTANCE (None: no instance)."""
+    key = connection_key(address, platform)
+    instance_urn = (
+        make_dataplatform_instance_urn(key.platform, instance) if instance else None
+    )
+    env = env.upper() if env else None
+    existing, _ = graph.get_aspect_with_version(
+        key.urn, DataPlatformConnectionInfoClass
+    )
+    if existing is not None and existing.aliasOf:
+        raise RegistryAdminError(
+            f"{key.namespace} is an alias of {existing.aliasOf}. Remove the alias "
+            "first with `datahub platform-instance alias remove`."
+        )
+    restoring = _is_removed(graph, key.urn)
+    # Decided by the same planner a recipe's run uses, and written only if no recipe
+    # changed the claim since it was read; a version conflict decides again.
+    result = claim_manually(graph, key, instance_urn, env)
+    plan = result.plan
+    if plan.transition == Transition.REJECTED:
+        raise RegistryAdminError(
+            f"{plan.rejected}. Run `datahub platform-instance unclaim` first."
+        )
+    if result.error is not None:
+        raise RegistryAdminError(
+            f"DataHub refused the claim: {result.error}"
+        ) from result.error
+    claim = result.written or existing
+    assert claim is not None
+    if plan.unchanged and not restoring:
+        return ManualClaimMade(key.namespace, instance_urn, claim, changed=False)
+    if restoring:
+        _restore(graph, key.urn, "to restore the claim")
+    replaced = (
+        existing if existing is not None and existing.origin != claim.origin else None
+    )
+    return ManualClaimMade(key.namespace, instance_urn, claim, replaced=replaced)
+
+
+def unclaim_server(
+    graph: AdminGraph, address: str, platform: Optional[str]
+) -> ManualClaimRemoved:
+    """Removes the manual claim at ADDRESS: hands it back to the recipes on it, or
+    deletes it when none holds it."""
+    key = connection_key(address, platform)
+    existing, version = graph.get_aspect_with_version(
+        key.urn, DataPlatformConnectionInfoClass
+    )
+    if existing is None:
+        raise RegistryAdminError(f"{key.namespace} has no claim.")
+    if existing.aliasOf:
+        raise RegistryAdminError(
+            f"{key.namespace} is an alias; remove it with "
+            "`datahub platform-instance alias remove`."
+        )
+    if existing.origin != DataPlatformConnectionClaimOriginClass.MANUAL:
+        raise RegistryAdminError(
+            f"{key.namespace} is claimed by "
+            f"{', '.join(claimants(existing)) or existing.origin}"
+            ", not manually. Use `datahub platform-instance release` to take a pipeline "
+            "off it."
+        )
+    if not claimants(existing):
+        # No recipe holds it, so there is nobody to hand it back to. A retired manual
+        # claim would block every recipe, so it is deleted.
+        graph.hard_delete_entity(key.urn)
+        aliases = [
+            c.urn
+            for c in graph.get_platform_instance_claims(include_soft_deleted=True) or []
+            if c.info.aliasOf == key.urn
+        ]
+        return ManualClaimRemoved(
+            key.namespace, existing, orphaned_aliases=len(aliases)
+        )
+
+    # Handed back in place: only the origin changes, so the recipes' claim, the
+    # conflicts and the servers each recipe read are kept, and established is settled
+    # as for any write. DataHub accepts a write that lowers a claim's precedence only
+    # when it is marked as this hand-back and changes nothing else.
+    handed_back = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
+    handed_back.origin = DataPlatformConnectionClaimOriginClass.CONNECTOR
+    settle_claim(handed_back, existing)
+    mcp = MetadataChangeProposalWrapper(
+        entityUrn=key.urn,
+        aspect=handed_back,
+        systemMetadata=SystemMetadataClass(properties={HAND_BACK_PROPERTY: "true"}),
+    )
+    # Refuses the write if a recipe changed the claim since it was read above.
+    mcp.headers = {"If-Version-Match": version}
+    try:
+        graph.emit_mcp(mcp, emit_mode=EmitMode.SYNC_PRIMARY)
+    except OperationalError as e:
+        raise RegistryAdminError(
+            f"DataHub refused to hand the claim of {key.namespace} back to "
+            f"{', '.join(claimants(existing))}: {e}. It is still claimed manually; run "
+            "unclaim again."
+        ) from e
+    return ManualClaimRemoved(key.namespace, existing, handed_back=handed_back)

@@ -114,7 +114,7 @@ public class PlatformInstanceSnapshots {
                     .platform(c.getPlatform())
                     .key(c.getKey())
                     .instance(c.getInstance())
-                    .claimedBy(c.getClaimedBy())
+                    .claimedBy(c.getResolvingClaimants())
                     .conflicts(c.getConflicts())
                     .build())
         .toList();

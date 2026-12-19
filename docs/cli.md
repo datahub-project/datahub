@@ -1480,6 +1480,34 @@ Ingestion privilege.
 datahub platform-instance release pg.internal --platform postgres --pipeline old_postgres_recipe
 ```
 
+`alias add` covers a consumer that reaches a claimed server through another address, such as a
+load balancer or a DNS alias that no recipe uses. The alias points at the server's claim and
+resolves to that claim's current instance and env, so it follows a renamed instance. A server
+can have any number of aliases. An alias cannot replace a claim a connector made, and cannot
+point at another alias. `alias remove` deletes an alias and leaves connector claims alone.
+
+```shell
+datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --platform postgres
+datahub platform-instance alias remove pg-lb.prod:5432 --platform postgres
+```
+
+Consumers see an alias once GMS refreshes its claim cache.
+
+`claim` makes a manual claim for a server: for one whose connector cannot reach DataHub, or one
+you know is right while recipes disagree on its instance. A manual claim outranks what recipes
+claim and resolves even when they disagree. `--no-instance` states that the server's datasets have
+no platform instance. Claiming a server a recipe already claimed keeps that recipe on the claim, as
+a claimant when it uses the same instance and as a conflict otherwise. A manual claim for another
+instance has to be removed first. `unclaim` removes a manual claim; the recipes that use its
+instance get it back as their own claim. If none does, the claim is removed and the next recipe to
+run claims the server again.
+
+```shell
+datahub platform-instance claim pg.internal --platform postgres --instance orders_prod --env PROD
+datahub platform-instance claim pg.internal --platform postgres --no-instance
+datahub platform-instance unclaim pg.internal --platform postgres
+```
+
 ### migrate
 
 The `migrate` group of commands allows you to perform certain kinds of migrations.
