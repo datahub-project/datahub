@@ -644,6 +644,7 @@ def _with_dialect_folding(
 # the platform may not reserve. A new remap is refused until it is listed here.
 _SAME_LANGUAGE_ALIASES: FrozenSet[str] = frozenset(
     {
+        "alloydb",
         "athena",
         "fabric-onelake",
         "fabricspark",

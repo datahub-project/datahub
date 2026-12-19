@@ -908,8 +908,8 @@
     "img_path": "img/logos/platforms/azure-event-hubs.svg"
   },
   "alloydb": {
-    "api_connector": true,
     "platform_type": "Database",
+    "connection_type": "Pull",
     "title": "AlloyDB for PostgreSQL",
     "description": "Fully managed PostgreSQL-compatible database service on Google Cloud designed for demanding enterprise workloads.",
     "img_path": "img/logos/platforms/alloydb.svg"

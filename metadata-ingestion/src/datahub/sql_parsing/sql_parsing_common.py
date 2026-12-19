@@ -76,7 +76,8 @@ def get_dialect_str(platform: str) -> str:
         # Without this, sqlglot has no "tidb" dialect and view/query lineage
         # parsing silently produces nothing.
         return "mysql, normalization_strategy = lowercase"
-    elif platform == "timescaledb":
+    elif platform_lower in {"timescaledb", "alloydb"}:
+        # Both are PostgreSQL underneath and have no sqlglot dialect of their own.
         return "postgres"
     else:
         return platform_lower
