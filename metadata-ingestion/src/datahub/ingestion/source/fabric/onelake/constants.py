@@ -22,3 +22,8 @@ FABRIC_SYSTEM_SCHEMAS: Tuple[str, ...] = (
     "sys",
     "queryinsights",
 )
+
+# Livy runtimeVersion prefix of a Python notebook session (e.g. "jupyter1.0").
+# Python notebooks run no Spark application, so the Spark monitoring API has
+# no SQL plans for them and answers 404 "unknown app".
+PYTHON_NOTEBOOK_RUNTIME_PREFIX = "jupyter"

@@ -27,7 +27,10 @@ from datahub.ingestion.source.fabric.common.pipeline_notebooks import (
     PIPELINE_CONTENT_PART,
 )
 from datahub.ingestion.source.fabric.common.utils import parse_iso_datetime
-from datahub.ingestion.source.fabric.onelake.constants import FABRIC_SYSTEM_SCHEMAS
+from datahub.ingestion.source.fabric.onelake.constants import (
+    FABRIC_SYSTEM_SCHEMAS,
+    PYTHON_NOTEBOOK_RUNTIME_PREFIX,
+)
 from datahub.ingestion.source.fabric.onelake.models import (
     FabricLakehouse,
     FabricTable,
@@ -455,6 +458,11 @@ class OneLakeClient(BaseFabricClient):
             application_id = data.get("sparkApplicationId")
             livy_id = data.get("livyId")
             if not application_id or not livy_id:
+                continue
+            runtime = data.get("runtimeVersion")
+            if isinstance(runtime, str) and runtime.lower().startswith(
+                PYTHON_NOTEBOOK_RUNTIME_PREFIX
+            ):
                 continue
             start = data.get("startDateTime")
             try:

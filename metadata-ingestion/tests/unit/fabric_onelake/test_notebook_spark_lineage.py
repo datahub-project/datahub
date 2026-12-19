@@ -275,6 +275,34 @@ def test_list_spark_sessions_filters_by_window_and_parses_fields() -> None:
     assert sessions[0].state == "Succeeded"
 
 
+def test_list_spark_sessions_skips_python_notebook_sessions() -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(  # type: ignore[method-assign]
+        return_value=_response(
+            {
+                "value": [
+                    {
+                        "sparkApplicationId": "app-spark",
+                        "livyId": "livy-spark",
+                        "runtimeVersion": "2.0",
+                    },
+                    {
+                        "sparkApplicationId": "app-python",
+                        "livyId": "livy-python",
+                        "runtimeVersion": "jupyter1.0",
+                    },
+                ]
+            }
+        )
+    )
+
+    sessions = client.list_notebook_spark_sessions(
+        "ws-1", "nb-1", datetime(2026, 10, 1, tzinfo=timezone.utc)
+    )
+
+    assert [s.application_id for s in sessions] == ["app-spark"]
+
+
 def test_get_spark_sql_plans_extracts_plan_descriptions() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
     client.get = MagicMock(  # type: ignore[method-assign]
