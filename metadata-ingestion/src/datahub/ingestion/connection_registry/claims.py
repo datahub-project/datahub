@@ -37,6 +37,7 @@ from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
 )
+from datahub.ingestion.connection_registry.resolver import uses
 from datahub.ingestion.graph.client import (
     ClaimedConnectionUrns,
     PlatformInstanceSnapshot,
@@ -49,9 +50,8 @@ from datahub.ingestion.source_report.ingestion_stage import (
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
-    DataPlatformConnectionConflictClass,
-    DataPlatformConnectionHolderClass,
     DataPlatformConnectionInfoClass,
+    DataPlatformConnectionParticipantClass,
     StatusClass,
 )
 from datahub.utilities.lossy_collections import LossyList
@@ -68,8 +68,6 @@ _AUTHORIZATION_STATUSES = (401, 403)
 _PRECEDENCE: Dict[ClaimOrigin, int] = {
     DataPlatformConnectionClaimOriginClass.MANUAL: 3,
     DataPlatformConnectionClaimOriginClass.CONNECTOR: 2,
-    DataPlatformConnectionClaimOriginClass.FINGERPRINT_MATCH: 2,
-    DataPlatformConnectionClaimOriginClass.LEGACY_MAP_IMPORT: 1,
 }
 
 
@@ -97,7 +95,7 @@ class ClaimsGraph(Protocol):
         self, platforms: Optional[Sequence[str]] = None
     ) -> Optional[PlatformInstanceSnapshot]: ...
 
-    def get_connections_claimed_by(
+    def get_claims_listing(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
     ) -> Optional[ClaimedConnectionUrns]: ...
 
@@ -226,11 +224,49 @@ def _precedence(origin: ClaimOrigin) -> int:
     return _PRECEDENCE.get(origin, 0)
 
 
+def claimants(info: DataPlatformConnectionInfoClass) -> List[str]:
+    """The pipelines that hold the claim: the participants on its instance."""
+    return [p.pipeline for p in info.participants if p.instance == info.instance]
+
+
+def disagreeing(
+    info: DataPlatformConnectionInfoClass,
+) -> List[DataPlatformConnectionParticipantClass]:
+    """The participants that reach the connection with another instance, or with none."""
+    return [p for p in info.participants if p.instance != info.instance]
+
+
+def _participant(
+    info: Optional[DataPlatformConnectionInfoClass], pipeline: str
+) -> Optional[DataPlatformConnectionParticipantClass]:
+    if info is None:
+        return None
+    return next((p for p in info.participants if p.pipeline == pipeline), None)
+
+
+def _identity(info: DataPlatformConnectionInfoClass) -> Set[str]:
+    """The claim's server: every identity its holders read."""
+    return {
+        fp
+        for p in info.participants
+        if p.instance == info.instance
+        for fp in p.fingerprints
+    }
+
+
+def server_identity(info: DataPlatformConnectionInfoClass) -> List[str]:
+    """The server a claim names: the fingerprints stated with a manual claim, otherwise
+    every identity its holders read."""
+    if info.origin == DataPlatformConnectionClaimOriginClass.MANUAL:
+        return list(info.fingerprints)
+    return sorted(_identity(info))
+
+
 def _is_only_claimant(existing: DataPlatformConnectionInfoClass, pipeline: str) -> bool:
     """Whether this pipeline is the only one presenting the stored claim. It may then
     move the claim to another instance: that is a recipe whose platform_instance
     changed, not two recipes that disagree."""
-    return set(existing.claimedBy) == {pipeline}
+    return set(claimants(existing)) == {pipeline}
 
 
 def _may_replace(
@@ -254,8 +290,8 @@ def is_disputed(info: DataPlatformConnectionInfoClass) -> bool:
     platform instance (no instance counts as one). Every run of those recipes warns;
     whether the claim still resolves is ``is_conflicted``. A manual claim is never
     disputed: it is how an operator pins a server the recipes disagree on."""
-    return info.origin != DataPlatformConnectionClaimOriginClass.MANUAL and any(
-        conflict.instance != info.instance for conflict in info.conflicts
+    return info.origin != DataPlatformConnectionClaimOriginClass.MANUAL and bool(
+        disagreeing(info)
     )
 
 
@@ -270,6 +306,46 @@ def is_conflicted(info: DataPlatformConnectionInfoClass) -> bool:
     )
 
 
+class Resolution(Enum):
+    """What consumers do with a claim. Computed here and by PlatformInstanceRegistryCache
+    on the server, both checked against the conflictRule block of
+    namespace_test_vectors.json, so every reader agrees."""
+
+    # Consumers use its instance (or no instance) and env.
+    RESOLVES = "RESOLVES"
+    # As RESOLVES, but a recipe disagrees; consumers say so when they use it.
+    RESOLVES_DISPUTED = "RESOLVES_DISPUTED"
+    # Recipes disagree and the claim does not resolve: consumers build URNs as with no
+    # claim, and can say why.
+    CONFLICTED = "CONFLICTED"
+    # The recipe that held it dropped its instance: it resolves like no claim.
+    WITHDRAWN = "WITHDRAWN"
+
+
+def resolution(info: DataPlatformConnectionInfoClass) -> Resolution:
+    if is_conflicted(info):
+        return Resolution.CONFLICTED
+    if (
+        info.instance is None
+        and info.state == DataPlatformConnectionClaimStateClass.RETIRED
+    ):
+        return Resolution.WITHDRAWN
+    if is_disputed(info):
+        return Resolution.RESOLVES_DISPUTED
+    return Resolution.RESOLVES
+
+
+def _connector_env(info: DataPlatformConnectionInfoClass) -> Optional[str]:
+    """A connector claim's env: the one every holder reported. Recipes that disagree
+    on env leave it unset, so consumers keep their own env instead of whichever recipe
+    ran first; it comes back once they agree. A claim with no instance was withdrawn
+    and carries none."""
+    if info.instance is None:
+        return None
+    envs = {p.env for p in info.participants if p.instance == info.instance}
+    return envs.pop() if len(envs) == 1 else None
+
+
 def settle_claim(
     info: DataPlatformConnectionInfoClass,
     previous: Optional[DataPlatformConnectionInfoClass],
@@ -277,17 +353,21 @@ def settle_claim(
     """Brings a claim about to be written into its canonical form, in place, and
     returns it. Every writer calls it, so what decides resolving lives here only:
 
-    - ``claimedBy`` and ``conflicts`` are sorted, and holders are the claimants' own.
-    - A connector claim's ``fingerprints`` are what its holders read; a manual claim
-      keeps the ones stated with it.
+    - ``participants`` are sorted, one per pipeline, the last entry winning.
+    - A connector claim's env is the one its holders agree on, and it states no
+      fingerprints: its server is what its holders read. A manual claim keeps the env
+      and fingerprints stated with it.
     - ``established``: a claim no recipe disagrees with is established. One that was
       established stays so while a pipeline that held it still does, which lets a holder
       move its own instance without a newcomer's disagreement switching the server off.
       A recipe that disagreed and takes the claim over while another still disagrees
       starts unestablished: its instance never resolved. A recipe that disagrees from a
       different server (no shared fingerprint) leaves no claim established."""
-    info.claimedBy = sorted(set(info.claimedBy))
-    info.conflicts = sorted(info.conflicts, key=lambda c: c.pipeline)
+    by_pipeline = {p.pipeline: p for p in info.participants}
+    info.participants = [by_pipeline[p] for p in sorted(by_pipeline)]
+    if info.origin != DataPlatformConnectionClaimOriginClass.MANUAL:
+        info.env = _connector_env(info)
+        info.fingerprints = []
     # A holder carries an established claim to a new instance only from an active claim.
     # A withdrawn claim (retired, no instance) lists its recipe and any recipe that used no
     # instance; neither held a resolving instance, so claiming one from there starts over.
@@ -295,26 +375,16 @@ def settle_claim(
         previous.instance == info.instance
         or (
             previous.state == DataPlatformConnectionClaimStateClass.ACTIVE
-            and bool(set(previous.claimedBy) & set(info.claimedBy))
+            and bool(set(claimants(previous)) & set(claimants(info)))
         )
     )
-    info.established = not any(c.instance != info.instance for c in info.conflicts) or (
+    others = disagreeing(info)
+    info.established = not others or (
         continuing and previous is not None and previous.established
     )
-    # The claim's server is what the pipelines still holding it read; a pipeline that
-    # left takes its identity with it.
-    info.holders = sorted(
-        (h for h in info.holders if h.pipeline in info.claimedBy),
-        key=lambda h: h.pipeline,
-    )
-    identity = {fp for h in info.holders for fp in h.fingerprints}
-    if info.origin != DataPlatformConnectionClaimOriginClass.MANUAL:
-        info.fingerprints = sorted(identity)
+    identity = _identity(info)
     if identity and any(
-        c.instance != info.instance
-        and c.fingerprints
-        and not set(c.fingerprints) & identity
-        for c in info.conflicts
+        p.fingerprints and not set(p.fingerprints) & identity for p in others
     ):
         # A pipeline that disagrees reads a different server behind the same address
         # (one Athena region endpoint for two AWS accounts, say), not the same server
@@ -324,54 +394,29 @@ def settle_claim(
     return info
 
 
-def _holder_fingerprints(
-    info: Optional[DataPlatformConnectionInfoClass],
-) -> Dict[str, List[str]]:
-    return {h.pipeline: list(h.fingerprints) for h in info.holders} if info else {}
-
-
-def _last_fingerprints(
-    info: Optional[DataPlatformConnectionInfoClass], pipeline: str
-) -> List[str]:
-    """The server this pipeline last reported on the claim, as a holder or as a
-    conflict. A run that cannot read its server keeps it, so a later split is still
-    seen."""
-    if info is None:
-        return []
-    for holder in info.holders:
-        if holder.pipeline == pipeline:
-            return list(holder.fingerprints)
-    for conflict in info.conflicts:
-        if conflict.pipeline == pipeline:
-            return list(conflict.fingerprints)
-    return []
-
-
-def _own_fingerprints(
-    info: Optional[DataPlatformConnectionInfoClass],
+def _with_participant(
+    existing: Optional[DataPlatformConnectionInfoClass],
     pipeline: str,
+    instance_urn: Optional[str],
+    env: Optional[str],
     read: Sequence[str],
-) -> List[str]:
-    """The server this run read, or the one it last reported when it could not read."""
-    return list(read) or _last_fingerprints(info, pipeline)
-
-
-def _holders(
-    claimed_by: Sequence[str], fingerprints: Dict[str, List[str]]
-) -> List[DataPlatformConnectionHolderClass]:
-    return [
-        DataPlatformConnectionHolderClass(
-            pipeline=p, fingerprints=sorted(fingerprints[p])
-        )
-        for p in sorted(claimed_by)
-        if p in fingerprints
-    ]
-
-
-def _is_listed(info: DataPlatformConnectionInfoClass, pipeline: str) -> bool:
-    return pipeline in info.claimedBy or any(
-        conflict.pipeline == pipeline for conflict in info.conflicts
+) -> List[DataPlatformConnectionParticipantClass]:
+    """The participants once this pipeline reports ``instance_urn``. A run that could
+    not read its server keeps the one it reported before, so a later split is still
+    seen."""
+    last = _participant(existing, pipeline)
+    fingerprints = sorted(read) or (list(last.fingerprints) if last else [])
+    others = (
+        [p for p in existing.participants if p.pipeline != pipeline] if existing else []
     )
+    return others + [
+        DataPlatformConnectionParticipantClass(
+            pipeline=pipeline,
+            instance=instance_urn,
+            env=env,
+            fingerprints=fingerprints,
+        )
+    ]
 
 
 def _instance_urn(claim: ConnectionClaim) -> Optional[str]:
@@ -382,167 +427,78 @@ def _instance_urn(claim: ConnectionClaim) -> Optional[str]:
     )
 
 
-@dataclass
-class _Listing:
-    """Who is on a claim once it says a given instance."""
-
-    claimed_by: Set[str]
-    conflicts: List[DataPlatformConnectionConflictClass]
-    # The server each claimant read.
-    servers: Dict[str, List[str]]
-    # A pipeline that used the instance joined on another env than the claim's.
-    joined_on_other_env: bool
-
-
-def _repartition(
-    existing: Optional[DataPlatformConnectionInfoClass],
-    instance_urn: Optional[str],
-    env: Optional[str],
-    mover: Optional[str],
-) -> _Listing:
-    """The pipelines listed on ``existing`` once it says ``instance_urn``. Claimants
-    stay claimants if the instance is unchanged; pipelines listed as using that instance
-    join them; everyone else is a conflict, with the instance and server they used. The
-    server each pipeline read moves with it. ``mover``, the pipeline making this write,
-    is left out: the caller adds it where it belongs."""
-    same = existing is not None and existing.instance == instance_urn
-    previous_servers = _holder_fingerprints(existing)
-    listing = _Listing(
-        claimed_by=set(existing.claimedBy) - {mover or ""}
-        if existing is not None and same
-        else set(),
-        conflicts=[],
-        servers=dict(previous_servers) if same else {},
-        joined_on_other_env=False,
-    )
-    if existing is None:
-        return listing
-    for conflict in existing.conflicts:
-        if conflict.pipeline == mover:
-            continue
-        if conflict.instance == instance_urn:
-            listing.claimed_by.add(conflict.pipeline)
-            listing.servers[conflict.pipeline] = list(conflict.fingerprints)
-            listing.joined_on_other_env |= conflict.env != env
-        else:
-            listing.conflicts.append(conflict)
-    if not same:
-        # Pipelines that held the old instance and do not move with it now disagree. A
-        # connector only moves a claim it alone holds or a withdrawn one; a manual claim
-        # moves whatever recipes hold it.
-        listed = {c.pipeline for c in listing.conflicts}
-        for holder in existing.claimedBy:
-            if holder != mover and holder not in listed:
-                listing.conflicts.append(
-                    DataPlatformConnectionConflictClass(
-                        pipeline=holder,
-                        instance=existing.instance,
-                        env=existing.env,
-                        fingerprints=sorted(previous_servers.get(holder, [])),
-                    )
-                )
-    return listing
-
-
 def _claim_for(
     key: ConnectionKey,
     instance_urn: Optional[str],
-    env: Optional[str],
     existing: Optional[DataPlatformConnectionInfoClass],
-    pipeline: Optional[str],
-    fingerprints: Sequence[str],
+    participants: List[DataPlatformConnectionParticipantClass],
     origin: ClaimOrigin,
+    *,
+    manual_env: Optional[str] = None,
+    stated: Sequence[str] = (),
     state: Union[
         str, DataPlatformConnectionClaimStateClass
     ] = DataPlatformConnectionClaimStateClass.ACTIVE,
 ) -> DataPlatformConnectionInfoClass:
-    """The settled claim that says ``instance_urn`` once ``pipeline`` (None for a
-    manual write) presents it with the server it read. The one builder behind every
-    transition that changes who is listed."""
-    listing = _repartition(existing, instance_urn, env, pipeline)
-    if pipeline is not None:
-        listing.claimed_by.add(pipeline)
-        own = _own_fingerprints(existing, pipeline, fingerprints)
-        if own:
-            listing.servers[pipeline] = own
-    manual = origin == DataPlatformConnectionClaimOriginClass.MANUAL
-    # A pipeline that joins the claim on another env, or an env the claim never recorded,
-    # disagrees on env: the claim's env is cleared, as for recipes that claim together.
-    # An operator's manual claim states its env; recipes that join it do not clear it.
-    if listing.joined_on_other_env and not manual:
-        env = None
+    """The settled claim that says ``instance_urn`` with these participants. Re-confirming
+    a claim never lowers its precedence: a manual claim a connector agrees with stays a
+    manual claim, with the env and fingerprints stated with it."""
     same = existing is not None and existing.instance == instance_urn
-    if existing is not None and same:
-        if env != existing.env and not _may_replace(existing, pipeline, origin):
-            env = None
-        # Re-confirming a claim never lowers its precedence: a manual claim that a
-        # connector agrees with stays a manual claim.
-        if _precedence(existing.origin) > _precedence(origin):
-            origin = existing.origin
-    stated: List[str] = []
-    if origin == DataPlatformConnectionClaimOriginClass.MANUAL:
-        if pipeline is not None and existing is not None and same:
-            # A connector confirming a manual claim does not rewrite what was stated.
-            stated = list(existing.fingerprints)
-        else:
-            stated = sorted(fingerprints)
+    env = manual_env
+    fingerprints = sorted(stated)
+    if (
+        existing is not None
+        and same
+        and _precedence(existing.origin) > _precedence(origin)
+    ):
+        origin = existing.origin
+        env = existing.env
+        fingerprints = list(existing.fingerprints)
     return settle_claim(
         DataPlatformConnectionInfoClass(
             platform=key.platform_urn,
             connectionNamespace=key.namespace,
             instance=instance_urn,
             env=env,
-            claimedBy=sorted(listing.claimed_by),
-            conflicts=listing.conflicts,
+            participants=participants,
             origin=origin,
             state=state,
-            fingerprints=stated,
-            holders=_holders(sorted(listing.claimed_by), listing.servers),
+            fingerprints=fingerprints,
             normalizerVersion=NORMALIZER_VERSION,
         ),
         existing,
     )
 
 
-def _with_conflict(
+def _listed_as(
     existing: DataPlatformConnectionInfoClass,
     pipeline: str,
     instance_urn: Optional[str],
     env: Optional[str],
-    fingerprints: Sequence[str] = (),
+    read: Sequence[str],
 ) -> DataPlatformConnectionInfoClass:
-    """The stored claim with this pipeline listed as using another instance (or none)
-    instead of presenting the claim's. What the claim says is unchanged. The conflict
-    records the server this pipeline read, so a different server behind the same
-    address is told apart from the same server under another name."""
-    conflicted = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
-    conflicted.claimedBy = [p for p in existing.claimedBy if p != pipeline]
-    conflicted.conflicts = [c for c in existing.conflicts if c.pipeline != pipeline] + [
-        DataPlatformConnectionConflictClass(
-            pipeline=pipeline,
-            instance=instance_urn,
-            env=env,
-            fingerprints=sorted(_own_fingerprints(existing, pipeline, fingerprints)),
-        )
-    ]
-    return settle_claim(conflicted, existing)
+    """The stored claim with this pipeline reporting ``instance_urn``; what the claim
+    says is unchanged. The participant records the server this pipeline read, so a
+    different server behind the same address is told apart from the same server under
+    another name."""
+    listed = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
+    listed.participants = _with_participant(existing, pipeline, instance_urn, env, read)
+    return settle_claim(listed, existing)
 
 
 def without_pipeline(
     existing: DataPlatformConnectionInfoClass, pipeline: str
 ) -> Optional[DataPlatformConnectionInfoClass]:
     """The claim once ``pipeline`` stops presenting it; None if it is not listed."""
-    if not _is_listed(existing, pipeline):
+    if _participant(existing, pipeline) is None:
         return None
     released = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
-    released.claimedBy = [p for p in existing.claimedBy if p != pipeline]
-    # A pipeline that stops presenting the connection no longer disagrees with it.
-    released.conflicts = [c for c in existing.conflicts if c.pipeline != pipeline]
+    released.participants = [p for p in existing.participants if p.pipeline != pipeline]
     # A manual claim stays active when the connectors that confirmed it move on:
     # a retired claim can be taken over at any precedence, which would undo a
     # decision made by hand.
     if (
-        not released.claimedBy
+        not claimants(released)
         and existing.origin != DataPlatformConnectionClaimOriginClass.MANUAL
     ):
         released.state = DataPlatformConnectionClaimStateClass.RETIRED
@@ -550,19 +506,14 @@ def without_pipeline(
 
 
 def _describe_conflict(info: DataPlatformConnectionInfoClass) -> str:
-    claimants = ", ".join(info.claimedBy) or "no pipeline"
-    others = "; ".join(
-        f"{c.pipeline} uses {c.instance or 'no instance'}" for c in info.conflicts
-    )
+    holders = ", ".join(claimants(info)) or "no pipeline"
+    others = "; ".join(uses(p.pipeline, p.instance) for p in disagreeing(info))
     outcome = (
         "not resolved"
         if is_conflicted(info)
         else f"still resolves to {info.instance or 'no instance'}"
     )
-    return (
-        f"{info.connectionNamespace}: {claimants} uses "
-        f"{info.instance or 'no instance'}; {others} ({outcome})"
-    )
+    return f"{info.connectionNamespace}: {uses(holders, info.instance)}; {others} ({outcome})"
 
 
 class Transition(Enum):
@@ -588,7 +539,7 @@ class Transition(Enum):
     AGREE = "agree"
     # A run without an instance on the claim it alone holds: retired with no instance.
     WITHDRAW = "withdraw"
-    # A run without an instance on a manual or legacy claim: it stops holding it.
+    # A run without an instance on a manual claim: it stops holding it.
     DROP_OUT = "drop_out"
     # This pipeline no longer presents the claim: taken off it.
     RELEASE = "release"
@@ -655,9 +606,13 @@ def _another_server_on_the_instance(
     identity. Checked on the claim as written, so the run that moves a claim onto
     another server's instance is warned too. The only holder pointing the address at a
     new server is not a second server."""
-    servers = _holder_fingerprints(desired)
-    own = set(servers.get(pipeline, []))
-    others = [set(fps) for p, fps in servers.items() if p != pipeline and fps]
+    servers = {
+        p.pipeline: set(p.fingerprints)
+        for p in desired.participants
+        if p.instance == desired.instance
+    }
+    own = servers.get(pipeline, set())
+    others = [fps for p, fps in servers.items() if p != pipeline and fps]
     if not own or all(own & other for other in others):
         return None
     return f"{claim.key.namespace}: {desired.instance or 'no instance'}"
@@ -672,27 +627,28 @@ def plan_connector_claim(
     if claim.instance is None:
         return _plan_without_instance(claim, existing, pipeline)
     connector = DataPlatformConnectionClaimOriginClass.CONNECTOR
-    desired = _claim_for(
-        claim.key,
-        _instance_urn(claim),
-        claim.env,
-        existing,
-        pipeline,
-        claim.fingerprints,
-        connector,
-    )
+    instance_urn = _instance_urn(claim)
     if existing is None:
-        return _plan(Transition.CREATE, None, desired)
-    if existing.instance != desired.instance and not _may_replace(
+        created = _claim_for(
+            claim.key,
+            instance_urn,
+            None,
+            _with_participant(
+                None, pipeline, instance_urn, claim.env, claim.fingerprints
+            ),
+            connector,
+        )
+        return _plan(Transition.CREATE, None, created)
+    if existing.instance != instance_urn and not _may_replace(
         existing, pipeline, connector
     ):
         if _precedence(existing.origin) == _precedence(connector):
             # Another recipe claims this server for another instance. This pipeline is
-            # listed as a conflict and warned. An established claim keeps resolving,
+            # listed as disagreeing and warned. An established claim keeps resolving,
             # since consumers already use its instance; one that never resolved stays
             # off until the recipes agree.
-            listed = _with_conflict(
-                existing, pipeline, desired.instance, claim.env, claim.fingerprints
+            listed = _listed_as(
+                existing, pipeline, instance_urn, claim.env, claim.fingerprints
             )
             return _plan(Transition.CONFLICT, existing, listed)
         # The server would reject it too; deciding first gives a clearer report. This
@@ -703,43 +659,52 @@ def plan_connector_claim(
             Transition.REJECTED,
             rejected=f"{claim.key.namespace}: already claimed for "
             f"{existing.instance or 'no instance'} ({existing.origin}); this recipe "
-            f"claims {desired.instance or 'no instance'}",
-            release_after=pipeline in existing.claimedBy,
+            f"claims {instance_urn or 'no instance'}",
+            release_after=pipeline in claimants(existing),
         )
+    desired = _claim_for(
+        claim.key,
+        instance_urn,
+        existing,
+        _with_participant(
+            existing, pipeline, instance_urn, claim.env, claim.fingerprints
+        ),
+        connector,
+    )
     # Resolving is unchanged by a second server: consumers get the instance both recipes
     # emit. The recipes' own tables already collide under it, which only they can fix.
     shared_instance = _another_server_on_the_instance(claim, desired, pipeline)
-    outranked_by = existing.instance == desired.instance and _precedence(
-        existing.origin
-    ) > _precedence(connector)
-    if outranked_by and (
-        desired.env != existing.env or desired.state != existing.state
-    ):
-        # The server would accept the write (the higher origin is carried forward), but
-        # it would clear the env or reactivate a claim someone retired by hand.
-        return _plan(
-            Transition.OUTRANKED,
-            existing,
-            None,
-            outranked=f"{claim.key.namespace}: {existing.origin} claim for "
-            f"{existing.instance or 'no instance'} is {existing.state} with env "
-            f"{existing.env}; this recipe uses env {claim.env}",
-            shared_instance=shared_instance,
-        )
     outranked: Optional[str] = None
     env_conflict: Optional[str] = None
-    if desired.env != claim.env and outranked_by:
-        outranked = (
-            f"{claim.key.namespace}: {existing.origin} claim for "
-            f"{existing.instance or 'no instance'} has env {existing.env}; this "
-            f"recipe uses env {claim.env}"
-        )
+    if existing.instance == instance_urn and _precedence(existing.origin) > _precedence(
+        connector
+    ):
+        if (
+            existing.env is not None and claim.env != existing.env
+        ) or existing.state != desired.state:
+            # Joining it would list this recipe against an env the operator stated, or
+            # reactivate a claim someone retired by hand: it is left as it is.
+            return _plan(
+                Transition.OUTRANKED,
+                existing,
+                None,
+                outranked=f"{claim.key.namespace}: {existing.origin} claim for "
+                f"{existing.instance or 'no instance'} is {existing.state} with env "
+                f"{existing.env}; this recipe uses env {claim.env}",
+                shared_instance=shared_instance,
+            )
+        if claim.env != existing.env:
+            outranked = (
+                f"{claim.key.namespace}: {existing.origin} claim for "
+                f"{existing.instance or 'no instance'} has env {existing.env}; this "
+                f"recipe uses env {claim.env}"
+            )
     elif desired.env != claim.env:
         env_conflict = (
             f"{claim.key.namespace}: env cleared; this recipe uses {claim.env}"
         )
     transition = (
-        Transition.JOIN if existing.instance == desired.instance else Transition.MOVE
+        Transition.JOIN if existing.instance == instance_urn else Transition.MOVE
     )
     return _plan(
         transition,
@@ -759,50 +724,45 @@ def _plan_without_instance(
     """For an address this run reaches without a platform instance. A claim this
     pipeline alone presents is retired with no instance: consumers stop resolving the
     old instance, and any recipe may claim the address. On a connector claim other
-    recipes make, the pipeline is listed as a conflict, since no instance is a choice
+    recipes make, the pipeline is listed as disagreeing, since no instance is a choice
     too; the claim keeps resolving only if it is established. From a manual claim the
     pipeline only drops out. Nothing is created."""
     if existing is None:
         return ClaimPlan(Transition.NOTHING)
     connector = DataPlatformConnectionClaimOriginClass.CONNECTOR
+    participants = _with_participant(
+        existing, pipeline, None, claim.env, claim.fingerprints
+    )
     if existing.instance is None:
         # The claim already says no instance; this pipeline agrees with it and is listed
-        # with it, so a recipe that later takes the claim over lists this one as a
-        # conflict instead of forgetting it.
+        # with it, so a recipe that later takes the claim over lists this one as
+        # disagreeing instead of forgetting it.
         agreed = _claim_for(
             claim.key,
             None,
-            existing.env,
             existing,
-            pipeline,
-            claim.fingerprints,
+            participants,
             connector,
-            existing.state,
+            state=existing.state,
         )
         return _plan(Transition.AGREE, existing, agreed)
     if _precedence(existing.origin) > _precedence(connector):
         return ClaimPlan(
-            Transition.DROP_OUT, release_after=pipeline in existing.claimedBy
+            Transition.DROP_OUT, release_after=pipeline in claimants(existing)
         )
     if _is_only_claimant(existing, pipeline):
         # Pipelines already listed as using no instance agree with the withdrawn claim,
-        # so they join it rather than drop off it.
+        # so they hold it with this one rather than drop off it.
         withdrawn = _claim_for(
             claim.key,
             None,
-            None,
             existing,
-            pipeline,
-            claim.fingerprints,
+            participants,
             connector,
-            DataPlatformConnectionClaimStateClass.RETIRED,
+            state=DataPlatformConnectionClaimStateClass.RETIRED,
         )
         return _plan(Transition.WITHDRAW, existing, withdrawn)
-    if _precedence(existing.origin) < _precedence(connector):
-        return ClaimPlan(
-            Transition.DROP_OUT, release_after=pipeline in existing.claimedBy
-        )
-    listed = _with_conflict(existing, pipeline, None, None, claim.fingerprints)
+    listed = _listed_as(existing, pipeline, None, claim.env, claim.fingerprints)
     return _plan(Transition.CONFLICT, existing, listed)
 
 
@@ -814,10 +774,10 @@ def plan_manual_claim(
     fingerprints: Sequence[str] = (),
 ) -> ClaimPlan:
     """What a manual claim of ``key`` for ``instance_urn`` (None: no instance) does.
-    The pipelines on a claim it replaces are kept: those that use the instance stay
-    claimants and the others become conflicts, so the claim can be handed back to them.
-    Its fingerprints are those stated with it. An active manual claim is only replaced
-    after it is removed."""
+    The pipelines on a claim it replaces are kept, with what they reported: those that
+    use the instance hold it and the others disagree, so the claim can be handed back
+    to them. Its fingerprints are those stated with it. An active manual claim is only
+    replaced after it is removed."""
     if existing is not None and (
         existing.origin == DataPlatformConnectionClaimOriginClass.MANUAL
         and existing.state == DataPlatformConnectionClaimStateClass.ACTIVE
@@ -834,11 +794,11 @@ def plan_manual_claim(
     desired = _claim_for(
         key,
         instance_urn,
-        env,
         existing,
-        None,
-        fingerprints,
+        list(existing.participants) if existing else [],
         DataPlatformConnectionClaimOriginClass.MANUAL,
+        manual_env=env,
+        stated=fingerprints,
     )
     if existing is None:
         return _plan(Transition.CREATE, None, desired)
@@ -957,6 +917,156 @@ def _release_when_disabled(ctx: PipelineContext, report: _ClaimingSourceReport) 
         )
 
 
+@dataclass(frozen=True)
+class _Notice:
+    """One report entry a claiming run raises when a ConnectionClaimReport field is set."""
+
+    field: str
+    warning: bool
+    title: LiteralString
+    message: LiteralString
+
+
+# In the order the run reports them.
+_NOTICES: Tuple[_Notice, ...] = (
+    _Notice(
+        "claims_failed",
+        warning=True,
+        title="Platform instance claim failed",
+        message=(
+            "A connection claim could not be built, written or retired, so "
+            "consumers may not resolve this connector's platform instance. The context "
+            "has the error for each claim."
+        ),
+    ),
+    _Notice(
+        "claims_unauthorized",
+        warning=True,
+        title="Platform instance claim not authorized",
+        message=(
+            "DataHub refused a connection claim for lack of permission. Check "
+            "that the ingestion token may read and edit dataPlatformConnection entities."
+        ),
+    ),
+    _Notice(
+        "claims_not_readable",
+        warning=False,
+        title="Platform instance claims may not be readable",
+        message=(
+            "The ingestion token may read only some dataPlatformConnection "
+            "entities, so claims of this pipeline that it cannot read are not released "
+            "or retired. Grant the token READ on all of them to retire every claim this "
+            "pipeline no longer presents."
+        ),
+    ),
+    _Notice(
+        "claims_incomplete",
+        warning=False,
+        title="Platform instance claims incomplete",
+        message=(
+            "Some addresses could not be read, so this run claimed what it "
+            "could and retired nothing."
+        ),
+    ),
+    _Notice(
+        "addresses_without_instance",
+        warning=False,
+        title="Platform instance not claimed without an instance",
+        message=(
+            "This recipe sets no platform_instance, so its connections were "
+            "not claimed: consumers keep building URNs without one. Where another "
+            "recipe claims the same server with an instance, this recipe is listed as "
+            "disagreeing with that claim."
+        ),
+    ),
+    _Notice(
+        "claims_skipped",
+        warning=False,
+        title="Platform instance claims skipped",
+        message=("This run did not claim its connections."),
+    ),
+    _Notice(
+        "claims_conflicted",
+        warning=True,
+        title="Platform instance differs between recipes",
+        message=(
+            "Recipes ingest this server with different platform instances (no "
+            "instance counts as one). A server should have one platform instance: give "
+            "every recipe that ingests it the same one, or pin it with a manual claim. "
+            "Until then the claim keeps the instance consumers already resolve it to, "
+            "so the other recipe's tables are not matched. If the recipe that claimed "
+            "first is the wrong one, fix or remove it; a claim that never resolved "
+            "stays off and consumers build URNs as they would without the registry. See "
+            "https://docs.datahub.com/docs/platform-instances/"
+        ),
+    ),
+    _Notice(
+        "claims_rejected",
+        warning=True,
+        title="Platform instance claim rejected",
+        message=(
+            "This connection is claimed by hand for a different platform "
+            "instance. Consumers keep resolving to that claim."
+        ),
+    ),
+    _Notice(
+        "claims_outranked",
+        warning=True,
+        title="Platform instance claim left as made by hand",
+        message=(
+            "This connection is claimed for the same platform instance by hand "
+            "(or by a higher-precedence origin) with a different env, or that claim is "
+            "retired. This run left its env and state as they are; edit the claim to "
+            "change them."
+        ),
+    ),
+    _Notice(
+        "claims_env_conflicts",
+        warning=True,
+        title="Platform instance claim env differs",
+        message=(
+            "This connection is claimed for the same platform instance by "
+            "recipes with different envs, so the claim carries no env and consumers "
+            "keep their own."
+        ),
+    ),
+    _Notice(
+        "claims_shared_instance",
+        warning=True,
+        title="Two servers use the same platform instance",
+        message=(
+            "This connection's claim is held by another recipe whose server has "
+            "a different identity, for the same platform instance. Both servers' tables "
+            "share that instance, so tables with the same name and env overwrite each "
+            "other. "
+            "Give each server its own platform_instance. See "
+            "https://docs.datahub.com/docs/platform-instances/"
+        ),
+    ),
+    _Notice(
+        "claims_deleted",
+        warning=True,
+        title="Platform instance claim deleted",
+        message=(
+            "This connection's claim was soft-deleted, so consumers no longer "
+            "resolve its platform instance. The connector does not claim it again: "
+            "restore it, or hard-delete it so the next run claims it anew."
+        ),
+    ),
+    _Notice(
+        "addresses_not_claimed",
+        warning=True,
+        title="Platform instance claim skipped for an address",
+        message=(
+            "This connection was not claimed, so consumers do not resolve its "
+            "platform instance. A localhost or loopback address means a different "
+            "server on every machine; connect through the server's network name to "
+            "claim it. Any other address listed could not be read as a host and port."
+        ),
+    ),
+)
+
+
 def _claim_and_report(
     ctx: PipelineContext,
     report: _ClaimingSourceReport,
@@ -977,117 +1087,13 @@ def _claim_and_report(
         claim_connections(
             ctx.graph, claims, claims_report, pipeline_name=ctx.pipeline_name
         )
-    if claims_report.claims_failed:
-        report.warning(
-            title="Platform instance claim failed",
-            message="A connection claim could not be built, written or retired, so "
-            "consumers may not resolve this connector's platform instance. The context "
-            "has the error for each claim.",
-            context=str(list(claims_report.claims_failed)),
-        )
-    if claims_report.claims_unauthorized:
-        report.warning(
-            title="Platform instance claim not authorized",
-            message="DataHub refused a connection claim for lack of permission. Check "
-            "that the ingestion token may read and edit dataPlatformConnection entities.",
-            context=str(list(claims_report.claims_unauthorized)),
-        )
-    if claims_report.claims_not_readable:
-        report.info(
-            title="Platform instance claims may not be readable",
-            message="The ingestion token may read only some dataPlatformConnection "
-            "entities, so claims of this pipeline that it cannot read are not released "
-            "or retired. Grant the token READ on all of them to retire every claim this "
-            "pipeline no longer presents.",
-            context=claims_report.claims_not_readable,
-        )
-    if claims_report.claims_incomplete:
-        report.info(
-            title="Platform instance claims incomplete",
-            message="Some addresses could not be read, so this run claimed what it "
-            "could and retired nothing.",
-            context=claims_report.claims_incomplete,
-        )
-    if claims_report.addresses_without_instance:
-        report.info(
-            title="Platform instance not claimed without an instance",
-            message="This recipe sets no platform_instance, so its connections were "
-            "not claimed: consumers keep building URNs without one. Where another "
-            "recipe claims the same server with an instance, this recipe is listed as "
-            "disagreeing with that claim.",
-            context=str(list(claims_report.addresses_without_instance)),
-        )
-    if claims_report.claims_skipped:
-        report.info(
-            title="Platform instance claims skipped",
-            message="This run did not claim its connections.",
-            context=claims_report.claims_skipped,
-        )
-    if claims_report.claims_conflicted:
-        report.warning(
-            title="Platform instance differs between recipes",
-            message="Recipes ingest this server with different platform instances (no "
-            "instance counts as one). A server should have one platform instance: give "
-            "every recipe that ingests it the same one, or pin it with a manual claim. "
-            "Until then the claim keeps the instance consumers already resolve it to, "
-            "so the other recipe's tables are not matched. If the recipe that claimed "
-            "first is the wrong one, fix or remove it; a claim that never resolved "
-            "stays off and consumers build URNs as they would without the registry. See "
-            "https://docs.datahub.com/docs/platform-instances/",
-            context=str(list(claims_report.claims_conflicted)),
-        )
-    if claims_report.claims_rejected:
-        report.warning(
-            title="Platform instance claim rejected",
-            message="This connection is claimed by hand for a different platform "
-            "instance. Consumers keep resolving to that claim.",
-            context=str(list(claims_report.claims_rejected)),
-        )
-    if claims_report.claims_outranked:
-        report.warning(
-            title="Platform instance claim left as made by hand",
-            message="This connection is claimed for the same platform instance by hand "
-            "(or by a higher-precedence origin) with a different env, or that claim is "
-            "retired. This run left its env and state as they are; edit the claim to "
-            "change them.",
-            context=str(list(claims_report.claims_outranked)),
-        )
-    if claims_report.claims_env_conflicts:
-        report.warning(
-            title="Platform instance claim env differs",
-            message="This connection is claimed for the same platform instance by "
-            "recipes with different envs, so the claim carries no env and consumers "
-            "keep their own.",
-            context=str(list(claims_report.claims_env_conflicts)),
-        )
-    if claims_report.claims_shared_instance:
-        report.warning(
-            title="Two servers use the same platform instance",
-            message="This connection's claim is held by another recipe whose server has "
-            "a different identity, for the same platform instance. Both servers' tables "
-            "share that instance, so tables with the same name and env overwrite each "
-            "other. "
-            "Give each server its own platform_instance. See "
-            "https://docs.datahub.com/docs/platform-instances/",
-            context=str(list(claims_report.claims_shared_instance)),
-        )
-    if claims_report.claims_deleted:
-        report.warning(
-            title="Platform instance claim deleted",
-            message="This connection's claim was soft-deleted, so consumers no longer "
-            "resolve its platform instance. The connector does not claim it again: "
-            "restore it, or hard-delete it so the next run claims it anew.",
-            context=str(list(claims_report.claims_deleted)),
-        )
-    if claims_report.addresses_not_claimed:
-        report.warning(
-            title="Platform instance claim skipped for an address",
-            message="This connection was not claimed, so consumers do not resolve its "
-            "platform instance. A localhost or loopback address means a different "
-            "server on every machine; connect through the server's network name to "
-            "claim it. Any other address listed could not be read as a host and port.",
-            context=str(list(claims_report.addresses_not_claimed)),
-        )
+    for notice in _NOTICES:
+        value = getattr(claims_report, notice.field)
+        if not value:
+            continue
+        context = value if isinstance(value, str) else str(list(value))
+        raise_notice = report.warning if notice.warning else report.info
+        raise_notice(title=notice.title, message=notice.message, context=context)
 
 
 def is_local_address(namespace: str) -> bool:
@@ -1302,7 +1308,7 @@ def _release_unpresented(
     )
     # GMS answers from its registry cache, not the search index: the connection
     # entity has no GraphQL type to search by.
-    candidates = graph.get_connections_claimed_by(
+    candidates = graph.get_claims_listing(
         pipeline_name,
         sorted({claim.key.platform for claim in presented}) if presented else None,
     )

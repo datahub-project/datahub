@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import pathlib
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Type
@@ -13,6 +14,7 @@ from datahub.emitter.mce_builder import (
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.connection_registry.claims import (
+    _NOTICES,
     _PRECEDENCE,
     ConnectionClaim,
     ConnectionClaimReport,
@@ -20,9 +22,13 @@ from datahub.ingestion.connection_registry.claims import (
     _is_authorization_error,
     claim_connections,
     claim_manually,
+    claimants,
+    disagreeing,
     is_conflicted,
     is_disputed,
     plan_connector_claim,
+    resolution,
+    server_identity,
     settle_claim,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
@@ -34,9 +40,8 @@ from datahub.ingestion.graph.client import (
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
-    DataPlatformConnectionConflictClass,
-    DataPlatformConnectionHolderClass,
     DataPlatformConnectionInfoClass,
+    DataPlatformConnectionParticipantClass,
     StatusClass,
 )
 
@@ -64,7 +69,7 @@ class _FakeGraph:
             raise ConnectionError("connection refused")
         return {"entries": []} if self.has_registry else None
 
-    def get_connections_claimed_by(
+    def get_claims_listing(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
     ) -> Optional[ClaimedConnectionUrns]:
         if not self.has_registry:
@@ -73,8 +78,8 @@ class _FakeGraph:
             urn
             for urn, (aspect, _) in self.store.items()
             if (
-                pipeline_name in aspect.claimedBy
-                or any(c.pipeline == pipeline_name for c in aspect.conflicts)
+                pipeline_name in claimants(aspect)
+                or any(c.pipeline == pipeline_name for c in disagreeing(aspect))
             )
             and (
                 platforms is None
@@ -163,7 +168,7 @@ def test_first_claim_is_written_with_the_key_hash_as_id() -> None:
         info.instance
         == "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)"
     )
-    assert info.claimedBy == ["sf-prod"]
+    assert claimants(info) == ["sf-prod"]
     assert info.origin == DataPlatformConnectionClaimOriginClass.CONNECTOR
     assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
 
@@ -185,7 +190,7 @@ def test_second_pipeline_joins_claimed_by() -> None:
 
     _run(graph, claim, pipeline="sf-prod-usage")
 
-    assert graph.store[claim.key.urn][0].claimedBy == ["sf-prod", "sf-prod-usage"]
+    assert claimants(graph.store[claim.key.urn][0]) == ["sf-prod", "sf-prod-usage"]
 
 
 def test_recipes_that_disagree_on_env_clear_it() -> None:
@@ -230,8 +235,8 @@ def test_recipe_that_drops_its_instance_withdraws_its_claim() -> None:
     assert moved.state == DataPlatformConnectionClaimStateClass.ACTIVE
     # The withdrawn recipe still ingests this server without an instance, so the takeover
     # keeps it as a conflict rather than resolving its tables to prod_b.
-    assert moved.claimedBy == ["other"]
-    assert [(c.pipeline, c.instance) for c in moved.conflicts] == [("sf-prod", None)]
+    assert claimants(moved) == ["other"]
+    assert [(c.pipeline, c.instance) for c in disagreeing(moved)] == [("sf-prod", None)]
     assert is_conflicted(moved)
 
 
@@ -244,8 +249,10 @@ def test_recipe_without_an_instance_conflicts_with_a_shared_claim() -> None:
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
-    assert stored.claimedBy == ["sf-prod-usage"]
-    assert [(c.pipeline, c.instance) for c in stored.conflicts] == [("sf-prod", None)]
+    assert claimants(stored) == ["sf-prod-usage"]
+    assert [(c.pipeline, c.instance) for c in disagreeing(stored)] == [
+        ("sf-prod", None)
+    ]
     assert is_disputed(stored) and not is_conflicted(stored)
     assert len(report.claims_conflicted) == 1
 
@@ -258,7 +265,7 @@ def test_recipe_without_an_instance_conflicts_with_a_claim_it_never_held() -> No
     again = _run(graph, _claim(None), pipeline="sf-adhoc")
 
     stored = graph.store[_claim("prod_a").key.urn][0]
-    assert stored.claimedBy == ["sf-prod"]
+    assert claimants(stored) == ["sf-prod"]
     # A one-off recipe cannot take away the instance consumers already resolve.
     assert is_disputed(stored) and not is_conflicted(stored)
     assert len(report.claims_conflicted) == 1
@@ -285,8 +292,8 @@ def test_an_established_claim_keeps_resolving_when_another_recipe_disagrees() ->
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
-    assert stored.claimedBy == ["sf-prod"]
-    assert [c.pipeline for c in stored.conflicts] == ["other"]
+    assert claimants(stored) == ["sf-prod"]
+    assert [c.pipeline for c in disagreeing(stored)] == ["other"]
     assert stored.established
     assert is_disputed(stored) and not is_conflicted(stored)
     assert list(report.claims_rejected) == []
@@ -309,7 +316,7 @@ def test_recipe_can_move_its_own_claim_to_another_instance() -> None:
         info.instance
         == "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_b)"
     )
-    assert info.claimedBy == ["sf-prod"]
+    assert claimants(info) == ["sf-prod"]
 
 
 def test_connector_cannot_move_a_manual_claim_it_is_listed_on() -> None:
@@ -320,7 +327,7 @@ def test_connector_cannot_move_a_manual_claim_it_is_listed_on() -> None:
     _run(graph, _claim("prod_a"))
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
-    assert stored.claimedBy == ["sf-prod"]
+    assert claimants(stored) == ["sf-prod"]
 
     report = _run(graph, _claim("prod_b"))
 
@@ -339,8 +346,8 @@ def test_claim_shared_with_another_pipeline_cannot_be_moved() -> None:
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_a)")
     # It no longer presents prod_a, so it stops holding the claim there.
-    assert stored.claimedBy == ["sf-prod-usage"]
-    assert [c.pipeline for c in stored.conflicts] == ["sf-prod"]
+    assert claimants(stored) == ["sf-prod-usage"]
+    assert [c.pipeline for c in disagreeing(stored)] == ["sf-prod"]
     assert len(report.claims_conflicted) == 1
 
 
@@ -357,7 +364,7 @@ def test_recipes_sharing_a_claim_can_move_it_together() -> None:
     assert list(joined.claims_rejected) == []
     stored = graph.store[_claim("prod_b").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_b)")
-    assert stored.claimedBy == ["sf-prod", "sf-prod-usage"]
+    assert claimants(stored) == ["sf-prod", "sf-prod-usage"]
 
 
 def test_a_conflict_is_recorded_once() -> None:
@@ -369,7 +376,7 @@ def test_a_conflict_is_recorded_once() -> None:
 
     assert report.claims_unchanged == 1
     assert len(graph.writes) == 2
-    assert graph.store[_claim("prod_a").key.urn][0].claimedBy == ["sf-prod"]
+    assert claimants(graph.store[_claim("prod_a").key.urn][0]) == ["sf-prod"]
 
 
 def test_conflict_heals_when_the_other_recipe_agrees() -> None:
@@ -380,8 +387,8 @@ def test_conflict_heals_when_the_other_recipe_agrees() -> None:
     report = _run(graph, _claim("prod_a"), pipeline="other")
 
     stored = graph.store[_claim("prod_a").key.urn][0]
-    assert stored.claimedBy == ["other", "sf-prod"]
-    assert stored.conflicts == []
+    assert claimants(stored) == ["other", "sf-prod"]
+    assert disagreeing(stored) == []
     assert list(report.claims_conflicted) == []
 
 
@@ -394,8 +401,8 @@ def test_conflict_heals_when_the_claimant_moves_to_the_other_instance() -> None:
 
     stored = graph.store[_claim("prod_b").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_b)")
-    assert stored.claimedBy == ["other", "sf-prod"]
-    assert stored.conflicts == []
+    assert claimants(stored) == ["other", "sf-prod"]
+    assert disagreeing(stored) == []
 
 
 def test_moving_claim_clears_an_env_a_joining_recipe_does_not_share() -> None:
@@ -407,7 +414,7 @@ def test_moving_claim_clears_an_env_a_joining_recipe_does_not_share() -> None:
 
     # "other" joins on DEV: publishing PROD would move its tables until it runs again.
     stored = graph.store[_claim("prod_b").key.urn][0]
-    assert stored.claimedBy == ["other", "sf-prod"]
+    assert claimants(stored) == ["other", "sf-prod"]
     assert stored.env is None
 
 
@@ -434,7 +441,7 @@ def test_takeover_keeps_every_recipe_that_dropped_its_instance() -> None:
     # "first" still ingests the server without an instance, so the claim must not
     # resolve to prod_b once "second" leaves.
     stored = graph.store[_claim("prod_b").key.urn][0]
-    assert [(c.pipeline, c.instance) for c in stored.conflicts] == [("first", None)]
+    assert [(c.pipeline, c.instance) for c in disagreeing(stored)] == [("first", None)]
     assert is_conflicted(stored)
 
 
@@ -542,7 +549,11 @@ def test_the_joining_server_is_warned_on_every_run() -> None:
 
     assert len(report.claims_shared_instance) == 1
     stored = graph.store[_claim("prod_b").key.urn][0]
-    assert {h.pipeline: list(h.fingerprints) for h in stored.holders} == {
+    assert {
+        p.pipeline: list(p.fingerprints)
+        for p in stored.participants
+        if p.instance == stored.instance
+    } == {
         "first": ["snowflake:account:one"],
         "second": ["snowflake:account:two"],
     }
@@ -579,8 +590,8 @@ def test_the_remaining_holder_is_compared_when_the_other_one_leaves() -> None:
     # Only the second recipe holds marketing now, and it reads account y: the first
     # recipe's account x is another server, so no recipe wins.
     stored = graph.store[_claim("marketing").key.urn][0]
-    assert list(stored.claimedBy) == ["second"]
-    assert list(stored.fingerprints) == ["aws:account:y"]
+    assert list(claimants(stored)) == ["second"]
+    assert server_identity(stored) == ["aws:account:y"]
     assert is_conflicted(stored)
 
 
@@ -595,7 +606,7 @@ def test_a_released_holder_takes_its_server_identity_with_it() -> None:
     # Both live recipes read account y: an ordinary dispute, and the established claim
     # keeps resolving.
     stored = graph.store[_claim("marketing").key.urn][0]
-    assert list(stored.fingerprints) == ["aws:account:y"]
+    assert server_identity(stored) == ["aws:account:y"]
     assert is_disputed(stored) and not is_conflicted(stored)
 
 
@@ -608,8 +619,8 @@ def test_recipes_on_two_servers_that_agree_resolve_after_a_mismatch() -> None:
     _run(graph, _claim("sales", ("aws:account:x",)), pipeline="first")
 
     stored = graph.store[_claim("sales").key.urn][0]
-    assert sorted(stored.claimedBy) == ["first", "second"]
-    assert sorted(stored.fingerprints) == ["aws:account:x", "aws:account:y"]
+    assert sorted(claimants(stored)) == ["first", "second"]
+    assert server_identity(stored) == ["aws:account:x", "aws:account:y"]
     assert not is_conflicted(stored)
 
 
@@ -639,7 +650,7 @@ def test_the_only_holder_pointing_at_a_new_server_is_not_warned() -> None:
 
     assert list(report.claims_shared_instance) == []
     stored = graph.store[_claim("prod_a").key.urn][0]
-    assert list(stored.fingerprints) == ["snowflake:account:two"]
+    assert server_identity(stored) == ["snowflake:account:two"]
     assert not is_disputed(stored)
 
 
@@ -679,7 +690,7 @@ def test_conflict_heals_when_the_other_recipe_stops_ingesting_the_server() -> No
     claim_connections(graph, [], report, pipeline_name="other")
 
     stored = graph.store[_claim("prod_a").key.urn][0]
-    assert stored.conflicts == []
+    assert disagreeing(stored) == []
     assert stored.state == DataPlatformConnectionClaimStateClass.ACTIVE
     assert not is_conflicted(stored)
     assert list(report.claims_released) == ["snowflake://acme-prod"]
@@ -699,7 +710,7 @@ def test_conflict_stays_when_the_claimant_stops_until_the_other_takes_over() -> 
     assert is_conflicted(retired)
     stored = graph.store[_claim("prod_b").key.urn][0]
     assert stored.instance is not None and stored.instance.endswith(",prod_b)")
-    assert (stored.claimedBy, stored.conflicts) == (["other"], [])
+    assert (claimants(stored), disagreeing(stored)) == (["other"], [])
     assert len(taken.claims_written) == 1
 
 
@@ -713,7 +724,7 @@ def test_recipe_that_drops_its_instance_on_a_claim_it_conflicts_with_agrees() ->
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.instance is None
-    assert stored.conflicts == []
+    assert disagreeing(stored) == []
     assert list(report.claims_retired) == []
     assert list(report.claims_conflicted) == []
 
@@ -767,7 +778,7 @@ def test_claim_the_pipeline_no_longer_presents_is_retired() -> None:
 
     info = graph.store[old.key.urn][0]
     assert info.state == DataPlatformConnectionClaimStateClass.RETIRED
-    assert info.claimedBy == []
+    assert claimants(info) == []
     assert info.instance is not None
     assert list(report.claims_retired) == ["snowflake://xy12345"]
 
@@ -822,7 +833,7 @@ def test_claim_another_pipeline_still_presents_stays_active() -> None:
 
     info = graph.store[old.key.urn][0]
     assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
-    assert info.claimedBy == ["sf-prod-usage"]
+    assert claimants(info) == ["sf-prod-usage"]
     assert list(report.claims_retired) == []
 
 
@@ -836,7 +847,7 @@ def test_retired_alias_is_taken_over_by_an_active_claim() -> None:
     info = graph.store[_claim("prod_b").key.urn][0]
     assert len(report.claims_written) == 1
     assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
-    assert info.claimedBy == ["other"]
+    assert claimants(info) == ["other"]
     assert info.instance is not None and info.instance.endswith(",prod_b)")
 
 
@@ -877,7 +888,7 @@ def test_connector_with_another_env_does_not_reactivate_a_retired_manual_claim()
 
     assert len(graph.writes) == writes
     kept = graph.store[_claim("prod_a").key.urn][0]
-    assert (kept.env, kept.state, kept.claimedBy) == (
+    assert (kept.env, kept.state, claimants(kept)) == (
         "PROD",
         DataPlatformConnectionClaimStateClass.RETIRED,
         [],
@@ -912,7 +923,7 @@ def test_an_outranked_recipe_from_another_server_is_warned() -> None:
     assert len(graph.writes) == writes
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.env == "PROD"
-    assert "b" not in stored.claimedBy
+    assert "b" not in claimants(stored)
 
 
 def test_a_manual_claim_keeps_its_env_when_it_promotes_a_conflict() -> None:
@@ -924,7 +935,7 @@ def test_a_manual_claim_keeps_its_env_when_it_promotes_a_conflict() -> None:
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
-    assert "b" in stored.claimedBy
+    assert "b" in claimants(stored)
     assert stored.env == "PROD"
 
 
@@ -937,7 +948,7 @@ def test_a_manual_claim_without_env_is_not_reported_as_an_env_conflict() -> None
 
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.env is None
-    assert stored.claimedBy == ["sf-prod"]
+    assert claimants(stored) == ["sf-prod"]
     assert len(report.claims_outranked) == 1
     assert list(report.claims_env_conflicts) == []
 
@@ -952,7 +963,7 @@ def test_manual_claim_stays_active_when_its_connector_moves_on() -> None:
 
     info = graph.store[old.key.urn][0]
     assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
-    assert info.claimedBy == []
+    assert claimants(info) == []
     assert list(report.claims_released) == ["snowflake://xy12345"]
     assert list(report.claims_retired) == []
     # Still active, so another connector cannot take it over.
@@ -1028,7 +1039,7 @@ def test_connector_without_a_pipeline_name_claims_nothing() -> None:
     # A claim no pipeline is listed on could never be moved or retired.
     assert report.claims_skipped is not None
     assert len(graph.writes) == 1
-    assert graph.store[old.key.urn][0].claimedBy == ["sf-prod"]
+    assert claimants(graph.store[old.key.urn][0]) == ["sf-prod"]
 
 
 def test_run_that_presents_nothing_retires_its_claims() -> None:
@@ -1107,16 +1118,17 @@ def test_conflict_rule_matches_the_vectors_shared_with_the_server() -> None:
             origin=case["origin"],
             state=case["state"],
             established=case["established"],
-            conflicts=[
-                DataPlatformConnectionConflictClass(
+            participants=[
+                DataPlatformConnectionParticipantClass(
                     pipeline=f"other_{i}", instance=instance_urn(instance)
                 )
-                for i, instance in enumerate(case["conflicts"])
+                for i, instance in enumerate(case["others"])
             ],
         )
 
         assert is_disputed(info) == case["disputed"], case["name"]
         assert is_conflicted(info) == case["conflicted"], case["name"]
+        assert resolution(info).value == case["resolution"], case["name"]
 
 
 def test_custom_env_is_claimed_as_written() -> None:
@@ -1178,7 +1190,7 @@ def test_a_manual_claim_keeps_an_established_claim_established() -> None:
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
     assert stored.established
-    assert [c.pipeline for c in stored.conflicts] == ["other"]
+    assert [c.pipeline for c in disagreeing(stored)] == ["other"]
 
 
 def test_a_manual_claim_lists_the_recipes_it_moves_off_with_their_env() -> None:
@@ -1187,8 +1199,8 @@ def test_a_manual_claim_lists_the_recipes_it_moves_off_with_their_env() -> None:
     _manual_claim(graph, _claim("prod_b"))
 
     stored = graph.store[_claim("prod_a").key.urn][0]
-    assert stored.claimedBy == []
-    assert [(c.pipeline, c.env) for c in stored.conflicts] == [("sf-prod", "DEV")]
+    assert claimants(stored) == []
+    assert [(c.pipeline, c.env) for c in disagreeing(stored)] == [("sf-prod", "DEV")]
 
 
 def test_established_rule_matches_the_vectors_shared_with_the_server() -> None:
@@ -1211,18 +1223,13 @@ def test_established_rule_matches_the_vectors_shared_with_the_server() -> None:
             origin=DataPlatformConnectionClaimOriginClass.CONNECTOR,
             state=case.get("state", DataPlatformConnectionClaimStateClass.ACTIVE),
             established=case.get("established", established),
-            claimedBy=list(case["claimedBy"]),
-            holders=[
-                DataPlatformConnectionHolderClass(pipeline=p, fingerprints=fps)
-                for p, fps in case.get("holders", {}).items()
-            ],
-            conflicts=[
-                DataPlatformConnectionConflictClass(
-                    pipeline=f"other_{i}",
-                    instance=instance_urn(conflict["instance"]),
-                    fingerprints=conflict["fingerprints"],
+            participants=[
+                DataPlatformConnectionParticipantClass(
+                    pipeline=p["pipeline"],
+                    instance=instance_urn(p["instance"]),
+                    fingerprints=p["fingerprints"],
                 )
-                for i, conflict in enumerate(case.get("conflicts", []))
+                for p in case["participants"]
             ],
         )
 
@@ -1230,3 +1237,9 @@ def test_established_rule_matches_the_vectors_shared_with_the_server() -> None:
         previous = info(case["previous"]) if case["previous"] else None
         settled = settle_claim(info(case["proposed"]), previous)
         assert settled.established == case["established"], case["name"]
+
+
+def test_every_notice_names_a_report_field() -> None:
+    fields = {f.name for f in dataclasses.fields(ConnectionClaimReport)}
+
+    assert {notice.field for notice in _NOTICES} <= fields

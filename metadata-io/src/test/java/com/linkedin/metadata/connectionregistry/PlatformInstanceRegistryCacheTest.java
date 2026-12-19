@@ -24,15 +24,15 @@ import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.data.template.StringArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionConflictArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipantArray;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ListResult;
 import com.linkedin.metadata.query.ExtraInfo;
@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryCacheTest {
@@ -117,13 +118,13 @@ public class PlatformInstanceRegistryCacheTest {
 
   @Test
   public void testClaimCarriesInstanceIdEnvAndPipelines() {
+    Urn prodA =
+        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
     DataPlatformConnectionInfo info =
         info()
-            .setInstance(
-                UrnUtils.getUrn(
-                    "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)"))
+            .setInstance(prodA)
             .setEnv(FabricType.PROD)
-            .setClaimedBy(new StringArray(List.of("snowflake-prod")))
+            .setParticipants(participants(participant("snowflake-prod", prodA)))
             .setNormalizerVersion(1);
 
     Claim claim = PlatformInstanceRegistryCache.toClaim(LIVE, info);
@@ -142,69 +143,64 @@ public class PlatformInstanceRegistryCacheTest {
         UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
     Urn prodB =
         UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_b)");
-    DataPlatformConnectionConflictArray disagreeing =
-        new DataPlatformConnectionConflictArray(
-            new DataPlatformConnectionConflict().setPipeline("other").setInstance(prodB));
     DataPlatformConnectionInfo otherInstance =
         info()
             .setInstance(prodA)
-            .setClaimedBy(new StringArray(List.of("sf-prod")))
-            .setConflicts(disagreeing);
+            .setParticipants(
+                participants(participant("sf-prod", prodA), participant("other", prodB)));
     DataPlatformConnectionInfo noInstance =
-        info()
-            .setInstance(prodA)
-            .setConflicts(
-                new DataPlatformConnectionConflictArray(
-                    new DataPlatformConnectionConflict().setPipeline("adhoc")));
+        info().setInstance(prodA).setParticipants(participants(participant("adhoc", null)));
 
     Claim claim = PlatformInstanceRegistryCache.toClaim(LIVE, otherInstance);
 
-    assertTrue(claim.isConflicted());
+    assertTrue(claim.getResolution() == Resolution.CONFLICTED);
     assertEquals(claim.getConflictingPipelines(), List.of("other"));
     assertTrue(claim.isListing("other"));
     assertTrue(claim.isListing("sf-prod"));
-    assertTrue(PlatformInstanceRegistryCache.toClaim(LIVE, noInstance).isConflicted());
+    assertTrue(
+        PlatformInstanceRegistryCache.toClaim(LIVE, noInstance).getResolution()
+            == Resolution.CONFLICTED);
     // A manual claim pins the server whatever the recipes say.
-    assertFalse(
+    assertTrue(
         PlatformInstanceRegistryCache.toClaim(
                 LIVE,
                 info()
                     .setInstance(prodA)
-                    .setConflicts(disagreeing)
+                    .setParticipants(participants(participant("other", prodB)))
                     .setOrigin(DataPlatformConnectionClaimOrigin.MANUAL))
-            .isConflicted());
+            .resolves());
     assertFalse(
-        PlatformInstanceRegistryCache.toClaim(LIVE, info().setInstance(prodA)).isConflicted());
+        PlatformInstanceRegistryCache.toClaim(LIVE, info().setInstance(prodA)).getResolution()
+            == Resolution.CONFLICTED);
   }
 
   @Test
   public void testEstablishedClaimKeepsResolvingWhileActive() {
     Urn prodA =
         UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
-    DataPlatformConnectionConflictArray adhoc =
-        new DataPlatformConnectionConflictArray(
-            new DataPlatformConnectionConflict().setPipeline("adhoc"));
     DataPlatformConnectionInfo established =
         info()
             .setInstance(prodA)
-            .setClaimedBy(new StringArray(List.of("sf-prod")))
-            .setConflicts(adhoc)
+            .setParticipants(
+                participants(participant("sf-prod", prodA), participant("adhoc", null)))
             .setEstablished(true);
 
     Claim claim = PlatformInstanceRegistryCache.toClaim(LIVE, established);
 
     // A newcomer that disagrees does not take away the instance consumers use.
-    assertFalse(claim.isConflicted());
+    assertFalse(claim.getResolution() == Resolution.CONFLICTED);
     assertEquals(
         claim.getConflicts(), List.of(new PlatformInstanceRegistryCache.Conflict("adhoc", null)));
     // Once no pipeline holds it, the recipe still using no instance wins.
     DataPlatformConnectionInfo retired =
         info()
             .setInstance(prodA)
-            .setConflicts(adhoc)
+            .setParticipants(participants(participant("adhoc", null)))
             .setEstablished(true)
             .setState(DataPlatformConnectionClaimState.RETIRED);
-    assertTrue(PlatformInstanceRegistryCache.toClaim(LIVE, retired).isConflicted());
+    assertTrue(
+        PlatformInstanceRegistryCache.toClaim(LIVE, retired).getResolution()
+            == Resolution.CONFLICTED);
   }
 
   @Test
@@ -417,22 +413,18 @@ public class PlatformInstanceRegistryCacheTest {
     assertTrue(cases.size() > 0);
     for (JsonNode c : cases) {
       String name = c.get("name").asText();
-      List<DataPlatformConnectionConflict> conflicts = new ArrayList<>();
+      List<DataPlatformConnectionParticipant> others = new ArrayList<>();
       int i = 0;
-      for (JsonNode other : c.get("conflicts")) {
-        DataPlatformConnectionConflict conflict =
-            new DataPlatformConnectionConflict().setPipeline("other_" + i++);
-        if (!other.isNull()) {
-          conflict.setInstance(instanceUrn(other.asText()));
-        }
-        conflicts.add(conflict);
+      for (JsonNode other : c.get("others")) {
+        others.add(
+            participant("other_" + i++, other.isNull() ? null : instanceUrn(other.asText())));
       }
       DataPlatformConnectionInfo info =
           info()
               .setOrigin(DataPlatformConnectionClaimOrigin.valueOf(c.get("origin").asText()))
               .setState(DataPlatformConnectionClaimState.valueOf(c.get("state").asText()))
               .setEstablished(c.get("established").asBoolean())
-              .setConflicts(new DataPlatformConnectionConflictArray(conflicts));
+              .setParticipants(new DataPlatformConnectionParticipantArray(others));
       if (c.get("instance").isNull()) {
         info.removeInstance();
       } else {
@@ -440,14 +432,22 @@ public class PlatformInstanceRegistryCacheTest {
       }
 
       assertEquals(
-          PlatformInstanceRegistryCache.isDisputed(info, conflicts),
-          c.get("disputed").asBoolean(),
-          name);
+          PlatformInstanceRegistryCache.isDisputed(info), c.get("disputed").asBoolean(), name);
       assertEquals(
-          PlatformInstanceRegistryCache.isConflicted(info, conflicts),
-          c.get("conflicted").asBoolean(),
-          name);
+          PlatformInstanceRegistryCache.isConflicted(info), c.get("conflicted").asBoolean(), name);
     }
+  }
+
+  private static DataPlatformConnectionParticipant participant(
+      String pipeline, @Nullable Urn instance) {
+    DataPlatformConnectionParticipant participant =
+        new DataPlatformConnectionParticipant().setPipeline(pipeline);
+    return instance == null ? participant : participant.setInstance(instance);
+  }
+
+  private static DataPlatformConnectionParticipantArray participants(
+      DataPlatformConnectionParticipant... participants) {
+    return new DataPlatformConnectionParticipantArray(List.of(participants));
   }
 
   private static Urn instanceUrn(String instance) {

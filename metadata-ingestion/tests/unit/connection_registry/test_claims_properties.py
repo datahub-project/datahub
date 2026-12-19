@@ -20,6 +20,8 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaimReport,
     claim_connections,
     claim_manually,
+    claimants,
+    disagreeing,
     is_conflicted,
     is_disputed,
 )
@@ -117,7 +119,11 @@ def _stored(graph: _FakeGraph) -> Optional[DataPlatformConnectionInfoClass]:
 
 
 def _servers_of(info: DataPlatformConnectionInfoClass) -> Dict[str, Set[str]]:
-    return {h.pipeline: set(h.fingerprints) for h in info.holders}
+    return {
+        p.pipeline: set(p.fingerprints)
+        for p in info.participants
+        if p.instance == info.instance
+    }
 
 
 def _apply(graph: _FakeGraph, step: _Step) -> ConnectionClaimReport:
@@ -212,7 +218,7 @@ def test_a_claim_reflects_every_recipe_and_never_resolves_for_another_server(
             # A manual claim outranks the recipe. One that held the claim is released;
             # one already listed as disagreeing keeps its entry until the claim is
             # handed back, since a manual claim resolves either way.
-            if before is not None and step.pipeline in before.claimedBy:
+            if before is not None and step.pipeline in claimants(before):
                 seen.pop(step.pipeline, None)
         elif manual and step.instance is not None and step.env != info.env:
             # Confirming a manual claim on another env would clear the env an operator
@@ -224,16 +230,14 @@ def test_a_claim_reflects_every_recipe_and_never_resolves_for_another_server(
             servers = _SERVERS[step.server] or (last.servers if last else frozenset())
             seen[step.pipeline] = _Seen(_urn(step.instance), servers, step.env)
 
-        claimed_by = list(info.claimedBy)
-        conflicts = {c.pipeline: c for c in info.conflicts}
+        claimed_by = list(claimants(info))
+        conflicts = {c.pipeline: c for c in disagreeing(info)}
         holders = _servers_of(info)
 
         # Every recipe seen is listed exactly once, with what it last reported.
-        assert len(claimed_by) == len(set(claimed_by)), (steps, info)
-        assert len(conflicts) == len(info.conflicts), (steps, info)
-        assert len(holders) == len(info.holders), (steps, info)
-        assert not set(claimed_by) & set(conflicts), (steps, info)
-        assert set(claimed_by) | set(conflicts) == set(seen), (steps, info)
+        pipelines = [p.pipeline for p in info.participants]
+        assert len(pipelines) == len(set(pipelines)), (steps, info)
+        assert set(pipelines) == set(seen), (steps, info)
         for pipeline, last in seen.items():
             if pipeline in claimed_by:
                 assert last.instance == info.instance, (steps, pipeline, info)
@@ -244,7 +248,6 @@ def test_a_claim_reflects_every_recipe_and_never_resolves_for_another_server(
                     steps,
                     info,
                 )
-        assert set(holders) <= set(claimed_by), (steps, info)
 
         # A connector claim's server is what its holders read; a manual claim keeps
         # what the operator stated.
@@ -253,23 +256,25 @@ def test_a_claim_reflects_every_recipe_and_never_resolves_for_another_server(
             assert list(info.fingerprints) == stated, (steps, info)
             assert not is_conflicted(info), (steps, info)
             continue
-        assert set(info.fingerprints) == identity, (steps, info)
+        assert info.fingerprints == [], (steps, info)
 
-        # A connector claim keeps an env only while every holder reported it.
-        if info.env is not None:
-            assert all(seen[p].env == info.env for p in claimed_by), (steps, info)
+        # A connector claim's env is the one every holder reported, and none while they
+        # differ; a withdrawn claim (no instance) carries none.
+        envs = {seen[p].env for p in claimed_by}
+        expected_env = envs.pop() if info.instance and len(envs) == 1 else None
+        assert info.env == expected_env, (steps, info)
 
         # Never resolve while a recipe that disagrees reads a server no holder reads.
-        disagreeing = [c for c in info.conflicts if c.instance != info.instance]
+        others = list(conflicts.values())
         on_another_server = any(
             identity and c.fingerprints and not set(c.fingerprints) & identity
-            for c in disagreeing
+            for c in others
         )
         if on_another_server:
             assert is_conflicted(info), (steps, info)
-        if not disagreeing:
+        if not others:
             assert not is_conflicted(info), (steps, info)
-        assert is_disputed(info) == bool(disagreeing), (steps, info)
+        assert is_disputed(info) == bool(others), (steps, info)
 
         # And a dispute among recipes on the claim's own servers does not turn off a
         # claim that was resolving: a newcomer cannot take away a working instance.

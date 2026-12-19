@@ -2,32 +2,32 @@
   "normalizerVersion": 1,
   "claimPrecedence": {
     "MANUAL": 3,
-    "CONNECTOR": 2,
-    "FINGERPRINT_MATCH": 2,
-    "LEGACY_MAP_IMPORT": 1
+    "CONNECTOR": 2
   },
   "conflictRule": [
     {
-      "name": "no conflicts",
+      "name": "no other participant",
       "origin": "CONNECTOR",
       "state": "ACTIVE",
       "instance": "a",
       "established": false,
-      "conflicts": [],
       "disputed": false,
-      "conflicted": false
+      "conflicted": false,
+      "others": [],
+      "resolution": "RESOLVES"
     },
     {
-      "name": "a conflict that agrees",
+      "name": "another holder agrees",
       "origin": "CONNECTOR",
       "state": "ACTIVE",
       "instance": "a",
       "established": false,
-      "conflicts": [
+      "disputed": false,
+      "conflicted": false,
+      "others": [
         "a"
       ],
-      "disputed": false,
-      "conflicted": false
+      "resolution": "RESOLVES"
     },
     {
       "name": "never resolved, another instance",
@@ -35,11 +35,12 @@
       "state": "ACTIVE",
       "instance": "a",
       "established": false,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": true,
+      "others": [
         "b"
       ],
-      "disputed": true,
-      "conflicted": true
+      "resolution": "CONFLICTED"
     },
     {
       "name": "never resolved, a recipe without an instance",
@@ -47,11 +48,12 @@
       "state": "ACTIVE",
       "instance": "a",
       "established": false,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": true,
+      "others": [
         null
       ],
-      "disputed": true,
-      "conflicted": true
+      "resolution": "CONFLICTED"
     },
     {
       "name": "claim without an instance, a recipe with one",
@@ -59,11 +61,12 @@
       "state": "ACTIVE",
       "instance": null,
       "established": false,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": true,
+      "others": [
         "a"
       ],
-      "disputed": true,
-      "conflicted": true
+      "resolution": "CONFLICTED"
     },
     {
       "name": "established and active keeps resolving",
@@ -71,11 +74,12 @@
       "state": "ACTIVE",
       "instance": "a",
       "established": true,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": false,
+      "others": [
         "b"
       ],
-      "disputed": true,
-      "conflicted": false
+      "resolution": "RESOLVES_DISPUTED"
     },
     {
       "name": "established but retired is off",
@@ -83,11 +87,12 @@
       "state": "RETIRED",
       "instance": "a",
       "established": true,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": true,
+      "others": [
         "b"
       ],
-      "disputed": true,
-      "conflicted": true
+      "resolution": "CONFLICTED"
     },
     {
       "name": "retired, never resolved",
@@ -95,11 +100,12 @@
       "state": "RETIRED",
       "instance": "a",
       "established": false,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": true,
+      "others": [
         "b"
       ],
-      "disputed": true,
-      "conflicted": true
+      "resolution": "CONFLICTED"
     },
     {
       "name": "manual is never disputed",
@@ -107,23 +113,12 @@
       "state": "ACTIVE",
       "instance": "a",
       "established": false,
-      "conflicts": [
-        "b"
-      ],
       "disputed": false,
-      "conflicted": false
-    },
-    {
-      "name": "legacy import can be disputed",
-      "origin": "LEGACY_MAP_IMPORT",
-      "state": "ACTIVE",
-      "instance": "a",
-      "established": false,
-      "conflicts": [
+      "conflicted": false,
+      "others": [
         "b"
       ],
-      "disputed": true,
-      "conflicted": true
+      "resolution": "RESOLVES"
     },
     {
       "name": "one agrees, one does not",
@@ -131,12 +126,37 @@
       "state": "ACTIVE",
       "instance": "a",
       "established": false,
-      "conflicts": [
+      "disputed": true,
+      "conflicted": true,
+      "others": [
         "a",
         "b"
       ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "withdrawn",
+      "origin": "CONNECTOR",
+      "state": "RETIRED",
+      "instance": null,
+      "established": true,
+      "others": [],
+      "disputed": false,
+      "conflicted": false,
+      "resolution": "WITHDRAWN"
+    },
+    {
+      "name": "withdrawn while a recipe claims an instance",
+      "origin": "CONNECTOR",
+      "state": "RETIRED",
+      "instance": null,
+      "established": true,
+      "others": [
+        "a"
+      ],
       "disputed": true,
-      "conflicted": true
+      "conflicted": true,
+      "resolution": "CONFLICTED"
     }
   ],
   "namespaces": [
@@ -1202,25 +1222,29 @@
       "previous": null,
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": []
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ]
       },
       "established": true
     },
     {
-      "name": "a conflict on the claim's own instance agrees",
+      "name": "a second recipe on the claim's instance agrees",
       "previous": null,
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "a",
             "fingerprints": []
           }
@@ -1233,12 +1257,14 @@
       "previous": null,
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": []
           }
@@ -1251,12 +1277,14 @@
       "previous": null,
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": null,
             "fingerprints": []
           }
@@ -1269,19 +1297,25 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": []
           }
@@ -1294,19 +1328,25 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": false
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": []
           }
@@ -1319,19 +1359,25 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "c",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "c",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": []
           }
@@ -1344,19 +1390,25 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "b",
-        "claimedBy": [
-          "p2"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p2",
+            "instance": "b",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "a",
             "fingerprints": []
           }
@@ -1369,19 +1421,25 @@
       "previous": {
         "instance": null,
         "state": "RETIRED",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": null,
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {},
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": []
           }
@@ -1394,23 +1452,27 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {
-          "p1": [
-            "x"
-          ]
-        },
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": [
               "y"
@@ -1425,23 +1487,27 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {
-          "p1": [
-            "x"
-          ]
-        },
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": [
               "x"
@@ -1456,23 +1522,27 @@
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {
-          "p1": [
-            "x"
-          ]
-        },
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "other_0",
             "instance": "b",
             "fingerprints": []
           }
@@ -1481,28 +1551,37 @@
       "established": true
     },
     {
-      "name": "only the claimants' holders name the claim's server",
+      "name": "a disagreeing recipe's server is not the claim's",
       "previous": {
         "instance": "a",
         "state": "ACTIVE",
-        "claimedBy": [
-          "p1"
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
         ],
         "established": true
       },
       "proposed": {
         "instance": "a",
-        "claimedBy": [
-          "p1"
-        ],
-        "holders": {
-          "gone": [
-            "x"
-          ]
-        },
-        "conflicts": [
+        "participants": [
           {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "p2",
             "instance": "b",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "p3",
+            "instance": "c",
             "fingerprints": [
               "y"
             ]

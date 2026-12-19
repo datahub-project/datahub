@@ -34,32 +34,31 @@ record DataPlatformConnectionInfo {
   instance: optional Urn
 
   /**
-   * Env of the claiming recipe, a built-in or custom environment. A consumer uses it only when
-   * its own env is a default.
+   * Env of the claim. A consumer uses it only when its own env is a default. On a connector
+   * claim it is the env every holder reported, and absent while they differ or one is unknown;
+   * on a manual claim it is the env stated with it.
    */
   env: optional FabricTypeName
 
   /**
-   * Every ingestion pipeline that presents this connection for the claimed instance. A run asks
-   * the registry for the claims that list it, to retire the ones it no longer presents.
+   * Every ingestion pipeline that presents this connection, with the instance, env and server
+   * its last run reported. The participants whose instance is the claim's hold it; the others
+   * reach the connection with a different platform instance, or with none. One server should have
+   * one platform instance (see the platform instances guide), so each run of a pipeline that
+   * disagrees warns. Whether the claim still resolves then depends on established. A pipeline
+   * leaves this list when it stops presenting the connection.
    */
-  claimedBy: array[string] = []
+  participants: array[DataPlatformConnectionParticipant] = []
 
   /**
-   * Pipelines that reach this connection with a different platform instance, or with none. One
-   * server should have one platform instance (see the platform instances guide), so each run of a
-   * listed pipeline warns. Whether the claim still resolves depends on established. A pipeline
-   * leaves this list when it agrees with the claim again or stops presenting the connection.
-   */
-  conflicts: array[DataPlatformConnectionConflict] = []
-
-  /**
-   * True once the claim has resolved with no pipeline disagreeing, for as long as the pipelines
-   * that held it then keep holding it (a holder may move it to another instance). An established
-   * ACTIVE connector claim keeps resolving when a pipeline listed in conflicts disagrees, so a
+   * True once the claim has resolved with no participant disagreeing, for as long as the
+   * pipelines that held it then keep holding it (a holder may move it to another instance). An
+   * established ACTIVE connector claim keeps resolving when a participant disagrees, so a
    * newcomer cannot take away an instance consumers already use. A connector claim that is not
-   * established does not resolve while any pipeline disagrees: consumers build URNs exactly as they
-   * would without a claim. A manual claim always resolves. Set by the writer on every write.
+   * established does not resolve while any participant disagrees: consumers build URNs exactly as
+   * they would without a claim. A disagreeing participant that read a server none of the holders
+   * read leaves no connector claim established. A manual claim always resolves. Set by the writer
+   * on every write.
    */
   established: boolean = false
 
@@ -69,24 +68,17 @@ record DataPlatformConnectionInfo {
   origin: DataPlatformConnectionClaimOrigin
 
   /**
-   * ACTIVE while some pipeline presents this connection.
+   * ACTIVE while some pipeline holds this connection, or while a manual claim stands.
    */
   state: DataPlatformConnectionClaimState = "ACTIVE"
 
   /**
-   * Server identities that survive URL changes, e.g. "snowflake:account:org.account": every
-   * identity the pipelines in claimedBy reported, kept by the writer from holders. A shared
-   * fingerprint never merges two connection keys: one metastore can serve many workspaces, so
-   * it only ever suggests a match for an operator to confirm.
+   * Server identities stated with a manual claim, e.g. "snowflake:account:org.account". Empty on
+   * a connector claim, whose server is what its holders read. A shared fingerprint never merges
+   * two connection keys: one metastore can serve many workspaces, so it only ever suggests a
+   * match for an operator to confirm.
    */
   fingerprints: array[string] = []
-
-  /**
-   * The server identity each pipeline in claimedBy reported. Kept per pipeline so that when one
-   * leaves, the claim's identity is what the pipelines still holding it read, not what the one
-   * that left read.
-   */
-  holders: array[DataPlatformConnectionHolder] = []
 
   /**
    * The version of the connection key rules that built connectionNamespace. A consumer on other

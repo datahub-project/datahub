@@ -30,6 +30,7 @@ import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.DataHubResourceFilter;
@@ -445,14 +446,13 @@ public class PlatformInstanceRegistryControllerTest {
     Claim conflicted =
         claim("postgres", 'c', List.of("pg-core")).toBuilder()
             .conflictingPipelines(List.of("pg-adhoc"))
-            .conflicted(true)
+            .resolution(Resolution.CONFLICTED)
             .build();
     List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), conflicted);
 
     List<Entry> entries = PlatformInstanceRegistryController.toEntries(claims, null);
     List<ClaimedConnection> adhoc =
-        PlatformInstanceRegistryController.claimedBy(claims, "pg-adhoc", null, true)
-            .getConnections();
+        PlatformInstanceRegistryController.listing(claims, "pg-adhoc", null, true).getConnections();
 
     assertEquals(entries.stream().map(Entry::getKey).toList(), List.of("b".repeat(64)));
     // Listed apart, so a consumer can say why the connection did not resolve.
@@ -473,6 +473,26 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testWithdrawnClaimIsLeftOutOfTheSnapshot() {
+    // The recipe that held it dropped its platform_instance: it resolves like no claim, so it
+    // must not replace or drift against a consumer's configured instance.
+    Claim withdrawn =
+        claim("postgres", 'w', List.of("pg-core")).toBuilder()
+            .instance(null)
+            .state("RETIRED")
+            .resolution(Resolution.WITHDRAWN)
+            .build();
+    List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), withdrawn);
+
+    assertEquals(
+        PlatformInstanceRegistryController.toEntries(claims, null).stream()
+            .map(Entry::getKey)
+            .toList(),
+        List.of("b".repeat(64)));
+    assertEquals(PlatformInstanceRegistryController.toConflicted(claims, null), List.of());
+  }
+
+  @Test
   public void testDisputedClaimThatResolvesCarriesWhoDisagrees() {
     List<PlatformInstanceRegistryCache.Conflict> others =
         List.of(new PlatformInstanceRegistryCache.Conflict("pg-adhoc", "adhoc"));
@@ -480,7 +500,7 @@ public class PlatformInstanceRegistryControllerTest {
         claim("postgres", 'd', List.of("pg-core")).toBuilder()
             .conflictingPipelines(List.of("pg-adhoc"))
             .conflicts(others)
-            .disputed(true)
+            .resolution(Resolution.RESOLVES_DISPUTED)
             .build();
     List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), disputed);
 
@@ -572,10 +592,10 @@ public class PlatformInstanceRegistryControllerTest {
             claim("postgres", 'c', List.of("mysql-core")));
 
     List<ClaimedConnection> all =
-        PlatformInstanceRegistryController.claimedBy(claims, "mysql-core", null, true)
+        PlatformInstanceRegistryController.listing(claims, "mysql-core", null, true)
             .getConnections();
     List<ClaimedConnection> mysqlOnly =
-        PlatformInstanceRegistryController.claimedBy(claims, "mysql-core", Set.of("mysql"), true)
+        PlatformInstanceRegistryController.listing(claims, "mysql-core", Set.of("mysql"), true)
             .getConnections();
 
     assertEquals(

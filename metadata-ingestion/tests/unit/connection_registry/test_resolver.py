@@ -188,21 +188,6 @@ def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
     assert resolver.report.resolved_disputed == 1
 
 
-def test_a_withdrawn_claim_resolves_like_no_claim() -> None:
-    # The recipe that claimed it dropped its platform_instance: the claim is retired
-    # with no instance, and must not drift against or replace a consumer's instance.
-    withdrawn = _entry("snowflake", "acme-prod", None)
-    withdrawn["state"] = "RETIRED"
-    resolver = _resolver([withdrawn], registry_overrides_config=True)
-
-    res = resolver.resolve(
-        "snowflake", "acme-prod", configured_instance="core", label="c"
-    )
-
-    assert res.instance == "core"
-    assert not resolver.report.drift
-
-
 def test_a_platform_that_has_no_keys_is_not_a_miss() -> None:
     # No BigQuery address names a server, so nothing ever claims one.
     resolver = _resolver([])

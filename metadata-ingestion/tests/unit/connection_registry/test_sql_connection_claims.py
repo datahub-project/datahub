@@ -2,7 +2,10 @@ import pytest
 from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaimReport,
+    claimants,
+)
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
@@ -160,7 +163,7 @@ def test_source_run_claims_its_connection() -> None:
 
     [(info, _)] = graph.store.values()
     assert info.connectionNamespace == "mysql://db.internal:3306"
-    assert info.claimedBy == ["mysql-core"]
+    assert claimants(info) == ["mysql-core"]
     assert len(source.report.platform_instance_claims.claims_written) == 1
     assert any(
         PLATFORM_INSTANCE_CLAIMS in stage
@@ -228,7 +231,7 @@ def test_turning_claims_off_retires_the_pipelines_claims() -> None:
 
     [(info, _)] = graph.store.values()
     assert info.state == DataPlatformConnectionClaimStateClass.RETIRED
-    assert info.claimedBy == []
+    assert claimants(info) == []
 
 
 def test_a_failed_release_with_claiming_turned_off_is_no_warning() -> None:
