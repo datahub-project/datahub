@@ -5361,6 +5361,12 @@
     "starburst-trino-usage": {
       "capabilities": [
         {
+          "capability": "LINEAGE_FINE",
+          "description": "Optionally enabled via `include_query_history`",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
           "capability": "USAGE_STATS",
           "description": "Enabled by default to get usage stats",
           "subtype_modifier": null,
@@ -5369,6 +5375,12 @@
         {
           "capability": "PLATFORM_INSTANCE",
           "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "LINEAGE_COARSE",
+          "description": "Optionally enabled via `include_query_history` (from INSERT, CREATE TABLE AS and MERGE statements)",
           "subtype_modifier": null,
           "supported": true
         }
