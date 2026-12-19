@@ -12,7 +12,11 @@ from pydantic import Field, PositiveInt, model_validator
 from sqlglot.tokens import Token, TokenType
 from typing_extensions import NotRequired, TypedDict
 
-from datahub.configuration.common import AllowDenyPattern, HiddenFromDocs
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigurationError,
+    HiddenFromDocs,
+)
 from datahub.configuration.time_window_config import (
     BaseTimeWindowConfig,
     get_time_bucket,
@@ -61,6 +65,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
 from datahub.sql_parsing.sqlglot_utils import get_dialect, get_query_fingerprint
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedDict,
     FileBackedList,
 )
@@ -370,7 +375,8 @@ class BigQueryQueriesExtractor(Closeable):
     def get_workunits_internal(
         self,
     ) -> Iterable[MetadataWorkUnit]:
-        # TODO: Add some logic to check if the cached audit log is stale or not.
+        # TODO: A cached audit log is reused without checking that it covers the
+        # configured time window or is complete. Unreadable rows are reported.
         # The cache key should then also cover capture_job_labels_as_query_properties,
         # since a cache written with the flag off has no labels to replay.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
@@ -404,9 +410,20 @@ class BigQueryQueriesExtractor(Closeable):
             # Preprocessing stage that deduplicates the queries using query hash per usage bucket
             # Note: FileBackedDict is an ordered dictionary, so the order of execution of
             # queries is inherently maintained
-            queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
-                self.deduplicate_queries(queries)
-            )
+            try:
+                queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
+                    self.deduplicate_queries(queries)
+                )
+            except DeserializationError as e:
+                # A file written in this run can't be from another DataHub version.
+                if not use_cached_audit_log:
+                    raise
+                raise ConfigurationError(
+                    f"Failed to load the cached BigQuery audit log at {audit_log_file}. "
+                    "It was probably written by a different version of DataHub. "
+                    "Delete this file, or set local_temp_path to an empty directory, "
+                    "and re-run ingestion."
+                ) from e
             self.report.num_unique_queries = len(queries_deduped)
             logger.info(f"Found {self.report.num_unique_queries} unique queries")
 
