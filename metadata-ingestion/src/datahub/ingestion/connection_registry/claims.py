@@ -438,9 +438,14 @@ _NOTICES: Tuple[_Notice, ...] = (
             "instance counts as one). A server should have one platform instance: give "
             "every recipe that ingests it the same one, or pin it with a manual claim. "
             "Until then the claim keeps the instance consumers already resolve it to, "
-            "so the other recipe's tables are not matched. If the recipe that claimed "
-            "first is the wrong one, fix or remove it; a claim that never resolved "
-            "stays off and consumers build URNs as they would without the registry. See "
+            "so the other recipe's tables are not matched; a claim that never resolved "
+            "stays off and consumers build URNs as they would without the registry. "
+            "The context names each recipe's pipeline and the instance it uses. If the "
+            "recipe that claimed first is the wrong one, or a recipe is no longer used, "
+            "remove it with `datahub platform-instance release <address> --pipeline "
+            "<name>`. To fix a wrong instance, change it in the recipe that set it rather "
+            "than creating a new recipe: a recipe that keeps its pipeline_name moves the "
+            "claim on its next run. See "
             "https://docs.datahub.com/docs/platform-instances/"
         ),
     ),

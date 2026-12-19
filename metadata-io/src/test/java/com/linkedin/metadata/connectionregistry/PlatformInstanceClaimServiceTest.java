@@ -494,4 +494,48 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("other"));
   }
+
+  @Test
+  public void testReleasingAPipelineTakesItOffOnlyTheNamedClaims() {
+    ClaimIntent only = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, only, shared);
+    run("sf-usage", true, shared);
+
+    RunResult result =
+        service.releasePipeline(CALLER, ANYONE, "sf-prod", List.of(only.connectionUrn()));
+
+    assertEquals(result.retired(), List.of(ClaimFixtures.NAMESPACE));
+    assertTrue(result.released().isEmpty());
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-prod", "sf-usage"));
+  }
+
+  @Test
+  public void testReleasingAPipelineEverywhereUsesTheClaimsListingIt() {
+    ClaimIntent only = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, only, shared);
+    run("sf-usage", true, shared);
+    refreshCache();
+
+    RunResult result = service.releasePipeline(CALLER, ANYONE, "sf-prod", null);
+
+    assertEquals(result.retired(), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(result.released(), List.of(OTHER_NAMESPACE));
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-usage"));
+  }
+
+  @Test
+  public void testAReleaseTheCallerMayNotUpdateIsRefused() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, claim);
+    int written = writes.size();
+
+    RunResult result =
+        service.releasePipeline(
+            CALLER, (c, urn, exists) -> false, "sf-prod", List.of(claim.connectionUrn()));
+
+    assertEquals(result.unauthorized(), List.of(claim.connectionUrn().toString()));
+    assertEquals(writes.size(), written);
+  }
 }

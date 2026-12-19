@@ -1437,6 +1437,49 @@ The code responsible for collecting and broadcasting these events is open-source
 
 Telemetry is enabled by default, and the `telemetry` command lets you toggle the sending of these statistics via `telemetry enable/disable`.
 
+### platform-instance
+
+The `platform-instance` group inspects the platform instance registry: the server addresses that
+connectors claimed, and the platform instance that consumers such as Spark, Tableau or LookML
+resolve for an address. See the [Platform Instance Guide](./platform-instances.md).
+
+`list` shows the stored claims. Filter with `--platform`, `--claimed-by <pipeline name>` and
+`--state active|retired`. Soft-deleted claims are hidden, because consumers ignore them; add
+`--include-deleted` to see them. `--conflicted` lists only the servers that recipes ingest with
+different platform instances, and each one shows which pipeline uses which instance. Most keep
+resolving to the instance they already had and are marked `disputed`; one marked `not resolved`
+never resolved with every recipe agreeing, and consumers ignore it until the recipes agree.
+
+```shell
+datahub platform-instance list --platform postgres
+datahub platform-instance list --conflicted
+```
+
+`resolve` takes an address as a consumer sees it (a host, a URL, a JDBC URL or an OpenLineage
+namespace), prints its normalized namespace and key, the stored claim, and the instance consumers
+resolve it to. When no connector claimed the address, compare its namespace with the output of
+`list`: a connector that reaches the same server under another host name or port holds a different
+key. Pass `--platform` for a bare host.
+
+```shell
+datahub platform-instance resolve "jdbc:postgresql://pg.internal:5432/app"
+datahub platform-instance resolve pg.internal --platform postgres
+```
+
+Both commands accept `--format json`.
+
+`release` removes a pipeline from the claim at an address. A recipe's own run does this when it
+stops ingesting a server, so you only need it for a recipe that was deleted without a last run.
+Such a recipe stays on the claim, and when it disagreed on the platform instance, every run of
+the other recipes keeps warning until it is released. When the pipeline was the last one on the claim, the claim is
+retired. A pipeline that still runs and reaches the server adds itself back on its next run.
+DataHub decides and writes the change, as it does for a run; `release` needs the Manage Metadata
+Ingestion privilege.
+
+```shell
+datahub platform-instance release pg.internal --platform postgres --pipeline old_postgres_recipe
+```
+
 ### migrate
 
 The `migrate` group of commands allows you to perform certain kinds of migrations.

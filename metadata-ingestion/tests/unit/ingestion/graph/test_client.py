@@ -666,6 +666,22 @@ class TestPlatformInstanceClaims:
             ],
         }
 
+    def test_a_pipeline_release_names_the_pipeline_in_the_path(self) -> None:
+        session = MagicMock()
+        session.post.return_value = self._response(200, {"released": []})
+        urn = "urn:li:dataPlatformConnection:(urn:li:dataPlatform:postgres,abc)"
+
+        _graph(session).release_platform_instance_pipeline("pg recipe/1", [urn])
+        _graph(session).release_platform_instance_pipeline("pg_recipe")
+
+        first, everywhere = session.post.call_args_list
+        assert first.args[0] == (
+            "http://localhost:8080/openapi/v3/platform-instances/pipelines/"
+            "pg%20recipe%2F1/release"
+        )
+        assert first.kwargs["json"] == {"connections": [urn]}
+        assert everywhere.kwargs["json"] == {}
+
     def test_a_server_without_the_run_endpoint_answers_none(self) -> None:
         session = MagicMock()
         session.post.return_value = self._response(404)

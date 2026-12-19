@@ -30,6 +30,7 @@ from typing import (
     TypedDict,
     Union,
 )
+from urllib.parse import quote
 
 import progressbar
 from avro.schema import RecordSchema
@@ -82,6 +83,7 @@ from datahub.metadata.schema_classes import (
     AspectBag,
     AuditStampClass,
     BrowsePathsClass,
+    DataPlatformConnectionInfoClass,
     DatasetPropertiesClass,
     DatasetUsageStatisticsClass,
     DomainPropertiesClass,
@@ -322,6 +324,14 @@ def _claim_body(claim: "ConnectionClaim") -> Dict[str, Any]:
         "env": claim.env,
         "fingerprints": list(claim.fingerprints),
     }
+
+
+class StoredConnectionClaim(NamedTuple):
+    """A platform instance claim as stored in DataHub."""
+
+    urn: str
+    info: DataPlatformConnectionInfoClass
+    removed: bool
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -2271,6 +2281,20 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             "claims/unclaim", {"connection": connection_urn}
         )
 
+    def release_platform_instance_pipeline(
+        self, pipeline: str, connections: Optional[List[str]] = None
+    ) -> Optional[PlatformInstanceRunResult]:
+        """Takes a pipeline off platform instance claims, as its own run does when it
+        stops ingesting a connection: off the given connection URNs, or off every claim
+        that lists it. Needs the Manage Metadata Ingestion privilege. Returns None when
+        the server predates the endpoint."""
+        body: Dict[str, Any] = {}
+        if connections is not None:
+            body["connections"] = connections
+        return self._post_platform_instances(
+            f"pipelines/{quote(pipeline, safe='')}/release", body
+        )
+
     def _post_platform_instances(self, path: str, body: Dict[str, Any]) -> Any:
         url = f"{self._gms_server}/openapi/v3/platform-instances/{path}"
         response = self._session.post(url, json=body)
@@ -2314,6 +2338,54 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             # A server that predates the flag served every claim.
             complete=body.get("complete", True),
         )
+
+    def get_platform_instance_claims(
+        self, include_soft_deleted: bool = False
+    ) -> Optional[List["StoredConnectionClaim"]]:
+        """Every stored platform instance claim, with its full aspect. Returns None when
+        the server predates the registry.
+
+        Reads through the OpenAPI entity scroll: the connection entity has no GraphQL
+        type, so get_urns_by_filter cannot list it.
+        """
+        aspects = ["dataPlatformConnectionInfo", "status"]
+        url = f"{self._gms_server}/openapi/v3/entity/dataplatformconnection"
+        claims: List[StoredConnectionClaim] = []
+        scroll_id: Optional[str] = None
+        while True:
+            params: Dict[str, Any] = {
+                "aspects": aspects,
+                "count": 500,
+                "includeSoftDelete": str(include_soft_deleted).lower(),
+            }
+            if scroll_id:
+                params["scrollId"] = scroll_id
+            response = self._session.get(url, params=params)
+            # A server without the connection entity answers 400 "Failed to find entity
+            # with name ... in EntityRegistry"; one without the v3 route answers 404.
+            if response.status_code == 404 or (
+                response.status_code == 400 and "Failed to find entity" in response.text
+            ):
+                return None
+            response.raise_for_status()
+            page = response.json()
+            for entity in page.get("entities", []):
+                envelope = entity.get("dataPlatformConnectionInfo")
+                if not envelope:
+                    continue
+                status = (entity.get("status") or {}).get("value") or {}
+                claims.append(
+                    StoredConnectionClaim(
+                        urn=entity["urn"],
+                        info=DataPlatformConnectionInfoClass.from_obj(
+                            post_json_transform(envelope["value"])
+                        ),
+                        removed=bool(status.get("removed")),
+                    )
+                )
+            scroll_id = page.get("scrollId")
+            if not scroll_id:
+                return claims
 
     def _assertion_result_shared(self) -> str:
         fragment: str = """

@@ -20,6 +20,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
+import io.datahubproject.openapi.platforminstance.PipelineRelease;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
@@ -27,6 +28,7 @@ import io.datahubproject.openapi.platforminstance.RunReport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -41,6 +43,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -219,6 +222,41 @@ public class PlatformInstanceRegistryController {
       return ResponseEntity.badRequest().build();
     }
     return ResponseEntity.ok(claimService.unclaim(caller, CLAIM_AUTHORIZER, urn));
+  }
+
+  @PostMapping(
+      value = "/pipelines/{pipeline}/release",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Take a pipeline off platform instance claims, as its own run does when it stops "
+              + "ingesting a connection. For a recipe deleted without a last run. Needs the Manage "
+              + "Metadata Ingestion privilege and permission to update each connection.")
+  public ResponseEntity<RunResult> releasePipeline(
+      HttpServletRequest request,
+      @PathVariable("pipeline") String pipeline,
+      @RequestBody(required = false) PipelineRelease release) {
+    OperationContext caller = session(request, "releasePlatformInstancePipeline");
+    if (!mayManageClaims(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    if (pipeline == null || pipeline.isBlank()) {
+      return ResponseEntity.badRequest().build();
+    }
+    List<Urn> connections = null;
+    if (release != null && release.connections() != null) {
+      connections = new ArrayList<>();
+      for (String connection : release.connections()) {
+        Urn urn = connectionUrn(new ConnectionRef(connection));
+        if (urn == null) {
+          return ResponseEntity.badRequest().build();
+        }
+        connections.add(urn);
+      }
+    }
+    return ResponseEntity.ok(
+        claimService.releasePipeline(caller, CLAIM_AUTHORIZER, pipeline, connections));
   }
 
   /**
