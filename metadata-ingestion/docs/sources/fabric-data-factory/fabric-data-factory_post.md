@@ -12,8 +12,15 @@ The connector extracts **dataset-level lineage** from these Fabric activity type
 | ------------------ | ---------------------------------------------------------- |
 | **Copy**           | Creates lineage from input dataset(s) to output dataset    |
 | **InvokePipeline** | Creates pipeline-to-pipeline lineage to the child pipeline |
+| **Notebook**       | Links the step to the notebook it runs                     |
 
 Lineage is enabled by default (`include_lineage: true`).
+
+##### Notebook Activities
+
+A notebook activity (`TridentNotebook`) names the notebook it runs but not the tables it touches. The tables belong to the [Fabric OneLake](./fabric-onelake.md) source, which reads them from each notebook run's Spark plans and models each notebook as its own pipeline of per-table jobs. This source does not copy them, so every table keeps one producer.
+
+The activity gets `notebook_id`, `notebook_workspace_id`, `notebook_urn` (the notebook dataset) and `notebook_pipeline_urn` (the notebook's pipeline) custom properties, built from the same `env` and `platform_instance` as this recipe. A notebook or workspace chosen by a pipeline expression is not linked, and the report lists those activities.
 
 ##### How Lineage Resolution Works
 
@@ -124,7 +131,7 @@ urn:li:dataFlow:(fabric-data-factory,{platform_instance}.{workspace_id}.{pipelin
 - **InvokePipeline Activity operation types**: Only the `InvokeFabricPipeline` operation type is supported for cross-pipeline lineage. Other operation types (`InvokeAdfPipeline`, `InvokeExternalPipeline`) are not resolved and will be skipped.
 - **Query-based Copy sources**: When a Copy activity uses `sqlReaderQuery` or `sqlReaderStoredProcedureName` instead of a direct table reference, lineage is **not extracted**.
 - **No column-level lineage**: The connector extracts dataset-level lineage only. Column-to-column mappings from Copy activity translator configurations are not extracted.
-- **No Notebook/SparkJobDefinition lineage**: Notebook and SparkJobDefinition activities are ingested as DataJobs but their lineage is not resolved.
+- **No SparkJobDefinition lineage**: SparkJobDefinition activities are ingested as DataJobs but their lineage is not resolved.
 - **Connection resolution**: Unmapped connection types fall back to using the connection type string as the platform name, which may not match your existing DataHub platform names. Use `platform_instance_map` to explicitly map connection names.
 
 ### Troubleshooting
