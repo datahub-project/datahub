@@ -1011,24 +1011,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _keep_previous_metrics(self, project_id: str) -> None:
-        handler = self.stale_entity_removal_handler
-        if not handler.is_checkpointing_enabled():
-            return
-        last = handler.state_provider.get_last_checkpoint(
-            handler.job_id, GenericCheckpointState
-        )
-        if last is None:
-            return
         project = normalize_object_id(project_id)
-        kept = 0
-        for urn in last.state.urns:
+
+        def matches(urn: str) -> bool:
             if guess_entity_type(urn) != MetricUrn.ENTITY_TYPE:
-                continue
+                return False
             if normalize_object_id(MetricUrn.from_string(urn).path) != project:
-                continue
-            handler.add_entity_to_state(MetricUrn.ENTITY_TYPE, urn)
-            kept += 1
-        self.report.report_metrics_kept_for_unknown_references(kept)
+                return False
+            # Stale removal asks only about last-run URNs this run did not emit,
+            # so each match is a metric kept.
+            self.report.report_metrics_kept_for_unknown_references(1)
+            return True
+
+        self.state_provider.keep_from_stale_removal(
+            f"metrics of project {project_id}", matches
+        )
 
     def _note_dataset_references(
         self, dataset: DatasetObject, checkpoint: Optional[CheckpointDraft]
