@@ -27,6 +27,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -449,6 +450,46 @@ public class PlatformInstanceClaimService {
     return revealsNothing || authorizer.mayRead(caller, urn)
         ? change
         : new ClaimChange(change.outcome().withoutDetail(), null);
+  }
+
+  /**
+   * Takes {@code pipeline} off claims for good, as its own run would when it stops presenting them:
+   * for a recipe that was deleted without a last run, which would otherwise hold its claims, or
+   * keep a dispute open, forever.
+   *
+   * @param connections the claims to take it off; null takes it off every claim that lists it, as
+   *     the registry cache last saw them
+   */
+  @Nonnull
+  public RunResult releasePipeline(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull String pipeline,
+      @Nullable List<Urn> connections) {
+    Releases releases = new Releases();
+    List<Urn> targets =
+        connections != null
+            ? connections
+            : cache.getClaims().stream()
+                .filter(claim -> claim.isListing(pipeline))
+                .map(PlatformInstanceRegistryCache.Claim::getUrn)
+                .toList();
+    List<Urn> distinct = List.copyOf(new LinkedHashSet<>(targets));
+    Prefetched reads = prefetch(distinct);
+    for (Urn urn : distinct) {
+      if (!authorizer.mayUpdate(caller, urn, true)) {
+        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
+        continue;
+      }
+      release(caller, authorizer, urn, pipeline, null, releases, reads);
+    }
+    return new RunResult(
+        List.of(),
+        releases.released(),
+        releases.retired(),
+        releases.failed(),
+        releases.unauthorized(),
+        null);
   }
 
   /**

@@ -7,14 +7,12 @@ import requests
 from click.testing import CliRunner
 
 from datahub.cli.platform_instance_cli import platform_instance
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.connection_registry.admin import (
     RegistryAdminError,
     list_claims,
     release_pipeline,
     resolve_address,
 )
-from datahub.ingestion.connection_registry.claims import claimants, disagreeing
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -23,6 +21,7 @@ from datahub.ingestion.connection_registry.namespace import (
 from datahub.ingestion.graph.client import (
     ClaimedConnectionUrns,
     DataHubGraph,
+    PlatformInstanceRunResult,
     PlatformInstanceSnapshot,
     StoredConnectionClaim,
 )
@@ -76,12 +75,15 @@ class _FakeGraph:
 
     def __init__(self) -> None:
         self.stored: Dict[str, DataPlatformConnectionInfoClass] = {}
-        self.written: List[MetadataChangeProposalWrapper] = []
         self.removed: Dict[str, bool] = {}
         self.snapshot: Optional[PlatformInstanceSnapshot] = {
             "normalizerVersion": NORMALIZER_VERSION,
             "entries": [],
         }
+        # GMS decides a release; a test says what it decided and stored.
+        self.releases: List[Tuple[str, Optional[List[str]]]] = []
+        self.release_result: Optional[PlatformInstanceRunResult] = None
+        self.after_release: Dict[str, DataPlatformConnectionInfoClass] = {}
 
     def add(
         self,
@@ -105,26 +107,21 @@ class _FakeGraph:
                 }
             )
 
-    def get_aspect(self, entity_urn: str, aspect_type: Type[T]) -> Optional[T]:
+    def get_aspect(
+        self, entity_urn: str, aspect_type: Type[T], version: int = 0
+    ) -> Optional[T]:
         if aspect_type is DataPlatformConnectionInfoClass:
             return self.stored.get(entity_urn)  # type: ignore[return-value]
         if aspect_type is StatusClass and entity_urn in self.stored:
             return StatusClass(removed=self.removed[entity_urn])  # type: ignore[return-value]
         return None
 
-    def get_aspect_with_version(
-        self, entity_urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
-    ) -> Tuple[Optional[DataPlatformConnectionInfoClass], str]:
-        return self.stored.get(entity_urn), "1"
-
-    def emit_mcp(self, mcp: MetadataChangeProposalWrapper, **kwargs: Any) -> None:
-        assert mcp.entityUrn is not None
-        assert isinstance(mcp.aspect, DataPlatformConnectionInfoClass)
-        self.stored[mcp.entityUrn] = mcp.aspect
-        self.written.append(mcp)
-
-    def is_version_conflict(self, error: Exception) -> bool:
-        return False
+    def release_platform_instance_pipeline(
+        self, pipeline: str, connections: Optional[List[str]] = None
+    ) -> Optional[PlatformInstanceRunResult]:
+        self.releases.append((pipeline, connections))
+        self.stored.update(self.after_release)
+        return self.release_result
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
@@ -359,43 +356,84 @@ def _release(graph: _FakeGraph, pipeline: str) -> Any:
     )
 
 
+def _server_releases(
+    graph: _FakeGraph,
+    address: str,
+    after: DataPlatformConnectionInfoClass,
+    retired: bool = False,
+) -> str:
+    """Makes the fake GMS take the pipeline off the claim at ADDRESS, storing AFTER."""
+    key = _key(address)
+    graph.after_release = {key.urn: after}
+    graph.release_result = {
+        "claims": [],
+        "released": [] if retired else [key.namespace],
+        "retired": [key.namespace] if retired else [],
+        "failed": [],
+        "unauthorized": [],
+    }
+    return key.urn
+
+
 def test_release_of_a_deleted_recipe_lets_the_server_resolve_again() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    urn = _server_releases(
+        graph, "pg.internal:5432", _info("pg.internal:5432", "orders_prod")
+    )
 
     result = _release(graph, "pipeline-adhoc")
 
     assert result.exit_code == 0, result.output
-    stored = graph.stored[_key("pg.internal:5432").urn]
-    assert disagreeing(stored) == []
-    assert claimants(stored) == ["pipeline-a"]
-    assert stored.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert graph.releases == [("pipeline-adhoc", [urn])]
     assert "resolve the server again" in result.output
 
 
-def test_release_of_the_last_claimant_retires_the_claim_and_keeps_conflicts() -> None:
+def test_release_of_the_last_claimant_reports_recipes_that_still_disagree() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    after = _conflicted("pg.internal:5432")
+    after.participants = [p for p in after.participants if p.pipeline != "pipeline-a"]
+    after.state = DataPlatformConnectionClaimStateClass.RETIRED
+    _server_releases(graph, "pg.internal:5432", after, retired=True)
 
     result = _release(graph, "pipeline-a")
 
     assert result.exit_code == 0, result.output
-    stored = graph.stored[_key("pg.internal:5432").urn]
-    assert claimants(stored) == []
-    assert stored.state == DataPlatformConnectionClaimStateClass.RETIRED
-    assert [c.pipeline for c in disagreeing(stored)] == ["pipeline-adhoc"]
     assert "still disagree" in result.output
 
 
-def test_release_of_a_pipeline_not_on_the_claim_writes_nothing() -> None:
+def test_release_of_a_pipeline_not_on_the_claim_asks_nothing_of_the_server() -> None:
     graph = _FakeGraph()
     graph.add(_info("pg.internal:5432", "orders_prod"))
 
     result = _release(graph, "pipeline-other")
 
     assert result.exit_code == 1
-    assert graph.written == []
+    assert graph.releases == []
     assert "pipeline-a" in result.output
+
+
+def test_a_release_the_server_refuses_is_an_error() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    urn = _server_releases(graph, "pg.internal:5432", _conflicted("pg.internal:5432"))
+    assert graph.release_result is not None
+    graph.release_result["released"] = []
+    graph.release_result["unauthorized"] = [urn]
+
+    result = _release(graph, "pipeline-adhoc")
+
+    assert result.exit_code == 1
+    assert "not allowed" in result.output
+
+
+def test_release_needs_a_server_with_the_registry() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+
+    with pytest.raises(RegistryAdminError, match="registry"):
+        release_pipeline(graph, "pg.internal", "pipeline-adhoc", "postgres")
 
 
 def test_list_hides_soft_deleted_claims_unless_asked() -> None:
@@ -502,6 +540,10 @@ def test_graph_raises_on_another_bad_request() -> None:
 def test_release_returns_the_claim_before_and_after() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    after = _conflicted("pg.internal:5432")
+    after.participants = [p for p in after.participants if p.pipeline != "pipeline-a"]
+    after.state = DataPlatformConnectionClaimStateClass.RETIRED
+    _server_releases(graph, "pg.internal:5432", after, retired=True)
 
     result = release_pipeline(graph, "pg.internal", "pipeline-a", "postgres")
 
@@ -520,7 +562,7 @@ def test_admin_errors_write_nothing() -> None:
         release_pipeline(graph, "pg.internal", "pipeline-other", "postgres")
     with pytest.raises(RegistryAdminError, match="--platform"):
         release_pipeline(graph, "pg.internal", "pipeline-a", None)
-    assert graph.written == []
+    assert graph.releases == []
 
     graph.snapshot = None
     with pytest.raises(RegistryAdminError):

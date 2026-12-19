@@ -18,12 +18,14 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ClaimChangeResponse;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
+import io.datahubproject.openapi.platforminstance.PipelineRelease;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
 import io.datahubproject.openapi.platforminstance.RunReport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -42,6 +44,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -220,6 +223,41 @@ public class PlatformInstanceRegistryController {
 
   private static final String NOT_A_CONNECTION =
       "The connection must be a dataPlatformConnection URN.";
+
+  @PostMapping(
+      value = "/pipelines/{pipeline}/release",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Take a pipeline off platform instance claims, as its own run does when it stops "
+              + "ingesting a connection. For a recipe deleted without a last run. Needs the Manage "
+              + "Metadata Ingestion privilege and permission to update each connection.")
+  public ResponseEntity<?> releasePipeline(
+      HttpServletRequest request,
+      @PathVariable("pipeline") String pipeline,
+      @RequestBody(required = false) PipelineRelease release) {
+    OperationContext caller = session(request, "releasePlatformInstancePipeline");
+    if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    if (pipeline == null || pipeline.isBlank()) {
+      return badRequest("A release needs a pipeline name.");
+    }
+    List<Urn> connections = null;
+    if (release != null && release.connections() != null) {
+      connections = new ArrayList<>();
+      for (String connection : release.connections()) {
+        Urn urn = connectionUrn(new ConnectionRef(connection));
+        if (urn == null) {
+          return badRequest("Each connection must be a dataPlatformConnection URN.");
+        }
+        connections.add(urn);
+      }
+    }
+    return ResponseEntity.ok(
+        claimService.releasePipeline(caller, ClaimAuthorizer.POLICIES, pipeline, connections));
+  }
 
   /** The body of a 400, so a client can show what was wrong with its request. */
   public record BadRequest(@Nonnull String error) {}
