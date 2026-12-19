@@ -124,7 +124,9 @@ public class PlatformInstanceClaimService {
           releases.unauthorized().add(claim.namespace());
           everyClaimWritten = false;
         }
-        case ClaimOutcome.REJECTED_KEY -> everyClaimWritten = false;
+        // A soft-deleted connection the run still presents is not recorded either, so the run
+        // cannot tell what it no longer presents.
+        case ClaimOutcome.REJECTED_KEY, ClaimOutcome.DELETED -> everyClaimWritten = false;
         default -> {}
       }
     }

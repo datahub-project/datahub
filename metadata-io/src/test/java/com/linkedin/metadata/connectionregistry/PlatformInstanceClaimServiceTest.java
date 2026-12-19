@@ -306,6 +306,22 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
+  public void testARunWithASoftDeletedConnectionReleasesNothing() {
+    ClaimIntent pinned = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent deleted = intent(OTHER_NAMESPACE, "prod_a");
+    service.claimManually(CALLER, ANYONE, pinned);
+    run("sf-prod", true, pinned);
+    removed.add(deleted.connectionUrn());
+
+    RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_b"), deleted);
+
+    assertEquals(result.claims().get(1).outcome(), ClaimOutcome.DELETED);
+    assertNotNull(result.notReleased());
+    assertTrue(result.released().isEmpty());
+    assertEquals(holders(stored.get(pinned.connectionUrn())), List.of("sf-prod"));
+  }
+
+  @Test
   public void testWritesKeepTheCallerInTheAuditStamp() {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
 
