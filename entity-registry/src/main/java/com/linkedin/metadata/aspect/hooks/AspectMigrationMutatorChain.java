@@ -3,6 +3,7 @@ package com.linkedin.metadata.aspect.hooks;
 import static com.linkedin.metadata.Constants.DEFAULT_SCHEMA_VERSION;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.metadata.aspect.ReadItem;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -24,6 +25,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
+import lombok.Value;
 import lombok.experimental.Accessors;
 import lombok.extern.slf4j.Slf4j;
 
@@ -65,6 +67,15 @@ public class AspectMigrationMutatorChain extends MutationHook {
    * mutators is fixed for the lifetime of the chain.
    */
   public AspectMigrationMutatorChain(@Nonnull List<AspectMigrationMutator> mutators) {
+    this(mutators, true);
+  }
+
+  /**
+   * @param enabled whether the read and write paths migrate. {@link #upgrade} uses the mutators
+   *     either way, so a patch never lands on a stored value it can't read correctly.
+   */
+  public AspectMigrationMutatorChain(
+      @Nonnull List<AspectMigrationMutator> mutators, boolean enabled) {
     Map<String, List<AspectMigrationMutator>> byAspect = new HashMap<>();
     for (AspectMigrationMutator m : mutators) {
       byAspect.computeIfAbsent(m.getAspectName(), k -> new ArrayList<>()).add(m);
@@ -76,10 +87,13 @@ public class AspectMigrationMutatorChain extends MutationHook {
 
     this.chainByAspect = Collections.unmodifiableMap(byAspect);
 
-    if (byAspect.isEmpty()) {
-      enabled.set(false);
-      log.info("AspectMigrationMutatorChain: no mutators registered, chain disabled.");
-    } else {
+    if (byAspect.isEmpty() || !enabled) {
+      this.enabled.set(false);
+      log.info(
+          "AspectMigrationMutatorChain: read/write migration disabled ({} aspect(s) registered).",
+          byAspect.size());
+    }
+    if (!byAspect.isEmpty()) {
       log.info(
           "AspectMigrationMutatorChain initialised with {} aspect(s): {}",
           byAspect.size(),
@@ -213,6 +227,58 @@ public class AspectMigrationMutatorChain extends MutationHook {
                 })
             .collect(Collectors.toList());
     return results.stream();
+  }
+
+  /** A stored aspect value brought up to the newest schema version its mutators reach. */
+  @Value
+  public static class Upgrade {
+    @Nonnull RecordTemplate value;
+    long schemaVersion;
+  }
+
+  /**
+   * Runs a copy of a stored aspect value through this aspect's migration mutators, starting at its
+   * stored schema version, without touching {@code value} or {@code systemMetadata}. Runs whether
+   * or not the chain is enabled.
+   *
+   * @return the upgraded copy and the version it reached, or {@code null} when the value is already
+   *     at or above {@code currentSchemaVersion} or no mutators are registered for the aspect
+   */
+  @Nullable
+  public Upgrade upgrade(
+      @Nonnull String aspectName,
+      @Nonnull RecordTemplate value,
+      @Nullable SystemMetadata systemMetadata,
+      long currentSchemaVersion,
+      @Nonnull RetrieverContext retrieverContext) {
+    long version =
+        systemMetadata != null && systemMetadata.hasSchemaVersion()
+            ? systemMetadata.getSchemaVersion()
+            : DEFAULT_SCHEMA_VERSION;
+    List<AspectMigrationMutator> chain = chainByAspect.get(aspectName);
+    if (version >= currentSchemaVersion || chain == null || chain.isEmpty()) {
+      return null;
+    }
+    RecordTemplate current = copy(value);
+    for (AspectMigrationMutator mutator : chain) {
+      version = Math.max(version, mutator.getSourceVersion());
+      if (version == mutator.getSourceVersion()) {
+        RecordTemplate migrated = mutator.transform(current, retrieverContext);
+        if (migrated != null) {
+          current = migrated;
+        }
+        version = mutator.getTargetVersion();
+      }
+    }
+    return new Upgrade(current, Math.max(version, currentSchemaVersion));
+  }
+
+  private static RecordTemplate copy(RecordTemplate value) {
+    try {
+      return value.copy();
+    } catch (CloneNotSupportedException e) {
+      throw new IllegalStateException("Failed to copy aspect for migration", e);
+    }
   }
 
   /** Returns {@code true} when the chain is active. */

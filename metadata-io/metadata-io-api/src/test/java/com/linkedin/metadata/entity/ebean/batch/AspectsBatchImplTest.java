@@ -19,23 +19,32 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.Status;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.dataset.DatasetProperties;
+import com.linkedin.domain.DomainAssociation;
+import com.linkedin.domain.DomainAssociationArray;
+import com.linkedin.domain.Domains;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.hooks.AspectMigrationMutator;
+import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.builder.DatasetPropertiesPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DomainsPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
@@ -58,6 +67,7 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import com.linkedin.test.metadata.aspect.batch.TestSystemAspect;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
@@ -1000,6 +1010,168 @@ public class AspectsBatchImplTest {
             AuditStampUtils.createDefaultAuditStamp(),
             retrieverContext)
         .build(null);
+  }
+
+  private static final Urn PATCHED_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,patched,PROD)");
+  private static final Urn DOMAIN_A = UrnUtils.getUrn("urn:li:domain:a");
+  private static final Urn DOMAIN_B = UrnUtils.getUrn("urn:li:domain:b");
+
+  @Test
+  public void patchOnAStoredV1RowAppliesToTheUpgradedValue() {
+    BackfillDomainAssociations mutator = registerDomainsMigration(true);
+    TestSystemAspect stored = storedDomains(null);
+
+    ChangeMCP upsert = patchDomains(stored, addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_A, DOMAIN_B));
+    assertEquals(upsert.getSystemMetadata().getSchemaVersion(), 2L);
+    assertEquals(mutator.calls, 1);
+    assertFalse(((Domains) stored.getRecordTemplate()).hasDomainAssociations());
+    assertFalse(stored.getSystemMetadata().hasSchemaVersion());
+  }
+
+  @Test
+  public void patchUpgradesTheStoredValueWhileMigrationIsOff() {
+    registerDomainsMigration(false);
+
+    ChangeMCP upsert = patchDomains(storedDomains(null), addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_A, DOMAIN_B));
+  }
+
+  @Test
+  public void patchLabelledBelowTheUpgradedVersionIsRelabelled() {
+    registerDomainsMigration(true);
+
+    ChangeMCP upsert =
+        patchDomains(storedDomains(null), addDomainB(new SystemMetadata().setSchemaVersion(1L)));
+
+    assertEquals(upsert.getSystemMetadata().getSchemaVersion(), 2L);
+  }
+
+  @Test
+  public void patchOnACurrentRowIsNotUpgraded() {
+    BackfillDomainAssociations mutator = registerDomainsMigration(true);
+
+    ChangeMCP upsert = patchDomains(storedDomains(2L), addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_B));
+    assertEquals(mutator.calls, 0);
+  }
+
+  @Test
+  public void patchWithoutMigrationMutatorsUsesTheStoredValue() {
+    useDomainsRegistry(List.of());
+
+    ChangeMCP upsert = patchDomains(storedDomains(null), addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_B));
+  }
+
+  private BackfillDomainAssociations registerDomainsMigration(boolean migrationEnabled) {
+    BackfillDomainAssociations mutator = new BackfillDomainAssociations();
+    AspectMigrationMutatorChain chain =
+        new AspectMigrationMutatorChain(List.of(mutator), migrationEnabled);
+    chain.setConfig(
+        AspectPluginConfig.builder()
+            .className(AspectMigrationMutatorChain.class.getName())
+            .enabled(true)
+            .supportedOperations(List.of("*"))
+            .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+            .build());
+    useDomainsRegistry(List.of(chain));
+    return mutator;
+  }
+
+  /** The test registry has no {@code domains} aspect on datasets; use the full one. */
+  private void useDomainsRegistry(List<MutationHook> mutationHooks) {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(mutationHooks).when(registry).getAllMutationHooks();
+    when(mockAspectRetriever.getEntityRegistry()).thenReturn(registry);
+  }
+
+  /** Stored row with {@code domains: [A]} and no associations, as written before v2. */
+  private TestSystemAspect storedDomains(Long schemaVersion) {
+    SystemMetadata systemMetadata = new SystemMetadata();
+    if (schemaVersion != null) {
+      systemMetadata.setSchemaVersion(schemaVersion);
+    }
+    return TestSystemAspect.builder()
+        .urn(PATCHED_DATASET)
+        .entitySpec(registry().getEntitySpec(DATASET_ENTITY_NAME))
+        .aspectSpec(
+            registry().getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(DOMAINS_ASPECT_NAME))
+        .recordTemplate(new Domains().setDomains(new UrnArray(DOMAIN_A)))
+        .systemMetadata(systemMetadata)
+        .build();
+  }
+
+  private static MetadataChangeProposal addDomainB(SystemMetadata systemMetadata) {
+    MetadataChangeProposal mcp =
+        new DomainsPatchBuilder().urn(PATCHED_DATASET).addDomain(DOMAIN_B, null).build();
+    return systemMetadata == null ? mcp : mcp.setSystemMetadata(systemMetadata);
+  }
+
+  private ChangeMCP patchDomains(TestSystemAspect stored, MetadataChangeProposal patch) {
+    PatchItemImpl item =
+        PatchItemImpl.builder().build(patch, AuditStampUtils.createDefaultAuditStamp(), registry());
+    Map<String, Map<String, SystemAspect>> latest = new HashMap<>();
+    latest.put(PATCHED_DATASET.toString(), new HashMap<>(Map.of(DOMAINS_ASPECT_NAME, stored)));
+    List<ChangeMCP> upserts =
+        AspectsBatchImpl.builder()
+            .items(List.of(item))
+            .retrieverContext(retrieverContext)
+            .build(null)
+            .toUpsertBatchItems(
+                OperationFingerprint.EMPTY,
+                latest,
+                new HashMap<>(),
+                (changeMCP, systemAspect) -> systemAspect)
+            .getSecond();
+    assertEquals(upserts.size(), 1);
+    return upserts.get(0);
+  }
+
+  private EntityRegistry registry() {
+    return mockAspectRetriever.getEntityRegistry();
+  }
+
+  private static List<Urn> associatedDomains(ChangeMCP upsert) {
+    return new Domains(upsert.getRecordTemplate().data())
+        .getDomainAssociations().stream().map(DomainAssociation::getDomain).toList();
+  }
+
+  /** v1 → v2: fills {@code domainAssociations} from {@code domains}. */
+  private static class BackfillDomainAssociations extends AspectMigrationMutator {
+    private int calls;
+
+    @Nonnull
+    @Override
+    public String getAspectName() {
+      return DOMAINS_ASPECT_NAME;
+    }
+
+    @Override
+    public long getSourceVersion() {
+      return 1L;
+    }
+
+    @Override
+    public long getTargetVersion() {
+      return 2L;
+    }
+
+    @Override
+    protected RecordTemplate transform(
+        @Nonnull RecordTemplate sourceAspect,
+        @Nonnull com.linkedin.metadata.aspect.RetrieverContext context) {
+      calls++;
+      Domains domains = new Domains(sourceAspect.data());
+      DomainAssociationArray associations = new DomainAssociationArray();
+      domains.getDomains().forEach(d -> associations.add(new DomainAssociation().setDomain(d)));
+      return domains.setDomainAssociations(associations);
+    }
   }
 
   /** Converts unsupported to status aspect */

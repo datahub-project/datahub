@@ -15,6 +15,7 @@ import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
@@ -141,6 +142,42 @@ public class AspectsBatchImpl implements AspectsBatch {
   }
 
   /**
+   * The stored value a patch applies to, run through the migration mutators if it predates the
+   * aspect's current schema version. The write-intent load skips read hooks, so without this a
+   * patch would be applied to the raw old shape and then labelled with the current version. {@code
+   * latest} itself stays raw: hooks compare the write against what is really stored.
+   */
+  @Nullable
+  private AspectMigrationMutatorChain.Upgrade upgradePatchBase(@Nullable SystemAspect latest) {
+    if (latest == null || latest.getRecordTemplate() == null || latest.getAspectSpec() == null) {
+      return null;
+    }
+    return retrieverContext.getAspectRetriever().getEntityRegistry().getAllMutationHooks().stream()
+        .filter(AspectMigrationMutatorChain.class::isInstance)
+        .map(AspectMigrationMutatorChain.class::cast)
+        .findFirst()
+        .map(
+            chain ->
+                chain.upgrade(
+                    latest.getAspectName(),
+                    latest.getRecordTemplate(),
+                    latest.getSystemMetadata(),
+                    latest.getAspectSpec().getSchemaVersion(),
+                    retrieverContext))
+        .orElse(null);
+  }
+
+  /**
+   * Keeps a lower explicit label from sending the already-upgraded value through migration again.
+   */
+  private static void raiseSchemaVersion(@Nullable SystemMetadata systemMetadata, long version) {
+    if (systemMetadata != null
+        && (!systemMetadata.hasSchemaVersion() || systemMetadata.getSchemaVersion() < version)) {
+      systemMetadata.setSchemaVersion(version);
+    }
+  }
+
+  /**
    * Convert patches to upserts, apply hooks at the aspect and batch level.
    *
    * <p>Filter CREATE if not exists
@@ -205,11 +242,18 @@ public class AspectsBatchImpl implements AspectsBatch {
                   } else {
                     // patch to upsert
                     PatchItemImpl patchBatchItem = (PatchItemImpl) item;
+                    final AspectMigrationMutatorChain.Upgrade upgrade = upgradePatchBase(latest);
                     final RecordTemplate currentValue =
-                        latest != null ? latest.getRecordTemplate() : null;
+                        upgrade != null
+                            ? upgrade.getValue()
+                            : latest != null ? latest.getRecordTemplate() : null;
                     upsertItem =
                         patchBatchItem.applyPatch(
                             currentValue, retrieverContext.getAspectRetriever());
+                    if (upgrade != null) {
+                      raiseSchemaVersion(
+                          upsertItem.getSystemMetadata(), upgrade.getSchemaVersion());
+                    }
                   }
 
                   return AspectsBatch.incrementBatchVersion(
