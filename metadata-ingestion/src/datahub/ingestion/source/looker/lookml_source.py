@@ -616,16 +616,12 @@ class LookMLSource(StatefulIngestionSourceBase):
                 ) from err
 
         self.manifest_constants: Dict[str, "LookerConstant"] = {}
-        self.platform_instance_resolver: Optional[PlatformInstanceResolver] = None
-        if self.source_config.resolve_platform_instances_from_registry:
-            resolver = PlatformInstanceResolver.from_graph(
-                ctx.graph,
-                report=self.reporter.platform_instance_registry,
-                registry_overrides_config=self.source_config.registry_overrides_config,
-                source_report=self.reporter,
-            )
-            if resolver.has_claims:
-                self.platform_instance_resolver = resolver
+        self.platform_instance_resolver = PlatformInstanceResolver.for_consumer(
+            ctx.graph,
+            self.source_config,
+            report=self.reporter.platform_instance_registry,
+            source_report=self.reporter,
+        )
         self._registry_checked_connections: Set[str] = set()
 
     @property

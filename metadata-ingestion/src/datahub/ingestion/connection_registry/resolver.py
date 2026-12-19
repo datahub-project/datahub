@@ -23,6 +23,9 @@ from typing import (
 from datahub.configuration.source_common import is_env_name
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.connection_registry.address_grammar import SPACE, ascii_lower
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryConsumerConfigMixin,
+)
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
@@ -251,6 +254,27 @@ class PlatformInstanceResolver:
         return cls.from_snapshot(
             snapshot, report, registry_overrides_config, source_report
         )
+
+    @classmethod
+    def for_consumer(
+        cls,
+        graph: Optional["DataHubGraph"],
+        config: PlatformInstanceRegistryConsumerConfigMixin,
+        report: PlatformInstanceRegistryReport,
+        source_report: Optional["SourceReport"] = None,
+    ) -> Optional["PlatformInstanceResolver"]:
+        """The resolver a consumer looks upstream instances up with, or None when the
+        recipe turns the registry off or no connector has claimed anything, so the
+        consumer can skip the lookups and any query they would need."""
+        if not config.resolve_platform_instances_from_registry:
+            return None
+        resolver = cls.from_graph(
+            graph,
+            report=report,
+            registry_overrides_config=config.registry_overrides_config,
+            source_report=source_report,
+        )
+        return resolver if resolver.has_claims else None
 
     @classmethod
     def from_snapshot(
