@@ -4,6 +4,7 @@ from typing import Dict, Optional
 
 import yaml
 
+from datahub.ingestion.source.repository_documents.okf_metadata import is_empty
 from datahub.ingestion.source.repository_documents.report import (
     RepositoryDocumentsSourceReport,
 )
@@ -40,6 +41,24 @@ class OkfFrontmatter:
     values: Dict[str, object]
     raw: str
     body: str
+
+
+def scalar_source_text(frontmatter: OkfFrontmatter, key: str) -> Optional[str]:
+    """The text of a top-level scalar value as written, before YAML typed it.
+
+    An unquoted ``okf_version: 0.10`` loads as the float 0.1; this returns "0.10".
+    """
+    yaml_text = "".join(frontmatter.raw.splitlines(keepends=True)[1:-1])
+    try:
+        node = yaml.compose(yaml_text, Loader=_FrontmatterLoader)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(node, yaml.MappingNode):
+        return None
+    for key_node, value_node in node.value:
+        if key_node.value == key and isinstance(value_node, yaml.ScalarNode):
+            return value_node.value
+    return None
 
 
 def _validate_json_keys(value: object) -> None:
@@ -155,7 +174,7 @@ def parse_okf_frontmatter(
     frontmatter = parse_frontmatter(content, path=path, report=report)
     if is_okf_concept(frontmatter):
         return frontmatter
-    if frontmatter is not None and "type" in frontmatter.values:
+    if frontmatter is not None and not is_empty(frontmatter.values.get("type")):
         report.okf_unresolved_values += 1
         report.warning(
             title="Unresolved OKF value",

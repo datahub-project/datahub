@@ -412,6 +412,7 @@ public class DocumentMapper {
     if (properties.hasStaleAfter()) {
       result.setStaleAfter(properties.getStaleAfter());
     }
+    result.setStaleAfterInvalid(Boolean.TRUE.equals(properties.isStaleAfterInvalid()));
     if (properties.hasGenerated()) {
       result.setGenerated(mapOkfStamp(properties.getGenerated()));
     }
@@ -466,6 +467,15 @@ public class DocumentMapper {
     result.setRootPath(bundle.getRootPath());
     if (bundle.hasOkfVersion()) {
       result.setOkfVersion(bundle.getOkfVersion());
+    }
+    if (bundle.hasTitle()) {
+      result.setTitle(bundle.getTitle());
+    }
+    if (bundle.hasDescription()) {
+      result.setDescription(bundle.getDescription());
+    }
+    if (bundle.hasLicense()) {
+      result.setLicense(bundle.getLicense());
     }
     return result;
   }

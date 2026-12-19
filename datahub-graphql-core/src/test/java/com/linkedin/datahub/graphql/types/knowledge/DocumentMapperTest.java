@@ -1388,7 +1388,10 @@ public class DocumentMapperTest {
         new OkfBundle()
             .setLocation("https://github.com/example-org/analytics")
             .setRootPath("context")
-            .setOkfVersion("0.2");
+            .setOkfVersion("0.3")
+            .setTitle("Analytics knowledge")
+            .setDescription("Metrics and guides for product analytics.")
+            .setLicense("CC-BY-4.0");
     OkfStamp generated = new OkfStamp().setBy("reference_agent/model").setAt(TEST_TIMESTAMP);
     OkfStamp verified = new OkfStamp().setBy("human:alice").setAt(INGESTION_TIME);
     OkfProperties properties =
@@ -1412,13 +1415,17 @@ public class DocumentMapperTest {
     com.linkedin.datahub.graphql.generated.OkfProperties mapped = result.getOkfProperties();
     assertEquals(mapped.getBundle().getLocation(), "https://github.com/example-org/analytics");
     assertEquals(mapped.getBundle().getRootPath(), "context");
-    assertEquals(mapped.getBundle().getOkfVersion(), "0.2");
+    assertEquals(mapped.getBundle().getOkfVersion(), "0.3");
+    assertEquals(mapped.getBundle().getTitle(), "Analytics knowledge");
+    assertEquals(mapped.getBundle().getDescription(), "Metrics and guides for product analytics.");
+    assertEquals(mapped.getBundle().getLicense(), "CC-BY-4.0");
     assertEquals(mapped.getConceptId(), "guides/mau");
     assertEquals(mapped.getDeclaredId(), "guide:mau");
     assertEquals(mapped.getType(), "Guide");
     assertEquals(mapped.getDescription(), "How MAU is defined.");
     assertEquals(mapped.getStatus(), "stable");
     assertEquals(mapped.getStaleAfter(), LAST_OBSERVED_TIME);
+    assertFalse(mapped.getStaleAfterInvalid());
     assertEquals(mapped.getGenerated().getBy(), "reference_agent/model");
     assertEquals(mapped.getGenerated().getAt(), TEST_TIMESTAMP);
     assertEquals(mapped.getVerified().size(), 1);
@@ -1472,14 +1479,41 @@ public class DocumentMapperTest {
 
     assertNotNull(mapped);
     assertNull(mapped.getBundle().getOkfVersion());
+    assertNull(mapped.getBundle().getTitle());
+    assertNull(mapped.getBundle().getDescription());
+    assertNull(mapped.getBundle().getLicense());
     assertNull(mapped.getDeclaredId());
     assertNull(mapped.getStatus());
     assertNull(mapped.getStaleAfter());
+    assertFalse(mapped.getStaleAfterInvalid());
     assertNull(mapped.getGenerated().getAt());
     assertNull(mapped.getVerified().get(0).getAt());
     assertNull(mapped.getRevision().getRef());
     assertNull(mapped.getRevision().getCommit());
     assertNull(mapped.getRevision().getBlobSha());
+  }
+
+  @Test
+  public void testMapDocumentWithUnreadableOkfStaleAfter() {
+    EntityResponse entityResponse = createBasicEntityResponse();
+    OkfProperties properties =
+        new OkfProperties()
+            .setBundle(
+                new OkfBundle()
+                    .setLocation("https://github.com/example-org/analytics")
+                    .setRootPath("."))
+            .setConceptId("guides/mau")
+            .setType("Guide")
+            .setStaleAfterInvalid(true)
+            .setRaw("---\ntype: Guide\nstale_after: next quarter\n---\n");
+    addAspectToResponse(entityResponse, OKF_PROPERTIES_ASPECT_NAME, properties);
+
+    com.linkedin.datahub.graphql.generated.OkfProperties mapped =
+        DocumentMapper.map(null, entityResponse).getOkfProperties();
+
+    assertNotNull(mapped);
+    assertNull(mapped.getStaleAfter());
+    assertTrue(mapped.getStaleAfterInvalid());
   }
 
   @Test
