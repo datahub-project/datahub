@@ -4,6 +4,7 @@ import sys
 sys.path.append(str(pathlib.Path(__file__).resolve().parent.parent))
 
 from convert_sphinx_to_docusaurus import (
+    convert_file,
     demote_urn_autolinks,
     fix_parameter_dash,
     sanitize_mdx_unsafe_tags,
@@ -109,3 +110,19 @@ def test_bare_non_html_tag_is_escaped():
 def test_html_tags_with_attributes_are_kept():
     html = '<a id="mce-builder"></a> <span class="arg-name">x</span> <br>'
     assert sanitize_mdx_unsafe_tags(html) == html
+
+
+def test_enum_heading_with_not_given_default_converts_without_raw_tag(tmp_path):
+    # The shape Sphinx emits for an Enum class on Python 3.12.
+    doc = tmp_path / "mce-builder.md"
+    doc.write_text(
+        "# MCE Builder\n\n"
+        "### *class* datahub.emitter.mce_builder.OwnerType(value, names=<not given>,"
+        " \\*values, module=None, qualname=None, type=None, start=1, boundary=None)\n\n"
+        "Bases: `Enum`\n"
+    )
+    out = tmp_path / "mce-builder.mdx"
+    convert_file(doc, out)
+    mdx = out.read_text()
+    assert "<not" not in mdx
+    assert '<span class="arg-default">&lt;not given&gt;</span>' in mdx
