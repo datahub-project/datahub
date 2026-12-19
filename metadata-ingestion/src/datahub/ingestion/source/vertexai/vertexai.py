@@ -51,6 +51,8 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     INCREMENTAL_LINEAGE_IGNORED_TITLE,
     LOCATIONS_SKIPPED,
     LOCATIONS_SKIPPED_TITLE,
+    MODEL_LINKS_NOT_WRITTEN,
+    MODEL_LINKS_NOT_WRITTEN_TITLE,
     PLATFORM,
     QUOTA_WAITS_RATE_LIMIT_OFF,
     QUOTA_WAITS_RATE_LIMIT_ON,
@@ -385,7 +387,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             context = f"{scope_context(Scope(project=project_id), exc)}, regions={regions}{checked}"
             self.report.report_lost_read(project_id, context, temporary=temporary)
             emit(title=title, message=message, context=context, exc=exc)
-            self._report_pipeline_links_elsewhere(context)
             if keep_entities:
                 self._keep_project_entities(Scope(project=project_id), cause=exc)
 
@@ -561,10 +562,6 @@ class VertexAISource(StatefulIngestionSourceBase):
         if flows:
             self._carry.keep_all_flows(lost, cause=cause)
 
-    def _report_pipeline_links_elsewhere(self, context: str) -> None:
-        if self.config.include_pipelines:
-            self.report.report_pipeline_links_elsewhere(context)
-
     def _handle_project_error(
         self, project_id: str, exc: Exception, keep_cause: Optional[Exception] = None
     ) -> None:
@@ -597,7 +594,6 @@ class VertexAISource(StatefulIngestionSourceBase):
                 context=context,
                 exc=exc,
             )
-        self._report_pipeline_links_elsewhere(context)
         self._keep_project_entities(Scope(project=project_id), cause=keep_cause or exc)
 
     def _keep_phase1_kind(self, lost: Scope, cause: Optional[BaseException]) -> None:
@@ -650,6 +646,7 @@ class VertexAISource(StatefulIngestionSourceBase):
                 try:
                     yield from self._gen_workunits_for_project(project_id)
                 except Exception as e:
+                    self.model_usage_tracker.end_scope()
                     self._handle_project_error(project_id, e)
                     self._ledger.record_lost_reads(project_id)
             # Flushing runs on this thread and a pass costs every earlier URN, so it
@@ -778,6 +775,8 @@ class VertexAISource(StatefulIngestionSourceBase):
                     self._metadata_client = None
                     self._ml_metadata_helper = None
 
+            self.model_usage_tracker.start_scope(project_id, region)
+
             # Phase 1: Fetch training jobs, pipelines, and experiments first.
             # These write to model_usage_tracker; models read from it in Phase 2.
             phase1_resources = []
@@ -820,9 +819,12 @@ class VertexAISource(StatefulIngestionSourceBase):
             if self.config.include_models or self.config.include_evaluations:
                 held_back_by = self._ledger.hold_back_error(project_id, region)
                 if held_back_by is not None:
-                    self._lose_model_step(project_id, region, held_back_by)
+                    self._lose_model_step(
+                        project_id, region, held_back_by, held_back=True
+                    )
                 else:
                     yield from self._gen_model_step_workunits(project_id, region)
+            yield from self._join_model_links(project_id, region)
 
             project_wide = self._ledger.project_wide_error(project_id)
             if project_wide is not None:
@@ -858,8 +860,12 @@ class VertexAISource(StatefulIngestionSourceBase):
                 Scope(project=project_id, kind=ResourceReads.MODELS), cause=cause
             )
 
-    def _lose_model_step(self, project_id: str, region: str, exc: Exception) -> None:
-        self._ledger.record_read(project_id, region, ResourceReads.MODELS, error=exc)
+    def _lose_model_step(
+        self, project_id: str, region: str, exc: Exception, held_back: bool = False
+    ) -> None:
+        self._ledger.record_read(
+            project_id, region, ResourceReads.MODELS, error=exc, held_back=held_back
+        )
         self._hold_back_pending_lineage(project_id)
         self._keep_model_step(
             Scope(project=project_id, region=region, kind=ResourceReads.MODELS),
@@ -898,6 +904,32 @@ class VertexAISource(StatefulIngestionSourceBase):
             self._lose_model_step(project_id, region, e)
         else:
             self._ledger.record_read(project_id, region, ResourceReads.MODELS)
+
+    def _join_model_links(
+        self, project_id: str, region: str
+    ) -> Iterable[MetadataWorkUnit]:
+        """Writes the held task runs' aspects once the model step has written its
+        versions, and releases the scope's held records on every path."""
+        tracker = self.model_usage_tracker
+        try:
+            yield from auto_workunit(
+                self.pipeline_extractor.gen_held_task_run_aspects(
+                    tracker.scope,
+                    write=not self._ledger.model_step_lost_for_now(project_id, region),
+                    datasets_lost_for_now=self._ledger.datasets_lost_for_now(
+                        project_id, region
+                    ),
+                )
+            )
+        except Exception as e:
+            self.report.warning(
+                title=MODEL_LINKS_NOT_WRITTEN_TITLE,
+                message=MODEL_LINKS_NOT_WRITTEN,
+                context=scope_context(Scope(project=project_id, region=region)),
+                exc=e,
+            )
+        finally:
+            tracker.end_scope()
 
     def _record_model_output(
         self, project_id: str, region: str, workunits: Iterable[MetadataWorkUnit]

@@ -1,3 +1,4 @@
+import copy
 import itertools
 import logging
 import types
@@ -34,8 +35,13 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 )
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    DAG_EXECUTION_SCHEMA_TITLE,
+    EXECUTION_VERSION_CREATED_AT_OR_AFTER,
+    EXECUTION_VERSION_CREATED_BEFORE,
+    EXECUTION_VERSION_FACT_KEY,
     EXTRA_ROOT_DETAILS,
     EXTRA_ROOT_DETAILS_TITLE,
+    IMPORTER_EXECUTION_SCHEMA_TITLE,
     KUBEFLOW_TIMESTAMP_SUFFIX_PATTERN,
     LINEAGE_FLUSH_PENDING_LINKS,
     LINEAGE_MAX_LINKS_PER_PATCH,
@@ -49,6 +55,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     UNMATCHED_DETAILS,
     UNMATCHED_DETAILS_TITLE,
     UNMATCHED_SAMPLE_SIZE,
+    VERTEX_MODEL_SCHEMA_TITLE,
     DetailCalls,
     DurationUnit,
     LabelFormat,
@@ -57,18 +64,28 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRefKind,
+    HeldTaskRun,
+    ModelRef,
     ModelUsageTracker,
     PipelineContainerKey,
     PipelineMetadata,
     PipelineProperties,
+    PipelineRunRecord,
     PipelineTaskArtifacts,
     PipelineTaskMetadata,
     PipelineTaskRunMetadata,
+    RefRole,
+    ScopeLinks,
+    StepKind,
+    TaskRunRef,
     YieldCommonAspectsProtocol,
+    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_tree import (
     PipelineStep,
     RunTree,
+    TaskRun,
     build_run_tree,
     build_step_tree,
 )
@@ -89,6 +106,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
+    artifact_uri,
     call_vertex,
     gen_resource_subfolder_container,
     get_actor_from_labels,
@@ -441,6 +459,15 @@ class VertexAIPipelineExtractor:
                 pipeline_job, pipeline_meta, run_created
             )
 
+        billing_id = (pipeline_meta.labels or {}).get(PIPELINE_BILLING_LABEL)
+        if billing_id and run_created is not None:
+            self.model_usage_tracker.record_pipeline_run(
+                PipelineRunRecord(
+                    run_urn=self._pipeline_run_urn(pipeline_job.name),
+                    billing_id=billing_id,
+                )
+            )
+
         tasks_by_path = {task.path: task for task in pipeline_meta.tasks}
         for task in pipeline_meta.tasks:
             task_urn_str = str(task.urn.urn())
@@ -456,7 +483,6 @@ class VertexAIPipelineExtractor:
             else:
                 logger.debug(f"Skipping DataJob (already emitted): {task.path}")
 
-        billing_id = (pipeline_meta.labels or {}).get(PIPELINE_BILLING_LABEL)
         # Held even when no task qualifies, so a job of this run counts as task
         # not found rather than run not read.
         run_parents = (
@@ -640,6 +666,25 @@ class VertexAIPipelineExtractor:
             )
         )
 
+    def _count_unusable_refs(self, dpi_urn: str, refs: List[TaskRunRef]) -> None:
+        # Counted here, not when the artifacts are read: a pipeline kept after an
+        # error never gets here, and a run listed twice is counted once.
+        unusable = [
+            held
+            for held in refs
+            if held.ref.kind
+            in (ArtifactRefKind.NOT_A_MODEL, ArtifactRefKind.UNPARSEABLE)
+        ]
+        counted = self.model_usage_tracker.scope.counted_task_runs
+        if not unusable or dpi_urn in counted:
+            return
+        counted.add(dpi_urn)
+        for held in unusable:
+            if held.ref.kind == ArtifactRefKind.NOT_A_MODEL:
+                self.report.report_artifact_refs_not_a_model()
+            elif held.ref.kind == ArtifactRefKind.UNPARSEABLE:
+                self.report.report_artifact_refs_unparseable()
+
     def _gen_pipeline_task_run_instance(
         self,
         task_run: PipelineTaskRunMetadata,
@@ -658,6 +703,7 @@ class VertexAIPipelineExtractor:
             self.report.report_run_skipped_without_time()
             return
         dpi_urn = self._task_run_urn(pipeline.name, run.run_path)
+        self._count_unusable_refs(dpi_urn, task_run.artifacts.refs)
         parent_instance: Optional[str]
         if run.parent_run_path is not None:
             parent_instance = self._task_run_urn(pipeline.name, run.parent_run_path)
@@ -715,6 +761,34 @@ class VertexAIPipelineExtractor:
             ),
         )
 
+        if any(
+            ref.ref.kind in (ArtifactRefKind.MODEL, ArtifactRefKind.VERTEX_DATASET)
+            for ref in task_run.artifacts.refs
+        ):
+            # Artifacts name Vertex resources by project number, so a held run's
+            # scope needs it even when no model or dataset was read to learn it.
+            self.model_usage_tracker.learn_project_number(
+                project_number_from_resource_name(pipeline.resource_name)
+            )
+            # Its edges name model versions and Vertex datasets, so they are written
+            # once the model step has written those.
+            if self.model_usage_tracker.hold_task_run(
+                HeldTaskRun(
+                    run_urn=dpi_urn,
+                    pipeline_run_urn=self._pipeline_run_urn(pipeline.name),
+                    start_millis=_first_set_millis(detail.start_time),
+                    end_millis=_first_set_millis(detail.end_time),
+                    input_dataset_urns=tuple(task_run.artifacts.input_dataset_urns),
+                    output_dataset_urns=tuple(task_run.artifacts.output_dataset_urns),
+                    refs=tuple(task_run.artifacts.refs),
+                )
+            ):
+                self.report.report_model_links_task_runs_held()
+            self.report.report_model_links_task_runs_held_peak(
+                len(self.model_usage_tracker.scope.held_runs)
+            )
+            return
+
         input_edges: List[EdgeClass] = [
             EdgeClass(destinationUrn=urn)
             for urn in task_run.artifacts.input_dataset_urns
@@ -728,8 +802,6 @@ class VertexAIPipelineExtractor:
                 ),
             ).as_workunit()
 
-        # Model outputs are tracked for downstream lineage but not emitted as edges here,
-        # since we need to resolve resource names to URNs when processing the actual models
         output_edges: List[EdgeClass] = [
             EdgeClass(destinationUrn=urn)
             for urn in task_run.artifacts.output_dataset_urns
@@ -742,6 +814,238 @@ class VertexAIPipelineExtractor:
                     outputEdges=output_edges,
                 ),
             ).as_workunit()
+
+    def gen_held_task_run_aspects(
+        self, scope: ScopeLinks, write: bool, datasets_lost_for_now: bool
+    ) -> Iterable[MetadataWorkUnit]:
+        """Writes each held run's input and output aspects. With `write` off, or for a
+        run that `_keeps_stored_aspects`, it is skipped and its references count as not written."""
+        for run in scope.held_runs.values():
+            skipped = not write or self._keeps_stored_aspects(
+                scope, run, datasets_lost_for_now
+            )
+            input_urns = set(run.input_dataset_urns)
+            output_urns = set(run.output_dataset_urns)
+            facts: Dict[str, str] = {}
+            for held in run.refs:
+                edges = input_urns if held.role == RefRole.INPUT else output_urns
+                if held.ref.kind == ArtifactRefKind.MODEL:
+                    assert held.ref.model is not None
+                    if (
+                        not skipped
+                        and held.ref.model.model_id in scope.lost_model_ids
+                        and self.model_usage_tracker.in_scope(held.ref.model)
+                    ):
+                        self.report.report_model_refs_version_list_lost()
+                        continue
+                    if skipped:
+                        self.report.report_model_refs_not_written_this_run()
+                        continue
+                    self._link_model_ref(
+                        scope, run, held, held.ref.model, input_urns, output_urns, facts
+                    )
+                elif held.ref.kind == ArtifactRefKind.VERTEX_DATASET:
+                    dataset = held.ref.dataset
+                    assert dataset is not None
+                    if (
+                        skipped
+                        or not self.model_usage_tracker.in_scope(dataset)
+                        or dataset.dataset_id not in scope.written_dataset_ids
+                    ):
+                        self.report.report_vertex_dataset_refs_not_written_this_run()
+                    else:
+                        self.report.report_vertex_dataset_refs_linked()
+                        edges.add(self.urn_builder.make_dataset_urn(dataset.dataset_id))
+            if skipped:
+                self.report.report_external_dataset_refs_not_written_this_run(
+                    len(input_urns) + len(output_urns)
+                )
+                continue
+            # Written even when empty, so a stored edge to a version this run no
+            # longer links is replaced.
+            yield from self._gen_edge_aspects(run.run_urn, input_urns, output_urns)
+            record = scope.execution_properties.get(run.run_urn)
+            if facts and record is not None:
+                yield self._execution_facts_workunit(run.run_urn, record, facts)
+
+        # A kept model's versions are not read, so a labelled run may still have
+        # produced one of them; its stored output stays as it is.
+        if write and not scope.kept_model_ids:
+            yield from self._gen_pipeline_run_producer_edges(scope)
+
+    def _keeps_stored_aspects(
+        self, scope: ScopeLinks, run: HeldTaskRun, datasets_lost_for_now: bool
+    ) -> bool:
+        tracker = self.model_usage_tracker
+        for held in run.refs:
+            model = held.ref.model
+            if (
+                model is not None
+                and model.model_id in scope.kept_model_ids
+                and model.model_id not in scope.lost_model_ids
+                and tracker.in_scope(model)
+            ):
+                return True
+            dataset = held.ref.dataset
+            if (
+                dataset is not None
+                and tracker.in_scope(dataset)
+                and dataset.dataset_id not in scope.written_dataset_ids
+                and (
+                    dataset.dataset_id in scope.kept_dataset_ids
+                    or datasets_lost_for_now
+                )
+            ):
+                return True
+        return False
+
+    def _link_model_ref(
+        self,
+        scope: ScopeLinks,
+        run: HeldTaskRun,
+        held: TaskRunRef,
+        model: ModelRef,
+        input_urns: Set[str],
+        output_urns: Set[str],
+        facts: Dict[str, str],
+    ) -> None:
+        """Adds the version a model reference names to the side of the run it links
+        on, if it links at all. Counts the outcome either way."""
+        if run.execution and held.role == RefRole.OUTPUT:
+            self._link_execution_output(run, model, output_urns, facts)
+            return
+        tracker = self.model_usage_tracker
+        # An untyped output is the step's own only when the version's creation time
+        # says so.
+        untyped_output = held.role == RefRole.OUTPUT and not held.typed_model_output
+        version = tracker.resolve_model_ref(model)
+        if version is None:
+            # An alias or `default` that no written version holds, on a model this
+            # ingestion did write; any other miss is a model it did not write.
+            if (
+                tracker.in_scope(model)
+                and model.version_id is None
+                and model.model_id in scope.written_model_ids
+            ):
+                if untyped_output:
+                    self.report.report_model_refs_untyped_output_unresolved()
+                else:
+                    self.report.report_model_refs_alias_not_held()
+            else:
+                self.report.report_model_refs_not_written_this_run()
+            return
+        if (
+            held.role == RefRole.OUTPUT
+            and scope.producers.get(version.urn) == run.run_urn
+        ):
+            self.report.report_model_links_producer_task_run()
+            output_urns.add(version.urn)
+            return
+        made_before_step = (
+            version.create_millis is not None
+            and run.start_millis is not None
+            and version.create_millis < run.start_millis
+        )
+        if untyped_output and not made_before_step:
+            self.report.report_model_refs_untyped_output_unresolved()
+            return
+        # An alias moves, and Vertex AI keeps no history of where it pointed, so a
+        # holder made after the step started is not known to be the version it used.
+        if model.version_id is None and not made_before_step:
+            self.report.report_model_refs_alias_newer_than_step()
+            return
+        self.report.report_model_links_user()
+        input_urns.add(version.urn)
+
+    def _link_execution_output(
+        self,
+        run: HeldTaskRun,
+        model: ModelRef,
+        output_urns: Set[str],
+        facts: Dict[str, str],
+    ) -> None:
+        """An experiment execution's output links only to the exact version it names,
+        and never as that version's producer. The fact compares the version's create
+        time with the execution's; it is left out when either is missing."""
+        tracker = self.model_usage_tracker
+        if model.version_id is None and tracker.in_scope(model):
+            self.report.report_model_refs_experiment_output_unpinned()
+            return
+        version = tracker.resolve_model_ref(model)
+        if version is None:
+            self.report.report_model_refs_not_written_this_run()
+            return
+        self.report.report_model_links_experiment_output()
+        output_urns.add(version.urn)
+        if version.create_millis is None or run.start_millis is None:
+            return
+        key = EXECUTION_VERSION_FACT_KEY.format(
+            model_id=version.model_id, version_id=version.version_id
+        )
+        facts[key] = (
+            EXECUTION_VERSION_CREATED_BEFORE
+            if version.create_millis < run.start_millis
+            else EXECUTION_VERSION_CREATED_AT_OR_AFTER
+        )
+
+    @staticmethod
+    def _execution_facts_workunit(
+        run_urn: str, record: DataProcessInstancePropertiesClass, facts: Dict[str, str]
+    ) -> MetadataWorkUnit:
+        # A copy of the record phase 1 wrote, so nothing it holds is lost.
+        properties = copy.deepcopy(record)
+        properties.customProperties = {**properties.customProperties, **facts}
+        return MetadataChangeProposalWrapper(
+            entityUrn=run_urn, aspect=properties
+        ).as_workunit()
+
+    def _gen_pipeline_run_producer_edges(
+        self, scope: ScopeLinks
+    ) -> Iterable[MetadataWorkUnit]:
+        # A run that a written version names by its label is written even when it
+        # produces nothing this time, so an edge from an earlier ingestion is replaced.
+        named_runs = (
+            scope.pipeline_runs.get(version.billing_id or "")
+            for version in scope.written_versions.values()
+        )
+        versions_by_run: Dict[str, Set[str]] = {
+            record.run_urn: set() for record in named_runs if record is not None
+        }
+        for version_urn, producer_urn in scope.producers.items():
+            if producer_urn in versions_by_run:
+                versions_by_run[producer_urn].add(version_urn)
+        for run_urn, version_urns in versions_by_run.items():
+            yield self._output_edges_workunit(run_urn, version_urns)
+
+    @staticmethod
+    def _output_edges_workunit(urn: str, destinations: Set[str]) -> MetadataWorkUnit:
+        # Sorted, so the aspects do not change between runs that link the same things.
+        return MetadataChangeProposalWrapper(
+            entityUrn=urn,
+            aspect=DataProcessInstanceOutputClass(
+                outputs=[],
+                outputEdges=[
+                    EdgeClass(destinationUrn=dest) for dest in sorted(destinations)
+                ],
+            ),
+        ).as_workunit()
+
+    @staticmethod
+    def _gen_edge_aspects(
+        run_urn: str,
+        input_urns: Set[str],
+        output_urns: Set[str],
+    ) -> Iterable[MetadataWorkUnit]:
+        yield MetadataChangeProposalWrapper(
+            entityUrn=run_urn,
+            aspect=DataProcessInstanceInputClass(
+                inputs=[],
+                inputEdges=[
+                    EdgeClass(destinationUrn=urn) for urn in sorted(input_urns)
+                ],
+            ),
+        ).as_workunit()
+        yield VertexAIPipelineExtractor._output_edges_workunit(run_urn, output_urns)
 
     def _gen_task_lineage(
         self, pending: _PendingTaskLineage
@@ -782,98 +1086,87 @@ class VertexAIPipelineExtractor:
         pending.clear()
         self.report.report_pipeline_lineage_sent(patches=patches_sent, links=links_sent)
 
-    def _extract_pipeline_task_artifacts(
-        self,
-        task_detail: PipelineTaskDetail,
-        task_urn: str,
+    def _collect_task_run_refs(
+        self, task_detail: PipelineTaskDetail, step_kind: StepKind
     ) -> PipelineTaskArtifacts:
-        inputs = self._extract_pipeline_task_inputs(task_detail, task_urn)
-        outputs = self._extract_pipeline_task_outputs(task_detail, task_urn)
+        """The input and output dataset URNs of a task run, and its Vertex AI references.
+
+        A wrapper step collects no references: it passes on what its children use.
+        Only artifacts are read, by URI or, when that is empty, by the resource name
+        in their metadata: the `output:*` strings of an execution echo references and
+        are no evidence of a model or dataset.
+        """
+        input_urns: List[str] = []
+        output_urns: List[str] = []
+        refs: List[TaskRunRef] = []
+        for role, entries, urns in (
+            (RefRole.INPUT, task_detail.inputs, input_urns),
+            (RefRole.OUTPUT, task_detail.outputs, output_urns),
+        ):
+            for entry in entries.values():
+                for artifact in entry.artifacts:
+                    uri = artifact_uri(artifact)
+                    if not uri:
+                        continue
+                    ref = self.uri_parser.parse_artifact_ref(uri)
+                    if ref.kind == ArtifactRefKind.EXTERNAL:
+                        urns.extend(self.uri_parser.dataset_urns_from_artifact_uri(uri))
+                    elif step_kind != StepKind.WRAPPER:
+                        # An importer uses the model or dataset it imports; it never makes one.
+                        ref_role = (
+                            RefRole.INPUT
+                            if step_kind == StepKind.IMPORTER
+                            and ref.kind
+                            in (ArtifactRefKind.MODEL, ArtifactRefKind.VERTEX_DATASET)
+                            else role
+                        )
+                        refs.append(
+                            TaskRunRef(
+                                ref=ref,
+                                role=ref_role,
+                                typed_model_output=(
+                                    ref_role == RefRole.OUTPUT
+                                    and artifact.schema_title
+                                    == VERTEX_MODEL_SCHEMA_TITLE
+                                ),
+                            )
+                        )
         return PipelineTaskArtifacts(
-            input_dataset_urns=inputs.input_dataset_urns,
-            output_dataset_urns=outputs.output_dataset_urns,
-            output_model_resource_names=outputs.output_model_resource_names,
+            input_dataset_urns=input_urns, output_dataset_urns=output_urns, refs=refs
         )
 
-    def _extract_pipeline_task_inputs(
-        self, task_detail: PipelineTaskDetail, task_urn: str
-    ) -> PipelineTaskArtifacts:
-        if not task_detail.inputs:
-            return PipelineTaskArtifacts()
-
-        input_dataset_urns: List[str] = []
-        for input_entry in task_detail.inputs.values():
-            if input_entry.artifacts:
-                for artifact in input_entry.artifacts:
-                    if artifact.uri:
-                        if self.uri_parser._is_model_uri(artifact.uri):
-                            # Track by resource name, to be resolved later when we process the model
-                            self.model_usage_tracker.track_resource_usage(
-                                artifact.uri, task_urn
-                            )
-                        else:
-                            input_dataset_urns.extend(
-                                self.uri_parser.dataset_urns_from_artifact_uri(
-                                    artifact.uri
-                                )
-                            )
-        return PipelineTaskArtifacts(
-            input_dataset_urns=input_dataset_urns,
-        )
-
-    def _extract_pipeline_task_outputs(
-        self, task_detail: PipelineTaskDetail, task_urn: str
-    ) -> PipelineTaskArtifacts:
-        if not task_detail.outputs:
-            return PipelineTaskArtifacts()
-
-        output_dataset_urns: List[str] = []
-        output_model_resource_names: List[str] = []
-        for output_entry in task_detail.outputs.values():
-            if output_entry.artifacts:
-                for artifact in output_entry.artifacts:
-                    if artifact.uri:
-                        # Check if this is a model resource
-                        if self.uri_parser._is_model_uri(artifact.uri):
-                            # Store resource name for later resolution
-                            output_model_resource_names.append(artifact.uri)
-                            # Also track for downstream lineage (will be resolved when model is processed)
-                            self.model_usage_tracker.track_resource_usage(
-                                artifact.uri, task_urn
-                            )
-                        else:
-                            output_dataset_urns.extend(
-                                self.uri_parser.dataset_urns_from_artifact_uri(
-                                    artifact.uri
-                                )
-                            )
-        return PipelineTaskArtifacts(
-            output_dataset_urns=output_dataset_urns,
-            output_model_resource_names=output_model_resource_names,
-        )
+    @staticmethod
+    def _step_kind(run: TaskRun, parent_paths: Set[str]) -> StepKind:
+        schema_title = run.detail.execution.schema_title
+        if run.step.path in parent_paths or schema_title == DAG_EXECUTION_SCHEMA_TITLE:
+            return StepKind.WRAPPER
+        if schema_title == IMPORTER_EXECUTION_SCHEMA_TITLE:
+            return StepKind.IMPORTER
+        return StepKind.LEAF
 
     def _read_task_runs(
-        self, pipeline: PipelineJob, pipeline_urn: DataFlowUrn, tree: RunTree
+        self,
+        pipeline: PipelineJob,
+        pipeline_urn: DataFlowUrn,
+        tree: RunTree,
+        steps: Mapping[str, PipelineStep],
     ) -> List[PipelineTaskRunMetadata]:
+        parent_paths = {
+            step.parent_path for step in steps.values() if step.parent_path is not None
+        }
         task_runs: List[PipelineTaskRunMetadata] = []
         for run in tree.runs:
             logger.debug(
                 f"reading task run ({run.run_path}) in pipeline ({pipeline.name})"
             )
-            # Keeps the URN shape the artifact tracker has always used.
-            tracker_urn = builder.make_data_process_instance_urn(
-                self.name_formatter.format_pipeline_task_run_id(entity_id=run.step.path)
-            )
+            step_kind = self._step_kind(run, parent_paths)
             read_artifacts = self._read_detail(
                 DetailCalls.PIPELINE_TASK_ARTIFACTS,
-                partial(self._extract_pipeline_task_artifacts, run.detail, tracker_urn),
+                partial(self._collect_task_run_refs, run.detail, step_kind),
                 item=f"{pipeline_urn.flow_id}/{pipeline.name}/{run.run_path}",
             )
-            task_runs.append(
-                PipelineTaskRunMetadata(
-                    run=run, artifacts=read_artifacts.value or PipelineTaskArtifacts()
-                )
-            )
+            artifacts = read_artifacts.value or PipelineTaskArtifacts()
+            task_runs.append(PipelineTaskRunMetadata(run=run, artifacts=artifacts))
         return task_runs
 
     def _report_details_without_run(
@@ -969,7 +1262,7 @@ class VertexAIPipelineExtractor:
             label="extra",
             details=tree.extra_roots,
         )
-        task_runs = self._read_task_runs(pipeline, dataflow_urn, tree)
+        task_runs = self._read_task_runs(pipeline, dataflow_urn, tree, steps)
         tasks = self._get_pipeline_tasks_metadata(dataflow_urn, steps, task_runs)
 
         pipeline_meta = PipelineMetadata(
