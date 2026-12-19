@@ -33,14 +33,25 @@ const sidebars = require(SIDEBARS_DEF_PATH);
 const sidebars_json = JSON.stringify(sidebars);
 const sidebars_text = fs.readFileSync(SIDEBARS_DEF_PATH).toString();
 
+// Set by builds that don't need the releases page: it needs the GitHub API, which
+// stalls when a shared runner IP is rate limited. sidebars.js honors the same flag.
+const SKIP_RELEASES = process.env.DOCS_SKIP_RELEASES === "true";
+const MAX_RATE_LIMIT_WAIT_SECONDS = 60;
+
 const MyOctokit = Octokit.plugin(retry).plugin(throttling);
 const octokit = new MyOctokit({
+  // Optional: a token raises GitHub's rate limit. CI passes it only on pushes.
+  auth: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
   throttle: {
     onRateLimit: (retryAfter: number, options: any) => {
-      // Retry twice after rate limit is hit.
-      if (options.request.retryCount <= 2) {
-        return true;
-      }
+      console.warn(
+        `GitHub API rate limit hit for ${options.method} ${options.url}, reset in ${retryAfter}s`
+      );
+      // Never sleep for the rest of the hourly window; give up and let the caller degrade.
+      return (
+        retryAfter <= MAX_RATE_LIMIT_WAIT_SECONDS &&
+        options.request.retryCount <= 2
+      );
     },
     onAbuseLimit: () => {
       console.warn("GitHub API hit abuse limit");
@@ -349,6 +360,17 @@ function trim_anchor_link(url: string): string {
 }
 
 function new_url(original: string, filepath: string): string {
+  if (
+    SKIP_RELEASES &&
+    original
+      .toLowerCase()
+      .replace(HOSTED_SITE_URL, "")
+      .replace(/[#?].*$/, "") === "/docs/releases"
+  ) {
+    // No local releases page in this build, so a local link would be a broken link.
+    return "https://github.com/datahub-project/datahub/releases";
+  }
+
   if (original.toLowerCase().startsWith(HOSTED_SITE_URL)) {
     // For absolute links to the hosted docs site, we transform them into local ones.
     // Note that HOSTED_SITE_URL does not have a trailing slash, so after the replacement,
@@ -595,10 +617,19 @@ custom_edit_url: https://github.com/datahub-project/datahub/blob/master/docs-web
 
 ## Summary\n\n`);
 
-  const releases_list_full = await octokit.rest.repos.listReleases({
-    owner: "datahub-project",
-    repo: "datahub",
-  });
+  let releases_list_full;
+  try {
+    releases_list_full = await octokit.rest.repos.listReleases({
+      owner: "datahub-project",
+      repo: "datahub",
+    });
+  } catch (error) {
+    // Keep the page (sidebars.js references it) but don't fail the docs build.
+    console.warn(`Skipping release list, GitHub API request failed: ${error}`);
+    contents.content +=
+      "Release list unavailable in this build. See [GitHub releases](https://github.com/datahub-project/datahub/releases).\n";
+    return contents;
+  }
   const releases_list = releases_list_full.data.filter(
     (release) => !release.prerelease && !release.draft
   );
@@ -865,7 +896,9 @@ function write_served_markdown(
   }
 
   // Generate the releases history.
-  {
+  if (SKIP_RELEASES) {
+    console.log("DOCS_SKIP_RELEASES=true: not generating releases.md");
+  } else {
     const contents = await generate_releases_markdown();
     write_markdown_file(contents, `${OUTPUT_DIRECTORY}/releases.md`);
     write_served_markdown(contents, "releases.md");
