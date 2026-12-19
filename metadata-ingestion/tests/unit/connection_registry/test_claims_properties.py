@@ -19,6 +19,7 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
     claim_connections,
+    claim_manually,
     is_conflicted,
     is_disputed,
 )
@@ -133,7 +134,7 @@ def _apply(graph: _FakeGraph, step: _Step) -> ConnectionClaimReport:
     if isinstance(step, _Run):
         claim_connections(graph, [claim], report, pipeline_name=step.pipeline)
     else:
-        claim_connections(graph, [claim], report, pipeline_name=None, origin=_MANUAL)
+        claim_manually(graph, _KEY, _urn(step.instance), claim.env, claim.fingerprints)
     return report
 
 
