@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from typing import List, Optional
 from unittest.mock import MagicMock
 
@@ -8,6 +10,8 @@ from datahub.ingestion.connection_registry.namespace import (
 from datahub.ingestion.connection_registry.resolver import (
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
+    describe_conflict,
+    describe_disputed,
 )
 from datahub.ingestion.graph.client import PlatformInstanceSnapshotEntry
 
@@ -268,3 +272,16 @@ def test_claims_keyed_by_another_normalizer_are_counted() -> None:
     )
 
     assert resolver.report.claims_from_other_normalizer == 1
+
+
+def test_conflict_descriptions_match_the_shared_vectors() -> None:
+    vectors = json.loads(
+        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )
+    for case in vectors["conflictDescriptions"]:
+        conflicts = [(c["pipeline"], c["instance"]) for c in case["conflicts"]]
+        if case["kind"] == "conflicted":
+            text = describe_conflict(case["instance"], case["claimedBy"], conflicts)
+        else:
+            text = describe_disputed(case["instance"], conflicts)
+        assert text == case["text"], case["name"]

@@ -53,6 +53,20 @@
       "crate": 4200
     }
   },
+  "authorityKinds": {
+    "description": "How a platform's authority is read and spelled when it is not a server list (host[:port], comma-separated). awsRegionAccount: {region}:{12-digit account}, required. awsRegionAccountOrServer: that, or a server list (Athena's endpoint names only the region). azureStorageAccount: the storage account of {container}@{account}.{host}. snowflakeAccount: a Snowflake account identifier, per Snowflake's addressing rules. gcpProjectInstance: {project}:{instance}, both GCP ids. Every other platform is a server list.",
+    "values": {
+      "glue": "awsRegionAccount",
+      "athena": "awsRegionAccountOrServer",
+      "abs": "azureStorageAccount",
+      "snowflake": "snowflakeAccount",
+      "spanner": "gcpProjectInstance"
+    }
+  },
+  "arnPlatforms": {
+    "description": "Platforms an AWS ARN names by its service, arn:{partition}:{service}:{region}:{account}. The key is {platform}://{region}:{account}: the region already tells the partitions apart.",
+    "values": ["glue", "athena"]
+  },
   "hostOnlyPlatforms": {
     "description": "Platforms keyed by host alone: the port is not part of their identity.",
     "values": ["snowflake", "databricks", "athena", "s3", "gcs"]
