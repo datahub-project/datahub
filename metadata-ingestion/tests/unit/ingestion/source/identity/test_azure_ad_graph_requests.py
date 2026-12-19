@@ -298,3 +298,71 @@ def test_refreshed_token_is_kept_for_later_pages() -> None:
     assert auth == ["Bearer token", "Bearer token", "Bearer fresh", "Bearer fresh"]
     assert session.get.call_args_list[2].args[0] == link  # same page retried
     assert source.token == "fresh"
+
+
+@pytest.mark.parametrize(
+    "bad, error", [(0, "greater than 0"), (-1, "greater than 0"), (601, "less than")]
+)
+def test_request_timeout_must_be_positive_and_bounded(bad: float, error: str) -> None:
+    with pytest.raises(ValueError, match=f"request_timeout_sec[\\s\\S]*{error}"):
+        _make_source(request_timeout_sec=bad)
+
+
+@pytest.mark.parametrize(
+    "fetch",
+    [
+        *_FETCHES,
+        pytest.param(lambda source: source._get_azure_ad_groups(), id="groups"),
+    ],
+)
+@pytest.mark.parametrize(
+    "overrides, expected", [({}, 30.0), ({"request_timeout_sec": 5}, 5.0)]
+)
+def test_graph_requests_use_the_configured_timeout(
+    fetch: Fetch, overrides: Dict[str, float], expected: float
+) -> None:
+    source = _make_source(**overrides)
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(
+            status_code=200,
+            text='{"value": [], "@odata.nextLink": "https://graph.microsoft.com/v1.0/next"}',
+        ),
+        MagicMock(status_code=200, text='{"value": []}'),
+    ]
+    source.session = session
+
+    list(fetch(source))
+
+    # Every page, including @odata.nextLink pages, must time out.
+    assert session.get.call_count == 2
+    for call in session.get.call_args_list:
+        assert call.kwargs["timeout"] == expected
+
+
+def test_token_request_uses_the_configured_timeout() -> None:
+    source = _make_source(request_timeout_sec=7)
+    with patch("datahub.ingestion.source.identity.azure_ad.requests.post") as post:
+        post.return_value = MagicMock(
+            status_code=200, json=MagicMock(return_value={"access_token": "t"})
+        )
+        assert source.get_token() == "t"
+
+    assert post.call_args.kwargs["timeout"] == 7.0
+
+
+def test_page_retried_after_a_401_uses_the_configured_timeout() -> None:
+    source = _make_source(request_timeout_sec=5)
+    session = MagicMock()
+    session.get.side_effect = [
+        MagicMock(status_code=401, text="Invalid token lifetime"),
+        MagicMock(status_code=200, text='{"value": []}'),
+    ]
+    source.session = session
+
+    with patch.object(AzureADSource, "get_token", return_value="fresh"):
+        list(source._get_azure_ad_users())
+
+    assert session.get.call_count == 2
+    for call in session.get.call_args_list:
+        assert call.kwargs["timeout"] == 5.0
