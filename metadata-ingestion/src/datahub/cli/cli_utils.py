@@ -428,7 +428,7 @@ def guess_frontend_url_from_gms_url(gms_url: str) -> str:
     gms_url = fixup_gms_url(gms_url)
     url = gms_url
     if url.endswith("/gms"):
-        url = gms_url.rstrip("/gms")
+        url = url[: -len("/gms")]
     if url.endswith("8080"):
         url = url[:-4] + "9002"
     return url

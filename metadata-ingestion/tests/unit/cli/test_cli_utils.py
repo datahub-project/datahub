@@ -96,6 +96,15 @@ def test_guess_frontend_url_from_gms_url():
         cli_utils.guess_frontend_url_from_gms_url("https://abc.acryl.io/gms")
         == "https://abc.acryl.io"
     )
+    # Only the "/gms" suffix is removed, not the characters before it.
+    assert (
+        cli_utils.guess_frontend_url_from_gms_url("https://datahub.example.com/gms")
+        == "https://datahub.example.com"
+    )
+    assert (
+        cli_utils.guess_frontend_url_from_gms_url("https://sgm.example.org/gms")
+        == "https://sgm.example.org"
+    )
 
 
 @pytest.mark.parametrize(
