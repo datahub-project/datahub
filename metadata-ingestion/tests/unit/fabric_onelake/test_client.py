@@ -26,8 +26,10 @@ def test_lakehouses_and_warehouses_carry_their_item_type(
         lakehouses = list(onelake_client.list_lakehouses("ws"))
         warehouses = list(onelake_client.list_warehouses("ws"))
 
-    assert request.call_args_list[0].kwargs["url"].endswith("/ws/lakehouses")
-    assert request.call_args_list[1].kwargs["url"].endswith("/ws/warehouses")
+    # Owner lookups per item sit between the two listings.
+    urls = [call.kwargs["url"] for call in request.call_args_list]
+    assert any(url.endswith("/ws/lakehouses") for url in urls)
+    assert any(url.endswith("/ws/warehouses") for url in urls)
     assert (lakehouses[0].type, lakehouses[0].workspace_id) == ("Lakehouse", "ws")
     assert warehouses[0].type == "Warehouse"
 
