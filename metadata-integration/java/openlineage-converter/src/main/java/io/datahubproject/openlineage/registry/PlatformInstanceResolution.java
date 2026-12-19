@@ -25,8 +25,23 @@ public final class PlatformInstanceResolution {
   /** An env, built-in or custom, and whether config set it rather than a default. */
   public record ResolvedEnv(@Nonnull String value, boolean explicit) {}
 
+  /**
+   * Where the instance came from, as the shared resolutionLadder vectors name it: the config (and a
+   * claim agreed or there was none), the config over a disagreeing claim, a claim, a claim recipes
+   * disagree on, no claim because recipes disagree, or nothing.
+   */
+  public enum Outcome {
+    CONFIGURED,
+    DRIFT,
+    REGISTRY,
+    REGISTRY_DISPUTED,
+    CONFLICTED,
+    MISS
+  }
+
   /** The instance and env to build the dataset URN with. */
-  public record Result(@Nullable String platformInstance, @Nonnull String env) {}
+  public record Result(
+      @Nullable String platformInstance, @Nonnull String env, @Nonnull Outcome outcome) {}
 
   // What each registry has already warned about, so one connection is reported once however many
   // datasets reach it. Kept per registry, so one job's registry does not silence another's in the
@@ -48,32 +63,43 @@ public final class PlatformInstanceResolution {
       @Nullable String configuredInstance,
       @Nonnull ResolvedEnv env,
       @Nonnull String label) {
-    // A configured instance is used whatever the registry says, so a conflict is no reason to warn.
+    // A configured instance is used whatever the registry says, so a conflict is no reason to ask.
     Optional<Found> found =
         lookup(registry, connectionKey, platform, label, configuredInstance == null);
-    if (found.isEmpty()) {
-      return new Result(configuredInstance, env.value());
-    }
-    PlatformInstanceRegistry.Claim claim = found.get().claim();
+    PlatformInstanceRegistry.Claim claim = found.map(Found::claim).orElse(null);
     if (configuredInstance != null) {
-      if (!configuredInstance.equals(claim.instance())) {
+      if (claim != null && !configuredInstance.equals(claim.instance())) {
         reportDrift(registry, found.get().keyId(), label, configuredInstance, claim.instance());
+        return new Result(configuredInstance, env.value(), Outcome.DRIFT);
       }
-      return new Result(configuredInstance, env.value());
+      return new Result(configuredInstance, env.value(), Outcome.CONFIGURED);
+    }
+    if (claim == null) {
+      String conflict = found.map(Found::conflict).orElse(null);
+      if (conflict != null) {
+        reportConflict(registry, conflict, found.get().keyId(), label);
+        return new Result(null, env.value(), Outcome.CONFLICTED);
+      }
+      return new Result(null, env.value(), Outcome.MISS);
     }
     reportDisputed(registry, claim.disputed(), found.get().keyId(), label);
     String resolvedEnv = env.explicit() ? env.value() : claimEnv(claim, env.value());
-    return new Result(claim.instance(), resolvedEnv);
+    return new Result(
+        claim.instance(),
+        resolvedEnv,
+        claim.disputed() != null ? Outcome.REGISTRY_DISPUTED : Outcome.REGISTRY);
   }
 
-  private record Found(String keyId, PlatformInstanceRegistry.Claim claim) {}
+  /** A connection's key, with its claim or, without one, why recipes keep it from resolving. */
+  private record Found(
+      String keyId, @Nullable PlatformInstanceRegistry.Claim claim, @Nullable String conflict) {}
 
   private static Optional<Found> lookup(
       PlatformInstanceRegistry registry,
       String namespace,
       String platform,
       String label,
-      boolean reportMiss) {
+      boolean askConflict) {
     try {
       ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, platform);
       // A claim covers datasets on its own platform. A postgresql:// or jdbc: namespace keeps that
@@ -83,10 +109,9 @@ public final class PlatformInstanceResolution {
         return Optional.empty();
       }
       PlatformInstanceRegistry.Claim claim = registry.get(key.platform(), key.id());
-      if (claim == null && reportMiss) {
-        reportConflict(registry, registry.conflict(key.platform(), key.id()), key.id(), label);
-      }
-      return Optional.ofNullable(claim).map(c -> new Found(key.id(), c));
+      String conflict =
+          claim == null && askConflict ? registry.conflict(key.platform(), key.id()) : null;
+      return Optional.of(new Found(key.id(), claim, conflict));
     } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds an instance; failing to read it must not fail the dataset. A
       // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
@@ -108,10 +133,7 @@ public final class PlatformInstanceResolution {
    * this job's lineage can find the cause instead of seeing a plain miss.
    */
   private static void reportConflict(
-      PlatformInstanceRegistry registry, @Nullable String conflict, String keyId, String label) {
-    if (conflict == null) {
-      return;
-    }
+      PlatformInstanceRegistry registry, String conflict, String keyId, String label) {
     if (firstReport(registry, "conflict|" + keyId + "|" + conflict)) {
       log.warn(
           "Platform instance not resolved for {}: {}. See"
