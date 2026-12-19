@@ -903,6 +903,33 @@ def test_connector_with_another_env_keeps_an_active_manual_claims_env() -> None:
     assert list(report.claims_env_conflicts) == []
 
 
+def test_an_outranked_recipe_from_another_server_is_warned() -> None:
+    graph = _FakeGraph()
+    _manual_claim(graph, _claim("prod_a", env="PROD"))
+    _run(graph, _claim("prod_a", ("server:x",), env="PROD"), pipeline="a")
+    _run(graph, _claim("prod_a", ("server:x",), env="DEV"), pipeline="a")
+
+    report = _run(graph, _claim("prod_a", ("server:y",), env="DEV"), pipeline="b")
+
+    assert len(report.claims_outranked) == 1
+    assert len(report.claims_shared_instance) == 1
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.env == "PROD"
+
+
+def test_a_manual_claim_keeps_its_env_when_it_promotes_a_conflict() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_b", ("server:x",), env="PROD"), pipeline="a")
+    _run(graph, _claim("prod_a", ("server:x",), env="DEV"), pipeline="b")
+
+    _manual_claim(graph, _claim("prod_a", env="PROD"))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
+    assert "b" in stored.claimedBy
+    assert stored.env == "PROD"
+
+
 def test_a_manual_claim_without_env_is_not_reported_as_an_env_conflict() -> None:
     graph = _FakeGraph()
     _manual_claim(graph, _claim("prod_a"))
