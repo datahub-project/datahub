@@ -100,6 +100,11 @@ jobs:
 
   setup:
     runs-on: depot-ubuntu-24.04-small
+    # Job-level permissions replace the workflow's. pull-requests: read is for
+    # ci-optimization's PR files API call, which a private repo's token needs.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       # TODO: Many of the vars below should not be required anymore.
       tag: ${{ steps.tag.outputs.tag }}

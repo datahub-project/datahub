@@ -49,6 +49,11 @@ env:
 jobs:
   setup:
     runs-on: ubuntu-24.04
+    # Job-level permissions replace the workflow's. pull-requests: read is for
+    # ci-optimization's PR files API call, which a private repo's token needs.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       frontend_change: ${{ steps.ci-optimize.outputs.frontend-change == 'true' || github.event_name != 'pull_request' }}
       ingestion_change: ${{ steps.ci-optimize.outputs.ingestion-change == 'true' }}

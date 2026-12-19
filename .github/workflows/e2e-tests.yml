@@ -94,6 +94,11 @@ jobs:
   # computes its own change flags.
   setup:
     runs-on: depot-ubuntu-24.04-small
+    # Job-level permissions replace the workflow's. pull-requests: read is for
+    # ci-optimization's PR files API call, which a private repo's token needs.
+    permissions:
+      contents: read
+      pull-requests: read
     if: >-
       ${{ github.event_name == 'pull_request'
         && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests'
