@@ -341,17 +341,28 @@ function load_last_update_dates(): Map<string, string> {
   if (process.env.DOCS_LAST_UPDATED !== "true") {
     return dates;
   }
-  const shallow = execSync("git rev-parse --is-shallow-repository")
-    .toString()
-    .trim();
-  if (shallow !== "false") {
-    console.log("Shallow git clone: pages get no last-updated date.");
+  let log: string;
+  try {
+    const shallow = execSync("git rev-parse --is-shallow-repository")
+      .toString()
+      .trim();
+    if (shallow !== "false") {
+      console.log("Shallow git clone: pages get no last-updated date.");
+      return dates;
+    }
+    // Include merge resolutions that differ from every parent. Treat a
+    // rename as a change at the destination even when Git detects moves.
+    log = execSync(
+      "git log --cc --no-renames --format=@@%cI --name-only -- '*.md' '*.mdx'",
+      {
+        cwd: "..",
+        maxBuffer: 1024 * 1024 * 1024,
+      }
+    ).toString();
+  } catch (error) {
+    console.warn(`Could not read last-updated dates from git: ${error}`);
     return dates;
   }
-  const log = execSync("git log --format=@@%cI --name-only -- '*.md' '*.mdx'", {
-    cwd: "..",
-    maxBuffer: 1024 * 1024 * 1024,
-  }).toString();
   // git log isn't strictly date-ordered across merged branches, so keep each
   // file's newest commit date rather than the first one listed.
   let commitDate = "";
@@ -419,7 +430,8 @@ function new_url(original: string, filepath: string): string {
     original
       .toLowerCase()
       .replace(HOSTED_SITE_URL, "")
-      .replace(/[#?].*$/, "") === "/docs/releases"
+      .replace(/[#?].*$/, "")
+      .replace(/\/$/, "") === "/docs/releases"
   ) {
     // No local releases page in this build, so a local link would be a broken link.
     return "https://github.com/datahub-project/datahub/releases";
