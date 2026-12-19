@@ -107,7 +107,7 @@ ctx check
 
 Two notes follow. One says the starter pages, `domain.md` and `gotchas.md`, are held back until someone writes them (more on that in Step 6). The other says `CODEOWNERS` still names placeholder teams; that only matters once you share the repository. When `ctx check` finds a problem, it says how to fix it, and `ctx check --fix` applies the safe fixes.
 
-`ctx test` goes further: it asks an AI agent real questions with and without your change, and reports whether any answer got worse. That needs an eval harness, which DataHub Cloud provides (see [Testing Your Context](context-as-code-testing.md)). Without one, `ctx test` runs the same offline checks and says the evals were not run.
+`ctx test` goes further: it asks an AI agent real questions with and without your change, and reports whether any answer got worse. That needs an eval harness, which DataHub Cloud provides (see [Testing Your Context](context-as-code-testing.md)). Without one, `ctx test` skips evals but still runs additional offline checks. For this example, `ctx test --static` reports two `DPL001` warnings about unlinked references.
 
 ## Step 6: Publish to DataHub
 
@@ -144,7 +144,7 @@ Edit the page, commit, and run `ctx deploy` again: the document in DataHub follo
 
 ## Next steps
 
-- **Share the repository.** Push it to a new private GitHub repository, then let `ctx init` set up CI for it:
+- **Share the repository.** First set `DATAHUB_GMS_URL` to an instance reachable from your Actions runners and `DATAHUB_GMS_TOKEN` to a service account’s token. `--set-secrets` requires a token even if your local instance accepts anonymous requests. On a hosted runner, `localhost` points to the runner. Replace the placeholder teams in `CODEOWNERS` and commit the file. Then push to a new private GitHub repository and set up CI:
 
   ```bash
   gh repo create <owner>/<name> --private --source . --push

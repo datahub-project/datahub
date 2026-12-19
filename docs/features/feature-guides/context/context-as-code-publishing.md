@@ -13,7 +13,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 `ctx deploy` publishes pages to open-source DataHub and to DataHub Cloud. Publishing evals for DataHub to run, and certifying pages, need DataHub Cloud. See [What works with open-source DataHub](context-as-code.md#what-works-with-open-source-datahub-and-what-cloud-adds).
 :::
 
-Once `ctx.yaml` sets `deploy: merge`, each merge to `main` publishes the repository's pages to DataHub, through the **ctx deploy** workflow. A new repository starts with `deploy: dry_run`, so merges only preview what would be published until you change that (see [Publish for the first time](context-as-code.md#step-4-publish-for-the-first-time)). The DataHub MCP server, your own agents and, on DataHub Cloud, Ask DataHub then read them from DataHub. The repository's evals are published with them. This page explains what a published page looks like, how evals are published, how git stays the record, and how to retire the copies of your pages that already exist in DataHub.
+Once `ctx.yaml` sets `deploy: merge`, each merge to `main` publishes the repository's pages to DataHub, through the **ctx deploy** workflow. A new repository starts with `deploy: dry_run`, so merges only preview what would be published until you change that (see [Publish for the first time](context-as-code.md#step-4-publish-for-the-first-time)). The DataHub MCP server, your own agents and, on DataHub Cloud, Ask DataHub then read them from DataHub. On DataHub Cloud, the plugin also publishes evals by default. This page explains what a published page looks like, how evals are published, how git stays the record, and how to retire the copies of your pages that already exist in DataHub.
 
 ## What deploy publishes
 
@@ -100,7 +100,7 @@ The rule is simple: **DataHub serves what merged.** A change to a published page
 - **Values added in DataHub are listed, not removed.** An owner, tag or term someone added in DataHub that the file doesn't have is reported, so you can add it to the file or remove it in DataHub.
 - **To keep a change made in DataHub,** copy it into the repository in a pull request. For one deploy, you can also keep it in DataHub: run the **ctx deploy** workflow by hand with `publish` checked and the `keep` input set (page paths separated by spaces, or `all`), or run `ctx deploy --keep <path>`. Without `publish`, a hand run is a dry run and writes nothing.
 
-Proposing a change in DataHub that arrives in the repository as a pull request is in active development. Until then, change published pages in git.
+By default, make edits in git. If your deployment uses `write_back` in proposals mode, deploy can preserve edits while their pull requests are open.
 
 ### Drift checks
 

@@ -44,9 +44,10 @@ Your instance serves `ctx` from its own package index, together with the DataHub
 UV_INDEX_CTX_USERNAME=__token__ UV_INDEX_CTX_PASSWORD=$DATAHUB_GMS_TOKEN \
   uv tool install \
   --index ctx=https://<your-instance>.acryl.io/integrations/curator/simple/ \
-  --with datahub-context-cloud \
+  --with 'datahub-context-cloud>=0.1.0.dev0' \
   'datahub-context[deploy,evals]'
 ctx --version
+ctx plugins   # confirm the curator eval harness is listed
 ```
 
 ## Step 4: Create a context repository
@@ -163,14 +164,14 @@ The preview also lists `domain:revenue` as not linked. `ctx` never creates DataH
 
 ## Next steps
 
-- **Share the repository.** Push it to a new private GitHub repository, then let `ctx init` set up CI for it:
+- **Share the repository.** Before running `--set-secrets`, switch `DATAHUB_GMS_TOKEN` from your personal token to a service account’s token. Replace the placeholder teams in `CODEOWNERS` and commit the file. Then push to a new private GitHub repository and set up CI:
 
   ```bash
   gh repo create <owner>/<name> --private --source . --push
   ctx init . --github <owner>/<name> --set-secrets --protect
   ```
 
-  Because the repository is already on GitHub, `ctx init` writes no files: it stores the secrets and turns on branch protection. After that, every pull request gets a test-result comment, and every merge previews what it would publish until you set `deploy: merge`. Use a service account's token for CI. Deploy then publishes under the repository's GitHub name: delete the `local/acme-context` documents and eval from DataHub. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+  Because the repository is already on GitHub, `ctx init` writes no files: it stores the secrets and turns on branch protection. After that, pull requests with access to both secrets get a test-result comment, and every merge previews what it would publish until you set `deploy: merge`. After the first successful publish under the repository's GitHub name, delete the `local/acme-context` documents and eval from DataHub. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
 
 - **Bring in what you have.** `ctx import` brings in Markdown guides and DataHub documents, and `ctx import evals` brings in the evals you already have in DataHub. See [Step 3](context-as-code.md#step-3-bring-in-what-you-already-have).
 - **Certify pages.** When a person verifies a page in review, deploy certifies it in DataHub, so agents and people know to trust it. See [Draft, verified and certified pages](context-as-code-publishing.md#draft-verified-and-certified-pages).

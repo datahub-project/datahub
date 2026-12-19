@@ -26,7 +26,7 @@ Every change takes the same path, whoever starts it: a person, a coding agent su
 1. **Write.** A page is a Markdown file with a short frontmatter block that says what it is, which domain it belongs to, who owns it and which tables it covers.
 2. **Check.** `ctx check` validates formats and references, and any other rules your repository turns on, offline, in under a second.
 3. **Test.** `ctx test` runs the static tests, then the evals: it asks your agent the questions the change could affect, with and without the change, and reports whether any answer got worse. See [Testing Your Context](context-as-code-testing.md).
-4. **Review.** A pull request goes to the owners of the domain it touches. One approval merges it.
+4. **Review.** A pull request goes to the owners of the domain it touches. With branch protection configured, a code owner reviews it before merge.
 5. **Publish.** On merge, `ctx deploy` publishes the pages to DataHub as Context Documents, with their owners, tags, glossary terms, domain and links to the tables they cover. A new repository starts by only previewing each merge, until you turn publishing on (see [Step 4](#step-4-publish-for-the-first-time)). See [Publishing to DataHub](context-as-code-publishing.md).
 
 Git is the record. If a published page is changed directly in DataHub, the next deploy puts the repository's version back, and an hourly check reports any difference in the meantime. The hourly check has nothing to compare while the repository only previews its merges (`deploy: dry_run`).
@@ -139,16 +139,16 @@ When it publishes, each metric becomes a DataHub **Metric** with its expression,
 | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Open-source DataHub (1.10 or later for OKF frontmatter, see [Install ctx](#install-ctx)), or DataHub Cloud 2.4.4 or later | `ctx` publishes to it.                                                                                                                 |
 | [uv](https://docs.astral.sh/uv/), or Python 3.11 or later                                                                 | Installs `ctx` as a command-line tool, with its own Python.                                                                            |
-| A DataHub [personal access token](../../../authentication/personal-access-tokens.md)                                      | `ctx deploy` and `ctx test` use it, and on DataHub Cloud, so does the install. Not needed for a local DataHub with authentication off. |
+| A DataHub [personal access token](../../../authentication/personal-access-tokens.md)                                      | `ctx deploy` and `ctx test` use it, and on DataHub Cloud, so does the install. Optional locally with authentication off. CI needs a token. |
 | For CI: a GitHub repository for your context, and the [GitHub CLI](https://cli.github.com/) (`gh`)                        | Pages, reviews and CI live there. `ctx init` can create the repository and configure CI for you.                                       |
 | For CI: GitHub Actions runners that can reach your DataHub                                                                | CI checks, tests and publishes against it.                                                                                             |
 
-Set your credentials once in your shell. `ctx` reads them from these variables, or from `~/.datahubenv` if you use `datahub init`:
+Choose one URL. For Cloud, replace the local export with the Cloud export. Uncomment the lines you need and replace the placeholders before running them. `ctx` reads them from these variables, or from `~/.datahubenv` if you use `datahub init`:
 
 ```bash
 export DATAHUB_GMS_URL=http://localhost:8080             # open-source DataHub: your GMS address
-export DATAHUB_GMS_URL=https://<your-instance>.acryl.io/gms   # DataHub Cloud
-export DATAHUB_GMS_TOKEN=<your token>                    # not needed when authentication is off
+# export DATAHUB_GMS_URL=https://<your-instance>.acryl.io/gms   # DataHub Cloud
+# export DATAHUB_GMS_TOKEN=<your token>                    # not needed when authentication is off
 ```
 
 Your own token is fine for running `ctx` yourself. CI should use a service account's token instead (see [Step 2](#step-2-create-the-repository)).
@@ -164,7 +164,7 @@ uv tool install 'datahub-context[deploy]'    # or: pipx install 'datahub-context
 ctx --version
 ```
 
-The `deploy` extra publishes to DataHub. Add `rdf` to check ontologies, or `evals` to import evals: `'datahub-context[deploy,rdf]'`. To upgrade, run `uv tool upgrade datahub-context`.
+The `deploy` extra publishes to DataHub. Use `datahub-context[deploy,rdf]` to check ontologies too. The Cloud install below includes the `evals` extra for importing evals. To upgrade, run `uv tool upgrade datahub-context`.
 
 On open-source DataHub before 1.10, pages can't publish their [OKF](../../../standards/okf.md) frontmatter record, their tags or their page type; owners, glossary terms, the domain and table links still publish. When `ctx init` can reach your DataHub (set `DATAHUB_GMS_URL` first) and finds it older, it writes `okf: false` on the `datahub` target in `ctx.yaml` and says so. Otherwise set `okf: false` there yourself.
 
@@ -192,7 +192,7 @@ A domain with no DataHub Domain still works: its pages publish, without a Domain
 
 ## Step 2: Create the repository
 
-Look at the plan first with `--dry-run`, then run it. Pick one:
+Before using `--set-secrets`, switch to a service account’s token (see below). Look at the plan first with `--dry-run`, then run it. Pick one:
 
 ```bash
 # A new repository, one folder per top-level DataHub Domain, created on GitHub with CI configured
@@ -217,7 +217,7 @@ ctx init . --embedded --table-platform snowflake
 | Workflow                    | When                                    | What it does                                                                                                                                                                                                                       |
 | --------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **ctx check** (`ctx-check`) | Every pull request                      | Runs `ctx check`.                                                                                                                                                                                                                  |
-| **ctx test** (`ctx-test`)   | Every pull request that changes context | Runs `ctx test` (static tests, then evals) and comments its verdict on the pull request.                                                                                                                                           |
+| **ctx test** (`ctx-test`)   | Every pull request that changes context | With both DataHub secrets, runs `ctx test` and comments its verdict. Without them, skips even the static tests.                                                                                                                                           |
 | **ctx deploy**              | Every merge to `main`                   | Does what `deploy` in `ctx.yaml` says: `dry_run` (what `ctx init` writes) previews what would be published; `merge` publishes the pages to DataHub. See [Step 4](#step-4-publish-for-the-first-time).                              |
 | **ctx drift**               | Every hour                              | Reports pages that differ in DataHub from the repository, in one GitHub issue, and opens another when a newer `ctx` would update the repository's tooling. While `deploy` is `dry_run`, there is nothing to compare and it passes. |
 
@@ -225,7 +225,7 @@ The starter pages are held back from DataHub until you write them; see [What dep
 
 With `--github owner/name`, `ctx init` creates the private repository and pushes it to `main`. It commits and pushes only the files it wrote: anything else in the folder stays uncommitted. When the repository already has commits that aren't init's, it pushes nothing and says what to push or open as a pull request. `--set-secrets` stores `DATAHUB_GMS_URL` and `DATAHUB_GMS_TOKEN` as repository secrets and, on DataHub Cloud, sets the variables that install `ctx` and its plugin from your instance in CI.
 
-**Give CI a service account's token.** `--set-secrets` stores whatever `DATAHUB_GMS_TOKEN` holds in your shell, and CI deploys as that token's user. Deploy certifies a page only when a person has verified it, and that person can't be the deploy token's user. If CI uses your token, your own verifications never count. Create a service account in DataHub (**Settings > Users & Groups > Service Accounts**; see [Service accounts](../service-accounts.md)), generate a token for it, and set `DATAHUB_GMS_TOKEN` to that token before you run `ctx init … --set-secrets`. Give the service account the **Editor** role, plus what an admin grants under **Settings > Permissions > Policies**:
+**Give CI a service account's token.** `--set-secrets` stores whatever `DATAHUB_GMS_TOKEN` holds in your shell, and CI deploys as that token's user. On DataHub Cloud, deploy certifies a page only when a person has verified it, and that person can't be the deploy token's user. If CI uses your token, your own verifications never count. Create a service account in DataHub (**Settings > Users & Groups > Service Accounts**; see [Service accounts](../service-accounts.md)), generate a token for it, and set `DATAHUB_GMS_TOKEN` to that token before you run `ctx init … --set-secrets`. Give the service account the **Editor** role, plus what an admin grants under **Settings > Permissions > Policies**:
 
 - a platform policy with **Manage Documents** (the Editor role alone can't create documents);
 - a metadata policy with **Edit Entity** on data jobs (each deploy records a checkpoint as one);
@@ -258,7 +258,7 @@ gh secret set DATAHUB_GMS_TOKEN   # paste the service account's token at the pro
 
 Then run `ctx doctor` to check that the token can publish the repository.
 
-The embedded `ctx.yaml` also starts with `deploy: dry_run`, so merges only preview until you set `deploy: merge` (see [Step 4](#step-4-publish-for-the-first-time)).
+Embedded files live under `context/`, including `context/ctx.yaml`. The generated deploy workflow listens for pushes to `main`. If your default branch differs, update `on.push.branches` in `.github/workflows/ctx-deploy.yml`. Add the domain paths to your repository’s own `CODEOWNERS`. The embedded `ctx.yaml` also starts with `deploy: dry_run`, so merges only preview until you set `deploy: merge` (see [Step 4](#step-4-publish-for-the-first-time)).
 
 **`--table-platform` links pages to your tables.** Pages name tables by id (`table:analytics.core.users`). Set `--table-platform` to the DataHub platform of your warehouse (`snowflake`, `bigquery`, `databricks`, ...), and `ctx init` writes the setting that turns each id into its DataHub dataset:
 
@@ -275,7 +275,7 @@ On DataHub Cloud, the deploy token also needs the **Certify** privilege on docum
 A `ctx test` run with evals takes several minutes, and early on it can come back inconclusive while your evals settle. You can remove `ctx-test` from the required checks under **Settings → Branches** at first, keep `ctx check` and the code-owner review required, and add it back later.
 :::
 
-Edit `CODEOWNERS` so each domain folder names the people who own it. Every change needs one approval from a code owner, and authors can't approve their own changes.
+Edit `CODEOWNERS` so each domain folder names the people who own it. With a new rule from `--protect`, one code-owner approval and both required checks are needed before merge. Existing rules may require more approvals. Approval alone does not merge the pull request.
 
 ## Step 3: Bring in what you already have
 
@@ -285,7 +285,7 @@ Most teams already have context somewhere. Bring it in rather than rewriting it;
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Markdown guides in a git repository            | `ctx import guides --from <checkout> --source-repo <org>/<repo>` (see below)                 |
 | Context Documents already in DataHub           | `ctx reconcile`, then `ctx import datahub --from-map`                                        |
-| Evals in DataHub                               | `ctx import evals`                                                                           |
+| Evals in DataHub Cloud                         | `ctx import evals`                                                                           |
 | Something else (YAML registries, wiki exports) | Ask your coding agent: the repository's `ctx-import` skill converts other formats into pages |
 | Metric definitions                             | Turn on Ossie, then write each one with `ctx new metric` (see [Metrics](#metrics))           |
 
