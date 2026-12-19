@@ -3,8 +3,11 @@ address resolves, and take a pipeline off a claim. The `datahub platform-instanc
 is a thin layer over these; they return plain results and raise RegistryAdminError
 with a message fit to show the operator."""
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional, Protocol, Sequence, Type
+from typing import Dict, Iterator, List, Optional, Protocol, Sequence, Type
+
+import requests
 
 from datahub.emitter.mce_builder import Aspect
 from datahub.ingestion.connection_registry.claims import (
@@ -61,6 +64,20 @@ class AdminGraph(Protocol):
 
 class RegistryAdminError(Exception):
     """An action that cannot be done; the message says why."""
+
+
+@contextmanager
+def _needs_privilege() -> Iterator[None]:
+    """GMS answers 401 or 403 before it looks at the request when the token lacks the
+    privilege the endpoint needs; say which, instead of a bare HTTP error."""
+    try:
+        yield
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code in (401, 403):
+            raise RegistryAdminError(
+                "DataHub refused this: it needs the Manage Metadata Ingestion privilege."
+            ) from e
+        raise
 
 
 @dataclass(frozen=True)
@@ -325,7 +342,8 @@ def release_pipeline(
             f"{pipeline} is not on the claim of {key.namespace}. Pipelines on it: "
             f"{', '.join(listed) or 'none'}."
         )
-    result = graph.release_platform_instance_pipeline(pipeline, [key.urn])
+    with _needs_privilege():
+        result = graph.release_platform_instance_pipeline(pipeline, [key.urn])
     if result is None:
         raise RegistryAdminError(NO_REGISTRY)
     if result.get("unauthorized"):

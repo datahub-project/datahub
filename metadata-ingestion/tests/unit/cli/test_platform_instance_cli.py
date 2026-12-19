@@ -76,6 +76,7 @@ class _FakeGraph:
     def __init__(self) -> None:
         self.stored: Dict[str, DataPlatformConnectionInfoClass] = {}
         self.removed: Dict[str, bool] = {}
+        self.release_error: Optional[requests.HTTPError] = None
         self.snapshot: Optional[PlatformInstanceSnapshot] = {
             "normalizerVersion": NORMALIZER_VERSION,
             "entries": [],
@@ -120,6 +121,8 @@ class _FakeGraph:
         self, pipeline: str, connections: Optional[List[str]] = None
     ) -> Optional[PlatformInstanceRunResult]:
         self.releases.append((pipeline, connections))
+        if self.release_error is not None:
+            raise self.release_error
         self.stored.update(self.after_release)
         return self.release_result
 
@@ -426,6 +429,17 @@ def test_a_release_the_server_refuses_is_an_error() -> None:
 
     assert result.exit_code == 1
     assert "not allowed" in result.output
+
+
+def test_release_without_the_privilege_names_it() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    forbidden = requests.Response()
+    forbidden.status_code = 403
+    graph.release_error = requests.HTTPError(response=forbidden)
+
+    with pytest.raises(RegistryAdminError, match="Manage Metadata Ingestion"):
+        release_pipeline(graph, "pg.internal", "pipeline-adhoc", "postgres")
 
 
 def test_release_needs_a_server_with_the_registry() -> None:
