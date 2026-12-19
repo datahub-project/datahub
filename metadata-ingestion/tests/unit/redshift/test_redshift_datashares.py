@@ -485,8 +485,9 @@ class TestDatasharesHelper:
             "Expected outbound_shares_count to be 2"
         )
 
-        # Check the content of the first MetadataChangeProposalWrapper
-        first_mcp = result[0]
+        # Select by aspect: dataPlatformInstance is emitted ahead of each info aspect.
+        info_mcps = [m for m in result if m.aspectName == "platformResourceInfo"]
+        first_mcp = info_mcps[0]
         assert first_mcp.entityType == "platformResource", (
             "Expected entityType to be platformResource"
         )
@@ -512,7 +513,7 @@ class TestDatasharesHelper:
         # Python 3.10 fromisoformat doesn't accept 'Z'; replace before parsing.
         datetime.fromisoformat(blob1["ingested_at"].replace("Z", "+00:00"))
 
-        fourth_mcp = result[3]
+        fourth_mcp = info_mcps[1]
         assert fourth_mcp.entityType == "platformResource", (
             "Expected entityType to be platformResource"
         )
