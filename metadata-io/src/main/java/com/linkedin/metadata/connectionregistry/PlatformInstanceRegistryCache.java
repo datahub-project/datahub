@@ -7,7 +7,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
@@ -326,9 +325,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
    */
   @VisibleForTesting
   static boolean isConflicted(@Nonnull DataPlatformConnectionInfo info) {
-    return isDisputed(info)
-        && !(Boolean.TRUE.equals(info.isEstablished())
-            && info.getState() == DataPlatformConnectionClaimState.ACTIVE);
+    return ClaimParticipants.isConflicted(info);
   }
 
   /**
@@ -339,8 +336,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
    */
   @VisibleForTesting
   static boolean isDisputed(@Nonnull DataPlatformConnectionInfo info) {
-    return info.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL
-        && !ClaimParticipants.disagreeing(info).isEmpty();
+    return ClaimParticipants.isDisputed(info);
   }
 
   @Override
