@@ -2608,6 +2608,43 @@ def _join_held(
     return JoinedRuns(source=source, edges=edges)
 
 
+def test_typed_output_in_a_tie_is_no_input_of_the_steps_that_made_it() -> None:
+    # Two typed steps name the version, so the pipeline run is its producer; the
+    # version was created while both ran, so neither step used it.
+    version = _version("2", billing_id=BILLING_ID)
+    first, second = _held("a", f"{MODELS}@2"), _held("c", f"{MODELS}@2")
+
+    joined = _join_held([version], [first, second], [_run_record()])
+
+    assert joined.inputs(first) == joined.inputs(second) == []
+    assert joined.source.report.model_refs_typed_output_unresolved == 2
+
+
+def test_typed_output_with_no_end_time_is_no_input_of_its_step() -> None:
+    # No label and no end time: no producer can be picked, and the version was
+    # created after the step started.
+    version = _version("2")
+    step = _held("upload", f"{MODELS}@2", window=(0, None))
+
+    joined = _join_held([version], [step])
+
+    assert joined.inputs(step) == []
+    assert joined.source.report.model_refs_typed_output_unresolved == 1
+
+
+def test_typed_output_of_a_version_made_before_the_step_is_a_use() -> None:
+    # A cached or fetching step names a version that existed before it started.
+    version = _version("2")
+    step = _held(
+        "cached", f"{MODELS}@2", window=(VERSION_CREATED + 1, VERSION_CREATED + 2)
+    )
+
+    joined = _join_held([version], [step])
+
+    assert joined.inputs(step) == [version.urn]
+    assert joined.source.report.model_refs_typed_output_unresolved == 0
+
+
 def test_untyped_output_created_before_step_is_use(
     base: LinksWorld, tmp_path: Path
 ) -> None:

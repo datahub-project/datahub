@@ -945,6 +945,11 @@ class VertexAIPipelineExtractor:
         if model.version_id is None and not made_before_step:
             self.report.report_model_refs_alias_newer_than_step()
             return
+        # A typed output of a version not made before the step started may be the
+        # step's own work, so it is not known to be a use.
+        if held.role == RefRole.OUTPUT and not made_before_step:
+            self.report.report_model_refs_typed_output_unresolved()
+            return
         self.report.report_model_links_user()
         input_urns.add(version.urn)
 

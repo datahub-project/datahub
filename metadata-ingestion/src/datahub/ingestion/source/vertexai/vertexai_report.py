@@ -59,6 +59,11 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         created at or after the step started, or with no creation or start time
         known. No link is written: Vertex AI keeps no history of where an alias
         pointed, so the version the step used cannot be told.
+    model_refs_typed_output_unresolved: model references in a typed google.VertexModel
+        output of a step that is not the producer picked for the version, where the
+        version has no creation time, the step has no start time, or the version was
+        created at or after the step started. No link is written: the step may have
+        made the version rather than used it.
     model_refs_untyped_output_unresolved: model references in an output that is not
         typed google.VertexModel, of a step that is neither an importer nor a
         wrapper, that link nothing although a version of that model was written:
@@ -128,6 +133,7 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_refs_alias_not_held: int = 0
     model_refs_alias_newer_than_step: int = 0
     model_refs_untyped_output_unresolved: int = 0
+    model_refs_typed_output_unresolved: int = 0
     model_producer_run_not_read: int = 0
     model_producer_ambiguous: int = 0
     vertex_dataset_refs_linked: int = 0
@@ -228,6 +234,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     def report_model_refs_untyped_output_unresolved(self) -> None:
         with _COUNTER_LOCK:
             self.model_refs_untyped_output_unresolved += 1
+
+    def report_model_refs_typed_output_unresolved(self) -> None:
+        with _COUNTER_LOCK:
+            self.model_refs_typed_output_unresolved += 1
 
     def report_model_producer_run_not_read(self) -> None:
         with _COUNTER_LOCK:
