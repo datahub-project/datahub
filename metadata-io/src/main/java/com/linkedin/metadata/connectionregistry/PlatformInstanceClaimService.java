@@ -129,16 +129,20 @@ public class PlatformInstanceClaimService {
 
   /** Writes a manual claim, as {@link ClaimPlanner#planManualClaim} decides. */
   @Nonnull
-  public ClaimOutcome claimManually(@Nonnull OperationContext caller, @Nonnull ClaimIntent intent) {
+  public ClaimOutcome claimManually(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull ClaimIntent intent) {
     if (!isCanonical.test(intent.platform(), intent.namespace())) {
       return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.REJECTED_KEY, null);
     }
+    Urn urn = intent.connectionUrn();
     try {
+      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
+        return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+      }
       Written written =
-          write(
-              caller,
-              intent.connectionUrn(),
-              existing -> ClaimPlanner.planManualClaim(intent, existing));
+          write(caller, urn, existing -> ClaimPlanner.planManualClaim(intent, existing));
       return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
     } catch (Exception e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
@@ -147,18 +151,20 @@ public class PlatformInstanceClaimService {
   }
 
   /**
-   * Removes the manual claim of {@code connection}: hands it back to the recipes on it, or deletes
-   * it when none holds it.
+   * Hands a manual claim back to the recipes on its instance, or withdraws it when none holds it,
+   * as {@link ClaimPlanner#planUnclaim} decides.
    */
   @Nonnull
-  public ClaimOutcome unclaim(@Nonnull OperationContext caller, @Nonnull Urn connection) {
+  public ClaimOutcome unclaim(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn connection) {
     try {
-      Written written = write(caller, connection, ClaimPlanner::planUnclaim);
-      ClaimPlan plan = written.plan();
-      if (plan.transition() == ClaimTransition.RETIRE && plan.write() == null) {
-        entityService.deleteUrn(systemContext, connection);
+      if (!authorizer.mayUpdate(caller, connection, true)) {
+        return ClaimOutcome.refused(connection.getId(), ClaimOutcome.UNAUTHORIZED, null);
       }
-      return ClaimOutcome.of(connection.getId(), plan, written.written());
+      Written written = write(caller, connection, ClaimPlanner::planUnclaim);
+      return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
     } catch (Exception e) {
       log.warn("Failed to unclaim {}", connection, e);
       return ClaimOutcome.refused(connection.getId(), ClaimOutcome.FAILED, e.getMessage());

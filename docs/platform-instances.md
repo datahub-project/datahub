@@ -263,7 +263,8 @@ with get_default_graph() as graph:
 ```
 
 `graph.unclaim_platform_instance(key.urn)` hands a manual claim back to the recipes that ingest
-the server, or deletes it when none does.
+the server. When none does, the claim is withdrawn: it resolves like no claim, and the next recipe
+that ingests the server claims it.
 
 ### Who writes claims
 
@@ -275,8 +276,8 @@ is refused, so no client can store a claim that breaks these rules.
 - Reporting a run needs the **Edit Entity** privilege on each connection it claims or releases, or
   **Create Entity** for one with no claim yet. Grant them on the `dataPlatformConnection` entity
   type to the ingestion token.
-- A manual claim and `unclaim` need **Manage Metadata Ingestion**: a manual claim overrides what
-  every recipe says about a server.
+- A manual claim and `unclaim` also need **Manage Metadata Ingestion**: a manual claim overrides
+  what every recipe says about a server.
 
 ### Known limitations
 

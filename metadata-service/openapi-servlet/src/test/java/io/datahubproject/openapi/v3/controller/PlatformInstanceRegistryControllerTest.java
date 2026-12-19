@@ -479,7 +479,7 @@ public class PlatformInstanceRegistryControllerTest {
         controller.claimManually(new MockHttpServletRequest(), MANUAL_CLAIM);
 
     assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
-    verify(service, never()).claimManually(any(), any());
+    verify(service, never()).claimManually(any(), any(), any());
   }
 
   @Test
@@ -488,7 +488,8 @@ public class PlatformInstanceRegistryControllerTest {
     ClaimOutcome outcome =
         new ClaimOutcome(
             "postgres://pg.internal:5432", "MOVE", true, false, null, null, null, null, null, null);
-    when(service.claimManually(any(OperationContext.class), any(ClaimIntent.class)))
+    when(service.claimManually(
+            any(OperationContext.class), any(ClaimAuthorizer.class), any(ClaimIntent.class)))
         .thenReturn(outcome);
     PlatformInstanceRegistryController controller = controller("manages", r -> true);
     ReflectionTestUtils.setField(controller, "claimService", service);
@@ -501,6 +502,7 @@ public class PlatformInstanceRegistryControllerTest {
     verify(service)
         .claimManually(
             any(OperationContext.class),
+            any(ClaimAuthorizer.class),
             eq(
                 new ClaimIntent(
                     UrnUtils.getUrn("urn:li:dataPlatform:postgres"),
@@ -522,7 +524,26 @@ public class PlatformInstanceRegistryControllerTest {
             new MockHttpServletRequest(), new ConnectionRef(CLAIM_A.getUrn().toString()));
 
     assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
-    verify(service, never()).unclaim(any(), any());
+    verify(service, never()).unclaim(any(), any(), any());
+  }
+
+  @Test
+  public void testUnclaimOfSomethingOtherThanAConnectionIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("unclaims-a-dataset", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    for (String connection :
+        new String[] {
+          "urn:li:dataset:(urn:li:dataPlatform:postgres,db.t,PROD)", " ", "not a urn"
+        }) {
+      assertEquals(
+          controller
+              .unclaim(new MockHttpServletRequest(), new ConnectionRef(connection))
+              .getStatusCode(),
+          HttpStatus.BAD_REQUEST);
+    }
+    verify(service, never()).unclaim(any(), any(), any());
   }
 
   private static DataHubPolicyInfo readPolicy(DataHubResourceFilter resources) {

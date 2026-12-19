@@ -379,14 +379,24 @@ public class ClaimPlannerManualReleaseTest {
   }
 
   @Test
-  public void testUnclaimOfAClaimNoRecipeHoldsDeletesIt() {
+  public void testUnclaimOfAClaimNoRecipeHoldsWithdrawsIt() {
     Store store = new Store();
     store.manual("lb_prod", "PROD");
 
-    ClaimPlan plan = ClaimPlanner.planUnclaim(store.stored);
+    ClaimPlan plan = store.unclaim();
 
+    // A withdrawn claim resolves like no claim, and the next recipe's run takes it over. It is
+    // a versioned write, so a recipe that joins meanwhile is not lost as with a delete.
     assertEquals(plan.transition(), ClaimTransition.RETIRE);
-    assertNull(plan.write());
+    assertNotNull(plan.write());
+    assertFalse(store.stored.hasInstance());
+    assertEquals(store.stored.getState(), DataPlatformConnectionClaimState.RETIRED);
+    assertEquals(store.stored.getOrigin(), DataPlatformConnectionClaimOrigin.CONNECTOR);
+    assertTrue(store.stored.getParticipants().isEmpty());
+
+    store.run("sf-prod", "prod_a");
+    assertEquals(store.stored.getInstance(), ClaimFixtures.instance("prod_a"));
+    assertEquals(store.stored.getState(), DataPlatformConnectionClaimState.ACTIVE);
   }
 
   @Test

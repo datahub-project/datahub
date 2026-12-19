@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
@@ -59,7 +60,6 @@ public class PlatformInstanceClaimServiceTest {
   private List<OperationContext> writeContexts;
   @Nullable private Runnable beforeNextWrite;
   private List<PlatformInstanceRegistryCache.Claim> cached;
-  private List<Urn> deleted;
   private PlatformInstanceClaimService service;
 
   @BeforeMethod
@@ -72,7 +72,6 @@ public class PlatformInstanceClaimServiceTest {
     writeContexts = new ArrayList<>();
     beforeNextWrite = null;
     cached = new ArrayList<>();
-    deleted = new ArrayList<>();
 
     EntityService<?> entityService = mock(EntityService.class);
     when(entityService.getLatestEnvelopedAspect(
@@ -123,15 +122,6 @@ public class PlatformInstanceClaimServiceTest {
               writes.add(proposal);
               stamps.add(invocation.getArgument(2));
               writeContexts.add(invocation.getArgument(0));
-              return null;
-            });
-    when(entityService.deleteUrn(any(OperationContext.class), any(Urn.class)))
-        .thenAnswer(
-            invocation -> {
-              Urn urn = invocation.getArgument(1);
-              deleted.add(urn);
-              stored.remove(urn);
-              versions.remove(urn);
               return null;
             });
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
@@ -268,14 +258,37 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
-  public void testUnclaimDeletesAManualClaimNoRecipeHolds() {
+  public void testUnclaimWithdrawsAManualClaimNoRecipeHolds() {
     ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
-    service.claimManually(CALLER, claim);
-    assertNotNull(stored.get(claim.connectionUrn()));
+    service.claimManually(CALLER, ANYONE, claim);
 
-    ClaimOutcome outcome = service.unclaim(CALLER, claim.connectionUrn());
+    ClaimOutcome outcome = service.unclaim(CALLER, ANYONE, claim.connectionUrn());
 
     assertEquals(outcome.outcome(), "RETIRE");
-    assertEquals(deleted, List.of(claim.connectionUrn()));
+    assertTrue(outcome.written());
+    assertFalse(stored.get(claim.connectionUrn()).hasInstance());
+  }
+
+  @Test
+  public void testAManualClaimTheCallerMayNotUpdateIsRefused() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+
+    ClaimOutcome outcome = service.claimManually(CALLER, (c, urn, exists) -> false, claim);
+
+    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertTrue(writes.isEmpty());
+  }
+
+  @Test
+  public void testAnUnclaimTheCallerMayNotUpdateIsRefused() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    service.claimManually(CALLER, ANYONE, claim);
+    int written = writes.size();
+
+    ClaimOutcome outcome =
+        service.unclaim(CALLER, (c, urn, exists) -> false, claim.connectionUrn());
+
+    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(writes.size(), written);
   }
 }
