@@ -59,8 +59,11 @@ final class AddressGrammar {
 
   private AddressGrammar() {}
 
-  /** One {@code server} of a {@code server-list}. */
-  record Server(@Nonnull String host, @Nullable Integer port) {}
+  /**
+   * One {@code server} of a {@code server-list}. {@code instance} is a SQL Server named instance,
+   * written {@code host\\instance}.
+   */
+  record Server(@Nonnull String host, @Nullable String instance, @Nullable Integer port) {}
 
   /** One way to split {@code body} into user info, authority and tail. */
   record Reading(int userInfoEnd, @Nonnull String authority, @Nonnull String tail) {
@@ -149,7 +152,12 @@ final class AddressGrammar {
         port = Integer.parseInt(text.substring(j + 1, k));
         j = k;
       }
-      servers.add(new Server(text.substring(i, hostEnd), port));
+      String name = text.substring(i, hostEnd);
+      int backslash = name.indexOf('\\');
+      servers.add(
+          backslash < 0
+              ? new Server(name, null, port)
+              : new Server(name.substring(0, backslash), name.substring(backslash + 1), port));
       if (j == text.length()) {
         return servers;
       }
