@@ -631,6 +631,17 @@ public class OpenLineageEventToDatahubTest {
   }
 
   @Test
+  public void testToConnectionKeyReadsAnArnInAnyCase() {
+    // The claim key folds case, so an ARN written in upper case must still reach it.
+    assertEquals(
+        "arn:aws:glue:us-east-1:111122223333",
+        OpenLineageToDataHub.toConnectionKey("ARN:AWS:GLUE:US-EAST-1:111122223333"));
+    assertEquals(
+        "arn:aws:athena:us-east-1:111122223333",
+        OpenLineageToDataHub.toConnectionKey("Arn:Aws:Athena:US-East-1:111122223333:workgroup/x"));
+  }
+
+  @Test
   public void testToConnectionKeyDispatchesByProtocol() {
     // Glue arrives as an ARN (both pre- and post-0.17.1 forms) -> canonical ARN authority.
     assertEquals(

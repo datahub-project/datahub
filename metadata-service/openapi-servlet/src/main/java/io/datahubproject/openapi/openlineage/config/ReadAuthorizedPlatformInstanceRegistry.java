@@ -45,6 +45,13 @@ public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformIns
     return conflict != null && readable(connectionId) ? conflict : null;
   }
 
+  /** Warnings dedupe under the shared registry: this wrapper lives for one request only. */
+  @Nonnull
+  @Override
+  public PlatformInstanceRegistry reportingScope() {
+    return registry.reportingScope();
+  }
+
   private boolean readable(String connectionId) {
     return decisions.computeIfAbsent(
         connectionId,
