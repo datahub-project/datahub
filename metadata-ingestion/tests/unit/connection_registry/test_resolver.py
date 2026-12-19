@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     make_connection_key,
@@ -85,6 +86,88 @@ def test_configured_instance_wins_and_disagreement_is_drift() -> None:
     assert res.instance == "legacy"
     assert len(resolver.report.drift) == 1
     assert resolver.report.resolved_from_registry == 0
+
+
+def test_a_conflicted_connection_is_raised_once_as_a_warning() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [],
+            "conflicted": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "pg_c",
+                    "claimedBy": ["analytics"],
+                    "conflicts": [{"pipeline": "reporting", "instance": None}],
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    # Tableau and LookML skip the registry when nothing can resolve; a claim that is
+    # off must still be looked up so the run can say why.
+    assert resolver.has_claims
+    for label in ("orders view", "invoices view"):
+        resolver.resolve("postgres", "pg.internal:5432", label=label)
+
+    # Whoever owns this lineage sees why, once per server.
+    [warning] = list(source_report.warnings)
+    assert warning.title == "Platform instance not resolved: recipes disagree"
+    assert resolver.report.conflicted == 2
+
+
+def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    results = [
+        resolver.resolve("postgres", "pg.internal:5432", label=label)
+        for label in ("orders view", "invoices view")
+    ]
+
+    assert all(r.instance == "billing_prod" for r in results)
+    # Not a warning: lineage resolved. Noted once per server for whoever owns it.
+    assert list(source_report.warnings) == []
+    [note] = list(source_report.infos)
+    assert note.title == "Platform instance resolved while recipes disagree"
+    assert resolver.report.resolved_disputed == 2
+
+
+def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"entries": [_entry("snowflake", "acme-prod", "prod_a")]},
+        source_report=source_report,
+    )
+
+    for _ in range(2):
+        resolver.resolve(
+            "snowflake", "acme-prod", configured_instance="legacy", label="c"
+        )
+
+    [warning] = list(source_report.warnings)
+    assert len(warning.context) == 1
 
 
 def test_registry_overrides_config_when_opted_in() -> None:
@@ -171,6 +254,7 @@ def test_a_disputed_claim_that_still_resolves_says_so() -> None:
 def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
     key = make_connection_key("pg.internal:5432", platform="postgres")
     assert key is not None
+    source_report = SourceReport()
     resolver = PlatformInstanceResolver.from_snapshot(
         {
             "normalizerVersion": NORMALIZER_VERSION,
@@ -185,6 +269,7 @@ def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
             ],
         },
         registry_overrides_config=True,
+        source_report=source_report,
     )
 
     res = resolver.resolve(
@@ -193,6 +278,9 @@ def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
 
     assert res.instance == "billing_prod"
     assert resolver.report.resolved_disputed == 1
+    assert [n.title for n in source_report.infos] == [
+        "Platform instance resolved while recipes disagree"
+    ]
 
 
 def test_a_platform_that_has_no_keys_is_not_a_miss() -> None:
@@ -216,11 +304,18 @@ def test_from_graph_fails_open() -> None:
     graph = MagicMock()
     graph.get_platform_instance_snapshot.side_effect = RuntimeError("boom")
     report = PlatformInstanceRegistryReport()
+    source_report = SourceReport()
 
-    resolver = PlatformInstanceResolver.from_graph(graph, report=report)
+    resolver = PlatformInstanceResolver.from_graph(
+        graph, report=report, source_report=source_report
+    )
 
     assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
     assert report.snapshot_error == "boom"
+    # The run still succeeds, but says why no upstream URN carries a claimed instance.
+    assert [w.title for w in source_report.warnings] == [
+        "Platform instance registry unavailable"
+    ]
 
 
 def test_from_graph_handles_server_without_registry() -> None:

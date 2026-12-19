@@ -41,6 +41,23 @@ datasets are not deleted.
 and `DATAHUB_OPENLINEAGE_RESOLVE_PLATFORM_INSTANCES_FROM_REGISTRY=false` on GMS for the OpenLineage
 endpoint.
 
+### Tableau: Initial SQL lineage uses the recipe's hostname mapping ([#21972](https://github.com/datahub-project/datahub/pull/21972))
+
+**Affected:** Tableau recipes that set both `initial_sql_as_lineage` and
+`database_hostname_to_platform_instance_map`.
+
+**Before:** upstream tables found in a data source's Initial SQL ignored
+`database_hostname_to_platform_instance_map` and took the platform's instance from
+`platform_instance_map`, so the same table could get one URN from table lineage and another from
+Initial SQL.
+
+**Now:** Initial SQL upstreams take the instance the hostname mapping gives their server, as table
+lineage does. A mapping key may be the host or `host:port`. The next run writes these upstreams with
+the new URNs and replaces the edges to the old ones.
+
+**What to do:** nothing, to take the new behavior. A dataset record at an old URN stays until you
+remove it.
+
 ### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
 
 **Affected:** deployments that upgrade GMS to v1.10.0 without setting `MCP_SERVER_ENABLED`.
@@ -271,6 +288,39 @@ pre-commit validation failures, rather than being rejected when it is submitted.
 **Now:** the server applies these patches with a new `domainProperties` patch template. Older servers reject them. The `datahub domain` CLI commands and `Domain.emit()` to a `DataHubGraph` write the full aspect instead, so they also work against older servers.
 
 **Action:** none for the CLI. For SDK patches, upgrade the server first.
+
+### Tableau and LookML can pick up the platform instance from the upstream connector ([#21972](https://github.com/datahub-project/datahub/pull/21972))
+
+The Snowflake, Redshift, Glue, Unity Catalog and Kafka sources, and the SQL database
+sources configured with `host_port` (Postgres, MySQL, SQL Server, Oracle and the rest of
+that family), now record in DataHub which platform instance the server they connect to
+belongs to. When a Tableau or LookML recipe has no platform instance configured for an
+upstream connection to that server, it now uses that recipe's instance, so its lineage
+points at the tables the source ingested instead of at empty placeholder datasets.
+
+- Nothing changes for connections your Tableau or LookML recipe already maps to an
+  instance. A disagreement with the database recipe is a warning in the run report.
+- Lineage moves only where the database recipe sets a `platform_instance` and the
+  Tableau or LookML recipe did not map that connection. The old upstream datasets
+  stay until you delete them.
+- A LookML connection listed in `connection_to_platform_map` without a
+  `platform_instance` is also filled in this way when the recipe has Looker API
+  credentials that can read connections (admin). Without them the mapping is used as
+  before. A connection mapped with a `platform_instance` is also checked, and a claim
+  that disagrees is a drift warning. The mapped instance is kept unless
+  `registry_overrides_config` is set.
+- The upstream tables also take the database recipe's `env` when the Tableau or LookML
+  recipe does not set `env` itself, so their URNs can move from `PROD` to, for example,
+  `DEV`. A recipe that sets `env` keeps it.
+- To make the database recipe's instance win over one mapped in the Tableau or LookML
+  recipe, set `registry_overrides_config: true` there.
+- To keep the old behavior, set `resolve_platform_instances_from_registry: false` in
+  the Tableau or LookML recipe. To stop a database source from recording its
+  instance, set `claim_platform_instance_connections: false` in its recipe.
+- To recognize a server after a host rename, Postgres, MySQL, Oracle and Redshift also
+  read the server's own identifier. Without the grant it needs, the source records its
+  instance anyway and says so in the run report. The grants are listed in
+  [Automatic Platform Instance Resolution](../platform-instances.md#automatic-platform-instance-resolution).
 
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 
