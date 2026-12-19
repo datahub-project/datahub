@@ -1,6 +1,8 @@
 package com.linkedin.metadata.connectionregistry;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import java.util.List;
@@ -65,5 +67,26 @@ public final class ClaimParticipants {
             .map(DataPlatformConnectionParticipant::getEnv)
             .collect(Collectors.toSet());
     return envs.size() == 1 ? envs.iterator().next() : null;
+  }
+
+  /**
+   * Whether pipelines reach this connector claim's connection with another platform instance (no
+   * instance counts as one). A disputed claim that is not conflicted still resolves; consumers say
+   * so. A manual claim is never disputed: it is how an operator pins such a server.
+   */
+  public static boolean isDisputed(@Nonnull DataPlatformConnectionInfo info) {
+    return info.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL
+        && !disagreeing(info).isEmpty();
+  }
+
+  /**
+   * Whether the claim must not resolve because recipes disagree on its instance. An established
+   * ACTIVE claim keeps resolving: consumers already use its instance, and a newcomer must not turn
+   * their lineage into ghosts. One that never resolved stays off until the recipes agree.
+   */
+  public static boolean isConflicted(@Nonnull DataPlatformConnectionInfo info) {
+    return isDisputed(info)
+        && !(Boolean.TRUE.equals(info.isEstablished())
+            && info.getState() == DataPlatformConnectionClaimState.ACTIVE);
   }
 }
