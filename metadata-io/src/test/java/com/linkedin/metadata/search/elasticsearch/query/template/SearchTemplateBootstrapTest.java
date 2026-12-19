@@ -425,23 +425,33 @@ public class SearchTemplateBootstrapTest {
     return properties;
   }
 
-  /** A quoted phrase of four or more tokens matches a description that contains every term. */
+  /**
+   * A quoted query matches a description holding its phrase, at any length. The phrase is the text
+   * as typed, analyzed as the index analyzes descriptions: the letter/digit split would look for
+   * {@code cargo} and {@code 2018}, which the index never holds apart. Four or more tokens keep the
+   * high boost that lets a pasted description rank its holder first.
+   */
   @Test
-  public void testQuotedLongPhraseMatchesDescription() throws Exception {
+  public void testQuotedQueryMatchesDescriptionPhrase() throws Exception {
     SearchTemplateLoader loader = new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH);
-    JsonNode phrase =
-        SearchTemplateFixtures.JSON.readTree(
-            render(
-                loader, "urn:li:searchTemplate:exact", "\"basic information about a customer\""));
-    JsonNode description = descriptionMatch(phrase);
-    assertEquals(description.path("query").asText(), "basic information about a customer");
-    assertEquals(description.path("operator").asText().toLowerCase(Locale.ROOT), "and");
-    assertEquals(description.path("boost").asDouble(), 100.0d);
+    JsonNode shortPhrase =
+        descriptionPhrase(
+            SearchTemplateFixtures.JSON.readTree(
+                render(loader, "urn:li:searchTemplate:exact", "\"cargo2018 vessels\"")));
+    assertEquals(shortPhrase.path("query").asText(), "cargo2018 vessels");
+    assertEquals(shortPhrase.path("analyzer").asText(), "v3_text");
+    assertEquals(shortPhrase.path("slop").asInt(), 0);
+    assertEquals(shortPhrase.path("boost").asDouble(), 1.0d);
 
-    JsonNode name =
-        SearchTemplateFixtures.JSON.readTree(
-            render(loader, "urn:li:searchTemplate:exact", "\"pet_profiles\""));
-    assertFalse(name.toString().contains("description"));
+    JsonNode longPhrase =
+        descriptionPhrase(
+            SearchTemplateFixtures.JSON.readTree(
+                render(
+                    loader,
+                    "urn:li:searchTemplate:exact",
+                    "\"basic information about a customer\"")));
+    assertEquals(longPhrase.path("query").asText(), "basic information about a customer");
+    assertEquals(longPhrase.path("boost").asDouble(), 100.0d);
   }
 
   /**
@@ -479,8 +489,8 @@ public class SearchTemplateBootstrapTest {
         .toString();
   }
 
-  private static JsonNode descriptionMatch(JsonNode node) {
-    for (JsonNode match : node.findValues("match")) {
+  private static JsonNode descriptionPhrase(JsonNode node) {
+    for (JsonNode match : node.findValues("match_phrase")) {
       var fields = match.fields();
       while (fields.hasNext()) {
         var field = fields.next();
