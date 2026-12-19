@@ -383,6 +383,8 @@ The caller needs `Workspace.Read.All` or `Workspace.ReadWrite.All`.
 
 Because lineage is only accumulated over the runs within the window, a full re-state would drop an edge once its run ages out of `notebook_execution_history_days`. Set `incremental_lineage: true` to emit each job's lineage as an additive patch instead: parsed edges are added to whatever is already in DataHub (including manually added edges), so lineage accumulates across ingestions rather than being replaced each run.
 
+Python notebooks (the Python experience, not PySpark) run no Spark application, so their runs get no lineage from Spark plans; the run report counts them as `python_notebook_sessions_skipped`.
+
 This makes extra API calls per notebook run, so it is slower than table/view extraction alone.
 
 ```yaml

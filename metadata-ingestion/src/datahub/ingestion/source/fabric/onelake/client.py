@@ -29,7 +29,7 @@ from datahub.ingestion.source.fabric.common.pipeline_notebooks import (
 from datahub.ingestion.source.fabric.common.utils import parse_iso_datetime
 from datahub.ingestion.source.fabric.onelake.constants import (
     FABRIC_SYSTEM_SCHEMAS,
-    PYTHON_NOTEBOOK_RUNTIME_PREFIX,
+    PYTHON_NOTEBOOK_JOB_TYPE,
 )
 from datahub.ingestion.source.fabric.onelake.models import (
     FabricLakehouse,
@@ -108,14 +108,16 @@ class OneLakeClient(BaseFabricClient):
             include_owners: When true, look up each item's default identity
             include_sensitivity_labels: When true, read each item's sensitivity label id
         """
+        onelake_report = report or FabricOneLakeClientReport()
         super().__init__(
             auth_helper,
             timeout,
-            report,
+            onelake_report,
             include_owners=include_owners,
             include_sensitivity_labels=include_sensitivity_labels,
         )
         self._schemas_enabled: Dict[Tuple[str, str], bool] = {}
+        self.onelake_report = onelake_report
 
     def get_base_endpoint(self) -> str:
         """Get the base API endpoint for OneLake client."""
@@ -459,10 +461,8 @@ class OneLakeClient(BaseFabricClient):
             livy_id = data.get("livyId")
             if not application_id or not livy_id:
                 continue
-            runtime = data.get("runtimeVersion")
-            if isinstance(runtime, str) and runtime.lower().startswith(
-                PYTHON_NOTEBOOK_RUNTIME_PREFIX
-            ):
+            if data.get("jobType") == PYTHON_NOTEBOOK_JOB_TYPE:
+                self.onelake_report.python_notebook_sessions_skipped += 1
                 continue
             start = data.get("startDateTime")
             try:

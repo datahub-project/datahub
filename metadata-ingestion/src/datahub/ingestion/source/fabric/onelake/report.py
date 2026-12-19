@@ -22,9 +22,10 @@ class FabricOneLakeClientReport(FabricClientReport):
     """Client report for Fabric OneLake REST API operations.
 
     Extends FabricClientReport for OneLake-specific client metrics.
-    Currently inherits all functionality from FabricClientReport but can be
-    extended with OneLake-specific metrics in the future.
     """
+
+    # Python notebook runs have no Spark application, so no Spark plans to read.
+    python_notebook_sessions_skipped: int = 0
 
 
 @dataclass
