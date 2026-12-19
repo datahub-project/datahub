@@ -161,17 +161,18 @@ def test_kafka_claims_a_broker_that_advertises_an_ipv6_host() -> None:
     assert report.claims_incomplete is None
 
 
-def test_kafka_claims_an_unbracketed_ipv6_bootstrap_address() -> None:
-    # The recipe's config accepts host:port split at the last colon, so the claim
-    # reads the entry the same way.
+def test_kafka_claims_an_unbracketed_ipv6_bootstrap_address_as_the_client_reads_it() -> (
+    None
+):
+    # librdkafka reads an unbracketed entry with several colons as one IPv6 host on the
+    # default port, so that is the server this recipe connects to and claims.
     report = ConnectionClaimReport()
-    metadata = _cluster("Xk2qLmN0", _broker("2001:db8::5", 9092))
 
     claims = build_kafka_connection_claims(
-        _kafka_config("2001:db8::5:9092"), metadata, report
+        _kafka_config("2001:db8::5:9092"), _cluster("Xk2qLmN0"), report
     )
 
-    assert [c.key.namespace for c in claims] == ["kafka://[2001:db8::5]:9092"]
+    assert [c.key.namespace for c in claims] == ["kafka://[2001:db8::5:9092]:9092"]
     assert report.claims_incomplete is None
 
 
