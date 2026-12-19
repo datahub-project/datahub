@@ -44,17 +44,19 @@ class AutoIncrementalLineageProcessor(
                 if len(wu.metadata.proposedSnapshot.aspects) > 0:
                     yield wu
 
-                if lineage_aspect and lineage_aspect.upstreams:
-                    yield convert_upstream_lineage_to_patch(
+                if lineage_aspect:
+                    patch_wu = convert_upstream_lineage_to_patch(
                         urn, lineage_aspect, wu.metadata.systemMetadata
                     )
+                    if patch_wu is not None:
+                        yield patch_wu
             elif isinstance(wu.metadata, MetadataChangeProposalWrapper) and isinstance(
                 wu.metadata.aspect, UpstreamLineageClass
             ):
-                lineage_aspect = wu.metadata.aspect
-                if lineage_aspect.upstreams:
-                    yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
-                    )
+                patch_wu = convert_upstream_lineage_to_patch(
+                    urn, wu.metadata.aspect, wu.metadata.systemMetadata
+                )
+                if patch_wu is not None:
+                    yield patch_wu
             else:
                 yield wu

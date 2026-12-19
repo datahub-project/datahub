@@ -1627,11 +1627,13 @@ def upstream_lineage_patch_workunit(
             for i in reversed(range(num_columns))
         ],
     )
-    return convert_upstream_lineage_to_patch(
+    wu = convert_upstream_lineage_to_patch(
         downstream,
         lineage,
         SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
     )
+    assert wu is not None
+    return wu
 
 
 def patch_operations(wu: MetadataWorkUnit) -> list:
@@ -1724,6 +1726,7 @@ def test_upstream_lineage_patch_keeps_dataset_level_before_field_set_level(proce
         lineage,
         SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
     )
+    assert wu is not None
     upstream_op, field_set_op, dataset_op = sorted(
         patch_operations(wu), key=lambda op: op["path"].startswith("/fine")
     )
