@@ -11,6 +11,7 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Sequence,
     Set,
     Tuple,
 )
@@ -36,6 +37,7 @@ from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
+from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.stats_collections import TopKDict
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import lowercased_urn
@@ -79,6 +81,22 @@ class SchemaResolverReport(Report):
     num_v2_search_failures: int = 0
     # Shadow mode only: v2 errors, which v1's answer survives.
     num_v2_errors: int = 0
+
+    # Counted once per table as the SQL spells it, from its first lookup in a
+    # resolver; a resolver rebuilt for the same tables counts them again.
+    # A table under a key whose search failed is left out. Samples read
+    # "v1_urn -> v2_urn (rule)".
+    # Shadow only: where v2's answer differs from v1's.
+    num_v2_found_v1_missed: int = 0
+    v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
+    num_v1_found_v2_missed: int = 0
+    v1_found_v2_missed: LossyList[str] = field(default_factory=LossyList)
+    num_v2_picked_other_dataset: int = 0
+    v2_picked_other_dataset: LossyList[str] = field(default_factory=LossyList)
+    # Shadow and v2: v2 picked a casing without a schema while another casing
+    # had one.
+    num_v2_picked_schemaless_over_schema: int = 0
+    v2_picked_schemaless_over_schema: LossyList[str] = field(default_factory=LossyList)
 
 
 class GraphQLSchemaField(TypedDict):
@@ -256,7 +274,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # Broad on purpose: the SQL parser turns an exception here into a parse
         # error, which would drop v1's lineage.
         try:
-            aliases.resolve_table(table)
+            aliases.resolve_table(table, v1_answer=answer)
         except Exception as e:
             logger.warning(
                 f"SchemaResolver lookup v2 failed for {answer[0]} in shadow mode "
@@ -496,6 +514,9 @@ class _TableCasings(TypedDict):
     # GMS was asked for this table's casings. A failed search counts too, so it is
     # not repeated in the run.
     searched: bool
+    # Spellings, as the SQL writes them, already counted in the per-table report
+    # counters.
+    counted: List[str]
 
 
 class _AliasLookup:
@@ -510,6 +531,8 @@ class _AliasLookup:
             tablename="table_casings",
             cache_max_size=_CASINGS_CACHE_SIZE,
         )
+        # Keys whose search failed; their tables stay out of the per-table counters.
+        self._failed_keys: Set[str] = set()
         # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
         # and fetches as it would with v2 off.
         self._shadow_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
@@ -523,7 +546,12 @@ class _AliasLookup:
         if key is not None:
             self._add_casings(key, [urn])
 
-    def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+    def resolve_table(
+        self,
+        table: _TableName,
+        v1_answer: Optional[Tuple[str, Optional[SchemaInfo]]] = None,
+    ) -> Tuple[str, Optional[SchemaInfo]]:
+        """With `v1_answer` (shadow), also reports where v2's answer differs."""
         exact = self._store.get_urn_for_table(table)
         key = lowercased_urn(exact)
         assert key is not None, exact
@@ -541,15 +569,48 @@ class _AliasLookup:
             )
         ):
             self._search(key)
-        urn, schema, rule = self._pick(table, key, exact)
-        self._store.report.v2_rule_counts[rule] += 1
+        urn, schema, rule, passed_over_schema = self._pick(table, key, exact)
+        report = self._store.report
+        report.v2_rule_counts[rule] += 1
+        # After a failed search v2 decides on this run's registrations only, so the
+        # table is left out of the per-table counters.
+        casings = self._table_casings.get(key)
+        if key not in self._failed_keys and (
+            casings is None or exact not in casings["counted"]
+        ):
+            self._add_casings(key, counted=[exact])
+            if passed_over_schema:
+                report.num_v2_picked_schemaless_over_schema += 1
+                report.v2_picked_schemaless_over_schema.append(
+                    f"{exact} -> {urn} ({rule})"
+                )
+            if v1_answer is not None:
+                self._report_difference(*v1_answer, urn, rule)
         return urn, schema
+
+    def _report_difference(
+        self, v1_urn: str, v1_schema: Optional[SchemaInfo], urn: str, rule: CasingRule
+    ) -> None:
+        report = self._store.report
+        sample = f"{v1_urn} -> {urn} ({rule})"
+        v2_found = rule != "no_casing_chosen"
+        if v1_schema is None:
+            if v2_found and urn != v1_urn:
+                report.num_v2_found_v1_missed += 1
+                report.v2_found_v1_missed.append(sample)
+        elif not v2_found:
+            report.num_v1_found_v2_missed += 1
+            report.v1_found_v2_missed.append(sample)
+        elif urn != v1_urn:
+            report.num_v2_picked_other_dataset += 1
+            report.v2_picked_other_dataset.append(sample)
 
     def _pick(
         self, table: _TableName, key: str, exact: str
-    ) -> Tuple[str, Optional[SchemaInfo], CasingRule]:
-        """Pick one of the stored casings of `table`: those registered in this run
-        and those GMS returned for `key`. The first rule that matches wins:
+    ) -> Tuple[str, Optional[SchemaInfo], CasingRule, bool]:
+        """(urn, schema, rule, passed over a schema) for one of the stored casings
+        of `table`: those registered in this run and those GMS returned for `key`.
+        The first rule that matches wins:
 
         1. exact: the spelling in the SQL, if it has a schema.
         2. only casing: the only stored casing, even without a schema. (*)
@@ -569,13 +630,13 @@ class _AliasLookup:
         case_insensitive = store._prefers_urn_lower()
 
         if schemas.get(exact) is not None:
-            return exact, schemas[exact], "exact_casing_with_schema"
+            return exact, schemas[exact], "exact_casing_with_schema", False
 
         if case_insensitive and len(stored) == 1:
-            return stored[0], schemas[stored[0]], "only_casing"
+            return stored[0], schemas[stored[0]], "only_casing", False
         if case_insensitive and len(with_schema) == 1:
             only = with_schema[0]
-            return only, schemas[only], "only_casing_with_schema"
+            return only, schemas[only], "only_casing_with_schema", False
 
         # The recipe's instance spelling first (unlike v1), then the lowercased
         # instance, then `key`. v1 escapes a comma as `%2C`, `key` as `%2c`.
@@ -589,11 +650,12 @@ class _AliasLookup:
         lowercase = [urn for urn in lowercase_spellings if urn in schemas]
         for urn in lowercase:
             if schemas[urn] is not None:
-                return urn, schemas[urn], "lowercase_casing"
+                return urn, schemas[urn], "lowercase_casing", False
         if case_insensitive and lowercase:
-            return lowercase[0], None, "lowercase_casing"
+            return lowercase[0], None, "lowercase_casing", bool(with_schema)
 
-        return store.get_urn_for_unresolved_table(table), None, "no_casing_chosen"
+        unresolved = store.get_urn_for_unresolved_table(table)
+        return unresolved, None, "no_casing_chosen", False
 
     def _search(self, key: str) -> None:
         """Ask GMS once for every stored casing of `key`, with its schema."""
@@ -614,6 +676,7 @@ class _AliasLookup:
             )
             store.report.num_v2_search_failures += 1
             self._add_casings(key, [], searched=True)
+            self._failed_keys.add(key)
             return
 
         for urn, schema_metadata in results:
@@ -630,12 +693,20 @@ class _AliasLookup:
                 store._save_to_cache(urn, schema_info, original_paths)
         self._add_casings(key, [urn for urn, _ in results], searched=True)
 
-    def _add_casings(self, key: str, urns: List[str], searched: bool = False) -> None:
-        casings = self._table_casings.get(key)
-        known = casings["urns"] if casings is not None else []
+    def _add_casings(
+        self,
+        key: str,
+        urns: Sequence[str] = (),
+        searched: bool = False,
+        counted: Sequence[str] = (),
+    ) -> None:
+        casings = self._table_casings.get(key) or _TableCasings(
+            urns=[], searched=False, counted=[]
+        )
         merged = _TableCasings(
-            urns=list(dict.fromkeys([*known, *urns])),
-            searched=searched or (casings is not None and casings["searched"]),
+            urns=list(dict.fromkeys([*casings["urns"], *urns])),
+            searched=searched or casings["searched"],
+            counted=list(dict.fromkeys([*casings["counted"], *counted])),
         )
         # Writing only on change keeps unchanged entries out of SQLite.
         if merged != casings:

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from datahub.configuration.env_vars import LookupVersion
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilter
 from datahub.metadata.schema_classes import (
@@ -659,3 +660,101 @@ def test_registering_without_a_schema_leaves_v1_unchanged() -> None:
         _urn("db.s.orders"),
         {"a": "INT"},
     )
+
+
+# --- shadow metrics ----------------------------------------------------------
+
+
+# SQL says db.s.Orders. (stored, soft-deleted, report field counted, or None)
+@pytest.mark.parametrize(
+    "stored, soft_deleted, counted",
+    [
+        ({"ORDERS": "a"}, set(), "v2_found_v1_missed"),
+        ({"orders": "a"}, {"orders"}, "v1_found_v2_missed"),
+        ({"orders": "a", "ORDERS": "b"}, {"orders"}, "v2_picked_other_dataset"),
+        ({"orders": "a"}, set(), None),
+        ({"orders": None}, set(), None),
+        ({"ORDERS": "a", "OrDeRs": "b"}, set(), None),
+    ],
+)
+def test_shadow_counts_how_v2_differs_from_v1_once_per_table(
+    stored: Dict[str, Optional[str]], soft_deleted: Set[str], counted: Optional[str]
+) -> None:
+    gms = _FakeGms(
+        {_urn(f"db.s.{table}"): column for table, column in stored.items()},
+        soft_deleted={_urn(f"db.s.{table}") for table in soft_deleted},
+    )
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
+
+    for _ in range(2):
+        resolver.resolve_table(_table("db.s.Orders"))
+
+    report = resolver.report
+    fields = ["v2_found_v1_missed", "v1_found_v2_missed", "v2_picked_other_dataset"]
+    assert {f: getattr(report, f"num_{f}") for f in fields} == {
+        f: int(f == counted) for f in fields
+    }
+    assert {f: len(getattr(report, f)) for f in fields} == {
+        f: int(f == counted) for f in fields
+    }
+
+
+@pytest.mark.parametrize("version", ["v2", "shadow"])
+def test_schemaless_casing_picked_over_one_with_a_schema_is_counted_once(
+    version: LookupVersion,
+) -> None:
+    gms = _gms_for({"ORDERS": "a", "OrDeRs": "b", "orders": None})
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version=version
+    )
+
+    for _ in range(2):
+        resolver.resolve_table(_table("db.s.Orders"))
+
+    assert resolver.report.num_v2_picked_schemaless_over_schema == 1
+    assert len(resolver.report.v2_picked_schemaless_over_schema) == 1
+
+
+def test_schemaless_lowercase_casing_without_a_schema_elsewhere_is_not_counted() -> (
+    None
+):
+    resolver = SchemaResolver(
+        platform="snowflake",
+        graph=_gms_for({"ORDERS": None, "orders": None}).graph(),
+        lookup_version="v2",
+    )
+
+    resolver.resolve_table(_table("db.s.Orders"))
+
+    assert resolver.report.num_v2_picked_schemaless_over_schema == 0
+
+
+def test_shadow_does_not_count_a_table_whose_search_failed() -> None:
+    # v1 finds `orders`; v2's search fails, so v2 misses only for lack of a search.
+    gms = _gms_for({"orders": "a"})
+    gms.search_error = TimeoutError("timed out")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
+
+    for _ in range(2):
+        resolver.resolve_table(_table("db.s.Orders"))
+
+    assert resolver.report.num_v2_search_failures == 1
+    assert resolver.report.num_v1_found_v2_missed == 0
+
+
+def test_shadow_counts_a_table_on_its_first_lookup_without_a_v2_error() -> None:
+    gms = _gms_for({"ORDERS": "a"})
+    gms.search_error = RuntimeError("bug")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
+    resolver.resolve_table(_table("db.s.Orders"))
+    gms.search_error = None
+    resolver.resolve_table(_table("db.s.Orders"))
+
+    assert resolver.report.num_v2_errors == 1
+    assert resolver.report.num_v2_found_v1_missed == 1
