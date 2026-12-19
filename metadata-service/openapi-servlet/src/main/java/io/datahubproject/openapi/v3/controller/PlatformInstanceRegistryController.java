@@ -18,6 +18,7 @@ import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Cl
 import com.linkedin.metadata.connectionregistry.RunResult;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
+import io.datahubproject.openapi.platforminstance.AliasRequest;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PipelineRelease;
@@ -257,6 +258,54 @@ public class PlatformInstanceRegistryController {
     }
     return ResponseEntity.ok(
         claimService.releasePipeline(caller, CLAIM_AUTHORIZER, pipeline, connections));
+  }
+
+  @PostMapping(
+      value = "/aliases",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Make another address of a claimed server, such as a load balancer, resolve to that "
+              + "server's claim. Needs the Manage Metadata Ingestion privilege.")
+  public ResponseEntity<ClaimOutcome> addAlias(
+      HttpServletRequest request, @RequestBody AliasRequest alias) {
+    OperationContext caller = session(request, "addPlatformInstanceAlias");
+    if (!mayManageClaims(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    Urn target = alias == null ? null : connectionUrn(new ConnectionRef(alias.aliasOf()));
+    if (target == null
+        || alias.platform() == null
+        || alias.platform().isBlank()
+        || alias.namespace() == null
+        || alias.namespace().isBlank()) {
+      return ResponseEntity.badRequest().build();
+    }
+    return ResponseEntity.ok(
+        claimService.addAlias(
+            caller, CLAIM_AUTHORIZER, platformUrn(alias.platform()), alias.namespace(), target));
+  }
+
+  @PostMapping(
+      value = "/aliases/remove",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Remove an alias, so a recipe that reaches the address may claim it. Needs the Manage "
+              + "Metadata Ingestion privilege.")
+  public ResponseEntity<ClaimOutcome> removeAlias(
+      HttpServletRequest request, @RequestBody ConnectionRef connection) {
+    OperationContext caller = session(request, "removePlatformInstanceAlias");
+    if (!mayManageClaims(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    Urn urn = connectionUrn(connection);
+    if (urn == null) {
+      return ResponseEntity.badRequest().build();
+    }
+    return ResponseEntity.ok(claimService.removeAlias(caller, CLAIM_AUTHORIZER, urn));
   }
 
   /**

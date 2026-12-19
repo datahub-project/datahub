@@ -265,6 +265,70 @@ public class PlatformInstanceClaimService {
   }
 
   /**
+   * Makes {@code namespace} an alias of the claim {@code target}, as {@link ClaimPlanner#planAlias}
+   * decides. The target is read once to check it; a target changed or removed afterwards leaves the
+   * alias resolving to nothing until it is claimed again, as the registry cache already handles.
+   */
+  @Nonnull
+  public ClaimOutcome addAlias(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn platform,
+      @Nonnull String namespace,
+      @Nonnull Urn target) {
+    ClaimIntent address = new ClaimIntent(platform, namespace, null, null, List.of());
+    if (!isKeyed(address)) {
+      return ClaimOutcome.refused(namespace, ClaimOutcome.REJECTED_KEY, null);
+    }
+    Urn urn = address.connectionUrn();
+    try {
+      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
+        return ClaimOutcome.refused(namespace, ClaimOutcome.UNAUTHORIZED, null);
+      }
+      if (isRemoved(urn)) {
+        return ClaimOutcome.refused(
+            namespace, ClaimOutcome.DELETED, "the address's claim is soft-deleted");
+      }
+      if (authorizer.mayRead(caller, target) && isRemoved(target)) {
+        return ClaimOutcome.refused(
+            namespace, ClaimOutcome.DELETED, "the alias target's claim is soft-deleted");
+      }
+      // A target the caller may not see is treated as unclaimed, so the answer tells them
+      // nothing about it: neither that it exists nor its address.
+      DataPlatformConnectionInfo targetInfo =
+          authorizer.mayRead(caller, target) ? read(target) : null;
+      Written written =
+          write(
+              caller,
+              urn,
+              existing ->
+                  ClaimPlanner.planAlias(platform, namespace, urn, target, targetInfo, existing));
+      return ClaimOutcome.of(namespace, written.plan(), written.written());
+    } catch (Exception e) {
+      log.warn("Failed to make {} an alias of {}", namespace, target, e);
+      return ClaimOutcome.refused(namespace, ClaimOutcome.FAILED, e.getMessage());
+    }
+  }
+
+  /** Removes an alias, as {@link ClaimPlanner#planRemoveAlias} decides. */
+  @Nonnull
+  public ClaimOutcome removeAlias(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn connection) {
+    try {
+      if (!authorizer.mayUpdate(caller, connection, true)) {
+        return ClaimOutcome.refused(connection.getId(), ClaimOutcome.UNAUTHORIZED, null);
+      }
+      Written written = write(caller, connection, ClaimPlanner::planRemoveAlias);
+      return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
+    } catch (Exception e) {
+      log.warn("Failed to remove the alias {}", connection, e);
+      return ClaimOutcome.refused(connection.getId(), ClaimOutcome.FAILED, e.getMessage());
+    }
+  }
+
+  /**
    * Takes {@code pipeline} off claims for good, as its own run would when it stops presenting them:
    * for a recipe that was deleted without a last run, which would otherwise hold its claims, or
    * keep a dispute open, forever.

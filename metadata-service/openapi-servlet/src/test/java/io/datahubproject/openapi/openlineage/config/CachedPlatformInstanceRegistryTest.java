@@ -109,4 +109,22 @@ public class CachedPlatformInstanceRegistryTest {
     assertEquals(resolved.instance(), "pg_core");
     assertTrue(resolved.disputed().contains("finance uses pg_fin"), resolved.disputed());
   }
+
+  @Test
+  public void testAnAliasOfAConflictedServerNamesItsTargetsRecipes() {
+    PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
+    PlatformInstanceRegistryCache.Claim alias =
+        claim("postgres://pg-lb.internal:5432", "pg_core").toBuilder()
+            .aliasTargetClaimedBy(List.of("analytics"))
+            .conflicts(List.of(new PlatformInstanceRegistryCache.Conflict("finance", "pg_fin")))
+            .resolution(Resolution.CONFLICTED)
+            .build();
+    when(cache.getClaims()).thenReturn(List.of(alias));
+
+    String key = ConnectionKeys.connectionKey("postgres://pg-lb.internal:5432", null).id();
+    String reason = new CachedPlatformInstanceRegistry(cache).conflict("postgres", key);
+    // An alias lists no recipe of its own; the reason names the target's.
+    assertTrue(reason.contains("analytics uses pg_core"), reason);
+    assertTrue(reason.contains("finance uses pg_fin"), reason);
+  }
 }

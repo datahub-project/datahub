@@ -2281,6 +2281,26 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             "claims/unclaim", {"connection": connection_urn}
         )
 
+    def add_platform_instance_alias(
+        self, platform: str, namespace: str, alias_of: str
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        """Makes another address of a claimed server resolve to that server's claim,
+        ALIAS_OF. Needs the Manage Metadata Ingestion privilege. Returns None when the
+        server predates the endpoint."""
+        return self._post_platform_instances(
+            "aliases",
+            {"platform": platform, "namespace": namespace, "aliasOf": alias_of},
+        )
+
+    def remove_platform_instance_alias(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        """Removes an alias, so a recipe that reaches the address may claim it. Returns
+        None when the server predates the endpoint."""
+        return self._post_platform_instances(
+            "aliases/remove", {"connection": connection_urn}
+        )
+
     def release_platform_instance_pipeline(
         self, pipeline: str, connections: Optional[List[str]] = None
     ) -> Optional[PlatformInstanceRunResult]:
