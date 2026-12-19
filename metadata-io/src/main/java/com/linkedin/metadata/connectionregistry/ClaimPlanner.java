@@ -220,6 +220,137 @@ public final class ClaimPlanner {
   }
 
   /**
+   * What a manual claim of {@code intent}'s connection does. The pipelines on a claim it replaces
+   * are kept, with what they reported: those that use the instance hold it and the others disagree,
+   * so the claim can be handed back to them. Its fingerprints are those stated with it. An active
+   * manual claim is only replaced after it is removed.
+   */
+  @Nonnull
+  public static ClaimPlan planManualClaim(
+      @Nonnull ClaimIntent intent, @Nullable DataPlatformConnectionInfo existing) {
+    Urn instance = intent.instance();
+    String env = intent.env();
+    if (existing != null
+        && existing.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL
+        && existing.getState() == DataPlatformConnectionClaimState.ACTIVE
+        && (!Objects.equals(instanceOf(existing), instance)
+            || (env != null && !env.equals(envOf(existing))))) {
+      return rejected(
+          String.format(
+              "%s: already claimed manually for %s (env %s)",
+              intent.namespace(), describe(instanceOf(existing)), describeEnv(envOf(existing))));
+    }
+    boolean same = existing != null && Objects.equals(instanceOf(existing), instance);
+    if (same && env == null) {
+      env = envOf(existing);
+    }
+    DataPlatformConnectionInfo desired =
+        claimFor(
+            intent,
+            instance,
+            existing,
+            existing == null ? List.of() : existing.getParticipants(),
+            DataPlatformConnectionClaimOrigin.MANUAL,
+            env,
+            intent.fingerprints(),
+            DataPlatformConnectionClaimState.ACTIVE);
+    if (existing == null) {
+      return plan(ClaimTransition.CREATE, null, desired, null, null, null);
+    }
+    return plan(
+        same ? ClaimTransition.JOIN : ClaimTransition.MOVE, existing, desired, null, null, null);
+  }
+
+  /**
+   * Removes a manual claim. With recipes on it, it is handed back in place: only the origin
+   * changes, so the recipes' claim, those that disagree and the server each read are kept, and
+   * {@code established} is settled as for any write. With no recipe holding it there is nobody to
+   * hand it back to, and a manual claim would block every recipe: RETIRE without a write means
+   * delete it.
+   */
+  @Nonnull
+  public static ClaimPlan planUnclaim(@Nullable DataPlatformConnectionInfo existing) {
+    if (existing == null) {
+      return rejected("the connection has no claim");
+    }
+    if (existing.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL) {
+      List<String> holders = ClaimParticipants.claimants(existing);
+      return rejected(
+          String.format(
+              "%s is claimed by %s, not manually; release a pipeline to take it off",
+              existing.getConnectionNamespace(),
+              holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
+    }
+    if (ClaimParticipants.claimants(existing).isEmpty()) {
+      return ClaimPlan.of(ClaimTransition.RETIRE);
+    }
+    DataPlatformConnectionInfo handedBack = copy(existing);
+    handedBack.setOrigin(CONNECTOR);
+    return plan(ClaimTransition.JOIN, existing, settle(existing, handedBack), null, null, null);
+  }
+
+  /**
+   * Takes {@code pipeline} off the claim it no longer presents. A connector claim no pipeline
+   * presents any more is retired: it still resolves, and an active claim for another instance may
+   * take it over. A manual claim stays active. Only claims on {@code platforms} are touched, when
+   * given: the listing a run's release starts from can lag behind the claim.
+   */
+  @Nonnull
+  public static ClaimPlan planRelease(
+      @Nullable DataPlatformConnectionInfo existing,
+      @Nonnull String pipeline,
+      @Nullable Set<Urn> platforms) {
+    if (existing == null || (platforms != null && !platforms.contains(existing.getPlatform()))) {
+      return ClaimPlan.of(ClaimTransition.NOTHING);
+    }
+    DataPlatformConnectionInfo released = withoutPipeline(existing, pipeline);
+    if (released == null) {
+      return ClaimPlan.of(ClaimTransition.NOTHING);
+    }
+    boolean retiring =
+        released.getState() == DataPlatformConnectionClaimState.RETIRED
+            && existing.getState() != DataPlatformConnectionClaimState.RETIRED;
+    return new ClaimPlan(
+        retiring ? ClaimTransition.RETIRE : ClaimTransition.RELEASE,
+        released,
+        false,
+        null,
+        null,
+        null,
+        null,
+        null,
+        false);
+  }
+
+  /** The claim once {@code pipeline} stops presenting it; null if it is not listed. */
+  @Nullable
+  static DataPlatformConnectionInfo withoutPipeline(
+      @Nonnull DataPlatformConnectionInfo existing, @Nonnull String pipeline) {
+    if (existing.getParticipants().stream().noneMatch(p -> p.getPipeline().equals(pipeline))) {
+      return null;
+    }
+    DataPlatformConnectionInfo released = copy(existing);
+    released.setParticipants(
+        new DataPlatformConnectionParticipantArray(
+            existing.getParticipants().stream()
+                .filter(p -> !p.getPipeline().equals(pipeline))
+                .map(ClaimPlanner::copy)
+                .toList()));
+    // A manual claim stays active when the connectors that confirmed it move on: a retired claim
+    // can be taken over at any precedence, which would undo a decision made by hand.
+    if (ClaimParticipants.claimants(released).isEmpty()
+        && existing.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL) {
+      released.setState(DataPlatformConnectionClaimState.RETIRED);
+    }
+    return settle(existing, released);
+  }
+
+  private static ClaimPlan rejected(@Nonnull String reason) {
+    return new ClaimPlan(
+        ClaimTransition.REJECTED, null, false, reason, null, null, null, null, false);
+  }
+
+  /**
    * For an address this run reaches without a platform instance. A claim this pipeline alone
    * presents is retired with no instance: consumers stop resolving the old instance, and any recipe
    * may claim the address. On a connector claim other recipes make, the pipeline is listed as
