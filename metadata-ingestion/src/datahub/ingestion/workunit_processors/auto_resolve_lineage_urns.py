@@ -56,9 +56,9 @@ from datahub.utilities.urn_aliases.provider import (
 from datahub.utilities.urn_aliases.resolver import (
     UrnAliasResolver,
     dataset_aliases_backfilled,
-    lowercased_urn,
 )
 from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import lowercased_urn
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
