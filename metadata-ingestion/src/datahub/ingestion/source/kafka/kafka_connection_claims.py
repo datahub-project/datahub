@@ -8,6 +8,7 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
     drop_local_addresses,
+    make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
@@ -28,7 +29,9 @@ def build_kafka_connection_claims(
     fingerprints: Tuple[str, ...] = ()
     if metadata.cluster_id:
         # Cluster ids are case-sensitive base64, so this fingerprint keeps its case.
-        fingerprints = (f"kafka:cluster.id:{metadata.cluster_id}",)
+        fingerprints = (
+            make_fingerprint("kafka:cluster.id", metadata.cluster_id, keep_case=True),
+        )
     else:
         report.fingerprint_unavailable = (
             "The cluster reported no cluster.id (brokers older than Kafka 0.10.1, or "

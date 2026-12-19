@@ -8,6 +8,7 @@ from datahub.ingestion.connection_registry.claim_report import (
 )
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
+    make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
@@ -139,10 +140,12 @@ def build_snowflake_connection_claims(
     fingerprints = []
     if identity.org and identity.account_name:
         fingerprints.append(
-            f"snowflake:account:{identity.org}.{identity.account_name}".lower()
+            make_fingerprint(
+                "snowflake:account", f"{identity.org}.{identity.account_name}"
+            )
         )
     if identity.locator:
-        fingerprints.append(f"snowflake:locator:{identity.locator}".lower())
+        fingerprints.append(make_fingerprint("snowflake:locator", identity.locator))
 
     identifiers = [config.account_id, *identity.hosts]
     if identity.org and identity.account_name:
