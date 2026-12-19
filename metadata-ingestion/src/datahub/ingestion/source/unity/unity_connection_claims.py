@@ -5,6 +5,7 @@ from typing import List, Optional
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
+    make_fingerprint,
     read_fingerprint_or_report,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
@@ -27,7 +28,7 @@ def build_unity_workspace_claims(
     def read_metastore_id() -> Optional[str]:
         metastore = proxy.assigned_metastore()
         if metastore and metastore.metastore_id:
-            return f"databricks:metastore:{metastore.metastore_id}".lower()
+            return make_fingerprint("databricks:metastore", metastore.metastore_id)
         return None
 
     return [

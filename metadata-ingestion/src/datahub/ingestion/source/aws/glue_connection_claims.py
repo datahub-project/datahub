@@ -6,6 +6,7 @@ from typing import Callable, List, Optional
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
+    make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 
@@ -61,6 +62,6 @@ def build_glue_catalog_claims(
             key=key,
             instance=platform_instance,
             env=env,
-            fingerprints=(f"glue:catalog:{arn}".lower(),),
+            fingerprints=(make_fingerprint("glue:catalog", arn),),
         )
     ]
