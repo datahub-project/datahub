@@ -126,6 +126,10 @@ filters:
         EntityChangeEvent_v1: {}
 ```
 
+#### Version snapshots
+
+Every pipeline drops the change logs of version snapshots, which are frozen copies of a live entity that only the server writes. They never reach transformers or the action; like any event a filter drops, they are acked unless the action holds the ack back through `on_skipped_event`. An action that needs them overrides `applies_to_version_snapshots` to return `True`; it can read its own config there to let operators decide. The built-in `metadata_change_sync` action does this with its `include_version_snapshots` option (default `false`). DataHub produces no entity change events for snapshots, so `EntityChangeEvent_v1` pipelines are not affected.
+
 #### Performance: MCL pre-deserialization filtering
 
 When the Kafka event source is configured with `enable_mcl_pre_deserialization_filter: true`, it uses the pipeline's `event_type` filter criteria to drop eligible **MetadataChangeLog (MCL)** messages _before_ the expensive `MetadataChangeLogClass.from_obj()` avrogen deserialization call. This can reduce CPU usage significantly for pipelines that consume only a small fraction of the MCL stream.
