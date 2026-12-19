@@ -2204,14 +2204,15 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         response.raise_for_status()
         return response.json()
 
-    def get_connections_claimed_by(
+    def get_claims_listing(
         self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
     ) -> Optional["ClaimedConnectionUrns"]:
-        """URNs of the platform instance claims that list this pipeline in claimedBy.
+        """URNs of the platform instance claims that list this pipeline, holding them or
+        disagreeing with them.
         Returns None when the server predates the lookup.
         """
         url = f"{self._gms_server}/openapi/v3/platform-instances/claims"
-        params = {"claimedBy": pipeline_name}
+        params = {"pipeline": pipeline_name}
         if platforms:
             params["platforms"] = ",".join(platforms)
         response = self._session.get(url, params=params)

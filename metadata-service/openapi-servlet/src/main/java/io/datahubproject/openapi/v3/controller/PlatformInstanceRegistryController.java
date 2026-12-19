@@ -22,6 +22,7 @@ import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.DataHubResourceFilter;
@@ -122,18 +123,18 @@ public class PlatformInstanceRegistryController {
   @GetMapping(value = "/claims", produces = MediaType.APPLICATION_JSON_VALUE)
   @Operation(
       summary =
-          "Connections whose claim lists the given pipeline. An ingestion run uses it to find the "
-              + "claims it no longer presents.")
+          "Connections whose claim lists the given pipeline, holding it or disagreeing with it. An "
+              + "ingestion run uses it to find the claims it no longer presents.")
   public ResponseEntity<ClaimedConnections> getClaimedConnections(
       HttpServletRequest request,
-      @RequestParam(value = "claimedBy") String claimedBy,
+      @RequestParam(value = "pipeline") String pipeline,
       @RequestParam(value = "platforms", required = false) String platforms) {
     Set<String> platformFilter = parsePlatforms(platforms);
     List<Claim> claims = registryCache.getClaims();
-    List<Claim> candidates = candidates(claims, claimedBy, platformFilter);
+    List<Claim> candidates = candidates(claims, pipeline, platformFilter);
     Visible visible = readableClaims(request, "getPlatformInstanceClaims", candidates);
     return ResponseEntity.ok(
-        claimedBy(visible.claims(), claimedBy, platformFilter, visible.complete()));
+        listing(visible.claims(), pipeline, platformFilter, visible.complete()));
   }
 
   /**
@@ -299,8 +300,8 @@ public class PlatformInstanceRegistryController {
   static List<Entry> toEntries(@Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
     return claims.stream()
         .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
-        // Pipelines disagree on its instance: a consumer must build URNs as with no claim.
-        .filter(c -> !c.isConflicted())
+        // A conflicted or withdrawn claim resolves like no claim.
+        .filter(Claim::resolves)
         .map(
             c ->
                 Entry.builder()
@@ -310,7 +311,8 @@ public class PlatformInstanceRegistryController {
                     .env(c.getEnv())
                     .state(c.getState())
                     .normalizerVersion(c.getNormalizerVersion())
-                    .conflicts(c.isDisputed() ? c.getConflicts() : null)
+                    .conflicts(
+                        c.getResolution() == Resolution.RESOLVES_DISPUTED ? c.getConflicts() : null)
                     .build())
         .toList();
   }
@@ -324,7 +326,7 @@ public class PlatformInstanceRegistryController {
       @Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
     return claims.stream()
         .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
-        .filter(Claim::isConflicted)
+        .filter(c -> c.getResolution() == Resolution.CONFLICTED)
         .map(
             c ->
                 ConflictedEntry.builder()
@@ -338,7 +340,7 @@ public class PlatformInstanceRegistryController {
   }
 
   @VisibleForTesting
-  static ClaimedConnections claimedBy(
+  static ClaimedConnections listing(
       @Nonnull List<Claim> claims,
       @Nonnull String pipeline,
       @Nullable Set<String> platforms,

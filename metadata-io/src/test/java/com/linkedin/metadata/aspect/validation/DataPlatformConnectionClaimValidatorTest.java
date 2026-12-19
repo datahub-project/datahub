@@ -18,17 +18,16 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionConflictArray;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionHolder;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionHolderArray;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipantArray;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.connectionregistry.ClaimParticipants;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -75,53 +74,43 @@ public class DataPlatformConnectionClaimValidatorTest {
         claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR);
     DataPlatformConnectionInfo proposed =
         claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR);
-    proposed.setClaimedBy(new StringArray(List.of("pipeline-1", "pipeline-2")));
+    holding(proposed, "pipeline-1", "pipeline-2");
     assertTrue(validate(proposed, previous).isEmpty());
   }
 
   @Test
   public void testConfirmingAManualClaimCannotLowerItsPrecedence() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL), "sf-prod");
     DataPlatformConnectionInfo proposed =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
 
     assertEquals(validate(proposed, previous).size(), 1);
     // Dropping a pipeline from a manual claim keeps the origin, so it is allowed.
     assertTrue(
-        validate(
-                claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
-                    .setClaimedBy(new StringArray()),
-                previous)
+        validate(holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)), previous)
             .isEmpty());
   }
 
   @Test
   public void testEnvChangeFollowsTheReplaceRule() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod", "sf-dev"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod", "sf-dev");
     DataPlatformConnectionInfo otherEnv =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-dev"))
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-dev")
             .setEnv(FabricType.DEV);
     assertEquals(validate(otherEnv, previous).size(), 1);
     // Recipes that disagree on env clear it; any claimant may.
     DataPlatformConnectionInfo cleared =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod", "sf-dev"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod", "sf-dev");
     cleared.removeEnv();
     assertTrue(validate(cleared, previous).isEmpty());
 
     DataPlatformConnectionInfo onlyClaimant =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
     assertTrue(
         validate(
-                claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-                    .setClaimedBy(new StringArray("sf-prod"))
+                holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod")
                     .setEnv(FabricType.DEV),
                 onlyClaimant)
             .isEmpty());
@@ -132,18 +121,15 @@ public class DataPlatformConnectionClaimValidatorTest {
     // The typed getter reads every custom env as $UNKNOWN, so two different ones must not pass
     // as the same env.
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-eu", "sf-us"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-eu", "sf-us");
     FabricTypeNames.set(previous, "env", "QA_EU");
     DataPlatformConnectionInfo otherCustomEnv =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-us"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-us");
     FabricTypeNames.set(otherCustomEnv, "env", "QA_US");
     assertEquals(validate(otherCustomEnv, previous).size(), 1);
 
     DataPlatformConnectionInfo sameCustomEnv =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-us"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-us");
     FabricTypeNames.set(sameCustomEnv, "env", "QA_EU");
     assertTrue(validate(sameCustomEnv, previous).isEmpty());
   }
@@ -166,32 +152,30 @@ public class DataPlatformConnectionClaimValidatorTest {
   }
 
   @Test
-  public void testListingAConflictKeepsTheInstanceAndIsAllowed() {
+  public void testListingADisagreeingPipelineKeepsTheInstanceAndIsAllowed() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod", "other"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod", "other");
     DataPlatformConnectionInfo proposed =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"))
-            .setConflicts(
-                new DataPlatformConnectionConflictArray(
-                    new DataPlatformConnectionConflict().setPipeline("other").setInstance(PROD_B),
-                    new DataPlatformConnectionConflict().setPipeline("no-instance")));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod")
+            .setParticipants(
+                participants(
+                    participant("sf-prod", PROD_A),
+                    participant("other", PROD_B),
+                    participant("no-instance", null)));
 
     assertTrue(validate(proposed, previous).isEmpty());
   }
 
   @Test
-  public void testConflictInstanceOnAnotherPlatformRejected() {
+  public void testParticipantInstanceOnAnotherPlatformRejected() {
     DataPlatformConnectionInfo proposed =
         claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setConflicts(
-                new DataPlatformConnectionConflictArray(
-                    new DataPlatformConnectionConflict()
-                        .setPipeline("other")
-                        .setInstance(
-                            UrnUtils.getUrn(
-                                "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg)"))));
+            .setParticipants(
+                participants(
+                    participant(
+                        "other",
+                        UrnUtils.getUrn(
+                            "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg)"))));
 
     assertEquals(validate(proposed, null).size(), 1);
   }
@@ -199,11 +183,9 @@ public class DataPlatformConnectionClaimValidatorTest {
   @Test
   public void testOnlyClaimantMovesItsOwnClaim() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
     DataPlatformConnectionInfo proposed =
-        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
 
     assertTrue(validate(proposed, previous).isEmpty());
   }
@@ -211,11 +193,10 @@ public class DataPlatformConnectionClaimValidatorTest {
   @Test
   public void testClaimSharedWithAnotherPipelineCannotBeMoved() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod", "sf-prod-usage"));
+        holding(
+            claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod", "sf-prod-usage");
     DataPlatformConnectionInfo proposed =
-        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
 
     assertEquals(validate(proposed, previous).size(), 1);
   }
@@ -223,11 +204,11 @@ public class DataPlatformConnectionClaimValidatorTest {
   @Test
   public void testListingAnotherClaimantDoesNotMakeAWriterTheOnlyClaimant() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod", "sf-prod-usage"));
+        holding(
+            claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod", "sf-prod-usage");
     DataPlatformConnectionInfo proposed =
-        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod", "sf-prod-usage"));
+        holding(
+            claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod", "sf-prod-usage");
 
     assertEquals(validate(proposed, previous).size(), 1);
   }
@@ -235,38 +216,34 @@ public class DataPlatformConnectionClaimValidatorTest {
   @Test
   public void testAManualClaimIsHandedBackOnlyUnchanged() throws Exception {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL), "sf-prod");
     DataPlatformConnectionInfo handedBack =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
-    // Only the claimants' own servers are its fingerprints once it is a connector claim.
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
+    // What was stated by hand goes: its env becomes the one the holders agree on (none is
+    // reported here), and it states no fingerprints.
+    handedBack.removeEnv();
     handedBack.setFingerprints(new StringArray());
 
     assertTrue(validateHandBack(handedBack.copy(), previous).isEmpty());
+    assertEquals(validateHandBack(handedBack.copy().setEnv(FabricType.PROD), previous).size(), 1);
     // Unmarked, it is a connector lowering a manual claim's precedence.
     assertEquals(validate(handedBack.copy(), previous).size(), 1);
-    assertEquals(
-        validateHandBack(handedBack.copy().setClaimedBy(new StringArray("other")), previous).size(),
-        1);
+    assertEquals(validateHandBack(holding(handedBack.copy(), "other"), previous).size(), 1);
   }
 
   @Test
   public void testADisputedClaimIsEstablishedOnlyIfItResolvedBefore() throws Exception {
     DataPlatformConnectionInfo disputed =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"))
-            .setConflicts(
-                new DataPlatformConnectionConflictArray(
-                    new DataPlatformConnectionConflict().setPipeline("other").setInstance(PROD_B)))
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod")
+            .setParticipants(
+                participants(participant("sf-prod", PROD_A), participant("other", PROD_B)))
             .setEstablished(true);
 
     assertEquals(validate(disputed.copy(), null).size(), 1);
     assertTrue(
         validate(
                 disputed.copy(),
-                claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR)
-                    .setClaimedBy(new StringArray("sf-prod"))
+                holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod")
                     .setEstablished(true))
             .isEmpty());
     assertTrue(validate(disputed.copy().setEstablished(false), null).isEmpty());
@@ -293,39 +270,43 @@ public class DataPlatformConnectionClaimValidatorTest {
   }
 
   private static DataPlatformConnectionInfo vectorClaim(JsonNode node) {
-    DataPlatformConnectionInfo info =
-        claim(vectorInstance(node.get("instance")), DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray(strings(node.get("claimedBy"))))
-            .setEstablished(node.has("established") && node.get("established").asBoolean())
-            .setState(
-                DataPlatformConnectionClaimState.valueOf(
-                    node.has("state") ? node.get("state").asText() : "ACTIVE"));
-    DataPlatformConnectionHolderArray holders = new DataPlatformConnectionHolderArray();
-    if (node.has("holders")) {
-      node.get("holders")
-          .fields()
-          .forEachRemaining(
-              h ->
-                  holders.add(
-                      new DataPlatformConnectionHolder()
-                          .setPipeline(h.getKey())
-                          .setFingerprints(new StringArray(strings(h.getValue())))));
+    DataPlatformConnectionParticipantArray participants =
+        new DataPlatformConnectionParticipantArray();
+    for (JsonNode p : node.get("participants")) {
+      participants.add(
+          participant(p.get("pipeline").asText(), vectorInstance(p.get("instance")))
+              .setFingerprints(new StringArray(strings(p.get("fingerprints")))));
     }
-    DataPlatformConnectionConflictArray conflicts = new DataPlatformConnectionConflictArray();
-    int i = 0;
-    for (JsonNode c :
-        node.has("conflicts") ? node.get("conflicts") : new ObjectMapper().createArrayNode()) {
-      DataPlatformConnectionConflict conflict =
-          new DataPlatformConnectionConflict()
-              .setPipeline("other_" + i++)
-              .setFingerprints(new StringArray(strings(c.get("fingerprints"))));
-      Urn instance = vectorInstance(c.get("instance"));
-      if (instance != null) {
-        conflict.setInstance(instance);
-      }
-      conflicts.add(conflict);
+    return claim(vectorInstance(node.get("instance")), DataPlatformConnectionClaimOrigin.CONNECTOR)
+        .setParticipants(participants)
+        .setEstablished(node.has("established") && node.get("established").asBoolean())
+        .setState(
+            DataPlatformConnectionClaimState.valueOf(
+                node.has("state") ? node.get("state").asText() : "ACTIVE"));
+  }
+
+  /** Sets the pipelines holding the claim, on its instance, keeping those that disagree. */
+  private static DataPlatformConnectionInfo holding(
+      DataPlatformConnectionInfo info, String... pipelines) {
+    DataPlatformConnectionParticipantArray participants =
+        new DataPlatformConnectionParticipantArray();
+    for (String pipeline : pipelines) {
+      participants.add(participant(pipeline, info.hasInstance() ? info.getInstance() : null));
     }
-    return info.setHolders(holders).setConflicts(conflicts);
+    participants.addAll(ClaimParticipants.disagreeing(info));
+    return info.setParticipants(participants);
+  }
+
+  private static DataPlatformConnectionParticipant participant(
+      String pipeline, @Nullable Urn instance) {
+    DataPlatformConnectionParticipant participant =
+        new DataPlatformConnectionParticipant().setPipeline(pipeline);
+    return instance == null ? participant : participant.setInstance(instance);
+  }
+
+  private static DataPlatformConnectionParticipantArray participants(
+      DataPlatformConnectionParticipant... participants) {
+    return new DataPlatformConnectionParticipantArray(List.of(participants));
   }
 
   @Nullable
@@ -347,11 +328,9 @@ public class DataPlatformConnectionClaimValidatorTest {
   @Test
   public void testConnectorCannotMoveAManualClaimItIsListedOn() {
     DataPlatformConnectionInfo previous =
-        claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL), "sf-prod");
     DataPlatformConnectionInfo proposed =
-        claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR)
-            .setClaimedBy(new StringArray("sf-prod"));
+        holding(claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR), "sf-prod");
 
     assertEquals(validate(proposed, previous).size(), 1);
   }
@@ -381,11 +360,6 @@ public class DataPlatformConnectionClaimValidatorTest {
   public void testHigherPrecedenceReplaces() {
     assertTrue(
         validate(
-                claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR),
-                claim(PROD_A, DataPlatformConnectionClaimOrigin.LEGACY_MAP_IMPORT))
-            .isEmpty());
-    assertTrue(
-        validate(
                 claim(PROD_B, DataPlatformConnectionClaimOrigin.MANUAL),
                 claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR))
             .isEmpty());
@@ -395,8 +369,8 @@ public class DataPlatformConnectionClaimValidatorTest {
   public void testLowerPrecedenceRejected() {
     assertEquals(
         validate(
-                claim(PROD_B, DataPlatformConnectionClaimOrigin.LEGACY_MAP_IMPORT),
-                claim(PROD_A, DataPlatformConnectionClaimOrigin.CONNECTOR))
+                claim(PROD_B, DataPlatformConnectionClaimOrigin.CONNECTOR),
+                claim(PROD_A, DataPlatformConnectionClaimOrigin.MANUAL))
             .size(),
         1);
   }

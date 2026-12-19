@@ -9,8 +9,8 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionConflict;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ListResult;
@@ -23,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -244,17 +243,16 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       // urn:li:dataPlatformInstance:(urn:li:dataPlatform:<platform>,<instance id>)
       instance = info.getInstance().getEntityKey().get(1);
     }
-    List<DataPlatformConnectionConflict> conflicts =
-        info.hasConflicts() ? info.getConflicts() : List.of();
+    List<DataPlatformConnectionParticipant> conflicts = ClaimParticipants.disagreeing(info);
     return Claim.builder()
         .urn(connectionUrn)
         .platform(info.getPlatform().getId())
         .instance(instance)
         .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
-        .claimedBy(info.hasClaimedBy() ? List.copyOf(info.getClaimedBy()) : List.of())
+        .claimedBy(ClaimParticipants.claimants(info))
         .conflictingPipelines(
-            conflicts.stream().map(DataPlatformConnectionConflict::getPipeline).toList())
+            conflicts.stream().map(DataPlatformConnectionParticipant::getPipeline).toList())
         .conflicts(
             conflicts.stream()
                 .map(
@@ -263,10 +261,39 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
                             c.getPipeline(),
                             c.hasInstance() ? c.getInstance().getEntityKey().get(1) : null))
                 .toList())
-        .disputed(isDisputed(info, conflicts))
-        .conflicted(isConflicted(info, conflicts))
+        .resolution(resolution(info))
         .normalizerVersion(info.getNormalizerVersion())
         .build();
+  }
+
+  /**
+   * What consumers do with a claim. Mirrored by resolution in the Python claims module; both are
+   * checked against the conflictRule block of namespace_test_vectors.json.
+   */
+  @Nonnull
+  static Resolution resolution(@Nonnull DataPlatformConnectionInfo info) {
+    if (isConflicted(info)) {
+      return Resolution.CONFLICTED;
+    }
+    if (!info.hasInstance() && info.getState() == DataPlatformConnectionClaimState.RETIRED) {
+      return Resolution.WITHDRAWN;
+    }
+    return isDisputed(info) ? Resolution.RESOLVES_DISPUTED : Resolution.RESOLVES;
+  }
+
+  /** What consumers do with a claim. */
+  public enum Resolution {
+    /** Consumers use its instance (or no instance) and env. */
+    RESOLVES,
+    /** As RESOLVES, but a recipe disagrees; consumers say so when they use it. */
+    RESOLVES_DISPUTED,
+    /**
+     * Recipes disagree and the claim does not resolve: it is left out of the snapshot's entries, so
+     * consumers build URNs as with no claim, and listed as conflicted so they can say why.
+     */
+    CONFLICTED,
+    /** The recipe that held it dropped its instance: it resolves like no claim. */
+    WITHDRAWN
   }
 
   /**
@@ -277,10 +304,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
    * operator pins such a server. Mirrored by is_conflicted in the Python claims module.
    */
   @VisibleForTesting
-  static boolean isConflicted(
-      @Nonnull DataPlatformConnectionInfo info,
-      @Nonnull List<DataPlatformConnectionConflict> conflicts) {
-    return isDisputed(info, conflicts)
+  static boolean isConflicted(@Nonnull DataPlatformConnectionInfo info) {
+    return isDisputed(info)
         && !(Boolean.TRUE.equals(info.isEstablished())
             && info.getState() == DataPlatformConnectionClaimState.ACTIVE);
   }
@@ -292,15 +317,9 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
    * claim is never disputed. Mirrored by is_disputed in the Python claims module.
    */
   @VisibleForTesting
-  static boolean isDisputed(
-      @Nonnull DataPlatformConnectionInfo info,
-      @Nonnull List<DataPlatformConnectionConflict> conflicts) {
-    if (info.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL) {
-      return false;
-    }
-    Urn instance = info.hasInstance() ? info.getInstance() : null;
-    return conflicts.stream()
-        .anyMatch(c -> !Objects.equals(c.hasInstance() ? c.getInstance() : null, instance));
+  static boolean isDisputed(@Nonnull DataPlatformConnectionInfo info) {
+    return info.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL
+        && !ClaimParticipants.disagreeing(info).isEmpty();
   }
 
   @Override
@@ -327,7 +346,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
      */
     String state;
 
-    /** Pipelines that presented this connection on their last run. */
+    /** Pipelines that hold the claim: they presented its instance on their last run. */
     List<String> claimedBy;
 
     /** Pipelines that reach this connection with another platform instance, or with none. */
@@ -336,18 +355,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** The same pipelines, each with the instance it uses (null for none). */
     @Builder.Default List<Conflict> conflicts = List.of();
 
-    /**
-     * True while pipelines disagree on the instance of a connector claim that is not established.
-     * Such a claim is left out of the snapshot's entries, so consumers build URNs as they would
-     * without one, and listed as conflicted so they can say why.
-     */
-    boolean conflicted;
-
-    /**
-     * True while pipelines disagree on the instance of a connector claim, whether or not it still
-     * resolves. A disputed claim that resolves carries its conflicts in the snapshot entry.
-     */
-    boolean disputed;
+    /** What consumers do with this claim; every reader of the cache goes by it. */
+    @Builder.Default Resolution resolution = Resolution.RESOLVES;
 
     /** The key rules version the claim was built with, or null when it was written by hand. */
     @Nullable Integer normalizerVersion;
@@ -355,6 +364,11 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** The connection entity id: sha256 of platform | namespace. */
     public String getKey() {
       return urn.getId();
+    }
+
+    /** Whether consumers use this claim's instance and env. */
+    public boolean resolves() {
+      return resolution == Resolution.RESOLVES || resolution == Resolution.RESOLVES_DISPUTED;
     }
 
     /** Whether the pipeline is listed on this claim, as a claimant or as a conflict. */

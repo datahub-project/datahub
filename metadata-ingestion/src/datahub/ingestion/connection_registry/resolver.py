@@ -63,19 +63,20 @@ class Resolution:
 UNRESOLVED = Resolution(resolved=False)
 
 
+def uses(pipeline: Optional[str], instance: Optional[str]) -> str:
+    """How every report and message says which instance a pipeline uses."""
+    return f"{pipeline} uses {instance or 'no instance'}"
+
+
 def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
     """Who uses which instance on a claim recipes disagree on. Pipeline names and
     instances are safe to report; the address is not part of the snapshot."""
-    uses = [
-        f"{pipeline} uses {raw.get('instance') or 'no instance'}"
-        for pipeline in raw.get("claimedBy") or []
-    ] + [
-        f"{c.get('pipeline')} uses {c.get('instance') or 'no instance'}"
-        for c in raw.get("conflicts") or []
-    ]
+    listed = [
+        uses(pipeline, raw.get("instance")) for pipeline in raw.get("claimedBy") or []
+    ] + [uses(c.get("pipeline"), c.get("instance")) for c in raw.get("conflicts") or []]
     return (
         "recipes disagree on its platform instance ("
-        + "; ".join(uses)
+        + "; ".join(listed)
         + "); see https://docs.datahub.com/docs/platform-instances/"
     )
 
@@ -83,13 +84,12 @@ def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
 def _describe_disputed(raw: "PlatformInstanceSnapshotEntry") -> str:
     """Why a claim recipes disagree on still resolves, and what that costs."""
     instance = raw.get("instance") or "no instance"
-    uses = "; ".join(
-        f"{c.get('pipeline')} uses {c.get('instance') or 'no instance'}"
-        for c in raw.get("conflicts") or []
+    others = "; ".join(
+        uses(c.get("pipeline"), c.get("instance")) for c in raw.get("conflicts") or []
     )
     return (
         f"resolved to {instance}, which it resolved to before other recipes "
-        f"disagreed ({uses}); tables those recipes ingest may resolve to {instance} "
+        f"disagreed ({others}); tables those recipes ingest may resolve to {instance} "
         "by mistake. See https://docs.datahub.com/docs/platform-instances/"
     )
 
@@ -205,10 +205,6 @@ class PlatformInstanceResolver:
         other_versions: Set[int] = set()
         for raw in snapshot.get("entries") or []:
             platform, key = raw.get("platform"), raw.get("key")
-            if raw.get("state") == "RETIRED" and raw.get("instance") is None:
-                # Withdrawn: the recipe that claimed it dropped its instance. It
-                # resolves like no claim, so it neither fills an instance nor drifts.
-                continue
             if platform and key:
                 entries[(platform, key)] = RegistryEntry(
                     instance=raw.get("instance"),
