@@ -180,7 +180,11 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn, TagUrn
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing._models import _TableName
-from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
+from datahub.sql_parsing.schema_resolver import (
+    SchemaInfo,
+    SchemaResolver,
+)
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingDebugInfo,
     SqlParsingResult,
@@ -4363,10 +4367,13 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             resolver_class = SchemaResolver
         else:
             resolver_class = _TwoTierSchemaResolver
-        schema_resolver = resolver_class(
+        schema_resolver = make_schema_resolver(
             platform=self.config.target_platform,
             platform_instance=self.config.target_platform_instance,
             env=self.config.env,
+            graph=graph,
+            attach_graph=False,
+            resolver_cls=resolver_class,
         )
 
         target_platform_urn_to_dbt_name: Dict[str, str] = {}

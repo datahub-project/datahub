@@ -143,11 +143,12 @@ class SchemaResolverProvider:
         needs only a subset of a large platform doesn't load the whole platform. A
         prefix is exact (unlike a free-text query, which over-matches shared prefixes).
         """
-        resolver = SchemaResolver(
+        resolver = make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=None,
+            graph=self._graph,
+            attach_graph=False,
             report=self._report,
         )
         extra_filters: Optional[List[RawSearchFilterRule]] = (
@@ -163,7 +164,14 @@ class SchemaResolverProvider:
         logger.info(f"Fetching schemas for platform {platform}, env {env}{scope}")
         count = 0
         with PerfTimer() as timer:
-            for urn, schema_info in self._graph._bulk_fetch_schema_info_by_filter(
+            # v2 also registers datasets without a schema, as casings, outside the
+            # schema cache.
+            fetch = (
+                self._graph._bulk_fetch_dataset_schemas
+                if resolver.lookup_version != "v1"
+                else self._graph._bulk_fetch_schema_info_by_filter
+            )
+            for urn, schema_info in fetch(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=env,
@@ -171,7 +179,10 @@ class SchemaResolverProvider:
                 batch_size=self._batch_size,
             ):
                 try:
-                    resolver.add_graphql_schema_metadata(urn, schema_info)
+                    if schema_info is None:
+                        resolver.register_urn(urn)
+                    else:
+                        resolver.add_graphql_schema_metadata(urn, schema_info)
                     count += 1
                 except Exception:
                     logger.warning(

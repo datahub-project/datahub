@@ -1928,13 +1928,14 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         include_graph: bool = True,
         report: Optional["SchemaResolverReport"] = None,
     ) -> "SchemaResolver":
-        from datahub.sql_parsing.schema_resolver import SchemaResolver
+        from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 
-        return SchemaResolver(
+        return make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=self if include_graph else None,
+            graph=self,
+            attach_graph=include_graph,
             report=report,
         )
 
