@@ -424,7 +424,9 @@ public class IngestionScheduler {
                 ingestionSourceInfo.getConfig().getVersion(),
                 ingestionSourceInfo.getType(),
                 versionMatrixService,
-                ingestionConfiguration.getDefaultCliVersion());
+                ingestionConfiguration.getDefaultCliVersion(),
+                IngestionCliVersionResolutionHelper.honorsSourceVersion(
+                    ingestionConfiguration, ingestionSourceInfo));
         arguments.put(VERSION_ARGUMENT_NAME, resolution.getVersion());
         input.setCliVersionAudit(resolution.getStamp());
         IngestionCliVersionResolutionLogger.log(

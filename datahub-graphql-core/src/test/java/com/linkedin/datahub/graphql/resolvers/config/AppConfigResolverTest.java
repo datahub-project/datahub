@@ -176,6 +176,7 @@ public class AppConfigResolverTest {
     assertTrue(result.getIdentityManagementConfig().getEnabled());
     assertNotNull(result.getManagedIngestionConfig());
     assertTrue(result.getManagedIngestionConfig().getEnabled());
+    assertTrue(result.getManagedIngestionConfig().getSourceCliVersionEnabled());
     assertNotNull(result.getTelemetryConfig());
     assertFalse(result.getTelemetryConfig().getEnableThirdPartyLogging());
     assertNotNull(result.getTestsConfig());
