@@ -15,10 +15,11 @@
  */
 
 import * as path from 'path';
-import type { Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import type { DataHubLogger } from '../utils/logger';
 import { EntityHoverCardComponent } from './common/entity-hover-card.component';
 import { ToastComponent } from './common/toast-component';
+import { TIMEOUTS } from '../utils/constants';
 
 export class BasePage {
   protected readonly toast: ToastComponent;
@@ -51,6 +52,18 @@ export class BasePage {
   async reload(): Promise<void> {
     await this.page.reload();
     await this.waitForPageLoad();
+  }
+
+  /**
+   * Close a select's dropdown, e.g. before confirming the modal it sits in. A multi-select keeps
+   * its dropdown open after an option is picked, and the open dropdown can cover the modal footer.
+   * Clicking the trigger toggles the dropdown, so it is clicked only while the dropdown is open.
+   */
+  protected async closeSelectDropdown(trigger: Locator, dropdown: Locator): Promise<void> {
+    if (await dropdown.isVisible()) {
+      await trigger.click();
+    }
+    await expect(dropdown).toBeHidden({ timeout: TIMEOUTS.SHORT });
   }
 
   async getCurrentUrl(): Promise<string> {
