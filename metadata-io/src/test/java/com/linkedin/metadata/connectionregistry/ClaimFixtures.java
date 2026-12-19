@@ -70,6 +70,56 @@ final class ClaimFixtures {
     return info;
   }
 
+  /** The instance name of a URN, or null. */
+  @Nullable
+  static String name(@Nullable Urn instance) {
+    return instance == null ? null : instance.getEntityKey().get(1);
+  }
+
+  /** The pipelines holding the claim. */
+  static List<String> holders(DataPlatformConnectionInfo info) {
+    return ClaimParticipants.claimants(info);
+  }
+
+  /** The pipelines that disagree, as {@code pipeline=instance} ({@code null} for none). */
+  static List<String> disagreeing(DataPlatformConnectionInfo info) {
+    return ClaimParticipants.disagreeing(info).stream()
+        .map(p -> p.getPipeline() + "=" + name(p.hasInstance() ? p.getInstance() : null))
+        .toList();
+  }
+
+  /**
+   * One connection's claim, applying plans as GMS writes them. Mirrors the Python tests' fake graph
+   * for a single key.
+   */
+  static final class Store {
+    @Nullable DataPlatformConnectionInfo stored;
+    int writes;
+
+    ClaimPlan apply(ClaimPlan plan) {
+      if (plan.write() != null) {
+        stored = plan.write();
+        writes++;
+      }
+      return plan;
+    }
+
+    ClaimPlan run(String pipeline, @Nullable String instance, String... fingerprints) {
+      return runIn(pipeline, instance, "PROD", fingerprints);
+    }
+
+    /** A run that uses {@code env}. */
+    ClaimPlan runIn(
+        String pipeline, @Nullable String instance, @Nullable String env, String... fingerprints) {
+      return apply(
+          ClaimPlanner.planConnectorClaim(intent(instance, env, fingerprints), stored, pipeline));
+    }
+
+    DataPlatformConnectionInfo claim() {
+      return java.util.Objects.requireNonNull(stored);
+    }
+  }
+
   static DataPlatformConnectionInfo withEnv(DataPlatformConnectionInfo info, @Nullable String env) {
     ClaimPlanner.setEnv(info, env);
     return info;
