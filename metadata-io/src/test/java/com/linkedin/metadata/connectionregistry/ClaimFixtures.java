@@ -111,8 +111,27 @@ final class ClaimFixtures {
     /** A run that uses {@code env}. */
     ClaimPlan runIn(
         String pipeline, @Nullable String instance, @Nullable String env, String... fingerprints) {
-      return apply(
-          ClaimPlanner.planConnectorClaim(intent(instance, env, fingerprints), stored, pipeline));
+      ClaimPlan plan =
+          apply(
+              ClaimPlanner.planConnectorClaim(
+                  intent(instance, env, fingerprints), stored, pipeline));
+      if (plan.releaseAfter()) {
+        release(pipeline);
+      }
+      return plan;
+    }
+
+    /** The pipeline stops presenting this connection. */
+    ClaimPlan release(String pipeline) {
+      return apply(ClaimPlanner.planRelease(stored, pipeline, null));
+    }
+
+    ClaimPlan manual(@Nullable String instance, @Nullable String env, String... fingerprints) {
+      return apply(ClaimPlanner.planManualClaim(intent(instance, env, fingerprints), stored));
+    }
+
+    ClaimPlan unclaim() {
+      return apply(ClaimPlanner.planUnclaim(stored));
     }
 
     DataPlatformConnectionInfo claim() {
