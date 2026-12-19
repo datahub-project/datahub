@@ -38,7 +38,7 @@ const sidebars_text = fs.readFileSync(SIDEBARS_DEF_PATH).toString();
 const SKIP_RELEASES = process.env.DOCS_SKIP_RELEASES === "true";
 const MAX_RATE_LIMIT_WAIT_SECONDS = 60;
 // Per-attempt bound on a GitHub API request, so a connection that hangs without a
-// response can't stall the docs build. A timed-out request is retried at most once.
+// response can't stall the docs build. Failed requests (timeouts, 5xx) retry at most once.
 const GITHUB_REQUEST_TIMEOUT_MS = 30000;
 const GITHUB_REQUEST_RETRIES = 1;
 
