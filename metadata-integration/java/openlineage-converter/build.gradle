@@ -42,6 +42,10 @@ test {
         systemProperty 'openlineage.golden.regenerate',
                 System.getProperty('openlineage.golden.regenerate')
     }
+    // The conflict text is pinned by a file metadata-ingestion owns; a change to it must rerun
+    // PlatformInstanceRegistryTest.
+    inputs.file("${rootDir}/metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+        .withPropertyName("connectionRegistryVectors")
 }
 
 shadowJar {
