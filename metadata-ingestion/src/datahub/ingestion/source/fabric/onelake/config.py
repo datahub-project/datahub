@@ -361,6 +361,18 @@ class FabricOneLakeSourceConfig(
         ),
     )
 
+    include_notebook_column_lineage: bool = Field(
+        default=True,
+        description=(
+            "Add column-level lineage to each notebook job, traced through the "
+            "Spark SQL plans the job lineage is read from. Spark prints only the "
+            "first `spark.sql.debug.maxToStringFields` columns of a write (25 by "
+            "default), so set that property higher in the notebook's Spark "
+            "environment to cover wider tables. Only used when "
+            "`include_notebook_execution=True`."
+        ),
+    )
+
     extract_schemas: bool = Field(
         default=True,
         description="Whether to extract schema containers. "

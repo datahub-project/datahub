@@ -21,6 +21,7 @@ from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
     extract_spark_lineage,
 )
+from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeClientReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 
 WS = "11111111-1111-1111-1111-111111111111"
@@ -273,6 +274,37 @@ def test_list_spark_sessions_filters_by_window_and_parses_fields() -> None:
     assert sessions[0].livy_id == "livy-recent"
     assert sessions[0].item_id == "nb-1"
     assert sessions[0].state == "Succeeded"
+
+
+def test_list_spark_sessions_skips_python_notebook_sessions() -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.onelake_report = FabricOneLakeClientReport()
+    client.get = MagicMock(  # type: ignore[method-assign]
+        return_value=_response(
+            {
+                "value": [
+                    {
+                        "sparkApplicationId": "app-spark",
+                        "livyId": "livy-spark",
+                        "jobType": "SparkSession",
+                    },
+                    {
+                        "sparkApplicationId": "app-python",
+                        "livyId": "livy-python",
+                        "jobType": "JupyterSession",
+                    },
+                    {"sparkApplicationId": "app-unknown", "livyId": "livy-unknown"},
+                ]
+            }
+        )
+    )
+
+    sessions = client.list_notebook_spark_sessions(
+        "ws-1", "nb-1", datetime(2026, 10, 1, tzinfo=timezone.utc)
+    )
+
+    assert [s.application_id for s in sessions] == ["app-spark", "app-unknown"]
+    assert client.onelake_report.python_notebook_sessions_skipped == 1
 
 
 def test_get_spark_sql_plans_extracts_plan_descriptions() -> None:

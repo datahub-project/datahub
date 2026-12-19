@@ -160,26 +160,35 @@ def _catalog_outputs(plan: str, resolve: CatalogResolver) -> Set[SparkTableRef]:
     """OneLake tables a catalog write (``saveAsTable``) names in its arguments."""
     outputs: Set[SparkTableRef] = set()
     for arguments in _write_node_arguments(plan):
-        for m in _CATALOG_IDENT_RE.finditer(arguments):
-            parts = _decode_catalog_namespace(m.group("namespace"))
-            if parts is None:
-                continue
-            ids = resolve(parts[1], parts[2])
-            if ids is None:
-                logger.debug(
-                    "Spark catalog write to %s.%s does not match a scanned item",
-                    parts[1],
-                    parts[2],
-                )
-                continue
-            outputs.add(
-                SparkTableRef(
-                    workspace_id=ids[0],
-                    item_id=ids[1],
-                    table=m.group("table"),
-                    schema=parts[3] if len(parts) == 4 else None,
-                )
+        outputs |= catalog_write_targets(arguments, resolve)
+    return outputs
+
+
+def catalog_write_targets(
+    arguments: str, resolve: CatalogResolver
+) -> Set[SparkTableRef]:
+    """OneLake tables named in one catalog write node's arguments."""
+    outputs: Set[SparkTableRef] = set()
+    for m in _CATALOG_IDENT_RE.finditer(arguments):
+        parts = _decode_catalog_namespace(m.group("namespace"))
+        if parts is None:
+            continue
+        ids = resolve(parts[1], parts[2])
+        if ids is None:
+            logger.debug(
+                "Spark catalog write to %s.%s does not match a scanned item",
+                parts[1],
+                parts[2],
             )
+            continue
+        outputs.add(
+            SparkTableRef(
+                workspace_id=ids[0],
+                item_id=ids[1],
+                table=m.group("table"),
+                schema=parts[3] if len(parts) == 4 else None,
+            )
+        )
     return outputs
 
 

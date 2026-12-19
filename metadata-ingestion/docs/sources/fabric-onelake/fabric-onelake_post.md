@@ -383,6 +383,8 @@ The caller needs `Workspace.Read.All` or `Workspace.ReadWrite.All`.
 
 Because lineage is only accumulated over the runs within the window, a full re-state would drop an edge once its run ages out of `notebook_execution_history_days`. Set `incremental_lineage: true` to emit each job's lineage as an additive patch instead: parsed edges are added to whatever is already in DataHub (including manually added edges), so lineage accumulates across ingestions rather than being replaced each run.
 
+Python notebooks (the Python experience, not PySpark) run no Spark application, so their runs get no lineage from Spark plans; the run report counts them as `python_notebook_sessions_skipped`.
+
 This makes extra API calls per notebook run, so it is slower than table/view extraction alone.
 
 ```yaml
@@ -393,6 +395,37 @@ source:
     include_notebook_execution: true
     notebook_execution_history_days: 7
 ```
+
+##### Column-Level Lineage from Notebooks
+
+With `include_notebook_column_lineage` (on by default, used only when `include_notebook_execution` is on), each notebook job also carries column-level lineage, read from the same Spark plans as the table lineage. Spark gives every column an id that stays the same across a notebook run, so a written column is followed back through the run's earlier steps to the table columns it comes from: renames, casts and other expressions, aggregates, window functions, unions, unpivots (`stack`) and cached DataFrames. No notebook code is parsed.
+
+A column gets no column lineage when:
+
+- it is built only from literals;
+- it comes from data that was never read from a table, such as `createDataFrame` or pandas;
+- it is computed in a part of the write's query that Spark does not print, such as a write whose query ends in a sort or filter;
+- the table is written by path (`df.write.save("Tables/...")`) rather than by name: Spark does not print the query of a path write, so these tables get table lineage only.
+
+A table that only feeds columns is still added as a table-level input of the job.
+
+###### Getting Lineage for More Than 25 Columns
+
+Spark prints at most `spark.sql.debug.maxToStringFields` items of a list in a plan, 25 by default. A write with more columns lists the first 25 and ends with `... N more fields`, and those other columns have no column lineage. The run report shows a "Spark Plan Columns Not Printed" warning naming each such table and how many columns were left out.
+
+Raise the setting in the Spark configuration the notebooks run with. Any of these works; only runs after the change are affected:
+
+- **Environment (recommended):** in the workspace's Fabric Environment, open **Spark compute > Spark properties**, add `spark.sql.debug.maxToStringFields` with a value larger than your widest table, for example `1000`, and publish the environment. Notebooks that use it, or all notebooks if it is the workspace default environment, pick it up on their next session.
+- **Notebook session:** add a first cell with
+
+  ```text
+  %%configure
+  {"conf": {"spark.sql.debug.maxToStringFields": "1000"}}
+  ```
+
+- **In code:** run `spark.conf.set("spark.sql.debug.maxToStringFields", "1000")` before the cells that write tables.
+
+Larger values make Spark's plans, and so its event logs and the Spark UI, longer.
 
 ##### Linking Notebooks to the Pipelines That Run Them
 

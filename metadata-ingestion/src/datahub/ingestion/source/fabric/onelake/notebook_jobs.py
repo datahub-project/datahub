@@ -18,6 +18,7 @@ from datahub.api.entities.dataprocess.dataprocess_instance import (
     DataProcessInstance,
     InstanceRunResult,
 )
+from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import (
     DataFlowSubTypes,
@@ -26,6 +27,7 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import (
     FabricJobInstance,
+    FabricSparkSession,
     ItemJobStatus,
     WorkspaceKey,
 )
@@ -38,6 +40,9 @@ from datahub.ingestion.source.fabric.common.utils import (
     parse_iso_datetime,
 )
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
+from datahub.ingestion.source.fabric.onelake.notebook_column_lineage import (
+    extract_column_lineage,
+)
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     CatalogResolver,
     SparkTableRef,
@@ -47,12 +52,18 @@ from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceRe
 from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
     DataProcessTypeClass,
+    FineGrainedLineageClass,
+    FineGrainedLineageDownstreamTypeClass,
+    FineGrainedLineageUpstreamTypeClass,
 )
 from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 from datahub.sdk.entity import Entity
 from datahub.specific.datajob import DataJobPatchBuilder
+
+# Output column -> (upstream dataset URN, upstream column) pairs.
+_ColumnSources = Dict[str, Set[Tuple[str, str]]]
 
 OwnersFn = Callable[[Optional[str]], Optional[List[Tuple[CorpUserUrn, str]]]]
 
@@ -103,6 +114,7 @@ class NotebookProcessEmitter:
         resolve_catalog: Optional[CatalogResolver] = None,
         pipeline_steps: Optional[Mapping[Tuple[str, str], Sequence[str]]] = None,
         pipeline_steps_complete: bool = True,
+        include_column_lineage: bool = False,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -124,6 +136,7 @@ class NotebookProcessEmitter:
         # When a pipeline could not be read, replacing a job's lineage would
         # drop the links an earlier run wrote to that pipeline's steps.
         self._pipeline_steps_complete = pipeline_steps_complete
+        self._include_column_lineage = include_column_lineage
 
     def emit(
         self, pending: List[PendingNotebook]
@@ -179,7 +192,7 @@ class NotebookProcessEmitter:
         )
         yield dataflow
 
-        lineage, complete = self._spark_lineage(nb)
+        lineage, columns, complete = self._spark_lineage(nb)
         if not complete or self._keep_earlier_jobs:
             self._keep_flow_jobs(str(dataflow.urn))
         if lineage:
@@ -204,6 +217,7 @@ class NotebookProcessEmitter:
                 output,
                 lineage[output],
                 output_job_urns,
+                columns.get(output, {}),
             )
 
         yield from self._emit_runs(nb, dataflow, output_job_urns)
@@ -216,6 +230,7 @@ class NotebookProcessEmitter:
         output: SparkTableRef,
         input_urns: List[str],
         output_job_urns: Dict[str, str],
+        column_sources: _ColumnSources,
     ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
         output_urn = output.to_urn(
             self._env, self._platform_instance, self._normalize_name
@@ -233,10 +248,14 @@ class NotebookProcessEmitter:
             # The pipeline steps that run the notebook start this job.
             | set(self._pipeline_steps.get((nb.workspace_id, nb.notebook_id), ()))
         )
+        fine_grained = self._fine_grained_lineage(
+            output_urn, set(input_urns), column_sources
+        )
         io_aspect = DataJobInputOutputClass(
             inputDatasets=input_urns,
             outputDatasets=[output_urn],
             inputDatajobs=input_datajobs or None,
+            fineGrainedLineages=fine_grained or None,
         )
         extra_aspects = [io_aspect] if self._pipeline_steps_complete else []
 
@@ -270,10 +289,41 @@ class NotebookProcessEmitter:
             patch.add_output_dataset(output_urn)
             for job_urn in input_datajobs:
                 patch.add_input_datajob(job_urn)
+            for column in fine_grained:
+                patch.add_fine_grained_lineage(column)
             for mcp in patch.build():
                 yield MetadataWorkUnit(
                     id=f"{datajob.urn}-{mcp.aspectName}-patch", mcp_raw=mcp
                 )
+
+    def _fine_grained_lineage(
+        self,
+        output_urn: str,
+        input_urns: Set[str],
+        column_sources: _ColumnSources,
+    ) -> List[FineGrainedLineageClass]:
+        # Only columns of tables the job already lists as inputs, so the
+        # column edges never name a table the table-level lineage does not.
+        lineage: List[FineGrainedLineageClass] = []
+        for column in sorted(column_sources):
+            upstreams = sorted(
+                make_schema_field_urn(urn, source_column)
+                for urn, source_column in column_sources[column]
+                if urn in input_urns
+            )
+            if not upstreams:
+                continue
+            lineage.append(
+                FineGrainedLineageClass(
+                    upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                    upstreams=upstreams,
+                    downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                    downstreams=[make_schema_field_urn(output_urn, column)],
+                )
+            )
+        if lineage:
+            self._report.report_notebook_column_lineage(len(lineage))
+        return lineage
 
     @staticmethod
     def _output_label(output: SparkTableRef) -> str:
@@ -307,13 +357,46 @@ class NotebookProcessEmitter:
             lambda urn: urn == flow_urn or urn.startswith(prefix),
         )
 
+    def _read_session_columns(
+        self,
+        nb: PendingNotebook,
+        session: FabricSparkSession,
+        plans: List[str],
+        resolve_catalog: Optional[CatalogResolver],
+        raw_columns: Dict[SparkTableRef, Dict[str, Set[Tuple[SparkTableRef, str]]]],
+        hidden_columns: Dict[SparkTableRef, int],
+    ) -> None:
+        try:
+            session_columns, hidden = extract_column_lineage(plans, resolve_catalog)
+        except Exception as e:
+            # Column lineage is extra: the run's table lineage stands.
+            self._report.warning(
+                title="Failed to Read Spark Column Lineage",
+                message="Could not trace a Spark run's columns. Its table "
+                "lineage is kept.",
+                context=f"notebook={nb.display_name}, app={session.application_id}",
+                exc=e,
+                log=False,
+            )
+            return
+        for output, by_column in session_columns.items():
+            table_columns = raw_columns.setdefault(output, {})
+            for column, sources in by_column.items():
+                table_columns.setdefault(column, set()).update(sources)
+        for output, count in hidden.items():
+            hidden_columns[output] = max(hidden_columns.get(output, 0), count)
+
     def _spark_lineage(
         self, nb: PendingNotebook
-    ) -> Tuple[Dict[SparkTableRef, List[str]], bool]:
+    ) -> Tuple[
+        Dict[SparkTableRef, List[str]], Dict[SparkTableRef, _ColumnSources], bool
+    ]:
         """Resolve per-output-table lineage from the executed Spark plans.
 
         Returns each written table mapped to the sorted URNs of its upstream
-        tables, and whether the window was read in full: no run in the window,
+        tables, each written table's columns mapped to their upstream columns
+        (when column lineage is on), and whether the window was read in full:
+        no run in the window,
         or a failed session or plan fetch, leaves it incomplete. Edges are kept
         whether or not this run ingested the tables, as table URNs are built
         from workspace and item GUIDs and join up when the tables are ingested.
@@ -333,11 +416,13 @@ class NotebookProcessEmitter:
                 exc=e,
                 log=False,
             )
-            return {}, False
+            return {}, {}, False
 
         # Accumulate output->inputs across every run in the window; each run may
         # execute only some cells, so lineage is the union over all of them.
         raw: Dict[SparkTableRef, Set[SparkTableRef]] = {}
+        raw_columns: Dict[SparkTableRef, Dict[str, Set[Tuple[SparkTableRef, str]]]] = {}
+        hidden_columns: Dict[SparkTableRef, int] = {}
         complete = bool(sessions)
         unresolved: Set[Tuple[str, str]] = set()
         resolve_catalog: Optional[CatalogResolver] = None
@@ -386,6 +471,15 @@ class NotebookProcessEmitter:
                 plans.plans, resolve_catalog
             ).items():
                 raw.setdefault(output, set()).update(inputs)
+            if self._include_column_lineage:
+                self._read_session_columns(
+                    nb,
+                    session,
+                    plans.plans,
+                    resolve_catalog,
+                    raw_columns,
+                    hidden_columns,
+                )
 
         if unresolved:
             # A write whose target is unknown may be one an earlier run's job
@@ -398,6 +492,13 @@ class NotebookProcessEmitter:
                 context=f"notebook={nb.display_name}, targets="
                 + ", ".join(f"{w}/{i}" for w, i in sorted(unresolved)),
                 log=False,
+            )
+
+        # Column ids are exact, so a table a column comes from is an input even
+        # when the order-aware table attribution reset before reaching it.
+        for output, by_column in raw_columns.items():
+            raw.setdefault(output, set()).update(
+                ref for sources in by_column.values() for ref, _ in sources
             )
 
         # Case/space variants of one output table normalize to a single URN and
@@ -419,7 +520,53 @@ class NotebookProcessEmitter:
                 for ref in inputs
             }
             lineage[output] = sorted(input_urns - {output_urn})
-        return lineage, complete
+
+        hidden_by_urn: Dict[str, Tuple[SparkTableRef, int]] = {}
+        for output, count in hidden_columns.items():
+            urn = output.to_urn(
+                self._env, self._platform_instance, self._normalize_name
+            )
+            ref, seen = hidden_by_urn.get(urn, (output, 0))
+            hidden_by_urn[urn] = (ref, max(seen, count))
+        if hidden_by_urn:
+            self._report.warning(
+                title="Spark Plan Columns Not Printed",
+                message="Spark prints only the first spark.sql.debug.maxToStringFields "
+                "columns of a write (25 by default), so the rest have no column "
+                "lineage. Raise that setting in the notebook's Spark environment.",
+                context=f"notebook={nb.display_name}, tables="
+                + ", ".join(
+                    f"{self._output_label(ref)} (+{count})"
+                    for ref, count in sorted(
+                        hidden_by_urn.values(), key=lambda kv: self._job_id(kv[0])
+                    )
+                ),
+                log=False,
+            )
+
+        # Columns are merged onto the same canonical output ref the table
+        # lineage uses, so case variants of one table share one job.
+        columns: Dict[SparkTableRef, _ColumnSources] = {}
+        for output, by_column in raw_columns.items():
+            output_urn = output.to_urn(
+                self._env, self._platform_instance, self._normalize_name
+            )
+            if output_urn not in merged:
+                continue
+            output_columns = columns.setdefault(merged[output_urn][0], {})
+            # Column names are normalized the way the source names schema
+            # fields, so the edges land on the ingested columns.
+            for column, sources in by_column.items():
+                output_columns.setdefault(self._normalize_name(column), set()).update(
+                    (
+                        ref.to_urn(
+                            self._env, self._platform_instance, self._normalize_name
+                        ),
+                        self._normalize_name(source_column),
+                    )
+                    for ref, source_column in sources
+                )
+        return lineage, columns, complete
 
     def _emit_runs(
         self,

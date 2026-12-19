@@ -22,3 +22,8 @@ FABRIC_SYSTEM_SCHEMAS: Tuple[str, ...] = (
     "sys",
     "queryinsights",
 )
+
+# Livy session jobType of a Python notebook run. Python notebooks run no Spark
+# application, so the Spark monitoring API has no SQL plans for them and
+# answers 404 "unknown app".
+PYTHON_NOTEBOOK_JOB_TYPE = "JupyterSession"

@@ -204,6 +204,7 @@ def _emit_with(
     resolve_catalog: Optional[CatalogResolver] = None,
     pipeline_steps: Optional[Dict[Tuple[str, str], List[str]]] = None,
     pipeline_steps_complete: bool = True,
+    include_column_lineage: bool = False,
 ) -> tuple:
     report = FabricOneLakeSourceReport()
     emitter = NotebookProcessEmitter(
@@ -218,6 +219,7 @@ def _emit_with(
         resolve_catalog=resolve_catalog,
         pipeline_steps=pipeline_steps,
         pipeline_steps_complete=pipeline_steps_complete,
+        include_column_lineage=include_column_lineage,
     )
     nb = PendingNotebook(
         workspace_id=WS,
@@ -574,3 +576,51 @@ def test_unread_pipelines_add_job_lineage_instead_of_replacing_it() -> None:
     ]
     assert len(patches) == len(jobs)
     assert all(step in p for p in patches)
+
+
+_PLAN_COLUMNS = f"""== Physical Plan ==
+AppendData (1)
+
+
+(1) AppendData
+Arguments: [path={_onelake("Tables/gold/gold_mid")}], Project [order_id#1L AS id#10L, amount#2, ... 3 more fields]
+
+(2) Scan parquet
+Output [2]: [order_id#1L, amount#2]
+Location: PreparedDeltaFileIndex [{_onelake("Tables/silver/silver_a")}]
+"""
+
+
+def test_notebook_jobs_carry_column_lineage_from_the_spark_plans() -> None:
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_COLUMNS])
+    client.get_notebook_runs.return_value = []
+
+    emitted, report = _emit_with(client, include_column_lineage=True)
+
+    [job] = [e for e in emitted if isinstance(e, DataJob)]
+    io = job._get_aspect(DataJobInputOutputClass)
+    assert io is not None and io.fineGrainedLineages
+    by_column = {
+        f.downstreams[0].rsplit(",", 1)[-1].rstrip(")"): f.upstreams or []
+        for f in io.fineGrainedLineages
+        if f.downstreams
+    }
+    assert set(by_column) == {"id", "amount"}
+    assert by_column["id"][0].endswith(",order_id)")
+    assert report.notebook_column_lineage_columns == 2
+    assert any(w.title == "Spark Plan Columns Not Printed" for w in report.warnings)
+
+
+def test_column_lineage_is_left_out_when_turned_off() -> None:
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_COLUMNS])
+    client.get_notebook_runs.return_value = []
+
+    emitted, _ = _emit_with(client)
+
+    [job] = [e for e in emitted if isinstance(e, DataJob)]
+    io = job._get_aspect(DataJobInputOutputClass)
+    assert io is not None and not io.fineGrainedLineages
