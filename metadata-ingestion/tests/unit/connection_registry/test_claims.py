@@ -1,6 +1,6 @@
 import json
 import pathlib
-from typing import Dict, List, Optional, Sequence, Set, Tuple, Type
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Type
 
 import requests
 from requests import HTTPError
@@ -23,6 +23,7 @@ from datahub.ingestion.connection_registry.claims import (
     is_conflicted,
     is_disputed,
     plan_connector_claim,
+    settle_claim,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import (
@@ -34,6 +35,7 @@ from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
     DataPlatformConnectionConflictClass,
+    DataPlatformConnectionHolderClass,
     DataPlatformConnectionInfoClass,
     StatusClass,
 )
@@ -1187,3 +1189,44 @@ def test_a_manual_claim_lists_the_recipes_it_moves_off_with_their_env() -> None:
     stored = graph.store[_claim("prod_a").key.urn][0]
     assert stored.claimedBy == []
     assert [(c.pipeline, c.env) for c in stored.conflicts] == [("sf-prod", "DEV")]
+
+
+def test_established_rule_matches_the_vectors_shared_with_the_server() -> None:
+    vectors = json.loads(
+        (pathlib.Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )
+
+    def instance_urn(instance: Optional[str]) -> Optional[str]:
+        return (
+            make_dataplatform_instance_urn("postgres", instance) if instance else None
+        )
+
+    def info(
+        case: Dict[str, Any], established: bool = False
+    ) -> DataPlatformConnectionInfoClass:
+        return DataPlatformConnectionInfoClass(
+            platform=make_data_platform_urn("postgres"),
+            connectionNamespace="postgres://pg.internal:5432",
+            instance=instance_urn(case["instance"]),
+            origin=DataPlatformConnectionClaimOriginClass.CONNECTOR,
+            state=case.get("state", DataPlatformConnectionClaimStateClass.ACTIVE),
+            established=case.get("established", established),
+            claimedBy=list(case["claimedBy"]),
+            holders=[
+                DataPlatformConnectionHolderClass(pipeline=p, fingerprints=fps)
+                for p, fps in case.get("holders", {}).items()
+            ],
+            conflicts=[
+                DataPlatformConnectionConflictClass(
+                    pipeline=f"other_{i}",
+                    instance=instance_urn(conflict["instance"]),
+                    fingerprints=conflict["fingerprints"],
+                )
+                for i, conflict in enumerate(case.get("conflicts", []))
+            ],
+        )
+
+    for case in vectors["establishedRule"]:
+        previous = info(case["previous"]) if case["previous"] else None
+        settled = settle_claim(info(case["proposed"]), previous)
+        assert settled.established == case["established"], case["name"]

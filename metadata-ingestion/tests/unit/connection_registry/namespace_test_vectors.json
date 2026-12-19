@@ -1195,5 +1195,321 @@
         "https://acmelake.blob.core.windows.net/raw/x"
       ]
     }
+  ],
+  "establishedRule": [
+    {
+      "name": "no recipe disagrees",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": []
+      },
+      "established": true
+    },
+    {
+      "name": "a conflict on the claim's own instance agrees",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "a",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a new claim with a disagreeing recipe",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "no instance disagrees too",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": null,
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "an established claim keeps resolving when a newcomer disagrees",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a claim that never resolved stays off",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": false
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "a holder carries an established claim to a new instance",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "c",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a recipe that disagreed takes the claim over and starts unestablished",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "b",
+        "claimedBy": [
+          "p2"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "a",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "claiming from a withdrawn claim starts over",
+      "previous": {
+        "instance": null,
+        "state": "RETIRED",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {},
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "a recipe on another server leaves no claim established",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {
+          "p1": [
+            "x"
+          ]
+        },
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": [
+              "y"
+            ]
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "a recipe on the same server under another name does not",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {
+          "p1": [
+            "x"
+          ]
+        },
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": [
+              "x"
+            ]
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a conflict with no known server is not another server",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {
+          "p1": [
+            "x"
+          ]
+        },
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "only the claimants' holders name the claim's server",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "claimedBy": [
+          "p1"
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "claimedBy": [
+          "p1"
+        ],
+        "holders": {
+          "gone": [
+            "x"
+          ]
+        },
+        "conflicts": [
+          {
+            "instance": "b",
+            "fingerprints": [
+              "y"
+            ]
+          }
+        ]
+      },
+      "established": true
+    }
   ]
 }
