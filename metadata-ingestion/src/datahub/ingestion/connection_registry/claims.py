@@ -1127,6 +1127,14 @@ def drop_local_addresses(
     return kept
 
 
+def make_fingerprint(kind: str, value: object, *, keep_case: bool = False) -> str:
+    """A claim fingerprint: the kind of identity and its value, lowercased so the same
+    server read twice gives the same string. ``keep_case`` is for identities that are
+    case-sensitive, such as a Kafka cluster id."""
+    fingerprint = f"{kind}:{value}"
+    return fingerprint if keep_case else fingerprint.lower()
+
+
 def read_fingerprint_or_report(
     report: ConnectionClaimReport,
     kind: str,
