@@ -1,15 +1,18 @@
 package io.datahubproject.openapi.v3.controller;
 
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.INGESTION_SOURCE_ENTITY_NAME;
 
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
+import com.linkedin.metadata.connectionregistry.ClaimOutcome;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
@@ -17,6 +20,7 @@ import com.linkedin.metadata.connectionregistry.RunResult;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
+import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
@@ -162,6 +166,50 @@ public class PlatformInstanceRegistryController {
             intents,
             report.complete(),
             platforms));
+  }
+
+  @PostMapping(
+      value = "/claims/manual",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Pin a connection to a platform instance by hand. A manual claim outranks every "
+              + "connector's. Needs the Manage Metadata Ingestion privilege.")
+  public ResponseEntity<ClaimOutcome> claimManually(
+      HttpServletRequest request, @RequestBody RunReport.ReportedClaim claim) {
+    OperationContext caller = session(request, "claimPlatformInstanceManually");
+    if (!mayManageClaims(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    return ResponseEntity.ok(claimService.claimManually(caller, toIntent(claim)));
+  }
+
+  @PostMapping(
+      value = "/claims/unclaim",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Hand a manual claim back to the recipes that ingest the connection, or delete it "
+              + "when none does. Needs the Manage Metadata Ingestion privilege.")
+  public ResponseEntity<ClaimOutcome> unclaim(
+      HttpServletRequest request, @RequestBody ConnectionRef connection) {
+    OperationContext caller = session(request, "unclaimPlatformInstance");
+    if (!mayManageClaims(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    return ResponseEntity.ok(
+        claimService.unclaim(caller, UrnUtils.getUrn(connection.connection())));
+  }
+
+  /**
+   * A manual claim overrides what every recipe says, so it takes the privilege that manages the
+   * recipes themselves: creating an ingestion source needs exactly Manage Metadata Ingestion.
+   */
+  private static boolean mayManageClaims(OperationContext caller) {
+    return AuthUtil.isAPIAuthorizedEntityType(
+        caller, ApiOperation.CREATE, INGESTION_SOURCE_ENTITY_NAME);
   }
 
   private static ClaimIntent toIntent(RunReport.ReportedClaim claim) {

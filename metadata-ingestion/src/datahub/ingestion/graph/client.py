@@ -345,6 +345,16 @@ class PlatformInstanceRunResult(TypedDict, total=False):
     notReleased: Optional[str]
 
 
+def _claim_body(claim: "ConnectionClaim") -> Dict[str, Any]:
+    return {
+        "platform": claim.key.platform,
+        "namespace": claim.key.namespace,
+        "instance": claim.instance,
+        "env": claim.env,
+        "fingerprints": list(claim.fingerprints),
+    }
+
+
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     # Redefine for backwards compatibility
     RelationshipDirection = RelationshipDirection
@@ -2276,22 +2286,34 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         writes the claims and releases those a complete run no longer presents.
         Returns None when the server predates the endpoint.
         """
-        url = f"{self._gms_server}/openapi/v3/platform-instances/runs"
         body = {
             "pipeline": pipeline,
             "complete": complete,
             "platforms": list(platforms) if platforms is not None else None,
-            "claims": [
-                {
-                    "platform": claim.key.platform,
-                    "namespace": claim.key.namespace,
-                    "instance": claim.instance,
-                    "env": claim.env,
-                    "fingerprints": list(claim.fingerprints),
-                }
-                for claim in claims
-            ],
+            "claims": [_claim_body(claim) for claim in claims],
         }
+        return self._post_platform_instances("runs", body)
+
+    def claim_platform_instance_manually(
+        self, claim: "ConnectionClaim"
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        """Pins a connection to an instance by hand; a manual claim outranks every
+        connector's. Needs the Manage Metadata Ingestion privilege. Returns None when
+        the server predates the endpoint."""
+        return self._post_platform_instances("claims/manual", _claim_body(claim))
+
+    def unclaim_platform_instance(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimOutcome]:
+        """Hands a manual claim back to the recipes that ingest the connection, or
+        deletes it when none does. Returns None when the server predates the
+        endpoint."""
+        return self._post_platform_instances(
+            "claims/unclaim", {"connection": connection_urn}
+        )
+
+    def _post_platform_instances(self, path: str, body: Dict[str, Any]) -> Any:
+        url = f"{self._gms_server}/openapi/v3/platform-instances/{path}"
         response = self._session.post(url, json=body)
         if response.status_code == 404:
             return None
