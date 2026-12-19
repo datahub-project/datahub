@@ -12,6 +12,7 @@ from utilities.domains import Domain
 
 from .token_utils import (
     assert_graphql_mutation_succeeded,
+    create_personal_access_token,
     list_access_tokens,
     listUsers,
     removeUser,
@@ -128,7 +129,9 @@ def custom_user_setup(auth_session):
 
 
 def _create_suite_user_token(session):
-    res_data = generateAccessToken_v2(session, REVOKE_SUITE_USER_URN)
+    res_data = create_personal_access_token(
+        session, REVOKE_SUITE_USER_URN, REVOKE_SUITE_TOKEN_NAME
+    )
     assert_graphql_mutation_succeeded(res_data)
     assert res_data["data"]["createAccessToken"]
     assert res_data["data"]["createAccessToken"]["accessToken"]
@@ -175,7 +178,9 @@ def test_admin_can_create_list_and_revoke_tokens(auth_session):
     _assert_empty_listing(res_data)
 
     # Using a super account, generate a token for itself.
-    res_data = generateAccessToken_v2(admin_session, admin_user_urn)
+    res_data = create_personal_access_token(
+        admin_session, admin_user_urn, REVOKE_SUITE_TOKEN_NAME
+    )
     assert_graphql_mutation_succeeded(res_data)
     assert res_data["data"]["createAccessToken"]
     assert res_data["data"]["createAccessToken"]["accessToken"]
@@ -335,43 +340,15 @@ def test_non_admin_can_not_generate_tokens_for_others(auth_session):
     _ensure_no_suite_tokens(auth_session)
     user_session = login_as(REVOKE_SUITE_USER_EMAIL, "user")
     # Normal user should not be able to generate token for another user
-    res_data = generateAccessToken_v2(user_session, f"urn:li:corpuser:{admin_user}")
+    res_data = create_personal_access_token(
+        user_session, f"urn:li:corpuser:{admin_user}", REVOKE_SUITE_TOKEN_NAME
+    )
     assert res_data
     assert res_data["errors"]
     assert (
         res_data["errors"][0]["message"]
         == "Unauthorized to perform this action. Please contact your DataHub administrator."
     )
-
-
-def generateAccessToken_v2(session, actorUrn):
-    # Create new token
-    json = {
-        "query": """mutation createAccessToken($input: CreateAccessTokenInput!) {
-            createAccessToken(input: $input) {
-              accessToken
-              metadata {
-                id
-                actorUrn
-                ownerUrn
-                name
-                description
-              }
-            }
-        }""",
-        "variables": {
-            "input": {
-                "type": "PERSONAL",
-                "actorUrn": actorUrn,
-                "duration": "ONE_HOUR",
-                "name": REVOKE_SUITE_TOKEN_NAME,
-            }
-        },
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-    return response.json()
 
 
 def getAccessTokenMetadata(session, token):

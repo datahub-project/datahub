@@ -12,6 +12,7 @@ from tests.e2e.privileges.utils import (
 )
 from tests.e2e.tokens.token_utils import (
     assert_graphql_mutation_succeeded,
+    create_personal_access_token,
     removeUser,
     revoke_access_token,
     revoke_tokens_matching,
@@ -138,7 +139,7 @@ def test_audit_token_events(auth_session, token_audit_user):
     user_session = login_as(TOKEN_AUDIT_USER_EMAIL, DEFAULT_AUDIT_USER_PASSWORD)
 
     create_started_ms = audit_action_started_ms()
-    res_data = generateAccessToken_v2(
+    res_data = create_personal_access_token(
         user_session, TOKEN_AUDIT_USER_URN, TOKEN_AUDIT_TOKEN_NAME
     )
     assert_graphql_mutation_succeeded(res_data)
@@ -482,36 +483,6 @@ def test_policy_create_delete(auth_session):
         ["CreatePolicyEvent", "DeletePolicyEvent"],
         ["urn:li:corpuser:datahub", "urn:li:corpuser:admin"],
     )
-
-
-def generateAccessToken_v2(session, actorUrn, token_name: str):
-    # Create new token
-    json = {
-        "query": """mutation createAccessToken($input: CreateAccessTokenInput!) {
-            createAccessToken(input: $input) {
-              accessToken
-              metadata {
-                id
-                actorUrn
-                ownerUrn
-                name
-                description
-              }
-            }
-        }""",
-        "variables": {
-            "input": {
-                "type": "PERSONAL",
-                "actorUrn": actorUrn,
-                "duration": "ONE_HOUR",
-                "name": token_name,
-            }
-        },
-    }
-
-    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
-    response.raise_for_status()
-    return response.json()
 
 
 def searchForAuditEvents(
