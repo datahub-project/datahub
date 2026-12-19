@@ -16,10 +16,13 @@ from datahub.ingestion.connection_registry.claims import (
     _PRECEDENCE,
     ConnectionClaim,
     ConnectionClaimReport,
+    Transition,
     _is_authorization_error,
     claim_connections,
+    claim_manually,
     is_conflicted,
     is_disputed,
+    plan_connector_claim,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import (
@@ -310,13 +313,7 @@ def test_recipe_can_move_its_own_claim_to_another_instance() -> None:
 def test_connector_cannot_move_a_manual_claim_it_is_listed_on() -> None:
     graph = _FakeGraph()
     report = ConnectionClaimReport()
-    claim_connections(
-        graph,
-        [_claim("prod_a")],
-        report,
-        pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
-    )
+    _manual_claim(graph, _claim("prod_a"))
     # Confirming the manual claim lists the connector on it and keeps its origin.
     _run(graph, _claim("prod_a"))
     stored = graph.store[_claim("prod_a").key.urn][0]
@@ -843,13 +840,7 @@ def test_retired_alias_is_taken_over_by_an_active_claim() -> None:
 
 def test_retired_claim_of_higher_precedence_is_not_taken_over() -> None:
     graph = _FakeGraph()
-    claim_connections(
-        graph,
-        [_claim("prod_a")],
-        ConnectionClaimReport(),
-        pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
-    )
+    _manual_claim(graph, _claim("prod_a"))
     stored = graph.store[_claim("prod_a").key.urn][0]
     stored.state = DataPlatformConnectionClaimStateClass.RETIRED
 
@@ -860,12 +851,14 @@ def test_retired_claim_of_higher_precedence_is_not_taken_over() -> None:
 
 
 def _manual_claim(graph: _FakeGraph, claim: ConnectionClaim) -> None:
-    claim_connections(
+    claim_manually(
         graph,
-        [claim],
-        ConnectionClaimReport(),
-        pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
+        claim.key,
+        make_dataplatform_instance_urn(claim.key.platform, claim.instance)
+        if claim.instance
+        else None,
+        claim.env,
+        claim.fingerprints,
     )
 
 
@@ -950,13 +943,7 @@ def test_a_manual_claim_without_env_is_not_reported_as_an_env_conflict() -> None
 def test_manual_claim_stays_active_when_its_connector_moves_on() -> None:
     graph = _FakeGraph()
     old = _claim("prod_a", host=_OLD_HOST)
-    claim_connections(
-        graph,
-        [old],
-        ConnectionClaimReport(),
-        pipeline_name=None,
-        origin=DataPlatformConnectionClaimOriginClass.MANUAL,
-    )
+    _manual_claim(graph, old)
     _run(graph, old)
 
     report = _run(graph, _claim("prod_a"))
@@ -1136,3 +1123,67 @@ def test_custom_env_is_claimed_as_written() -> None:
     _run(graph, _claim("prod_a", env="QA_EU"))
 
     assert graph.store[_claim("prod_a").key.urn][0].env == "QA_EU"
+
+
+def _plan(
+    graph: _FakeGraph, claim: ConnectionClaim, pipeline: str = "sf-prod"
+) -> Transition:
+    existing, _ = graph.get_aspect_with_version(
+        claim.key.urn, DataPlatformConnectionInfoClass
+    )
+    return plan_connector_claim(claim, existing, pipeline).transition
+
+
+def test_each_run_is_decided_as_one_transition() -> None:
+    graph = _FakeGraph()
+    assert _plan(graph, _claim("prod_a")) == Transition.CREATE
+    assert _plan(graph, _claim(None)) == Transition.NOTHING
+    _run(graph, _claim("prod_a"))
+    assert _plan(graph, _claim("prod_a")) == Transition.JOIN
+    assert _plan(graph, _claim("prod_b")) == Transition.MOVE
+    assert _plan(graph, _claim("prod_b"), pipeline="other") == Transition.CONFLICT
+    assert _plan(graph, _claim(None), pipeline="other") == Transition.CONFLICT
+    assert _plan(graph, _claim(None)) == Transition.WITHDRAW
+    _run(graph, _claim(None))
+    assert _plan(graph, _claim(None), pipeline="other") == Transition.AGREE
+
+    pinned = _FakeGraph()
+    _manual_claim(pinned, _claim("prod_a", env="DEV"))
+    assert _plan(pinned, _claim("prod_b")) == Transition.REJECTED
+    assert _plan(pinned, _claim("prod_a")) == Transition.OUTRANKED
+    assert _plan(pinned, _claim(None)) == Transition.DROP_OUT
+
+
+def test_releasing_a_withdrawn_claim_does_not_retire_it_again() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"))
+    _run(graph, _claim(None))
+    _run(graph, _claim(None), pipeline="other")
+
+    report = ConnectionClaimReport()
+    claim_connections(graph, [], report, pipeline_name="other")
+
+    assert list(report.claims_released) == ["snowflake://acme-prod"]
+    assert list(report.claims_retired) == []
+
+
+def test_a_manual_claim_keeps_an_established_claim_established() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"))
+    _run(graph, _claim("prod_b"), pipeline="other")
+    _manual_claim(graph, _claim("prod_a"))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.origin == DataPlatformConnectionClaimOriginClass.MANUAL
+    assert stored.established
+    assert [c.pipeline for c in stored.conflicts] == ["other"]
+
+
+def test_a_manual_claim_lists_the_recipes_it_moves_off_with_their_env() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a", env="DEV"))
+    _manual_claim(graph, _claim("prod_b"))
+
+    stored = graph.store[_claim("prod_a").key.urn][0]
+    assert stored.claimedBy == []
+    assert [(c.pipeline, c.env) for c in stored.conflicts] == [("sf-prod", "DEV")]
