@@ -37,11 +37,20 @@ const sidebars_text = fs.readFileSync(SIDEBARS_DEF_PATH).toString();
 // stalls when a shared runner IP is rate limited. sidebars.js honors the same flag.
 const SKIP_RELEASES = process.env.DOCS_SKIP_RELEASES === "true";
 const MAX_RATE_LIMIT_WAIT_SECONDS = 60;
+// Per-attempt bound on a GitHub API request, so a connection that hangs without a
+// response can't stall the docs build. A timed-out request is retried at most once.
+const GITHUB_REQUEST_TIMEOUT_MS = 30000;
+const GITHUB_REQUEST_RETRIES = 1;
 
 const MyOctokit = Octokit.plugin(retry).plugin(throttling);
 const octokit = new MyOctokit({
   // Optional: a token raises GitHub's rate limit. CI passes it only on pushes.
   auth: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
+  request: {
+    // Passed through to node-fetch, which rejects once this many ms pass without a response.
+    timeout: GITHUB_REQUEST_TIMEOUT_MS,
+    retries: GITHUB_REQUEST_RETRIES,
+  },
   throttle: {
     onRateLimit: (retryAfter: number, options: any) => {
       console.warn(
