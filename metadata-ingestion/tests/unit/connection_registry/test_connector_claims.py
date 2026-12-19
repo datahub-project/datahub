@@ -10,7 +10,6 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.engine.url import make_url
 
 from datahub.emitter.mce_builder import (
-    make_dataplatform_instance_urn,
     make_dataset_urn_with_platform_instance,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -19,9 +18,6 @@ from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
     ConnectionClaimReport,
     claim_platform_instance_connections,
-    claimants,
-    is_conflicted,
-    server_identity,
 )
 from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig
 from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
@@ -43,15 +39,12 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
 )
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.source import UnityCatalogSource
-from datahub.metadata.schema_classes import (
-    DataPlatformConnectionClaimStateClass,
-    DataPlatformConnectionInfoClass,
-)
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
 
-def _stored(graph: _FakeGraph) -> Dict[str, DataPlatformConnectionInfoClass]:
-    return {info.connectionNamespace: info for info, _ in graph.store.values()}
+def _stored(graph: _FakeGraph) -> Dict[str, ConnectionClaim]:
+    """The claims the last run reported, by namespace; none before any run."""
+    return graph.reported if graph.runs else {}
 
 
 def test_fingerprint_is_read_on_its_own_connection() -> None:
@@ -77,7 +70,7 @@ def test_failed_fingerprint_query_claims_without_it() -> None:
 
     source._claim_platform_instance_connections(inspector)
 
-    assert server_identity(_stored(graph)["mysql://db.internal:3306"]) == []
+    assert list(_stored(graph)["mysql://db.internal:3306"].fingerprints) == []
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
@@ -264,9 +257,9 @@ def test_glue_keeps_its_claim_when_the_account_cannot_be_read() -> None:
         MagicMock(**{"get_caller_identity.side_effect": Exception("throttled")})
     )
 
-    claim = _stored(graph)["glue://eu-west-1:123456789012"]
-    assert claim.state != DataPlatformConnectionClaimStateClass.RETIRED
-    assert claimants(claim) == ["glue-lake"]
+    # The failed run reports itself incomplete, so the server releases nothing.
+    assert [run.complete for run in graph.runs] == [True, False]
+    assert graph.runs[0].pipeline == "glue-lake"
     assert failed.report.platform_instance_claims.claims_incomplete is not None
 
 
@@ -274,12 +267,8 @@ def test_glue_keeps_its_claim_when_the_account_cannot_be_read() -> None:
 def test_a_failed_claim_does_not_stop_ingestion(failure: str) -> None:
     source = _glue_source(catalog_id="123456789012")
     build = MagicMock(side_effect=RuntimeError("boom"))
-    # The server has the registry, so the claim reaches the write, which fails.
     graph = MagicMock(
-        **{
-            "get_aspect.return_value": None,
-            "get_aspect_with_version.side_effect": RuntimeError("boom"),
-        }
+        **{"report_platform_instance_claims.side_effect": RuntimeError("boom")}
     )
     if failure == "build":
         source._build_catalog_claims = build  # type: ignore[method-assign]
@@ -298,8 +287,7 @@ def test_a_failed_claim_does_not_stop_ingestion(failure: str) -> None:
     if failure == "build":
         build.assert_called_once()
     else:
-        graph.get_aspect_with_version.assert_called()
-        graph.emit_mcp.assert_not_called()
+        graph.report_platform_instance_claims.assert_called_once()
 
 
 @pytest.fixture
@@ -341,8 +329,8 @@ def test_unity_claims_the_workspace_with_the_metastore_id(
     graph = unity_source.ctx.graph
     assert isinstance(graph, _FakeGraph)
     info = _stored(graph)["databricks://adb-1234.azuredatabricks.net"]
-    assert server_identity(info) == ["databricks:metastore:ms-1"]
-    assert claimants(info) == ["uc-prod"]
+    assert list(info.fingerprints) == ["databricks:metastore:ms-1"]
+    assert graph.runs[-1].pipeline == "uc-prod"
 
 
 def test_unity_claims_the_workspace_when_the_metastore_cannot_be_read(
@@ -357,7 +345,7 @@ def test_unity_claims_the_workspace_when_the_metastore_cannot_be_read(
     graph = unity_source.ctx.graph
     assert isinstance(graph, _FakeGraph)
     assert (
-        server_identity(_stored(graph)["databricks://adb-1234.azuredatabricks.net"])
+        list(_stored(graph)["databricks://adb-1234.azuredatabricks.net"].fingerprints)
         == []
     )
     claims = unity_source.report.platform_instance_claims
@@ -399,7 +387,8 @@ def test_redshift_reads_its_namespace_id_on_a_connection_of_its_own() -> None:
         "redshift://main.us-east-1:5439",
     }
     assert all(
-        server_identity(info) == ["redshift:namespace:ns-1"] for info in stored.values()
+        list(info.fingerprints) == ["redshift:namespace:ns-1"]
+        for info in stored.values()
     )
 
 
@@ -447,7 +436,7 @@ def test_redshift_claims_without_a_namespace_id_when_the_query_fails() -> None:
     connection.close.assert_called_once()
     graph = source.ctx.graph
     assert isinstance(graph, _FakeGraph)
-    assert server_identity(_stored(graph)["redshift://main.us-east-1:5439"]) == []
+    assert list(_stored(graph)["redshift://main.us-east-1:5439"].fingerprints) == []
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
@@ -474,7 +463,7 @@ def _athena_source(
 
 def _athena_claims(
     source: AthenaSource, inspector: Optional[MagicMock] = None
-) -> Dict[str, DataPlatformConnectionInfoClass]:
+) -> Dict[str, ConnectionClaim]:
     source._claim_platform_instance_connections(inspector)  # type: ignore[arg-type]
     graph = source.ctx.graph
     assert isinstance(graph, _FakeGraph)
@@ -493,8 +482,8 @@ def test_athena_claims_its_account_and_the_region_endpoint() -> None:
         "athena://athena.eu-west-1.amazonaws.com",
     }
     for claim in stored.values():
-        assert claim.instance == make_dataplatform_instance_urn("athena", "analytics")
-        assert server_identity(claim) == ["aws:account:123456789012"]
+        assert claim.instance == "analytics"
+        assert list(claim.fingerprints) == ["aws:account:123456789012"]
 
 
 def test_athena_reads_the_account_from_sts_without_a_role() -> None:
@@ -611,7 +600,9 @@ def test_athena_claims_nothing_when_the_account_cannot_be_read() -> None:
     assert source.report.platform_instance_claims.claims_incomplete is not None
 
 
-def test_two_accounts_in_a_region_turn_the_endpoint_off() -> None:
+def test_two_accounts_in_a_region_report_the_endpoint_with_their_own_account() -> None:
+    # Each run names its own account as the endpoint's server, which is what lets the
+    # server tell two accounts behind one region endpoint apart and turn the claim off.
     graph = _FakeGraph()
     for account, instance, pipeline in [
         ("111111111111", "finance", "athena-finance"),
@@ -630,12 +621,13 @@ def test_two_accounts_in_a_region_turn_the_endpoint_off() -> None:
         source.ctx.graph = graph  # type: ignore[assignment]
         source._claim_platform_instance_connections()
 
-    stored = _stored(graph)
-    assert stored[
-        "athena://eu-west-1:111111111111"
-    ].instance == make_dataplatform_instance_urn("athena", "finance")
-    assert stored[
-        "athena://eu-west-1:222222222222"
-    ].instance == make_dataplatform_instance_urn("athena", "marketing")
-    endpoint = stored["athena://athena.eu-west-1.amazonaws.com"]
-    assert is_conflicted(endpoint)
+    endpoint = "athena://athena.eu-west-1.amazonaws.com"
+    reported = [
+        {claim.key.namespace: claim for claim in run.claims} for run in graph.runs
+    ]
+    assert reported[0]["athena://eu-west-1:111111111111"].instance == "finance"
+    assert reported[1]["athena://eu-west-1:222222222222"].instance == "marketing"
+    assert [list(claims[endpoint].fingerprints) for claims in reported] == [
+        ["aws:account:111111111111"],
+        ["aws:account:222222222222"],
+    ]
