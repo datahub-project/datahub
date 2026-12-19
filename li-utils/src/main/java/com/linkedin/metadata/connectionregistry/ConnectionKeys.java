@@ -65,14 +65,13 @@ public final class ConnectionKeys {
   // Python's re.ASCII does. How an address is taken apart is AddressGrammar's; what follows is how
   // each platform's key is spelled.
 
-  private static final Pattern GLUE_ARN =
-      Pattern.compile("^(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
-  private static final Pattern ATHENA_ARN =
+  // arn:{partition}:{service}:{region}:{account}. Which services name a platform is arnPlatforms
+  // in connection_platforms.json.
+  private static final Pattern ARN =
       Pattern.compile(
-          "^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
+          "^(?:arn:)?aws(?:-[a-z]+)*:([a-z0-9-]+):([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
   // {region}:{account id}, the key of a Glue catalog and of an Athena account. Athena's endpoint
   // names only the region, so its host key is shared by every account there.
-  private static final Map<String, Pattern> ARNS = Map.of("glue", GLUE_ARN, "athena", ATHENA_ARN);
   private static final Pattern AWS_REGION_ACCOUNT = Pattern.compile("^[a-z0-9-]+:[0-9]{12}$");
   private static final Pattern SNOWFLAKE_DOMAIN =
       Pattern.compile("\\.snowflakecomputing\\.(?:com|cn)$");
@@ -147,14 +146,13 @@ public final class ConnectionKeys {
             ? platformId(platform)
             : null;
 
-    for (Map.Entry<String, Pattern> arn : ARNS.entrySet()) {
-      Matcher match = arn.getValue().matcher(raw);
-      if (match.find()) {
+    Matcher arn = ARN.matcher(raw);
+    if (arn.find()) {
+      String service = AddressGrammar.asciiLower(arn.group(1));
+      if (platforms().arnPlatforms().contains(service)) {
         // An ARN gets the same region and account check as glue://region:account.
-        String authority = AddressGrammar.asciiLower(match.group(1)) + ":" + match.group(2);
-        return AWS_REGION_ACCOUNT.matcher(authority).matches()
-            ? arn.getKey() + "://" + authority
-            : null;
+        String authority = AddressGrammar.asciiLower(arn.group(2)) + ":" + arn.group(3);
+        return AWS_REGION_ACCOUNT.matcher(authority).matches() ? service + "://" + authority : null;
       }
     }
 
@@ -190,7 +188,7 @@ public final class ConnectionKeys {
     }
 
     String authority;
-    if (resolved.equals("abs")) {
+    if (authorityKind(resolved) == AuthorityKind.AZURE_STORAGE_ACCOUNT) {
       // Azure storage writes {container}@{account}; elsewhere @ ends user:password.
       authority = AddressGrammar.absAuthority(scheme.rest());
     } else {
@@ -210,17 +208,58 @@ public final class ConnectionKeys {
     return resolved + "://" + authority;
   }
 
+  /**
+   * How a platform's authority is read and spelled: authorityKinds in connection_platforms.json.
+   * Every platform it does not list is a server list.
+   */
+  private enum AuthorityKind {
+    SERVERS("servers"),
+    REGION_ACCOUNT("awsRegionAccount"),
+    REGION_ACCOUNT_OR_SERVER("awsRegionAccountOrServer"),
+    AZURE_STORAGE_ACCOUNT("azureStorageAccount"),
+    SNOWFLAKE_ACCOUNT("snowflakeAccount"),
+    GCP_PROJECT_INSTANCE("gcpProjectInstance");
+
+    private final String jsonName;
+
+    AuthorityKind(String jsonName) {
+      this.jsonName = jsonName;
+    }
+
+    static AuthorityKind fromJson(String name) {
+      for (AuthorityKind kind : values()) {
+        if (kind.jsonName.equals(name)) {
+          return kind;
+        }
+      }
+      throw new IllegalStateException(
+          "Unknown authority kind in connection_platforms.json: " + name);
+    }
+  }
+
+  private static AuthorityKind authorityKind(String platform) {
+    return platforms().authorityKinds().getOrDefault(platform, AuthorityKind.SERVERS);
+  }
+
   private static boolean isPlainAuthority(String platform, String authority) {
-    if (platform.equals("spanner")) {
-      return SPANNER_AUTHORITY.matcher(authority).matches();
+    switch (authorityKind(platform)) {
+      case GCP_PROJECT_INSTANCE:
+        return SPANNER_AUTHORITY.matcher(authority).matches();
+      case REGION_ACCOUNT:
+        // {region}:{account id}: the twelve digits are an account, not a port.
+        return AWS_REGION_ACCOUNT.matcher(authority).matches();
+      case REGION_ACCOUNT_OR_SERVER:
+        if (AWS_REGION_ACCOUNT.matcher(authority).matches()) {
+          return true;
+        }
+        break;
+      default:
+        break;
     }
-    if (platform.equals("glue")) {
-      // {region}:{account id}: the twelve digits are an account, not a port.
-      return AWS_REGION_ACCOUNT.matcher(authority).matches();
-    }
-    if (platform.equals("athena") && AWS_REGION_ACCOUNT.matcher(authority).matches()) {
-      return true;
-    }
+    return isServerList(authority);
+  }
+
+  private static boolean isServerList(String authority) {
     List<AddressGrammar.Server> servers = AddressGrammar.serverList(authority);
     return servers != null
         && servers.stream().allMatch(server -> server.port() == null || server.port() <= 65535);
@@ -240,31 +279,41 @@ public final class ConnectionKeys {
       return "";
     }
 
-    if (platform.equals("abs")) {
-      // The key is the storage account; the container is the dataset names' first segment.
-      String host = authority.substring(authority.lastIndexOf('@') + 1);
-      int dot = host.indexOf('.');
-      String account = dot < 0 ? host : host.substring(0, dot);
-      return ABS_ACCOUNT.matcher(account).matches() ? account : "";
+    switch (authorityKind(platform)) {
+      case REGION_ACCOUNT:
+        return AWS_REGION_ACCOUNT.matcher(authority).matches() ? authority : "";
+      case REGION_ACCOUNT_OR_SERVER:
+        if (AWS_REGION_ACCOUNT.matcher(authority).matches()) {
+          return authority;
+        }
+        return normalizeServers(platform, authority);
+      case AZURE_STORAGE_ACCOUNT:
+        return normalizeAbsAccount(authority);
+      case SNOWFLAKE_ACCOUNT:
+        return normalizeSnowflakeHost(authority);
+      default:
+        return normalizeServers(platform, authority);
     }
+  }
 
-    if (platform.equals("snowflake")) {
-      String host = hostOf(authority);
-      host = SNOWFLAKE_DOMAIN.matcher(host).replaceFirst("");
-      if (host.endsWith(".privatelink")) {
-        host = host.substring(0, host.length() - ".privatelink".length());
-      }
-      return normalizeSnowflakeAccount(host);
+  private static String normalizeAbsAccount(String authority) {
+    // The key is the storage account; the container is the dataset names' first segment.
+    String host = authority.substring(authority.lastIndexOf('@') + 1);
+    int dot = host.indexOf('.');
+    String account = dot < 0 ? host : host.substring(0, dot);
+    return ABS_ACCOUNT.matcher(account).matches() ? account : "";
+  }
+
+  private static String normalizeSnowflakeHost(String authority) {
+    String host = hostOf(authority);
+    host = SNOWFLAKE_DOMAIN.matcher(host).replaceFirst("");
+    if (host.endsWith(".privatelink")) {
+      host = host.substring(0, host.length() - ".privatelink".length());
     }
+    return normalizeSnowflakeAccount(host);
+  }
 
-    if (platform.equals("glue")) {
-      return AWS_REGION_ACCOUNT.matcher(authority).matches() ? authority : "";
-    }
-
-    if (platform.equals("athena") && AWS_REGION_ACCOUNT.matcher(authority).matches()) {
-      return authority;
-    }
-
+  private static String normalizeServers(String platform, String authority) {
     // A multi-host address names one cluster whichever order its hosts are listed in.
     // Ordered by code point, as Python's sorted() orders strings.
     Set<String> entries = new TreeSet<>(ConnectionKeys::compareCodePoints);
@@ -384,6 +433,8 @@ public final class ConnectionKeys {
       Map<String, String> schemeAliases,
       Set<String> transportSchemes,
       Map<String, Integer> defaultPorts,
+      Map<String, AuthorityKind> authorityKinds,
+      Set<String> arnPlatforms,
       Set<String> hostOnlyPlatforms,
       Set<String> noKeyPlatforms) {
 
@@ -414,11 +465,18 @@ public final class ConnectionKeys {
         values(root, "defaultPorts")
             .fields()
             .forEachRemaining(e -> ports.put(e.getKey(), e.getValue().asInt()));
+        Map<String, AuthorityKind> kinds = new HashMap<>();
+        values(root, "authorityKinds")
+            .fields()
+            .forEachRemaining(
+                e -> kinds.put(e.getKey(), AuthorityKind.fromJson(e.getValue().asText())));
         return new PlatformData(
             root.get("normalizerVersion").asInt(),
             Map.copyOf(aliases),
             textSet(root, "transportSchemes"),
             Map.copyOf(ports),
+            Map.copyOf(kinds),
+            textSet(root, "arnPlatforms"),
             textSet(root, "hostOnlyPlatforms"),
             textSet(root, "noKeyPlatforms"));
       } catch (IOException e) {
