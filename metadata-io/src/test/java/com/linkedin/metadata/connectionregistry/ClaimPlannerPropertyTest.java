@@ -172,6 +172,8 @@ public class ClaimPlannerPropertyTest {
     Store store = new Store();
     Map<String, Seen> seen = new HashMap<>();
     List<String> stated = null;
+    Urn lastClaimed = null;
+    String lastEnv = null;
 
     for (Step step : steps) {
       DataPlatformConnectionInfo before =
@@ -265,11 +267,21 @@ public class ClaimPlannerPropertyTest {
       assertTrue(info.getFingerprints().isEmpty(), context);
 
       // A connector claim's env is the one every holder reported, and none while they differ; a
-      // withdrawn claim (no instance) carries none.
+      // withdrawn claim (no instance) carries none. A claim whose last holder left still resolves
+      // its instance, so it keeps the env it had.
       Set<String> envs = new HashSet<>();
       claimedBy.forEach(p -> envs.add(seen.get(p).env()));
-      String expectedEnv = claimed != null && envs.size() == 1 ? envs.iterator().next() : null;
+      String expectedEnv;
+      if (claimed == null) {
+        expectedEnv = null;
+      } else if (claimedBy.isEmpty()) {
+        expectedEnv = Objects.equals(claimed, lastClaimed) ? lastEnv : null;
+      } else {
+        expectedEnv = envs.size() == 1 ? envs.iterator().next() : null;
+      }
       assertEquals(ClaimPlanner.envOf(info), expectedEnv, context);
+      lastClaimed = claimed;
+      lastEnv = expectedEnv;
 
       // Never resolve while a recipe that disagrees reads a server no holder reads.
       boolean onAnotherServer =

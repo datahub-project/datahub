@@ -25,6 +25,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -96,39 +98,69 @@ public class PlatformInstanceClaimServiceTest {
                 removed.contains((Urn) invocation.getArgument(1))
                     ? new Status().setRemoved(true)
                     : null);
+    // Both overloads behave as GMS does: a write that loses the version check is dropped without
+    // an error unless its batch fails on rejection. The single-proposal overload never does.
     when(entityService.ingestProposal(
             any(OperationContext.class), any(MetadataChangeProposal.class), any(), anyBoolean()))
         .thenAnswer(
             invocation -> {
-              if (beforeNextWrite != null) {
-                Runnable interleaved = beforeNextWrite;
-                beforeNextWrite = null;
-                interleaved.run();
-              }
-              MetadataChangeProposal proposal = invocation.getArgument(1);
-              Urn urn = proposal.getEntityUrn();
-              String expected = proposal.getHeaders().get(HTTP_HEADER_IF_VERSION_MATCH);
-              String actual = versions.containsKey(urn) ? String.valueOf(versions.get(urn)) : "-1";
-              if (!actual.equals(expected)) {
-                throw new ValidationException(
-                    "Expected version " + expected + ", actual version " + actual);
-              }
-              store(
-                  urn,
-                  GenericRecordUtils.deserializeAspect(
-                      proposal.getAspect().getValue(),
-                      proposal.getAspect().getContentType(),
-                      DataPlatformConnectionInfo.class));
-              writes.add(proposal);
-              stamps.add(invocation.getArgument(2));
-              writeContexts.add(invocation.getArgument(0));
+              apply(
+                  invocation.getArgument(0),
+                  invocation.getArgument(1),
+                  invocation.getArgument(2),
+                  false);
               return null;
+            });
+    when(entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), anyBoolean()))
+        .thenAnswer(
+            invocation -> {
+              AspectsBatch batch = invocation.getArgument(1);
+              for (MCPItem item : batch.getMCPItems()) {
+                apply(
+                    invocation.getArgument(0),
+                    item.getMetadataChangeProposal(),
+                    item.getAuditStamp(),
+                    batch.failsOnRejection());
+              }
+              return List.of();
             });
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
     when(cache.getClaims()).thenAnswer(invocation -> cached);
     service =
         new PlatformInstanceClaimService(
             SYSTEM, entityService, cache, (platform, namespace) -> !namespace.contains("UPPER"));
+  }
+
+  private void apply(
+      OperationContext context,
+      MetadataChangeProposal proposal,
+      AuditStamp stamp,
+      boolean failsOnRejection) {
+    if (beforeNextWrite != null) {
+      Runnable interleaved = beforeNextWrite;
+      beforeNextWrite = null;
+      interleaved.run();
+    }
+    Urn urn = proposal.getEntityUrn();
+    String expected = proposal.getHeaders().get(HTTP_HEADER_IF_VERSION_MATCH);
+    String actual = versions.containsKey(urn) ? String.valueOf(versions.get(urn)) : "-1";
+    if (!actual.equals(expected)) {
+      if (failsOnRejection) {
+        throw new ValidationException(
+            "Expected version " + expected + ", actual version " + actual);
+      }
+      return;
+    }
+    store(
+        urn,
+        GenericRecordUtils.deserializeAspect(
+            proposal.getAspect().getValue(),
+            proposal.getAspect().getContentType(),
+            DataPlatformConnectionInfo.class));
+    writes.add(proposal);
+    stamps.add(stamp);
+    writeContexts.add(context);
   }
 
   private void store(Urn urn, DataPlatformConnectionInfo info) {
@@ -363,9 +395,49 @@ public class PlatformInstanceClaimServiceTest {
             true,
             null);
 
-    assertEquals(result.unauthorized().size(), 2);
-    assertTrue(result.unauthorized().contains(readable.connectionUrn().toString()));
+    // Not even a count of the others: any caller may name any pipeline, so a count would tell
+    // them that claims they cannot read exist.
+    assertEquals(result.unauthorized(), List.of(readable.connectionUrn().toString()));
     assertFalse(result.unauthorized().contains(hidden.connectionUrn().toString()));
     assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testAWriteThatKeepsLosingTheRaceIsReportedAsFailed() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, claim);
+    keepLosingTheRace(claim.connectionUrn());
+
+    RunResult result = run("other", true, claim);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.FAILED);
+    assertFalse(result.claims().get(0).written());
+    assertEquals(holders(stored.get(claim.connectionUrn())), List.of("sf-prod"));
+    assertNotNull(result.notReleased());
+  }
+
+  @Test
+  public void testAFailedWriteKeepsTheWarningItsPlanComputed() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, claim);
+    keepLosingTheRace(claim.connectionUrn());
+
+    RunResult result = run("other", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
+
+    ClaimOutcome outcome = result.claims().get(0);
+    assertEquals(outcome.outcome(), ClaimOutcome.FAILED);
+    assertNotNull(outcome.conflicted());
+  }
+
+  /** Another writer changes the claim before each of this run's writes. */
+  private void keepLosingTheRace(Urn urn) {
+    beforeNextWrite =
+        new Runnable() {
+          @Override
+          public void run() {
+            versions.merge(urn, 1L, Long::sum);
+            beforeNextWrite = this;
+          }
+        };
   }
 }

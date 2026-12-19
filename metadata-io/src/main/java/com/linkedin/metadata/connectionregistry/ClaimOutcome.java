@@ -43,6 +43,23 @@ public record ClaimOutcome(
         null);
   }
 
+  /** A planned write GMS did not store: the plan's warnings are kept, nothing was written. */
+  @Nonnull
+  static ClaimOutcome failed(
+      @Nonnull String namespace, @Nonnull ClaimPlan plan, @Nullable String error) {
+    return new ClaimOutcome(
+        namespace,
+        FAILED,
+        false,
+        false,
+        plan.rejected(),
+        plan.outranked(),
+        plan.envConflict(),
+        plan.sharedInstance(),
+        plan.conflicted(),
+        error);
+  }
+
   @Nonnull
   static ClaimOutcome refused(
       @Nonnull String namespace, @Nonnull String outcome, @Nullable String error) {

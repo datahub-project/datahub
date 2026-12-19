@@ -48,7 +48,21 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
       OperationFingerprint operationContext,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.empty();
+    // Checked here as well as before commit: an async write is validated here with the caller's
+    // identity and then committed by the consumer as the system. A patch carries no aspect yet,
+    // so the check does not depend on one.
+    if (operationContext != null && operationContext.isSystemAuth()) {
+      return Stream.empty();
+    }
+    return mcpItems.stream().map(DataPlatformConnectionClaimValidator::notTheServer);
+  }
+
+  @Nonnull
+  private static AspectValidationException notTheServer(@Nonnull BatchItem item) {
+    return AspectValidationException.forAuth(
+        item,
+        "Platform instance claims are written by the server. Report the run to"
+            + " /openapi/v3/platform-instances/runs, or use the claim endpoints.");
   }
 
   @Override
@@ -69,10 +83,7 @@ public class DataPlatformConnectionClaimValidator extends AspectPayloadValidator
       return null;
     }
     if (writer == null || !writer.isSystemAuth()) {
-      return AspectValidationException.forAuth(
-          item,
-          "Platform instance claims are written by the server. Report the run to"
-              + " /openapi/v3/platform-instances/runs, or use the claim endpoints.");
+      return notTheServer(item);
     }
 
     String expectedId =

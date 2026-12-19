@@ -14,6 +14,7 @@ import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.upgrade.DataHubUpgradeResultConditionalPersist;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -57,6 +58,16 @@ public class PlatformInstanceClaimService {
 
   /** The outcome of one versioned write. */
   private record Written(@Nonnull ClaimPlan plan, boolean written) {}
+
+  /** A planned write GMS did not store; the plan's warnings still belong in the outcome. */
+  private static final class WriteFailed extends Exception {
+    private final transient ClaimPlan plan;
+
+    WriteFailed(@Nonnull ClaimPlan plan, @Nonnull Exception cause) {
+      super(cause.getMessage(), cause);
+      this.plan = plan;
+    }
+  }
 
   /** Collects what a run's releases did. */
   private record Releases(
@@ -147,6 +158,9 @@ public class PlatformInstanceClaimService {
       Written written =
           write(caller, urn, existing -> ClaimPlanner.planManualClaim(intent, existing));
       return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
+    } catch (WriteFailed e) {
+      log.warn("Failed to claim {} manually", intent.namespace(), e);
+      return ClaimOutcome.failed(intent.namespace(), e.plan, e.getMessage());
     } catch (Exception e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
       return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.FAILED, e.getMessage());
@@ -168,6 +182,9 @@ public class PlatformInstanceClaimService {
       }
       Written written = write(caller, connection, ClaimPlanner::planUnclaim);
       return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
+    } catch (WriteFailed e) {
+      log.warn("Failed to unclaim {}", connection, e);
+      return ClaimOutcome.failed(connection.getId(), e.plan, e.getMessage());
     } catch (Exception e) {
       log.warn("Failed to unclaim {}", connection, e);
       return ClaimOutcome.refused(connection.getId(), ClaimOutcome.FAILED, e.getMessage());
@@ -206,6 +223,9 @@ public class PlatformInstanceClaimService {
         release(caller, urn, pipeline, Set.of(claim.platform()), releases);
       }
       return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
+    } catch (WriteFailed e) {
+      log.warn("Failed to claim {}", claim.namespace(), e);
+      return ClaimOutcome.failed(claim.namespace(), e.plan, e.getMessage());
     } catch (Exception e) {
       log.warn("Failed to claim {}", claim.namespace(), e);
       return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.FAILED, e.getMessage());
@@ -225,7 +245,6 @@ public class PlatformInstanceClaimService {
       @Nonnull Releases releases) {
     Set<String> platformIds =
         platforms == null ? null : platforms.stream().map(Urn::getId).collect(Collectors.toSet());
-    int hidden = 0;
     for (PlatformInstanceRegistryCache.Claim candidate : cache.getClaims()) {
       Urn urn = candidate.getUrn();
       if (presented.contains(urn)
@@ -234,21 +253,15 @@ public class PlatformInstanceClaimService {
         continue;
       }
       if (!authorizer.mayUpdate(caller, urn, true)) {
-        // The candidates come from a cache read as the system; any caller may name any pipeline,
-        // so a connection the caller may not read is counted, never named.
+        // The candidates come from a cache read as the system, and any caller may name any
+        // pipeline: a connection the caller may not read is left out entirely, since even a
+        // count would tell them it exists.
         if (authorizer.mayRead(caller, urn)) {
           releases.unauthorized().add(urn.toString());
-        } else {
-          hidden++;
         }
         continue;
       }
       release(caller, urn, pipeline, platforms, releases);
-    }
-    if (hidden > 0) {
-      releases
-          .unauthorized()
-          .add(hidden + (hidden == 1 ? " connection" : " connections") + " you may not read");
     }
   }
 
@@ -306,13 +319,25 @@ public class PlatformInstanceClaimService {
       headers.put(HTTP_HEADER_IF_VERSION_MATCH, version(envelope));
       proposal.setHeaders(headers);
       try {
-        entityService.ingestProposal(systemContext, proposal, caller.getAuditStamp(), false);
+        // A system write without a request context drops a rejected proposal, a lost version
+        // check included, unless its batch fails on rejection; the run would be told the claim
+        // was written.
+        entityService.ingestProposal(
+            systemContext,
+            AspectsBatchImpl.builder()
+                .mcps(
+                    List.of(proposal), caller.getAuditStamp(), systemContext.getRetrieverContext())
+                .failsOnRejection(true)
+                .build(systemContext),
+            false);
         return new Written(plan, true);
       } catch (ValidationException e) {
         if (attempt >= MAX_ATTEMPTS
             || !DataHubUpgradeResultConditionalPersist.isOptimisticLockConflict(e)) {
-          throw e;
+          throw new WriteFailed(plan, e);
         }
+      } catch (RuntimeException e) {
+        throw new WriteFailed(plan, e);
       }
     }
   }
