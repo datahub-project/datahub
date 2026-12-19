@@ -7,6 +7,7 @@ from tests.e2e.privileges.utils import (
     assign_user_to_group,
     clear_polices,
     create_group,
+    create_ingestion_source_payload,
     create_user,
     create_user_policy,
     get_current_user_info,
@@ -19,6 +20,7 @@ from tests.e2e.privileges.utils import (
     set_base_platform_privileges_policy_status,
     set_view_dataset_sensitive_info_policy_status,
     set_view_entity_profile_privileges_policy_status,
+    update_ingestion_source_payload,
 )
 from tests.e2e.utils import (
     get_admin_credentials,
@@ -262,29 +264,7 @@ def test_privilege_to_create_and_manage_ingestion_source():
     user_session = login_as(TEST_PRIVILEGES_USER_EMAIL, "user")
 
     # Verify new user can't create ingestion source
-    create_ingestion_source = {
-        "query": """mutation createIngestionSource($input: UpdateIngestionSourceInput!) {\n
-            createIngestionSource(input: $input)\n}""",
-        "variables": {
-            "input": {
-                "type": "snowflake",
-                "name": "test",
-                "config": {
-                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
-                    \"account_id\":null,
-                    \"include_table_lineage\":true,
-                    \"include_view_lineage\":true,
-                    \"include_tables\":true,
-                    \"include_views\":true,
-                    \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
-                    \"stateful_ingestion\":{\"enabled\":true}}}}""",
-                    "executorId": "default",
-                    "debugMode": False,
-                    "extraArgs": [],
-                },
-            }
-        },
-    }
+    create_ingestion_source = create_ingestion_source_payload()
 
     _ensure_cant_perform_action(
         user_session, create_ingestion_source, "createIngestionSource"
@@ -301,30 +281,7 @@ def test_privilege_to_create_and_manage_ingestion_source():
     )
 
     # Edit ingestion source
-    update_ingestion_source = {
-        "query": """mutation updateIngestionSource($urn: String!, $input: UpdateIngestionSourceInput!) {\n
-            updateIngestionSource(urn: $urn, input: $input)\n}""",
-        "variables": {
-            "urn": ingestion_source_urn,
-            "input": {
-                "type": "snowflake",
-                "name": "test updated",
-                "config": {
-                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
-                                 \"account_id\":null,
-                                 \"include_table_lineage\":true,
-                                 \"include_view_lineage\":true,
-                                 \"include_tables\":true,
-                                 \"include_views\":true,
-                                 \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
-                                 \"stateful_ingestion\":{\"enabled\":true}}}}""",
-                    "executorId": "default",
-                    "debugMode": False,
-                    "extraArgs": [],
-                },
-            },
-        },
-    }
+    update_ingestion_source = update_ingestion_source_payload(ingestion_source_urn)
 
     update_ingestion_success = user_session.post(
         f"{get_frontend_url()}/api/v2/graphql", json=update_ingestion_source

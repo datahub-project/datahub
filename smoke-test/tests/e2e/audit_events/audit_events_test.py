@@ -6,6 +6,10 @@ from typing import Dict, List, Set
 import pytest
 
 from datahub.cli import cli_utils
+from tests.e2e.privileges.utils import (
+    create_ingestion_source_payload,
+    update_ingestion_source_payload,
+)
 from tests.e2e.tokens.token_utils import (
     assert_graphql_mutation_succeeded,
     removeUser,
@@ -338,59 +342,14 @@ def test_policy_events(auth_session):
 
 def test_ingestion_source_events(auth_session):
     user_session = auth_session
-    json = {
-        "query": """mutation createIngestionSource($input: UpdateIngestionSourceInput!) {\n
-            createIngestionSource(input: $input)\n}""",
-        "variables": {
-            "input": {
-                "type": "snowflake",
-                "name": "test",
-                "config": {
-                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
-                    \"account_id\":null,
-                    \"include_table_lineage\":true,
-                    \"include_view_lineage\":true,
-                    \"include_tables\":true,
-                    \"include_views\":true,
-                    \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
-                    \"stateful_ingestion\":{\"enabled\":true}}}}""",
-                    "executorId": "default",
-                    "debugMode": False,
-                    "extraArgs": [],
-                },
-            }
-        },
-    }
+    json = create_ingestion_source_payload()
     response = user_session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
     response.raise_for_status()
     res_data = response.json()
     assert res_data["data"]["createIngestionSource"]
     ingestion_source_urn = res_data["data"]["createIngestionSource"]
 
-    json = {
-        "query": """mutation updateIngestionSource($urn: String!, $input: UpdateIngestionSourceInput!) {\n
-            updateIngestionSource(urn: $urn, input: $input)\n}""",
-        "variables": {
-            "urn": ingestion_source_urn,
-            "input": {
-                "type": "snowflake",
-                "name": "test updated",
-                "config": {
-                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
-                                 \"account_id\":null,
-                                 \"include_table_lineage\":true,
-                                 \"include_view_lineage\":true,
-                                 \"include_tables\":true,
-                                 \"include_views\":true,
-                                 \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
-                                 \"stateful_ingestion\":{\"enabled\":true}}}}""",
-                    "executorId": "default",
-                    "debugMode": False,
-                    "extraArgs": [],
-                },
-            },
-        },
-    }
+    json = update_ingestion_source_payload(ingestion_source_urn)
     response = user_session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
     response.raise_for_status()
     res_data = response.json()
