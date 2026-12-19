@@ -22,7 +22,9 @@ def build_kafka_connection_claims(
     """One claim per broker: the bootstrap servers this recipe lists and every broker
     the cluster advertises. A producer or consumer job may list any of them, and looks
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
-    addresses = [a.strip() for a in config.connection.bootstrap.split(",")]
+    addresses = [
+        _bootstrap_address(a.strip()) for a in config.connection.bootstrap.split(",")
+    ]
     addresses.extend(
         _broker_address(broker.host, broker.port)
         for broker in metadata.brokers.values()
@@ -67,3 +69,13 @@ def _broker_address(host: Optional[str], port: int) -> str:
     if ":" in host and not host.startswith("["):
         return f"[{host}]:{port}"
     return f"{host}:{port}"
+
+
+def _bootstrap_address(entry: str) -> str:
+    """A bootstrap entry as the recipe's config reads it: an unbracketed IPv6 host is
+    split from its port at the last colon (validate_host_port), then bracketed."""
+    if entry.count(":") > 1 and not entry.startswith("["):
+        host, port = entry.rsplit(":", 1)
+        if port.isdigit():
+            return _broker_address(host, int(port))
+    return entry
