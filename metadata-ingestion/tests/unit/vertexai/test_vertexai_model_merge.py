@@ -1,4 +1,3 @@
-from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from unittest.mock import MagicMock, patch
 
@@ -31,7 +30,6 @@ from datahub.metadata.schema_classes import (
     _Aspect,
 )
 from tests.integration.vertexai.mock_vertexai import (
-    MOCK_UPDATE_TIME,
     StoredAspectsGraph,
     datahub_http_error,
     gen_mock_model,
@@ -356,25 +354,6 @@ def test_error_in_the_connector_during_the_read_keeps_the_unexpected_error_handl
     assert [f.title for f in source.report.failures] == [UNEXPECTED_ERROR_TITLE]
 
 
-@pytest.mark.parametrize("read_fails", [False, True])
-def test_saved_time_moves_only_after_the_stored_links_are_read(
-    read_fails: bool,
-) -> None:
-    graph = StoredAspectsGraph()
-    if read_fails:
-        graph.read_error = requests.exceptions.ConnectionError("DataHub is down")
-    source = _source(graph)
-    saved = MagicMock()
-
-    with (
-        patch.object(source.state_handler, "get_last_update_time", return_value=1),
-        patch.object(source.state_handler, "update_resource_timestamp", saved),
-    ):
-        _run_step(source)
-
-    assert saved.called is not read_fails
-
-
 def test_a_full_write_with_no_tracked_links_keeps_the_stored_ones() -> None:
     graph = StoredAspectsGraph()
     source = _source(graph)
@@ -436,35 +415,6 @@ def test_model_step_lists_every_version_before_first_write() -> None:
     assert call_log.count("list_model_versions") == 3
     last_listing = max(i for i, c in enumerate(call_log) if c == "list_model_versions")
     assert call_log.index("write") > last_listing
-
-
-def test_a_saved_model_time_stops_the_listing_at_the_first_older_model() -> None:
-    source = _source(StoredAspectsGraph())
-    extractor = source.model_extractor
-    newer, older = gen_mock_model(1), gen_mock_model(2)
-    newer.gca_resource.update_time = MOCK_UPDATE_TIME + timedelta(days=1)
-    saved = int((MOCK_UPDATE_TIME + timedelta(hours=1)).timestamp() * 1000)
-    listed: List[str] = []
-
-    def list_versions(
-        model: Any, *_args: object, **_kw: object
-    ) -> List[LabelledVersion]:
-        listed.append(model.name)
-        return _labelled([gen_mock_model_version(model)])
-
-    # Newest first, as the model listing orders them.
-    with (
-        patch.object(extractor, "_list_models", return_value=[newer, older]),
-        patch(
-            f"{_MODEL_MODULE}.list_labelled_model_versions", side_effect=list_versions
-        ),
-        patch.object(source.state_handler, "get_last_update_time", return_value=saved),
-    ):
-        written = aspects_by_urn(list(extractor.get_model_workunits()))
-
-    assert listed == [newer.name]
-    assert _urns(source, 1)["model"] in written
-    assert _urns(source, 2)["model"] not in written
 
 
 def test_stored_aspects_read_in_one_batched_read() -> None:

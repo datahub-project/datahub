@@ -1547,8 +1547,6 @@ def test_model_update_time_read_from_listed_message(gapic_spy: MagicMock) -> Non
     with (
         patch.object(extractor, "_list_models", return_value=[model]),
         patch.object(extractor, "_versions_to_write", return_value=[]),
-        patch.object(extractor.state_handler, "get_last_update_time", return_value=1),
-        patch.object(extractor.state_handler, "update_resource_timestamp"),
     ):
         groups = [
             wu.metadata.aspect

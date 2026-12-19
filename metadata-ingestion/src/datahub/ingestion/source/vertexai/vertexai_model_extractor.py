@@ -129,8 +129,6 @@ class _PlannedModel:
 @dataclass
 class _ModelPlan:
     writes: List[_PlannedModel]
-    # The newest update time seen, kept for the saved time once the read is done.
-    newest_update_millis: Optional[int] = None
 
 
 def _merged_job_links(
@@ -294,21 +292,12 @@ class VertexAIModelExtractor:
 
     def get_model_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Fetching Models from Vertex AI")
-        last_checkpoint_millis = self.state_handler.get_last_update_time(
-            ResourceTypes.MODEL
-        )
-        if last_checkpoint_millis:
-            log_checkpoint_time(last_checkpoint_millis, "Model")
 
         # Every version is listed before the first write, so that the links DataHub
         # stores for all of them are read in one batched read. A failed read
         # raises, and nothing has been written or checkpointed by then.
-        planned = self._plan_model_writes(last_checkpoint_millis)
+        planned = self._plan_model_writes()
         self._stored_aspects = self._read_stored_aspects(self._urns_to_merge(planned))
-        if planned.newest_update_millis is not None:
-            self.state_handler.update_resource_timestamp(
-                ResourceTypes.MODEL, planned.newest_update_millis
-            )
 
         total_versions = 0
         for entry in planned.writes:
@@ -333,23 +322,14 @@ class VertexAIModelExtractor:
                 f"Finished processing {total_versions} model versions from Vertex AI"
             )
 
-    def _plan_model_writes(self, last_checkpoint_millis: Optional[int]) -> _ModelPlan:
+    def _plan_model_writes(self) -> _ModelPlan:
+        # Every model is read in every run: a model left out would be neither
+        # written nor kept, and the task runs naming it would lose their links.
         plan = _ModelPlan(writes=[])
         for model_idx, model in enumerate(self._list_models(), start=1):
             self.model_usage_tracker.learn_project_number(
                 project_number_from_resource_name(model.resource_name)
             )
-            if last_checkpoint_millis:
-                update_millis = int(model.gca_resource.update_time.timestamp() * 1000)
-                if update_millis <= last_checkpoint_millis:
-                    logger.info(
-                        f"Reached checkpoint timestamp for Models, stopping early (processed {model_idx - 1} new models)"
-                    )
-                    break
-                plan.newest_update_millis = max(
-                    plan.newest_update_millis or 0, update_millis
-                )
-
             if not self.config.model_name_pattern.allowed(model.display_name or ""):
                 continue
 

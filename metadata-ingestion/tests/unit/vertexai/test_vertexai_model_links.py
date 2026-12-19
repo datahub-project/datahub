@@ -38,6 +38,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINKS_LOST_ON_STOP,
     REFUSALS_BEFORE_STOP,
     DetailCalls,
+    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
     VertexAIModelExtractor,
@@ -56,6 +57,10 @@ from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import DetailReader, DetailResult
+from datahub.ingestion.source.vertexai.vertexai_state import (
+    VertexAICheckpointState,
+    VertexAIStateHandler,
+)
 from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
 )
@@ -65,6 +70,7 @@ from datahub.metadata.schema_classes import (
     MLModelPropertiesClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    MOCK_UPDATE_TIME,
     PIPELINE_TASKS_FIXTURE_DIR,
     OnePagePager,
     StoredAspectsGraph,
@@ -639,6 +645,22 @@ def test_no_producer_pick_keeps_the_stored_source_run(
 
     assert written[_version_urn(version_id)].trainingJobs == [_OLD_STEP]
     assert getattr(source.report, counter) == 1
+
+
+def test_a_model_checkpoint_between_two_runs_leaves_every_model_written() -> None:
+    # The second run starts from a saved model time no later than the model's own,
+    # as a run that saved one would leave; it still lists and writes the model, so
+    # a task run can link the version.
+    saved = {ResourceTypes.MODEL: int(MOCK_UPDATE_TIME.timestamp() * 1000)}
+    for times in ({}, saved):
+        source = _links_source()
+        with patch.object(
+            VertexAIStateHandler,
+            "get_last_checkpoint_state",
+            return_value=VertexAICheckpointState(last_update_times=times),
+        ):
+            _write_models(source, [_links_model(["1"])])
+        assert ("4242", "1") in source.model_usage_tracker.scope.written_versions
 
 
 def test_version_denied_by_model_name_pattern_is_not_recorded_written() -> None:
