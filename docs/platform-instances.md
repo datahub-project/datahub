@@ -246,35 +246,37 @@ the producing and consuming pipelines with the same CLI version to clear it.
   again. Hard-delete it to let the next run claim the address anew.
 
 A claim written by hand (origin `MANUAL`) takes precedence over claims made by connectors: a
-connector's claim never replaces it, even a retired one. Write one with the Python SDK, which
+connector's claim never replaces it, even a retired one. Make one with the Python SDK, which
 computes the connection's key the way connectors do:
 
 ```python
-from datahub.emitter.mce_builder import make_dataplatform_instance_urn
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.connection_registry.claims import ConnectionClaim
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import get_default_graph
-from datahub.metadata.schema_classes import (
-    DataPlatformConnectionClaimOriginClass,
-    DataPlatformConnectionInfoClass,
-)
 
 key = make_connection_key("db.example.com:5432", platform="postgres")
 assert key is not None
 with get_default_graph() as graph:
-    graph.emit(
-        MetadataChangeProposalWrapper(
-            entityUrn=key.urn,
-            aspect=DataPlatformConnectionInfoClass(
-                platform=key.platform_urn,
-                connectionNamespace=key.namespace,
-                instance=make_dataplatform_instance_urn("postgres", "core"),
-                env="PROD",
-                origin=DataPlatformConnectionClaimOriginClass.MANUAL,
-            ),
-        )
+    outcome = graph.claim_platform_instance_manually(
+        ConnectionClaim(key=key, instance="core", env="PROD")
     )
 ```
+
+`graph.unclaim_platform_instance(key.urn)` hands a manual claim back to the recipes that ingest
+the server, or deletes it when none does.
+
+### Who writes claims
+
+DataHub decides and writes every claim. A connector reports what its run read to
+`POST /openapi/v3/platform-instances/runs`, and DataHub applies the rules above and answers with
+what it did, which the run report shows. Writing the `dataPlatformConnectionInfo` aspect directly
+is refused, so no client can store a claim that breaks these rules.
+
+- Reporting a run needs the **Edit Entity** privilege on each connection it claims or releases, or
+  **Create Entity** for one with no claim yet. Grant them on the `dataPlatformConnection` entity
+  type to the ingestion token.
+- A manual claim and `unclaim` need **Manage Metadata Ingestion**: a manual claim overrides what
+  every recipe says about a server.
 
 ### Known limitations
 
@@ -288,8 +290,6 @@ with get_default_graph() as graph:
 - **Local addresses are not claimed.** A source connecting through `localhost` or a loopback IP
   claims nothing for it, because that address means a different server on every machine. The run
   report warns about it.
-- **A manual claim needs no extra privilege.** Anyone who may edit a `dataPlatformConnection` entity
-  can write a `MANUAL` claim and so outrank connectors.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
   seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
   consumer on its next run.
