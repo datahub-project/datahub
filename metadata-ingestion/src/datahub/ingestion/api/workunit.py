@@ -169,6 +169,7 @@ class MetadataWorkUnit(WorkUnit):
                 id=self.id,
                 mcp=mcpw,
                 treat_errors_as_warnings=self.treat_errors_as_warnings,
+                is_primary_source=self.is_primary_source,
             )
             for mcpw in mcps_from_mce(self.metadata)
         ]

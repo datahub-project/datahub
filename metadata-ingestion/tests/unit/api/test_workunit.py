@@ -133,3 +133,19 @@ def test_get_json_patch_aspect():
         entityUrn="urn:li:dataset:asdf", aspect=UpstreamLineageClass(upstreams=[])
     ).as_workunit()
     assert wu.get_json_patch_aspect(UpstreamLineageClass) is None
+
+
+def test_decompose_mce_into_mcps_keeps_is_primary_source():
+    urn = "urn:li:dataset:(urn:li:dataPlatform:databricks,catalog.schema.table,PROD)"
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=urn,
+            aspects=[StatusClass(removed=False), UpstreamLineageClass(upstreams=[])],
+        ),
+    )
+    wu = MetadataWorkUnit(id="mce-test", mce=mce, is_primary_source=False)
+
+    result = list(wu.decompose_mce_into_mcps())
+
+    assert result
+    assert all(not decomposed.is_primary_source for decomposed in result)

@@ -29,6 +29,7 @@ def convert_upstream_lineage_to_patch(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
+    is_primary_source: bool = True,
 ) -> MetadataWorkUnit:
     patch_builder = DatasetPatchBuilder(urn, system_metadata)
     for upstream in aspect.upstreams:
@@ -36,7 +37,11 @@ def convert_upstream_lineage_to_patch(
     for fine_upstream in aspect.fineGrainedLineages or []:
         patch_builder.add_fine_grained_lineage(fine_upstream)
     mcp = next(iter(patch_builder.build()))
-    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+    return MetadataWorkUnit(
+        id=MetadataWorkUnit.generate_workunit_id(mcp),
+        mcp_raw=mcp,
+        is_primary_source=is_primary_source,
+    )
 
 
 def datajob_lineage_is_empty(aspect: DataJobInputOutputClass) -> bool:
@@ -77,6 +82,7 @@ def convert_datajob_input_output_to_patch(
     urn: str,
     aspect: DataJobInputOutputClass,
     system_metadata: Optional[SystemMetadataClass],
+    is_primary_source: bool = True,
 ) -> DataJobLineagePatch:
     """Convert a full dataJobInputOutput aspect into additive patches.
 
@@ -140,7 +146,11 @@ def convert_datajob_input_output_to_patch(
 
     return DataJobLineagePatch(
         workunits=[
-            MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+            MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                is_primary_source=is_primary_source,
+            )
             for mcp in patch_builder.build()
         ],
         skipped=skipped,
@@ -148,7 +158,10 @@ def convert_datajob_input_output_to_patch(
 
 
 def convert_chart_info_to_patch(
-    urn: str, aspect: ChartInfoClass, system_metadata: Optional[SystemMetadataClass]
+    urn: str,
+    aspect: ChartInfoClass,
+    system_metadata: Optional[SystemMetadataClass],
+    is_primary_source: bool = True,
 ) -> Optional[MetadataWorkUnit]:
     patch_builder = ChartPatchBuilder(urn, system_metadata)
 
@@ -174,7 +187,9 @@ def convert_chart_info_to_patch(
     if values:
         mcp = next(iter(values))
         return MetadataWorkUnit(
-            id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
+            id=MetadataWorkUnit.generate_workunit_id(mcp),
+            mcp_raw=mcp,
+            is_primary_source=is_primary_source,
         )
     return None
 
@@ -232,7 +247,10 @@ def dashboard_info_patch_builder(
 
 
 def convert_dashboard_info_to_patch(
-    urn: str, aspect: DashboardInfoClass, system_metadata: Optional[SystemMetadataClass]
+    urn: str,
+    aspect: DashboardInfoClass,
+    system_metadata: Optional[SystemMetadataClass],
+    is_primary_source: bool = True,
 ) -> Optional[MetadataWorkUnit]:
     values = dashboard_info_patch_builder(urn, aspect, system_metadata).build()
 
@@ -242,7 +260,9 @@ def convert_dashboard_info_to_patch(
         )
         mcp = next(iter(values))
         return MetadataWorkUnit(
-            id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
+            id=MetadataWorkUnit.generate_workunit_id(mcp),
+            mcp_raw=mcp,
+            is_primary_source=is_primary_source,
         )
     return None
 

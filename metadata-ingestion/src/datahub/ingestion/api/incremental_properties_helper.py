@@ -18,10 +18,15 @@ def convert_dataset_properties_to_patch(
     urn: str,
     aspect: DatasetPropertiesClass,
     system_metadata: Optional[SystemMetadataClass],
+    is_primary_source: bool = True,
 ) -> MetadataWorkUnit:
     patch_builder = create_dataset_props_patch_builder(urn, aspect, system_metadata)
     mcp = next(iter(patch_builder.build()))
-    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+    return MetadataWorkUnit(
+        id=MetadataWorkUnit.generate_workunit_id(mcp),
+        mcp_raw=mcp,
+        is_primary_source=is_primary_source,
+    )
 
 
 # TODO: Use this in SQLCommonConfig. Currently only used in snowflake

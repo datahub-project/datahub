@@ -46,7 +46,10 @@ class AutoIncrementalPropertiesProcessor(
 
                 if properties_aspect:
                     yield convert_dataset_properties_to_patch(
-                        urn, properties_aspect, wu.metadata.systemMetadata
+                        urn,
+                        properties_aspect,
+                        wu.metadata.systemMetadata,
+                        is_primary_source=wu.is_primary_source,
                     )
             elif isinstance(wu.metadata, MetadataChangeProposalWrapper) and isinstance(
                 wu.metadata.aspect, DatasetPropertiesClass
@@ -54,7 +57,10 @@ class AutoIncrementalPropertiesProcessor(
                 properties_aspect = wu.metadata.aspect
                 if properties_aspect:
                     yield convert_dataset_properties_to_patch(
-                        urn, properties_aspect, wu.metadata.systemMetadata
+                        urn,
+                        properties_aspect,
+                        wu.metadata.systemMetadata,
+                        is_primary_source=wu.is_primary_source,
                     )
             else:
                 yield wu

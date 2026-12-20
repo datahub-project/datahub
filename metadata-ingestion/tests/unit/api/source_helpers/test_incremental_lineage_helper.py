@@ -320,3 +320,19 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
             ),
         ):
             convert_dashboard_info_to_patch(self.urn, self.aspect, self.system_metadata)
+
+
+def test_non_primary_lineage_keeps_flag_after_patch_conversion():
+    """A non-primary lineage workunit must stay non-primary after conversion,
+    or stale entity removal will claim the referenced entity for this source."""
+    urn = make_dataset_urn(platform, "downstream")
+    wu = MetadataChangeProposalWrapper(
+        entityUrn=urn,
+        aspect=make_lineage_aspect("downstream", ["upstream"]),
+    ).as_workunit(is_primary_source=False)
+
+    processor = AutoIncrementalLineageProcessor(mock.MagicMock())
+    result = list(processor.process([wu]))
+
+    assert len(result) == 1
+    assert result[0].is_primary_source is False

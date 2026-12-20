@@ -46,7 +46,10 @@ class AutoIncrementalLineageProcessor(
 
                 if lineage_aspect and lineage_aspect.upstreams:
                     yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
+                        urn,
+                        lineage_aspect,
+                        wu.metadata.systemMetadata,
+                        is_primary_source=wu.is_primary_source,
                     )
             elif isinstance(wu.metadata, MetadataChangeProposalWrapper) and isinstance(
                 wu.metadata.aspect, UpstreamLineageClass
@@ -54,7 +57,10 @@ class AutoIncrementalLineageProcessor(
                 lineage_aspect = wu.metadata.aspect
                 if lineage_aspect.upstreams:
                     yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
+                        urn,
+                        lineage_aspect,
+                        wu.metadata.systemMetadata,
+                        is_primary_source=wu.is_primary_source,
                     )
             else:
                 yield wu
