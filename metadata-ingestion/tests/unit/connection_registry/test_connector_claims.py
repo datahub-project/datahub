@@ -332,6 +332,59 @@ def test_kafka_claims_a_seed_after_a_comma_and_space() -> None:
     assert report.claims_incomplete is None
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        "\tother.internal:9092",  # librdkafka skips only ASCII spaces after a comma
+        "other.internal:\uff19\uff10\uff19\uff12",  # non-ASCII digits: port 0
+        "other.internal:0",  # an explicit port 0 is not the default
+        "other.internal:65536",
+    ],
+)
+def test_kafka_drops_a_seed_the_client_does_not_connect_to(other: str) -> None:
+    report = ConnectionClaimReport()
+    config = _kafka_config_with({"bootstrap.servers": f"good.internal:9092,{other}"})
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://good.internal:9092"]
+    assert report.claims_incomplete is not None
+
+
+def test_kafka_stops_at_a_seed_whose_protocol_the_consumer_does_not_use() -> None:
+    # librdkafka stops reading the list at such an entry, so the seeds after it are
+    # never tried and must not be claimed with the cluster's fingerprint.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {
+            "bootstrap.servers": "good.internal:9092,SSL://bad.internal:9092,other.internal:9092"
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://good.internal:9092"]
+    assert report.claims_incomplete is not None
+
+
+def test_kafka_reads_a_seed_whose_protocol_the_consumer_uses() -> None:
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {
+            "bootstrap.servers": "SASL_SSL://good.internal:9093,other.internal:9093",
+            "security.protocol": "sasl_ssl",
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == [
+        "kafka://good.internal:9093",
+        "kafka://other.internal:9093",
+    ]
+    assert report.claims_incomplete is None
+
+
 def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
     # A broker the run cannot key is a key it did not present: releasing on this run
     # would take that broker's claim away from the cluster.

@@ -32,8 +32,22 @@ def build_kafka_connection_claims(
     """One claim per broker: the bootstrap servers this recipe lists and every broker
     the cluster advertises. A producer or consumer job may list any of them, and looks
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
+    settings = kafka_consumer_settings(config.connection)
+    protocol = str(settings.get("security.protocol", "plaintext")).lower()
     addresses = []
     for entry in _effective_bootstrap(config).split(","):
+        scheme, sep, rest = entry.lstrip(" ").partition("://")
+        if sep:
+            if scheme.lower() != protocol:
+                # librdkafka stops reading the list here, so the seeds after this
+                # one are never tried and their keys are not this run's to claim.
+                report.claims_incomplete = report.claims_incomplete or (
+                    f"The bootstrap entry {entry.strip()!r} names a protocol the "
+                    "consumer does not use, so the entries after it were not "
+                    "claimed and no claim was released."
+                )
+                break
+            entry = rest
         address = _bootstrap_address(entry)
         if address is None:
             # Not presenting this seed's key would release its claim on this run.
@@ -108,5 +122,5 @@ def _bootstrap_address(entry: str) -> Optional[str]:
     except ValueError:
         return None
     if ":" in host:
-        return _broker_address(host, port or KAFKA_DEFAULT_PORT)
+        return _broker_address(host, KAFKA_DEFAULT_PORT if port is None else port)
     return host if port is None else f"{host}:{port}"
