@@ -151,7 +151,11 @@ def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
     or ``[ipv6]:port``, and an unbracketed entry with several colons as one IPv6 host
     on the default port. Raises ValueError for an entry the client can't read, so
     validation and connection claims agree on which server an entry names."""
-    entry = entry.strip()
+    # librdkafka skips spaces before an entry ("a:9092, b:9092") but keeps any after
+    # it, so a host or port with whitespace left in it names no server we can claim.
+    entry = entry.lstrip()
+    if any(c.isspace() for c in entry):
+        raise ValueError(f"whitespace inside or after the entry, found {entry!r}")
     if entry.startswith("["):
         host, bracket, rest = entry[1:].partition("]")
         if not bracket:

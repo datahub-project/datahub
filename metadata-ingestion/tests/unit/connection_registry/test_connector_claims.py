@@ -303,6 +303,35 @@ def test_kafka_drops_a_seed_with_an_empty_port() -> None:
     assert report.claims_incomplete is not None
 
 
+def test_kafka_drops_a_seed_with_whitespace_the_client_keeps() -> None:
+    # librdkafka skips spaces before an entry but keeps them after the host or port,
+    # so "b2.internal:9092 " is not the server b2.internal:9092.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {"bootstrap.servers": "valid-seed:9092, b2.internal:9092 ,b3.internal :9092"}
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://valid-seed:9092"]
+    assert report.claims_incomplete is not None
+
+
+def test_kafka_claims_a_seed_after_a_comma_and_space() -> None:
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {"bootstrap.servers": "b1.internal:9092, b2.internal:9092"}
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == [
+        "kafka://b1.internal:9092",
+        "kafka://b2.internal:9092",
+    ]
+    assert report.claims_incomplete is None
+
+
 def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
     # A broker the run cannot key is a key it did not present: releasing on this run
     # would take that broker's claim away from the cluster.
