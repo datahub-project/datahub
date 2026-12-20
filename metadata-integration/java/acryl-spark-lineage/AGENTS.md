@@ -247,8 +247,7 @@ generally wants both.
 trimmers run _before_ DataHub's path handling, so with a DataHub path-trimming mechanism configured
 they double-transform names and can break patterns that reference partition segments. Therefore the
 plugin **disables the OpenLineage trimmers when DataHub already does its own path trimming** — i.e.
-when a `path_spec_list` or a `file_partition_regexp` (or its alias `remove_partition_pattern`) is
-set — and otherwise leaves them on (upstream
+when a `path_spec_list` or a `file_partition_regexp` is set — and otherwise leaves them on (upstream
 default). Override explicitly with `spark.datahub.metadata.dataset.openLineageTrimmersEnabled`
 (`true` forces them on, `false` forces them off); a directly-set
 `spark.openlineage.dataset.disabledTrimmers` always wins.
