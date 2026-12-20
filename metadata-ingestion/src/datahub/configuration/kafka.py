@@ -151,9 +151,10 @@ def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
     or ``[ipv6]:port``, and an unbracketed entry with several colons as one IPv6 host
     on the default port. Raises ValueError for an entry the client can't read, so
     validation and connection claims agree on which server an entry names."""
-    # librdkafka skips spaces before an entry ("a:9092, b:9092") but keeps any after
-    # it, so a host or port with whitespace left in it names no server we can claim.
-    entry = entry.lstrip()
+    # librdkafka skips ASCII spaces before an entry ("a:9092, b:9092") and keeps any
+    # other whitespace, so a host or port with whitespace left in it names no server
+    # we can claim.
+    entry = entry.lstrip(" ")
     if any(c.isspace() for c in entry):
         raise ValueError(f"whitespace inside or after the entry, found {entry!r}")
     if entry.startswith("["):
@@ -163,9 +164,9 @@ def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
         ipaddress.IPv6Address(host)
         if not rest:
             return host, None
-        if not rest.startswith(":") or not rest[1:].isdigit():
-            raise ValueError(f"port must be all digits, found {rest[1:]}")
-        return host, int(rest[1:])
+        if not rest.startswith(":"):
+            raise ValueError(f"expected :port after the bracket, found {rest}")
+        return host, _port(rest[1:])
     if entry.count(":") > 1:
         ipaddress.IPv6Address(entry)
         return entry, None
@@ -174,10 +175,16 @@ def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
         raise ValueError(f"host contains bad characters, found {host}")
     if not colon:
         return host, None
-    # librdkafka reads an empty port as port 0, not the default.
-    if not port.isdigit():
-        raise ValueError(f"port must be all digits, found {port}")
-    return host, int(port)
+    return host, _port(port)
+
+
+def _port(port: str) -> int:
+    """An explicit port as librdkafka reads it: ASCII digits only. Anything else,
+    including an empty port, reads as port 0, which no broker listens on, so it is
+    rejected rather than taken as the default."""
+    if not (port.isascii() and port.isdigit()) or not 1 <= int(port) <= 65535:
+        raise ValueError(f"port must be 1-65535 in ASCII digits, found {port!r}")
+    return int(port)
 
 
 def _is_ipv6_bootstrap_entry(entry: str) -> bool:
