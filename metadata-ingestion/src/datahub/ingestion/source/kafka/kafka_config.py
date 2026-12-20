@@ -1,5 +1,5 @@
 import warnings
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from pydantic import (
     Field,
@@ -479,3 +479,16 @@ class KafkaSourceConfig(
         from datahub.ingestion.source.kafka.kafka_probe import KafkaMetadataProbe
 
         return KafkaMetadataProbe
+
+
+def kafka_consumer_settings(
+    connection: KafkaConsumerConnectionConfig,
+) -> Dict[str, Any]:
+    """The settings the source's consumer is built with, in the order it sets them."""
+    return {
+        "group.id": "datahub-kafka-ingestion",
+        "bootstrap.servers": connection.bootstrap,
+        "auto.offset.reset": "earliest",
+        "enable.auto.commit": False,
+        **connection.consumer_config,
+    }

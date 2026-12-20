@@ -11,6 +11,7 @@ from datahub.configuration.env_vars import (
     get_kafka_schema_registry_url,
 )
 from datahub.configuration.kafka_consumer_config import KafkaOAuthCallbackResolver
+from datahub.configuration.validate_host_port import validate_host_port
 
 
 def _get_schema_registry_url() -> str:
@@ -75,7 +76,13 @@ class _KafkaConnectionConfig(ConfigModel):
     @classmethod
     def bootstrap_host_colon_port_comma(cls, val: str) -> str:
         for entry in val.split(","):
-            parse_kafka_bootstrap_entry(entry)
+            # The sink, the emitter, Actions and Airflow share this validator, so it
+            # keeps accepting what it accepted before and adds the IPv6 forms the
+            # client reads. Connection claims parse strictly and drop the rest.
+            try:
+                validate_host_port(entry)
+            except AssertionError:
+                parse_kafka_bootstrap_entry(entry)
         return val
 
 
