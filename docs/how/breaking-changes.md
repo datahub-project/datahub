@@ -40,7 +40,9 @@ or `athena` only while its claim resolves, and otherwise keeps the ARN as its pl
 That can go back. When the claim stops resolving (recipes on a different server disagree, the claim
 is withdrawn, or the OpenLineage endpoint's token can no longer read it), the next run writes the
 dataset under the ARN platform again and, by default, replaces the job's edges with edges to that
-placeholder. A dispute on a claim that already resolved does not switch it back. The opt-outs below
+placeholder. A recipe on the same server that disagrees does not switch it back: an established,
+active claim keeps resolving. Two disputes do: a disagreeing recipe whose server shares no
+fingerprint with the claim's, and a disputed claim that is no longer active. The opt-outs below
 keep the old URNs throughout.
 
 **What to do:** nothing, to take the new behavior. To keep the old one, set
