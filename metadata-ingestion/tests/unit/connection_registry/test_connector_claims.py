@@ -290,16 +290,52 @@ def test_kafka_drops_a_seed_the_client_cannot_read_and_keeps_the_rest() -> None:
     assert report.claims_incomplete is not None
 
 
-def test_kafka_drops_a_seed_with_an_empty_port() -> None:
+def test_kafka_does_not_claim_broker_9092_for_an_empty_port() -> None:
     # librdkafka reads "broker:" as port 0 and fails to connect, so the run's
     # fingerprint is valid-seed's cluster: claiming broker:9092 would name a server
-    # the run never reached.
+    # the run never reached. The entry also ends the list the claims read.
     report = ConnectionClaimReport()
     config = _kafka_config_with({"bootstrap.servers": "broker:,valid-seed:9092"})
 
     claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
 
-    assert [c.key.namespace for c in claims] == ["kafka://valid-seed:9092"]
+    assert claims == []
+    assert report.claims_incomplete is not None
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "broker:,other.internal:9092",  # a seed the parser rejects
+        "PLAINTEXT:// other.internal:9092",  # a space after a matching prefix
+        "bad\x00:9092,other.internal:9092",  # librdkafka ignores what follows a NUL
+    ],
+)
+def test_kafka_claims_nothing_after_a_seed_not_in_the_strict_form(rest: str) -> None:
+    # Claims read only the strict form, so they can claim less than the client
+    # uses but never a server it reads differently or never adds.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with({"bootstrap.servers": f"good.internal:9092,{rest}"})
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://good.internal:9092"]
+    assert report.claims_incomplete is not None
+
+
+def test_kafka_reads_no_prefix_when_the_protocol_setting_is_not_a_plain_name() -> None:
+    # librdkafka trims the setting before comparing; the claims don't guess.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {
+            "bootstrap.servers": "good.internal:9092,PLAINTEXT://other.internal:9092",
+            "security.protocol": "plaintext\t",
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://good.internal:9092"]
     assert report.claims_incomplete is not None
 
 
