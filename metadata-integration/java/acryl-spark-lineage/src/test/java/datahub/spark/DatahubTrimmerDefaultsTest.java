@@ -49,6 +49,17 @@ public class DatahubTrimmerDefaultsTest {
   }
 
   @Test
+  public void disablesTrimmersWhenRemovePartitionPatternConfigured() {
+    SparkConf conf =
+        new SparkConf()
+            .set(DatahubSparkListener.DATAHUB_REMOVE_PARTITION_PATTERN_KEY, "/partition=\\d+");
+    DatahubSparkListener.configureDatasetTrimmers(conf);
+    assertEquals(
+        DatahubSparkListener.OL_DEFAULT_DISABLED_TRIMMERS,
+        conf.get(DatahubSparkListener.OL_DISABLED_TRIMMERS_KEY));
+  }
+
+  @Test
   public void explicitEnableKeepsTrimmersOnEvenWithPathSpec() {
     SparkConf conf =
         new SparkConf()
