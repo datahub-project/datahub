@@ -32,9 +32,20 @@ def build_kafka_connection_claims(
     """One claim per broker: the bootstrap servers this recipe lists and every broker
     the cluster advertises. A producer or consumer job may list any of them, and looks
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
-    protocol = _plain_protocol(kafka_consumer_settings(config.connection))
+    settings = kafka_consumer_settings(config.connection)
+    protocol = _plain_protocol(settings)
     addresses = []
-    for entry in _effective_bootstrap(config).split(","):
+    seeds = _effective_bootstrap(config).split(",")
+    altered = _seed_resolution_settings(settings)
+    if altered:
+        # The client may connect to another name for a seed, or skip one it can't
+        # resolve, so only the brokers the cluster advertises are claimed.
+        report.claims_incomplete = (
+            f"The consumer sets {altered}, so it may not connect to the bootstrap "
+            "entries as written: they were not claimed and no claim was released."
+        )
+        seeds = []
+    for entry in seeds:
         # librdkafka skips spaces between entries and empty entries.
         entry = entry.lstrip(" ")
         if not entry:
@@ -69,7 +80,9 @@ def build_kafka_connection_claims(
         )
     claims: Dict[str, ConnectionClaim] = {}
     for address in addresses:
-        key = make_connection_key(address, platform="kafka")
+        # A full namespace, so the shared normalizer reads the parsed host and port
+        # as they are (a host named "jdbc" is not a JDBC URL prefix).
+        key = make_connection_key(f"kafka://{address}", platform="kafka")
         if key is None:
             # Not presenting a broker's key would release its claim on this run.
             if not report.claims_incomplete:
@@ -118,6 +131,26 @@ def _plain_protocol(settings: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+# librdkafka settings that change which address a bootstrap entry connects to, with
+# the defaults under which an entry connects to the host it names.
+_SEED_RESOLUTION_DEFAULTS = {
+    "client.dns.lookup": "use_all_dns_ips",
+    "broker.address.family": "any",
+}
+
+# librdkafka keeps at most this many bytes of an entry's host:port.
+_MAX_ENTRY_BYTES = 255
+
+
+def _seed_resolution_settings(settings: Dict[str, Any]) -> str:
+    """The settings, as name=value, that change how bootstrap entries resolve."""
+    return ", ".join(
+        f"{name}={settings[name]}"
+        for name, default in _SEED_RESOLUTION_DEFAULTS.items()
+        if name in settings and str(settings[name]).lower() != default
+    )
+
+
 def _strict_bootstrap_address(entry: str, protocol: Optional[str]) -> Optional[str]:
     """The address an entry names in the strict form, or None: an optional prefix for
     the consumer's protocol, then host[:port] with no whitespace or control
@@ -129,6 +162,8 @@ def _strict_bootstrap_address(entry: str, protocol: Optional[str]) -> Optional[s
         if protocol is None or scheme.lower() != protocol:
             return None
         entry = rest
+    if len(entry.encode()) > _MAX_ENTRY_BYTES:
+        return None
     return _bootstrap_address(entry)
 
 

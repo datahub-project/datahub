@@ -421,6 +421,74 @@ def test_kafka_reads_a_seed_whose_protocol_the_consumer_uses() -> None:
     assert report.claims_incomplete is None
 
 
+def test_kafka_claims_a_broker_named_jdbc_under_its_own_name() -> None:
+    # The key is built from the parsed host and port, so the shared normalizer's
+    # jdbc: handling never reads "jdbc" as a URL prefix.
+    report = ConnectionClaimReport()
+    metadata = _cluster("Xk2qLmN0", _broker("jdbc", 9093))
+
+    claims = build_kafka_connection_claims(_kafka_config("jdbc:9092"), metadata, report)
+
+    assert sorted(c.key.namespace for c in claims) == [
+        "kafka://jdbc:9092",
+        "kafka://jdbc:9093",
+    ]
+
+
+def test_kafka_claims_nothing_after_a_seed_longer_than_the_client_reads() -> None:
+    # librdkafka cuts host:port at 255 bytes, so it would connect on another port.
+    report = ConnectionClaimReport()
+    long_host = "b" * 245 + ".internal"
+    config = _kafka_config_with(
+        {
+            "bootstrap.servers": f"good.internal:9092,{long_host}:19092,other.internal:9092"
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://good.internal:9092"]
+    assert report.claims_incomplete is not None
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"client.dns.lookup": "resolve_canonical_bootstrap_servers_only"},
+        {"broker.address.family": "v4"},
+    ],
+)
+def test_kafka_claims_no_seed_when_the_client_resolves_seeds_differently(
+    setting: Dict[str, str],
+) -> None:
+    # The client may connect to another name for a seed, or skip it, so only the
+    # brokers the cluster advertises are claimed.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with({"bootstrap.servers": "seed.internal:9092", **setting})
+    metadata = _cluster("Xk2qLmN0", _broker("b1.internal", 9092))
+
+    claims = build_kafka_connection_claims(config, metadata, report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://b1.internal:9092"]
+    assert report.claims_incomplete is not None
+
+
+def test_kafka_claims_seeds_with_the_default_resolution_settings() -> None:
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {
+            "bootstrap.servers": "seed.internal:9092",
+            "client.dns.lookup": "use_all_dns_ips",
+            "broker.address.family": "any",
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://seed.internal:9092"]
+    assert report.claims_incomplete is None
+
+
 def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
     # A broker the run cannot key is a key it did not present: releasing on this run
     # would take that broker's claim away from the cluster.
