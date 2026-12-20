@@ -290,6 +290,19 @@ def test_kafka_drops_a_seed_the_client_cannot_read_and_keeps_the_rest() -> None:
     assert report.claims_incomplete is not None
 
 
+def test_kafka_drops_a_seed_with_an_empty_port() -> None:
+    # librdkafka reads "broker:" as port 0 and fails to connect, so the run's
+    # fingerprint is valid-seed's cluster: claiming broker:9092 would name a server
+    # the run never reached.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with({"bootstrap.servers": "broker:,valid-seed:9092"})
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://valid-seed:9092"]
+    assert report.claims_incomplete is not None
+
+
 def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
     # A broker the run cannot key is a key it did not present: releasing on this run
     # would take that broker's claim away from the cluster.

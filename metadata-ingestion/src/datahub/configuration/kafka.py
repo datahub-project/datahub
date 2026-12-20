@@ -82,7 +82,8 @@ class _KafkaConnectionConfig(ConfigModel):
             try:
                 validate_host_port(entry)
             except AssertionError:
-                parse_kafka_bootstrap_entry(entry)
+                if not _is_ipv6_bootstrap_entry(entry):
+                    raise
         return val
 
 
@@ -164,11 +165,24 @@ def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
     if entry.count(":") > 1:
         ipaddress.IPv6Address(entry)
         return entry, None
-    host, _, port = entry.partition(":")
+    host, colon, port = entry.partition(":")
     if not _HOSTNAME.match(host):
         raise ValueError(f"host contains bad characters, found {host}")
-    if not port:
+    if not colon:
         return host, None
+    # librdkafka reads an empty port as port 0, not the default.
     if not port.isdigit():
         raise ValueError(f"port must be all digits, found {port}")
     return host, int(port)
+
+
+def _is_ipv6_bootstrap_entry(entry: str) -> bool:
+    """``[ipv6]``, ``[ipv6]:port`` or a bare IPv6 host, written with no spaces: the
+    forms the Kafka client reads that the older host:port check rejects."""
+    if entry != entry.strip() or not (entry.startswith("[") or entry.count(":") > 1):
+        return False
+    try:
+        parse_kafka_bootstrap_entry(entry)
+    except ValueError:
+        return False
+    return True

@@ -30,6 +30,12 @@ def test_bootstrap_accepts_what_the_kafka_client_reads(bootstrap: str) -> None:
         "broker1:port",
         "bad host:9092",
         "broker :9092",
+        # Rejected before the IPv6 forms were added, so still rejected: an empty
+        # port, and entries with stray spaces.
+        "broker:",
+        "broker1:9092, broker2:9092",
+        " broker1:9092",
+        "[2001:db8::5]:",
     ],
 )
 def test_bootstrap_rejects_what_the_kafka_client_cannot_read(bootstrap: str) -> None:
