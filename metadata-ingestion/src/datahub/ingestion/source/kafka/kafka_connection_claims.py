@@ -1,6 +1,6 @@
 """Connection claims for a Kafka cluster: every broker address a client may list."""
 
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from confluent_kafka.admin import ClusterMetadata
 
@@ -32,31 +32,25 @@ def build_kafka_connection_claims(
     """One claim per broker: the bootstrap servers this recipe lists and every broker
     the cluster advertises. A producer or consumer job may list any of them, and looks
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
-    settings = kafka_consumer_settings(config.connection)
-    protocol = str(settings.get("security.protocol", "plaintext")).lower()
+    protocol = _plain_protocol(kafka_consumer_settings(config.connection))
     addresses = []
     for entry in _effective_bootstrap(config).split(","):
-        scheme, sep, rest = entry.lstrip(" ").partition("://")
-        if sep:
-            if scheme.lower() != protocol:
-                # librdkafka stops reading the list here, so the seeds after this
-                # one are never tried and their keys are not this run's to claim.
-                report.claims_incomplete = report.claims_incomplete or (
-                    f"The bootstrap entry {entry.strip()!r} names a protocol the "
-                    "consumer does not use, so the entries after it were not "
-                    "claimed and no claim was released."
-                )
-                break
-            entry = rest
-        address = _bootstrap_address(entry)
-        if address is None:
-            # Not presenting this seed's key would release its claim on this run.
-            if not report.claims_incomplete:
-                report.claims_incomplete = (
-                    f"The bootstrap entry {entry.strip()!r} could not be read, so "
-                    "no claim was released."
-                )
+        # librdkafka skips spaces between entries and empty entries.
+        entry = entry.lstrip(" ")
+        if not entry:
             continue
+        address = _strict_bootstrap_address(entry, protocol)
+        if address is None:
+            # Claims read only the strict form, and the first entry outside it ends
+            # the list: a run can claim fewer seeds than the client tries, never one
+            # the client reads differently or never adds. Not presenting the rest
+            # would release their claims on this run.
+            report.claims_incomplete = report.claims_incomplete or (
+                f"The bootstrap entry {entry!r} is not host[:port] with an optional "
+                "prefix for the consumer's protocol, so it and the entries after it "
+                "were not claimed and no claim was released."
+            )
+            break
         addresses.append(address)
     addresses.extend(
         _broker_address(broker.host, broker.port)
@@ -113,6 +107,29 @@ def _effective_bootstrap(config: KafkaSourceConfig) -> str:
         if name in _BOOTSTRAP_SETTINGS:
             bootstrap = str(value)
     return bootstrap
+
+
+def _plain_protocol(settings: Dict[str, Any]) -> Optional[str]:
+    """security.protocol lowercased, or None when it is not a plain name: then no
+    prefixed entry is read, rather than guessing how the client compares it."""
+    protocol = str(settings.get("security.protocol", "plaintext"))
+    if protocol.isascii() and protocol.replace("_", "").isalnum():
+        return protocol.lower()
+    return None
+
+
+def _strict_bootstrap_address(entry: str, protocol: Optional[str]) -> Optional[str]:
+    """The address an entry names in the strict form, or None: an optional prefix for
+    the consumer's protocol, then host[:port] with no whitespace or control
+    characters anywhere."""
+    if any(c.isspace() or not c.isprintable() for c in entry):
+        return None
+    scheme, sep, rest = entry.partition("://")
+    if sep:
+        if protocol is None or scheme.lower() != protocol:
+            return None
+        entry = rest
+    return _bootstrap_address(entry)
 
 
 def _bootstrap_address(entry: str) -> Optional[str]:
