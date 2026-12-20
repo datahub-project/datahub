@@ -12,6 +12,10 @@ from datahub.configuration.kafka import KafkaConsumerConnectionConfig
         "[2001:db8::5]:19092",
         "[2001:db8::5]",
         "2001:db8::abcd",
+        # Accepted before the Kafka-specific parser existed; the sink, the emitter,
+        # Actions and Airflow share this validator, so they stay accepted.
+        "broker:9092\u00b2",
+        "2001:db8::65535",
     ],
 )
 def test_bootstrap_accepts_what_the_kafka_client_reads(bootstrap: str) -> None:
@@ -21,11 +25,11 @@ def test_bootstrap_accepts_what_the_kafka_client_reads(bootstrap: str) -> None:
 @pytest.mark.parametrize(
     "bootstrap",
     [
-        "2001:db8::65535",
         "[2001:db8::5",
         "[not-ipv6]:9092",
         "broker1:port",
         "bad host:9092",
+        "broker :9092",
     ],
 )
 def test_bootstrap_rejects_what_the_kafka_client_cannot_read(bootstrap: str) -> None:

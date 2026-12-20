@@ -235,6 +235,61 @@ def test_kafka_claims_the_bootstrap_the_consumer_uses() -> None:
     assert [c.key.namespace for c in claims] == ["kafka://new.internal:9092"]
 
 
+def _kafka_config_with(consumer_config: Dict[str, str]) -> KafkaSourceConfig:
+    return KafkaSourceConfig.model_validate(
+        {
+            "connection": {
+                "bootstrap": "old.internal:9092",
+                "consumer_config": consumer_config,
+            },
+            "platform_instance": "events",
+        }
+    )
+
+
+def test_kafka_claims_the_metadata_broker_list_alias() -> None:
+    # librdkafka reads metadata.broker.list as bootstrap.servers, and the consumer
+    # sets it after connection.bootstrap, so it is the cluster the run reads.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with({"metadata.broker.list": "alias.internal:9092"})
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://alias.internal:9092"]
+
+
+def test_kafka_claims_the_bootstrap_spelling_the_consumer_sets_last() -> None:
+    # bootstrap.servers keeps its place first in the consumer's settings even when
+    # consumer_config repeats it, so the alias set after it wins.
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {
+            "metadata.broker.list": "alias.internal:9092",
+            "bootstrap.servers": "override.internal:9092",
+        }
+    )
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    assert [c.key.namespace for c in claims] == ["kafka://alias.internal:9092"]
+
+
+def test_kafka_drops_a_seed_the_client_cannot_read_and_keeps_the_rest() -> None:
+    report = ConnectionClaimReport()
+    config = _kafka_config_with(
+        {"bootstrap.servers": "b1.internal:9092,[2001:db8::65535]:9092"}
+    )
+    metadata = _cluster("Xk2qLmN0", _broker("b2.internal", 9092))
+
+    claims = build_kafka_connection_claims(config, metadata, report)
+
+    assert sorted(c.key.namespace for c in claims) == [
+        "kafka://b1.internal:9092",
+        "kafka://b2.internal:9092",
+    ]
+    assert report.claims_incomplete is not None
+
+
 def test_kafka_marks_the_run_incomplete_when_a_broker_has_no_key() -> None:
     # A broker the run cannot key is a key it did not present: releasing on this run
     # would take that broker's claim away from the cluster.

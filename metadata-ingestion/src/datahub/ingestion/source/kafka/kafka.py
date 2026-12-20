@@ -114,6 +114,7 @@ from datahub.ingestion.source.kafka.confluent_catalog import KafkaTopicCatalog
 from datahub.ingestion.source.kafka.kafka_config import (
     KafkaConfluentCatalogConfig,
     KafkaSourceConfig,
+    kafka_consumer_settings,
 )
 from datahub.ingestion.source.kafka.kafka_profiler import (
     KafkaProfiler,
@@ -226,15 +227,7 @@ class KafkaTopicConfigKeys(StrEnum):
 def get_kafka_consumer(
     connection: KafkaConsumerConnectionConfig,
 ) -> confluent_kafka.Consumer:
-    consumer = confluent_kafka.Consumer(
-        {
-            "group.id": "datahub-kafka-ingestion",
-            "bootstrap.servers": connection.bootstrap,
-            "auto.offset.reset": "earliest",
-            "enable.auto.commit": False,
-            **connection.consumer_config,
-        }
-    )
+    consumer = confluent_kafka.Consumer(kafka_consumer_settings(connection))
 
     if KafkaOAuthCallbackResolver.is_callable_config(connection.consumer_config):
         # As per documentation, we need to explicitly call the poll method to make sure OAuth callback gets executed

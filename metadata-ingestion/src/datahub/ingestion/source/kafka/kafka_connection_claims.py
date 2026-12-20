@@ -15,7 +15,13 @@ from datahub.ingestion.connection_registry.claims import (
     make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
-from datahub.ingestion.source.kafka.kafka_config import KafkaSourceConfig
+from datahub.ingestion.source.kafka.kafka_config import (
+    KafkaSourceConfig,
+    kafka_consumer_settings,
+)
+
+# librdkafka reads both names as one setting, and the one set last wins.
+_BOOTSTRAP_SETTINGS = ("bootstrap.servers", "metadata.broker.list")
 
 
 def build_kafka_connection_claims(
@@ -26,12 +32,18 @@ def build_kafka_connection_claims(
     """One claim per broker: the bootstrap servers this recipe lists and every broker
     the cluster advertises. A producer or consumer job may list any of them, and looks
     each one up. Local addresses (localhost, loopback IPs) are not claimed."""
-    # consumer_config wins over connection.bootstrap for the consumer, so the claim
-    # names the cluster whose metadata and fingerprint this run reads.
-    bootstrap = config.connection.consumer_config.get(
-        "bootstrap.servers", config.connection.bootstrap
-    )
-    addresses = [_bootstrap_address(a) for a in str(bootstrap).split(",")]
+    addresses = []
+    for entry in _effective_bootstrap(config).split(","):
+        address = _bootstrap_address(entry)
+        if address is None:
+            # Not presenting this seed's key would release its claim on this run.
+            if not report.claims_incomplete:
+                report.claims_incomplete = (
+                    f"The bootstrap entry {entry.strip()!r} could not be read, so "
+                    "no claim was released."
+                )
+            continue
+        addresses.append(address)
     addresses.extend(
         _broker_address(broker.host, broker.port)
         for broker in metadata.brokers.values()
@@ -78,14 +90,23 @@ def _broker_address(host: Optional[str], port: int) -> str:
     return f"{host}:{port}"
 
 
-def _bootstrap_address(entry: str) -> str:
-    """A bootstrap entry as the Kafka client reads it, so the claim names the server the
-    recipe connects to. An entry the client can't read is kept as written, gets no key,
-    and marks the run incomplete."""
+def _effective_bootstrap(config: KafkaSourceConfig) -> str:
+    """The bootstrap list the consumer connects with, so the claim names the cluster
+    whose metadata and fingerprint this run reads: consumer_config can replace
+    connection.bootstrap under either name librdkafka accepts."""
+    bootstrap = config.connection.bootstrap
+    for name, value in kafka_consumer_settings(config.connection).items():
+        if name in _BOOTSTRAP_SETTINGS:
+            bootstrap = str(value)
+    return bootstrap
+
+
+def _bootstrap_address(entry: str) -> Optional[str]:
+    """A bootstrap entry as the Kafka client reads it, or None for one it can't read."""
     try:
         host, port = parse_kafka_bootstrap_entry(entry)
     except ValueError:
-        return entry.strip()
+        return None
     if ":" in host:
         return _broker_address(host, port or KAFKA_DEFAULT_PORT)
     return host if port is None else f"{host}:{port}"
