@@ -470,6 +470,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         workspace_client = create_workspace_client(self.config)
         self.init_hive_metastore_proxy(workspace_client)
 
+        # {volume lineage path: is a directory, or None when unknown}
+        self._volume_path_is_directory: Dict[str, Optional[bool]] = {}
         self.unity_catalog_api_proxy = UnityCatalogApiProxy(
             workspace_client,
             report=self.report,
@@ -1884,10 +1886,14 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 table_path: Optional[str] = spec.extract_table_name_and_path(
                     normalized
                 )[1]
-            elif lineage_path_is_file(spec, normalized):
+            elif self._volume_lineage_path_is_file(spec, normalized):
                 # A file the spec does not ingest (its extension or an exclude
                 # rejects it): its folder may hold no dataset, so no lineage
                 # rather than a dangling urn.
+                continue
+            elif spec_skips_folder(spec, normalized):
+                # Every file under this folder is excluded or hidden, so the
+                # read is of data no dataset holds.
                 continue
             else:
                 table_path = spec.fold_dir_to_table(normalized).table_path
@@ -1896,6 +1902,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             urn = self.gen_volume_dataset_urn(table_path)
             return urn if urn_encoded_length(urn) <= MAX_URN_BYTES else None
         return None
+
+    def _volume_lineage_path_is_file(self, spec: PathSpec, path: str) -> bool:
+        """Whether a lineage path names a file. Databricks reports reads of
+        both, and a name cannot tell them apart (Spark writes folders named
+        `orders.parquet`), so the Files API is asked, once per path."""
+        if path not in self._volume_path_is_directory:
+            self._volume_path_is_directory[path] = (
+                self.unity_catalog_api_proxy.volume_path_is_directory(path)
+            )
+        is_directory = self._volume_path_is_directory[path]
+        if is_directory is None:
+            self.report.num_external_upstreams_volume_kind_guessed += 1
+            return lineage_path_is_file(spec, path)
+        return not is_directory
 
     def _get_domain_aspect(self, dataset_name: str) -> Optional[DomainsClass]:
         domain_urn = self._gen_domain_urn(dataset_name)

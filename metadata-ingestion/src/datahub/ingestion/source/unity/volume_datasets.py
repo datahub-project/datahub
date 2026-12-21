@@ -6,11 +6,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict
 
-from datahub.ingestion.source.data_lake_common.path_spec import (
-    SUPPORTED_COMPRESSIONS,
-    SUPPORTED_FILE_TYPES,
-    PathSpec,
-)
+from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.unity.proxy_types import VolumeFile
 from datahub.metadata.schema_classes import SchemaFieldClass
@@ -47,29 +43,21 @@ def spec_may_hold(spec: PathSpec, directory: str) -> bool:
 _EXCLUDE_PROBE = "\x00"
 
 
-_FILE_EXTENSIONS = frozenset(
-    [
-        *SUPPORTED_FILE_TYPES,
-        *SUPPORTED_COMPRESSIONS,
-        *(suffix.lstrip(".") for suffix in _COMPRESSION_SUFFIXES),
-    ]
-)
-
-
 def lineage_path_is_file(spec: PathSpec, path: str) -> bool:
-    """Whether a lineage path names a file rather than a folder, as far as
-    `spec` can tell. Databricks reports both.
+    """Best guess at whether a lineage path names a file, for when the Files
+    API cannot say. Errs towards a file, which drops the upstream, over a
+    folder, which could point it at a dataset that was never emitted.
 
     An include of fixed depth places files at its last segment, so depth
-    decides. An open-ended include (`**`, or ending in `{table}`) admits a file
-    at any depth, so only a data or compression extension marks a file: a
-    dotted folder name (`orders.v2`, `2025.01`) stays a folder."""
-    include = spec.include.rstrip("/")
-    parts = path.rstrip("/").split("/")
+    decides. Under an open-ended include (`**`, or ending in `{table}`) a last
+    segment with a non-numeric extension is taken as a file; `2025.01` stays a
+    folder."""
+    include = "/".join(filter(None, spec.include.split("/")))
+    parts = list(filter(None, path.split("/")))
     if "**" not in include and not include.endswith("{table}"):
         return len(parts) >= len(include.split("/"))
     stem, dot, extension = parts[-1].rpartition(".")
-    return bool(dot and stem) and extension.lower() in _FILE_EXTENSIONS
+    return bool(dot and stem) and not extension.isdigit()
 
 
 def spec_skips_folder(spec: PathSpec, directory: str) -> bool:

@@ -232,7 +232,7 @@ Set `include_volume_dataset_schemas: true` to infer each dataset's schema from i
 
 ##### Lineage to volume datasets
 
-When a table's lineage reports a read from a `/Volumes/...` path (with or without a `dbfs:` prefix), the path is matched against `volume_path_specs` and the table gets an upstream to that volume dataset. The match uses the path alone, so it works for files and folders without listing them. Paths that no path spec matches, files whose extension the path spec does not ingest, and paths in a volume, schema or catalog the recipe filters out get no upstream and are counted in the report as `num_external_upstreams_volume_unmatched`.
+When a table's lineage reports a read from a `/Volumes/...` path (with or without a `dbfs:` prefix), the path is matched against `volume_path_specs` and the table gets an upstream to that volume dataset. A path the path spec does not ingest as a file is looked up once with the Files API to tell a folder, which maps to the dataset it belongs to, from a file the path spec does not ingest. If the lookup fails, the path's name and the path spec decide, and the path is counted as `num_external_upstreams_volume_kind_guessed`. Paths that no path spec matches, files whose extension the path spec does not ingest, and paths in a volume, schema or catalog the recipe filters out get no upstream and are counted in the report as `num_external_upstreams_volume_unmatched`.
 
 #### Lakehouse Federation (foreign catalogs)
 

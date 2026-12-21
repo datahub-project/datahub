@@ -754,6 +754,19 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             exc=error,
         )
 
+    def volume_path_is_directory(self, path: str) -> Optional[bool]:
+        """Whether `path` is a directory: False for a file or a path that does
+        not exist, None when the Files API cannot tell (no access, transient
+        error)."""
+        try:
+            self._files_api.get_directory_metadata(directory_path=path)
+        except NotFound:
+            return False
+        except Exception:
+            logger.debug(f"Could not tell whether {path} is a directory", exc_info=True)
+            return None
+        return True
+
     def download_volume_file(self, path: str, max_bytes: int) -> Optional[bytes]:
         """The file's bytes, or None when it holds more than max_bytes. Errors
         propagate to the caller, which reports them."""

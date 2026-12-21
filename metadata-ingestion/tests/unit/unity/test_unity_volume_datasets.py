@@ -60,7 +60,12 @@ def _source(**extra: object) -> UnityCatalogSource:
             **extra,
         }
     )
-    return UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+    source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+    # The Files API cannot classify lineage paths unless a test says otherwise.
+    source.unity_catalog_api_proxy.volume_path_is_directory = MagicMock(  # type: ignore[method-assign]
+        return_value=None
+    )
+    return source
 
 
 def _volume(browse_only: bool = False) -> Volume:
@@ -528,44 +533,75 @@ def test_lineage_path_resolves_to_volume_dataset(
     assert source._resolve_volume_lineage_path(path) == expected
 
 
+_RECURSIVE_SPEC = {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": True}
+
+
 @pytest.mark.parametrize(
-    "spec, path, expected_table",
+    "spec, path, is_directory, expected_table",
     [
-        # A folder under a recursive include is still a folder, not a file the
-        # spec rejects.
+        # The Files API says what the path is.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025", True, f"{ROOT}/raw/orders"),
+        # Spark writes folders named like files.
         (
-            {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": True},
-            f"{ROOT}/raw/orders/2025",
-            f"{ROOT}/raw/orders",
+            _RECURSIVE_SPEC,
+            f"{ROOT}/raw/orders.parquet",
+            True,
+            f"{ROOT}/raw/orders.parquet",
         ),
-        (
-            {"include": f"{ROOT}/raw/{{table}}"},
-            f"{ROOT}/raw/orders/2025.01",
-            f"{ROOT}/raw/orders",
-        ),
-        # A dotted table folder is a folder.
-        (
-            {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": True},
-            f"{ROOT}/raw/orders.v2",
-            f"{ROOT}/raw/orders.v2",
-        ),
-        (ORDERS_SPEC, f"{ROOT}/raw/orders.v2", f"{ROOT}/raw/orders.v2"),
-        # A file whose extension the include rejects has no dataset to point at.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/README", False, None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/x.txt", False, None),
         (
             {"include": f"{ROOT}/raw/{{table}}/*/*.parquet"},
             f"{ROOT}/raw/orders/2025/x.csv",
+            False,
             None,
         ),
-        # So has an extensionless file at a fixed-depth include's file level.
-        ({"include": f"{ROOT}/raw/{{table}}/*"}, f"{ROOT}/raw/orders/README", None),
+        # A folder whose files the spec all excludes holds no dataset.
+        (
+            {**_RECURSIVE_SPEC, "exclude": [f"{ROOT}/raw/*/tmp/**"]},
+            f"{ROOT}/raw/orders/tmp",
+            True,
+            None,
+        ),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/_delta_log", True, None),
+        # When it cannot, the path spec decides, erring towards a file.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025", None, f"{ROOT}/raw/orders"),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/x.txt", None, None),
+        (
+            {"include": f"{ROOT}/raw/{{table}}"},
+            f"{ROOT}/raw/orders/2025.01",
+            None,
+            f"{ROOT}/raw/orders",
+        ),
+        (
+            {"include": f"{ROOT}/raw/{{table}}/*"},
+            f"{ROOT}/raw/orders/README",
+            None,
+            None,
+        ),
     ],
 )
-def test_lineage_path_kind_follows_the_spec(
-    spec: dict, path: str, expected_table: Optional[str]
+def test_lineage_path_kind(
+    spec: dict, path: str, is_directory: Optional[bool], expected_table: Optional[str]
 ) -> None:
     source = _source(volume_path_specs=[spec])
+    source.unity_catalog_api_proxy.volume_path_is_directory = MagicMock(  # type: ignore[method-assign]
+        return_value=is_directory
+    )
     expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
     assert source._resolve_volume_lineage_path(path) == expected
+    assert source.report.num_external_upstreams_volume_kind_guessed == (
+        1 if is_directory is None else 0
+    )
+
+
+def test_lineage_path_kind_is_looked_up_once() -> None:
+    source = _source(volume_path_specs=[_RECURSIVE_SPEC])
+    lookup = MagicMock(return_value=True)
+    source.unity_catalog_api_proxy.volume_path_is_directory = lookup  # type: ignore[method-assign]
+    for _ in range(2):
+        source._resolve_volume_lineage_path(f"{ROOT}/raw/orders/2025")
+    assert lookup.call_count == 1
 
 
 @pytest.mark.parametrize(

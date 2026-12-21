@@ -45,6 +45,9 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_external_upstreams_volume_resolved: int = 0
     # /Volumes/... reads no volume_path_specs dataset matches; skipped.
     num_external_upstreams_volume_unmatched: int = 0
+    # Volume lineage paths the Files API could not classify as file or folder;
+    # the path spec decided instead.
+    num_external_upstreams_volume_kind_guessed: int = 0
     num_external_upstreams_partition_stripped: int = 0
 
     num_queries: int = 0

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.errors import PermissionDenied, Unauthenticated
+from databricks.sdk.errors import NotFound, PermissionDenied, Unauthenticated
 from databricks.sdk.service.catalog import CatalogsAPI
 
 from datahub.ingestion.source.unity.proxy import (
@@ -1822,6 +1822,24 @@ signature:
             proxy.download_volume_file("/Volumes/c/s/landing/f.csv", max_bytes)
             == expected
         )
+
+    @pytest.mark.parametrize(
+        "side_effect, expected",
+        [
+            (None, True),
+            (NotFound("not a directory"), False),
+            (RuntimeError("boom"), None),
+        ],
+    )
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_path_is_directory(
+        self, mock_workspace_client, side_effect, expected
+    ):
+        proxy = self._files_proxy(mock_workspace_client, {})
+        proxy._files_api.get_directory_metadata = MagicMock(  # type: ignore[assignment]
+            side_effect=side_effect
+        )
+        assert proxy.volume_path_is_directory("/Volumes/c/s/landing/x") is expected
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_download_volume_file_error_propagates(self, mock_workspace_client):
