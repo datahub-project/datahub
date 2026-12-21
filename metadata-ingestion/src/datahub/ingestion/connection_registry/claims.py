@@ -117,18 +117,18 @@ def claim_connections(
         report.claims_failed.append(f"The server's answer to the claim report: {e}")
 
 
-def _key_platforms(platform_name: str, claims: Sequence[ConnectionClaim]) -> List[str]:
+def _key_platforms(platform: str, claims: Sequence[ConnectionClaim]) -> List[str]:
     """The platforms a source's run may release claims on: its own, and those of the
     claims it built. Without them GMS falls back to the claims' platforms, so a run of a
     source that found nothing would release this pipeline's claims on every platform."""
-    return sorted({key_platform(platform_name)} | {c.key.platform for c in claims})
+    return sorted({key_platform(platform)} | {c.key.platform for c in claims})
 
 
 def claim_platform_instance_connections(
     ctx: PipelineContext,
     report: ClaimingSourceReport,
     build_claims: Callable[[], Sequence[ConnectionClaim]],
-    platform_name: str,
+    platform: str,
     *,
     enabled: bool,
 ) -> None:
@@ -136,7 +136,9 @@ def claim_platform_instance_connections(
     ``claim_platform_instance_connections`` option. ``build_claims`` may query the
     source system (e.g. for a fingerprint); it is not called without a DataHub
     connection, and a claim it cannot build is reported, never raised. A source with
-    claiming turned off still releases the claims an earlier run of its pipeline made."""
+    claiming turned off still releases the claims an earlier run of its pipeline made.
+    ``platform`` is the DataHub platform id its keys are built under, not a display
+    name: GMS releases only claims on that platform."""
     if ctx.dry_run_mode or ctx.preview_mode:
         report.platform_instance_claims.claims_skipped = (
             "Dry run or preview: connections were not claimed or released."
@@ -146,13 +148,13 @@ def claim_platform_instance_connections(
         return
     with report.new_stage(PLATFORM_INSTANCE_CLAIMS):
         if enabled:
-            _claim_and_report(ctx, report, build_claims, platform_name)
+            _claim_and_report(ctx, report, build_claims, platform)
         else:
-            _release_when_disabled(ctx, report, platform_name)
+            _release_when_disabled(ctx, report, platform)
 
 
 def _release_when_disabled(
-    ctx: PipelineContext, report: ClaimingSourceReport, platform_name: str
+    ctx: PipelineContext, report: ClaimingSourceReport, platform: str
 ) -> None:
     """Releases the claims an earlier run of this pipeline made. Claiming is often
     turned off because the registry fails, so a failure here is only noted: the
@@ -163,7 +165,7 @@ def _release_when_disabled(
         [],
         claims_report,
         pipeline_name=ctx.pipeline_name,
-        platforms=_key_platforms(platform_name, []),
+        platforms=_key_platforms(platform, []),
     )
     if claims_report.claims_failed:
         report.info(
@@ -179,7 +181,7 @@ def _claim_and_report(
     ctx: PipelineContext,
     report: ClaimingSourceReport,
     build_claims: Callable[[], Sequence[ConnectionClaim]],
-    platform_name: str,
+    platform: str,
 ) -> None:
     claims_report = report.platform_instance_claims
     claims: Sequence[ConnectionClaim] = []
@@ -188,7 +190,7 @@ def _claim_and_report(
         try:
             claims = build_claims()
         except Exception as e:
-            logger.info(f"Could not build the {platform_name} connection claims: {e}")
+            logger.info(f"Could not build the {platform} connection claims: {e}")
             record_failure(claims_report, str(e), e)
             # An incomplete run releases nothing: claiming nothing here would otherwise
             # release every claim this pipeline holds.
@@ -199,7 +201,7 @@ def _claim_and_report(
         claims_report,
         pipeline_name=ctx.pipeline_name,
         complete=complete,
-        platforms=_key_platforms(platform_name, claims),
+        platforms=_key_platforms(platform, claims),
     )
     raise_notices(report)
 

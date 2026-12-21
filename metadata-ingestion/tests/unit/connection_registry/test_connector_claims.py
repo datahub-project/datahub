@@ -4,6 +4,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
+from datahub.ingestion.source.snowflake.snowflake_v2 import SnowflakeV2Source
 from datahub.ingestion.source.sql.cockroachdb import (
     CockroachDBConfig,
     CockroachDBSource,
@@ -51,3 +53,16 @@ def test_protocol_compatible_servers_have_no_fingerprint_query() -> None:
 
     assert mariadb.get_connection_fingerprint_query() is None
     assert cockroach.get_connection_fingerprint_query() is None
+
+
+def test_snowflake_with_claiming_off_releases_its_snowflake_claims() -> None:
+    graph = _FakeGraph()
+    source = mock.MagicMock(spec=SnowflakeV2Source)
+    source.ctx = PipelineContext(run_id="t", pipeline_name="sf-prod")
+    source.ctx.graph = graph  # type: ignore[assignment]
+    source.config = mock.MagicMock(claim_platform_instance_connections=False)
+    source.report = SnowflakeV2Report()
+
+    SnowflakeV2Source._claim_platform_instance_connections(source)
+
+    assert [run.platforms for run in graph.runs] == [["snowflake"]]
