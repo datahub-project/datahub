@@ -12,6 +12,7 @@ from datahub.configuration.common import AllowDenyPattern, ConfigurationWarning
 from datahub.configuration.pattern_utils import UUID_REGEX
 from datahub.ingestion.agent.pattern_path import validate_pattern_at
 from datahub.ingestion.api.source import SourceCapability
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.snowflake.constants import (
     CLIENT_PREFETCH_THREADS,
     CLIENT_SESSION_KEEP_ALIVE,
@@ -21,6 +22,7 @@ from datahub.ingestion.source.snowflake.constants import (
 from datahub.ingestion.source.snowflake.oauth_config import OAuthConfiguration
 from datahub.ingestion.source.snowflake.snowflake_config import (
     DEFAULT_TEMP_TABLES_PATTERNS,
+    SNOWFLAKE_INFORMATION_SCHEMA_DENY,
     SnowflakeIdentifierConfig,
     SnowflakeV2Config,
 )
@@ -54,6 +56,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import TableRename, TableSwap
 from datahub.testing.doctest import assert_doctest
 from tests.integration.snowflake.common import inject_rowcount
 from tests.test_helpers import test_connection_helpers
+from tests.unit.snowflake.conftest import make_source
 
 default_oauth_dict: Dict[str, Any] = {
     "client_id": "client_id",
@@ -887,6 +890,172 @@ def test_test_connection_capability_all_success(mock_connect):
     )
 
 
+@patch("snowflake.connector.connect")
+def test_test_connection_role_name_requiring_quotes(mock_connect):
+    queried_roles = []
+
+    def query_results(query):
+        prefix = "show grants to role "
+        if query.startswith(prefix):
+            queried_roles.append(query[len(prefix) :])
+
+        if query == 'show grants to role "TEST_ROLE"':
+            # `show grants` returns case-sensitive role names already wrapped in
+            # double quotes, unlike current_role() which returns them bare.
+            return [
+                {
+                    "privilege": "USAGE",
+                    "granted_on": "ROLE",
+                    "name": '"Mixed_Case_Role"',
+                }
+            ]
+        elif query == 'show grants to role "Mixed_Case_Role"':
+            return [{"privilege": "USAGE", "granted_on": "DATABASE", "name": "DB1"}]
+        raise MissingQueryMock(f"Unexpected query: {query}")
+
+    setup_mock_connect(mock_connect, query_results)
+
+    report = test_connection_helpers.run_test_connection(
+        SnowflakeV2Source, default_config_dict
+    )
+
+    assert not report.internal_failure, report.internal_failure_reason
+    assert '"Mixed_Case_Role"' in queried_roles
+    test_connection_helpers.assert_capability_report(
+        capability_report=report.capability_report,
+        success_capabilities=[SourceCapability.CONTAINERS],
+    )
+
+
+@patch("snowflake.connector.connect")
+def test_test_connection_role_visited_once_across_quoting_forms(mock_connect):
+    queried_roles = []
+
+    def query_results(query):
+        prefix = "show grants to role "
+        if query.startswith(prefix):
+            queried_roles.append(query[len(prefix) :])
+
+        if query == "select current_secondary_roles()":
+            # Secondary roles are reported bare, while the same role shows up
+            # quoted in the grant hierarchy below.
+            return [
+                {
+                    "CURRENT_SECONDARY_ROLES()": '{"roles":"Mixed_Case_Role","value":"ALL"}'
+                }
+            ]
+        elif query == 'show grants to role "TEST_ROLE"':
+            return [
+                {
+                    "privilege": "USAGE",
+                    "granted_on": "ROLE",
+                    "name": '"Mixed_Case_Role"',
+                }
+            ]
+        elif query == 'show grants to role "Mixed_Case_Role"':
+            return [{"privilege": "USAGE", "granted_on": "DATABASE", "name": "DB1"}]
+        raise MissingQueryMock(f"Unexpected query: {query}")
+
+    setup_mock_connect(mock_connect, query_results)
+
+    report = test_connection_helpers.run_test_connection(
+        SnowflakeV2Source, default_config_dict
+    )
+
+    assert not report.internal_failure, report.internal_failure_reason
+    assert queried_roles.count('"Mixed_Case_Role"') == 1
+
+
+@patch("snowflake.connector.connect")
+def test_test_connection_raw_secondary_role_name_containing_quote_characters(
+    mock_connect,
+):
+    queried_roles = []
+
+    def query_results(query):
+        prefix = "show grants to role "
+        if query.startswith(prefix):
+            queried_roles.append(query[len(prefix) :])
+
+        if query == "select current_secondary_roles()":
+            # Like current_role(), the secondary role list holds raw names, so
+            # these quotes are part of the role name rather than SQL quoting.
+            return [
+                {"CURRENT_SECONDARY_ROLES()": '{"roles":"\\"weird\\"","value":"ALL"}'}
+            ]
+        elif query == 'show grants to role "TEST_ROLE"':
+            return []
+        elif query == 'show grants to role """weird"""':
+            return [{"privilege": "USAGE", "granted_on": "DATABASE", "name": "DB1"}]
+        raise MissingQueryMock(f"Unexpected query: {query}")
+
+    setup_mock_connect(mock_connect, query_results)
+
+    report = test_connection_helpers.run_test_connection(
+        SnowflakeV2Source, default_config_dict
+    )
+
+    assert not report.internal_failure, report.internal_failure_reason
+    assert '"""weird"""' in queried_roles
+    assert '"weird"' not in queried_roles
+
+
+@patch("snowflake.connector.connect")
+def test_test_connection_raw_role_name_containing_quote_characters(mock_connect):
+    queried_roles = []
+
+    def query_results(query):
+        prefix = "show grants to role "
+        if query.startswith(prefix):
+            queried_roles.append(query[len(prefix) :])
+
+        if query == "select current_role()":
+            # current_role() reports the raw name, so the quotes here are part of
+            # the role name itself rather than SQL quoting around it.
+            return [{"CURRENT_ROLE()": '"weird"'}]
+        elif query == 'show grants to role """weird"""':
+            return [{"privilege": "USAGE", "granted_on": "DATABASE", "name": "DB1"}]
+        elif query == 'show grants to role "PUBLIC"':
+            return []
+        raise MissingQueryMock(f"Unexpected query: {query}")
+
+    setup_mock_connect(mock_connect, query_results)
+
+    report = test_connection_helpers.run_test_connection(
+        SnowflakeV2Source, default_config_dict
+    )
+
+    assert not report.internal_failure, report.internal_failure_reason
+    assert '"""weird"""' in queried_roles
+
+
+@patch("snowflake.connector.connect")
+def test_test_connection_continues_past_role_whose_grants_fail(mock_connect):
+    def query_results(query):
+        if query == 'show grants to role "TEST_ROLE"':
+            return [
+                {"privilege": "USAGE", "granted_on": "ROLE", "name": "BROKEN_ROLE"},
+                {"privilege": "USAGE", "granted_on": "ROLE", "name": "DB_ROLE"},
+            ]
+        elif query == 'show grants to role "BROKEN_ROLE"':
+            raise Exception("SQL compilation error")
+        elif query == 'show grants to role "DB_ROLE"':
+            return [{"privilege": "USAGE", "granted_on": "DATABASE", "name": "DB1"}]
+        raise MissingQueryMock(f"Unexpected query: {query}")
+
+    setup_mock_connect(mock_connect, query_results)
+
+    report = test_connection_helpers.run_test_connection(
+        SnowflakeV2Source, default_config_dict
+    )
+
+    assert not report.internal_failure, report.internal_failure_reason
+    test_connection_helpers.assert_capability_report(
+        capability_report=report.capability_report,
+        success_capabilities=[SourceCapability.CONTAINERS],
+    )
+
+
 def test_aws_cloud_region_from_snowflake_region_id():
     (
         cloud,
@@ -1684,6 +1853,16 @@ def test_get_procedures_for_database_maps_rows_to_base_procedure():
     assert proc.get_procedure_identifier().startswith("load_facts_")
 
 
+def test_tag_resolver_looks_up_platform_resources_only_with_a_graph() -> None:
+    source = make_source(platform_instance="acct_a")
+    assert source._build_tag_resolver().repository is None
+
+    source.ctx.graph = MagicMock(spec=DataHubGraph)
+    resolver = source._build_tag_resolver()
+    assert resolver.repository is not None
+    assert resolver.platform_instance == "acct_a"
+
+
 def _info_schema_config(**extra: Any) -> SnowflakeV2Config:
     return SnowflakeV2Config.model_validate(
         {"account_id": "ab12345", "username": "u", "password": "p", **extra}
@@ -1693,7 +1872,9 @@ def _info_schema_config(**extra: Any) -> SnowflakeV2Config:
 def test_snowflake_information_schema_deny_survives_round_trip() -> None:
     cfg = _info_schema_config(schema_pattern={"allow": ["DB\\..*"]})
     round_tripped = SnowflakeV2Config.model_validate(cfg.model_dump())
-    assert round_tripped.schema_pattern.deny.count(r".*INFORMATION_SCHEMA$") == 1
+    assert (
+        round_tripped.schema_pattern.deny.count(SNOWFLAKE_INFORMATION_SCHEMA_DENY) == 1
+    )
     assert not round_tripped.schema_pattern.allowed("DB.INFORMATION_SCHEMA")
 
 
@@ -1712,6 +1893,21 @@ def test_snowflake_information_schema_deny_not_duplicated_on_revalidation() -> N
     assert new_pattern.allowed("DB.INFORMATION_SCHEMA")  # warms _compiled_deny
     validate_pattern_at(cfg, "schema_pattern", new_pattern)
     validate_pattern_at(cfg, "schema_pattern", cfg.schema_pattern)
-    assert cfg.schema_pattern.deny.count(r".*INFORMATION_SCHEMA$") == 1
+    assert cfg.schema_pattern.deny.count(SNOWFLAKE_INFORMATION_SCHEMA_DENY) == 1
     assert not cfg.schema_pattern.allowed("DB.INFORMATION_SCHEMA")
     assert new_pattern.deny == []
+
+
+@pytest.mark.parametrize("match_fully_qualified_names", [True, False])
+def test_snowflake_information_schema_deny_spares_lookalike_schemas(
+    match_fully_qualified_names: bool,
+) -> None:
+    """Only INFORMATION_SCHEMA itself is denied, bare or qualified; a schema
+    that merely ends in the name is a user schema."""
+    cfg = _info_schema_config(match_fully_qualified_names=match_fully_qualified_names)
+    pattern = cfg.schema_pattern
+    assert not pattern.allowed("INFORMATION_SCHEMA")
+    assert not pattern.allowed("DB.INFORMATION_SCHEMA")
+    assert not pattern.allowed("db.information_schema")
+    assert pattern.allowed("MY_INFORMATION_SCHEMA")
+    assert pattern.allowed("DB.MY_INFORMATION_SCHEMA")

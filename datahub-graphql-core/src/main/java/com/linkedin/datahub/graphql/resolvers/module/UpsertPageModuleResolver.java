@@ -9,18 +9,21 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.DataHubPageModule;
 import com.linkedin.datahub.graphql.generated.DataHubPageModuleType;
 import com.linkedin.datahub.graphql.generated.LinkModuleParamsInput;
 import com.linkedin.datahub.graphql.generated.PageModuleScope;
 import com.linkedin.datahub.graphql.generated.UpsertPageModuleInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteUtils;
 import com.linkedin.datahub.graphql.types.module.PageModuleMapper;
-import com.linkedin.entity.EntityResponse;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.service.PageModuleService;
 import com.linkedin.module.DataHubPageModuleParams;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -30,6 +33,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @RequiredArgsConstructor
 public class UpsertPageModuleResolver implements DataFetcher<CompletableFuture<DataHubPageModule>> {
+
+  private static final Set<String> REQUIRED_ASPECTS =
+      Set.of(com.linkedin.metadata.Constants.DATAHUB_PAGE_MODULE_PROPERTIES_ASPECT_NAME);
 
   private final PageModuleService _pageModuleService;
 
@@ -67,10 +73,16 @@ public class UpsertPageModuleResolver implements DataFetcher<CompletableFuture<D
                 _pageModuleService.upsertPageModule(
                     context.getOperationContext(), urn, name, gmsType, gmsScope, gmsParams);
 
-            EntityResponse response =
-                _pageModuleService.getPageModuleEntityResponse(
-                    context.getOperationContext(), moduleUrn);
-            return PageModuleMapper.map(context, response);
+            return PageModuleMapper.map(
+                context,
+                ReadAfterWriteUtils.resolveAfterWrite(
+                    context,
+                    WrittenEntity.withoutAspects(moduleUrn),
+                    REQUIRED_ASPECTS,
+                    REQUIRED_ASPECTS,
+                    _pageModuleService::getPageModuleEntityResponse));
+          } catch (DataHubGraphQLException e) {
+            throw e;
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format(

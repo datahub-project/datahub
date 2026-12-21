@@ -7,8 +7,10 @@ import static com.linkedin.metadata.Constants.DATASET_USAGE_STATISTICS_ASPECT_NA
 import static com.linkedin.metadata.Constants.DATA_JOB_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_TRANSFORM_LOGIC_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOCUMENT_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.GLOBAL_TAGS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VIEW_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.authorization.ApiGroup.ENTITY;
 import static com.linkedin.metadata.authorization.ApiOperation.CREATE;
@@ -27,6 +29,7 @@ import com.linkedin.metadata.authorization.AssertionAuthorizationUtils.Assertion
 import com.linkedin.metadata.authorization.AssertionAuthorizationUtils.AssertionWrites;
 import com.linkedin.metadata.browse.BrowseResult;
 import com.linkedin.metadata.browse.BrowseResultEntity;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.AutoCompleteEntity;
 import com.linkedin.metadata.query.AutoCompleteResult;
@@ -49,6 +52,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.http.HttpStatus;
 
@@ -370,10 +374,12 @@ public final class EntityAuthorizationUtils {
             .map(e -> e.getKey().getSecond())
             .filter(AssertionAuthorizationUtils::isAssertionEntity)
             .collect(Collectors.toSet());
-    if (!deniedAssertions.isEmpty()) {
-      final Set<Urn> allowedAssertions =
-          AssertionAuthorizationUtils.filterAuthorizedViaAssertedEntities(
-              opContext, deniedAssertions, assertionWrites);
+    final Set<Urn> allowedAssertions =
+        deniedAssertions.isEmpty()
+            ? Set.of()
+            : AssertionAuthorizationUtils.filterAuthorizedViaAssertedEntities(
+                opContext, deniedAssertions, assertionWrites);
+    if (!allowedAssertions.isEmpty()) {
       authorizationResults.replaceAll(
           (key, status) ->
               status == HttpStatus.SC_FORBIDDEN && allowedAssertions.contains(key.getSecond())
@@ -383,13 +389,76 @@ public final class EntityAuthorizationUtils {
 
     return resolved.stream()
         .map(
-            proposal ->
-                Pair.of(
-                    proposal.getFirst(),
-                    authorizationResults.getOrDefault(
-                        effectiveAuthorizationKeys.get(proposal.getSecond()),
-                        HttpStatus.SC_INTERNAL_SERVER_ERROR)))
+            proposal -> {
+              int status =
+                  authorizationResults.getOrDefault(
+                      effectiveAuthorizationKeys.get(proposal.getSecond()),
+                      HttpStatus.SC_INTERNAL_SERVER_ERROR);
+              String aspectName = aspectName(proposal.getFirst());
+              if (isSubResourceCheckedAspect(aspectName)) {
+                status =
+                    coarseSubResourceStatus(
+                        opContext,
+                        proposal.getSecond().getFirst(),
+                        proposal.getSecond().getSecond(),
+                        aspectName,
+                        entityExists);
+                // Managing an assertion through its asserted entities covers its structured
+                // properties; StructuredPropertyPrivilegeConstraintsValidator makes the precise
+                // check against the stored targets.
+                if (status == HttpStatus.SC_FORBIDDEN
+                    && STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectName)
+                    && allowedAssertions.contains(proposal.getSecond().getSecond())) {
+                  status = HttpStatus.SC_OK;
+                }
+              }
+              return Pair.of(proposal.getFirst(), status);
+            })
         .toList();
+  }
+
+  /**
+   * Aspects that hold only the sub-resource their validator checks. The gate accepts the same
+   * privilege set and a wildcard sub-resource, so a policy with a list is not rejected before the
+   * validator sees the diff. The validator then applies the list to the real URNs.
+   *
+   * <p>{@code schemaMetadata} and {@code editableSchemaMetadata} are excluded on purpose: they hold
+   * more than tags, so they keep the entity privilege check. A column tag privilege alone must not
+   * admit a write to them.
+   */
+  private static boolean isSubResourceCheckedAspect(@Nullable String aspectName) {
+    return STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectName)
+        || GLOBAL_TAGS_ASPECT_NAME.equals(aspectName);
+  }
+
+  @Nullable
+  private static String aspectName(@Nonnull Object item) {
+    if (item instanceof MetadataChangeProposal mcp) {
+      return mcp.getAspectName();
+    }
+    if (item instanceof BatchItem batchItem) {
+      return batchItem.getAspectName();
+    }
+    return null;
+  }
+
+  private static int coarseSubResourceStatus(
+      @Nonnull OperationContext opContext,
+      @Nonnull ChangeType changeType,
+      @Nonnull Urn urn,
+      @Nonnull String aspectName,
+      @Nullable Map<Urn, Boolean> entityExists) {
+    // A missing answer is not "does not exist". Treating it as a create would let Create Entity
+    // authorize a property or tag write on an entity that may already exist.
+    if (AuthUtil.subResourceWriteOperationNeedsExistence(changeType, urn)
+        && (entityExists == null || entityExists.get(urn) == null)) {
+      return HttpStatus.SC_FORBIDDEN;
+    }
+    boolean exists = entityExists != null && Boolean.TRUE.equals(entityExists.get(urn));
+    return AuthUtil.isCoarseSubResourceWriteAuthorized(
+            opContext, changeType, urn, aspectName, exists)
+        ? HttpStatus.SC_OK
+        : HttpStatus.SC_FORBIDDEN;
   }
 
   /**
@@ -399,9 +468,45 @@ public final class EntityAuthorizationUtils {
   public static boolean isAPIAuthorizedSearchEntityTypes(
       @Nonnull OperationContext opContext, @Nonnull Collection<String> entityTypes) {
     List<String> typeLevelEntityTypes =
-        entityTypes.stream().filter(type -> !DOCUMENT_ENTITY_NAME.equals(type)).toList();
+        entityTypes.stream()
+            .map(type -> canonicalEntityType(opContext, type))
+            .filter(type -> !DOCUMENT_ENTITY_NAME.equals(type))
+            .toList();
     return typeLevelEntityTypes.isEmpty()
         || AuthUtil.isAPIAuthorizedEntityType(opContext, READ, typeLevelEntityTypes);
+  }
+
+  /**
+   * Narrows a default entity-type list, used when the caller named no types, to the types that pass
+   * {@link #isAPIAuthorizedSearchEntityTypes}. One type the caller may not read (a secret, say)
+   * must not deny a search across everything else. A caller that names types explicitly still goes
+   * through {@link #isAPIAuthorizedSearchEntityTypes} and is denied for any unreadable type.
+   *
+   * <p>The names are returned as given, in order. An empty result means the caller may read none of
+   * them: callers must return an empty result, since an empty type list means "every type" to the
+   * search service.
+   */
+  @Nonnull
+  public static List<String> filterAPIAuthorizedSearchEntityTypes(
+      @Nonnull OperationContext opContext, @Nonnull Collection<String> entityTypes) {
+    return entityTypes.stream()
+        .filter(type -> isAPIAuthorizedSearchEntityTypes(opContext, List.of(type)))
+        .toList();
+  }
+
+  /**
+   * The search service works with lower-cased entity names, while the per-type privilege map is
+   * keyed by the registry's name. Without this a lower-cased restricted type would be checked
+   * against the default entity privileges.
+   */
+  @Nonnull
+  private static String canonicalEntityType(
+      @Nonnull OperationContext opContext, @Nonnull String entityType) {
+    EntityRegistry entityRegistry = opContext.getEntityRegistry();
+    if (entityRegistry == null) {
+      return entityType;
+    }
+    return entityRegistry.findEntitySpec(entityType).map(EntitySpec::getName).orElse(entityType);
   }
 
   /**

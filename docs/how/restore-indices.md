@@ -6,6 +6,8 @@ description: "Rebuild DataHub's Elasticsearch, OpenSearch, or Neo4j indices from
 
 If your search infrastructure (Elasticsearch/OpenSearch) or graph services (Elasticsearch/OpenSearch/Neo4j) become inconsistent or out-of-sync with your primary metadata store, you can **rebuild them from the source of truth**: the `metadata_aspect_v2` table in your relational database (MySQL/Postgres).
 
+Cassandra is not supported. On Cassandra the job runs no steps: it reads no rows and does not clear the index, including with `-a clean`, so search and graph keep whatever they hold. Cassandra was never validated for zero-downtime upgrade, and support for upgrades after v1.6.0 is still a todo. Stay on Search V2, or re-ingest so later writes fill the index. Do not enable ZDU on Cassandra.
+
 This process works by fetching the latest version of each aspect from the database and replaying them as Metadata Change Log (MCL) events. These events will regenerate your search and graph indexes, effectively restoring a consistent view.
 
 > ⚠️ **Note**: By default, this process does **not remove** stale documents from the index that no longer exist in the database. To ensure full consistency, we recommend reindexing into a clean instance, or using the `-a clean` option to wipe existing index contents before replay.
@@ -36,9 +38,21 @@ When running the `RestoreIndices` job, you can pass additional arguments to cust
 | `startingOffset`     | Starting offset for offset-based pagination.                                |
 | `lastUrn`            | Resume from this URN (used with URN pagination).                            |
 | `lastAspect`         | Resume from this aspect name (used with `lastUrn`).                         |
+| `orderByCreatedOn`   | Page by createdOn, urn, aspect. Best with time filters; runs sequentially.  |
+| `lastCreatedOn`      | Resume cursor for `orderByCreatedOn` (ISO-8601 or epoch ms).                |
 | `numThreads`         | Number of concurrent threads for reindexing.                                |
 | `batchSize`          | Number of records per batch.                                                |
 | `batchDelayMs`       | Delay in milliseconds between each batch (throttling).                      |
+
+`orderByCreatedOn` takes precedence over `urnBasedPagination`. To resume an interrupted
+`orderByCreatedOn` run, pass `lastCreatedOn`, `lastUrn` and `lastAspect` together, as printed by the
+job's "Getting next batch" log lines. The job fails fast if only some of them are set. Use the
+ISO-8601 form of `lastCreatedOn` from the log to keep sub-millisecond precision.
+
+If a batch fails (for example a row with a malformed URN or an aspect the registry rejects), the job
+stops with FAILED instead of skipping it. In `orderByCreatedOn` mode the log also prints the cursor
+the failed batch starts after. Resuming from a cursor hits the same batch, so fix or exclude the
+offending row first, or narrow the run with `aspectNames`, `urnLike` or the time filters.
 
 ### 📅 Time Filtering
 

@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-var-requires */
+/* eslint-disable @typescript-eslint/no-require-imports */
 /* eslint-disable import/newline-after-import */
 const path = require('path');
 
@@ -221,7 +221,7 @@ module.exports = {
     parser: '@typescript-eslint/parser',
     extends: [
         'airbnb',
-        'airbnb-typescript',
+        require.resolve('./eslint-airbnb-typescript'),
         'airbnb/hooks',
         'plugin:@typescript-eslint/recommended',
         'plugin:vitest/recommended',
@@ -302,6 +302,8 @@ module.exports = {
             {
                 varsIgnorePattern: '^_',
                 argsIgnorePattern: '^_',
+                // @typescript-eslint v8 started checking catch-clause variables by default; keep the v5 behavior
+                caughtErrors: 'none',
             },
         ],
         'vitest/prefer-to-be': 'off',
@@ -331,6 +333,11 @@ module.exports = {
         },
     },
     overrides: [
+        {
+            files: ['devtools/mfe-fixture/host/main.js'],
+            env: { browser: true },
+            rules: { 'import/no-unresolved': ['error', { commonjs: true, caseSensitive: true, ignore: ['^virtual:__federation__$'] }] },
+        },
         {
             files: ['src/app/searchV2/**/*.tsx', 'src/app/entityV2/**/*.tsx'],
             rules: { 'import/no-cycle': 'off' },

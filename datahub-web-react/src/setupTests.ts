@@ -55,6 +55,8 @@ import enMisc from '@src/i18n/locales/en/misc.json';
 import enModules from '@src/i18n/locales/en/modules.json';
 import enOnboarding from '@src/i18n/locales/en/onboarding.json';
 import enSearch from '@src/i18n/locales/en/search.json';
+import enSettingsAi from '@src/i18n/locales/en/settings.ai.json';
+import enSettingsEnvironments from '@src/i18n/locales/en/settings.environments.json';
 import enSettingsFeatures from '@src/i18n/locales/en/settings.features.json';
 import enSettingsPage from '@src/i18n/locales/en/settings.page.json';
 import enSettingsPermissions from '@src/i18n/locales/en/settings.permissions.json';
@@ -130,6 +132,8 @@ i18n.use(initReactI18next).init({
             misc: enMisc,
             modules: enModules,
             onboarding: enOnboarding,
+            'settings.ai': enSettingsAi,
+            'settings.environments': enSettingsEnvironments,
             'settings.features': enSettingsFeatures,
             'settings.page': enSettingsPage,
             'settings.permissions': enSettingsPermissions,
@@ -167,7 +171,7 @@ global.matchMedia =
         };
     });
 
-window.location = {
+(window as { location: unknown }).location = {
     ...window.location,
     replace: () => {},
 };

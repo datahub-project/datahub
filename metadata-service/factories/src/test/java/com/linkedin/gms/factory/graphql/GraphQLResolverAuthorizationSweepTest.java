@@ -67,6 +67,8 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.metadata.utils.objectstorage.ObjectStorageClient;
 import com.linkedin.metadata.version.GitVersion;
+import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateType;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import graphql.schema.GraphQLEnumType;
@@ -208,7 +210,6 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("deletePageTemplate", Outcome.WROTE),
               Map.entry("linkPhysicalChild", Outcome.WROTE),
               Map.entry("setLogicalParent", Outcome.WROTE),
-              Map.entry("submitFormPrompt", Outcome.WROTE),
               Map.entry("unlinkPhysicalChild", Outcome.WROTE),
               // PRECONDITION: the generated arguments fail an existence or input check that runs
               // before the authorization check (the check exists on the success path).
@@ -229,9 +230,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("patchEntity", Outcome.RETURNED),
               // FOLLOW-UP: baselined, see follow-up.
               Map.entry("batchUpdateStepStates", Outcome.WROTE),
-              Map.entry("createDataHubFile", Outcome.FAILED),
-              Map.entry("deleteAssertion", Outcome.WROTE),
-              Map.entry("deleteQuery", Outcome.WROTE)));
+              Map.entry("createDataHubFile", Outcome.FAILED)));
 
   /**
    * Query fields that are not refused for an actor without privileges, with the outcome observed
@@ -249,6 +248,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("connection", Outcome.RETURNED),
               Map.entry("corpGroup", Outcome.RETURNED),
               Map.entry("corpUser", Outcome.RETURNED),
+              Map.entry("customFabricType", Outcome.RETURNED),
               Map.entry("dataPlatform", Outcome.RETURNED),
               Map.entry("dataPlatformInstance", Outcome.RETURNED),
               Map.entry("docPropagationSettings", Outcome.RETURNED),
@@ -259,6 +259,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("globalViewsSettings", Outcome.RETURNED),
               Map.entry("isAnalyticsEnabled", Outcome.RETURNED),
               Map.entry("latestProductUpdate", Outcome.RETURNED),
+              Map.entry("listCustomFabricTypes", Outcome.RETURNED),
               Map.entry("listLifecycleStages", Outcome.RETURNED),
               Map.entry("role", Outcome.RETURNED),
               Map.entry("structuredProperty", Outcome.RETURNED),
@@ -287,6 +288,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("listPosts", Outcome.FAILED),
               Map.entry("listRecommendations", Outcome.RETURNED),
               Map.entry("listRoles", Outcome.FAILED),
+              Map.entry("listSearchTemplates", Outcome.FAILED),
               Map.entry("scrollAcrossEntities", Outcome.RETURNED),
               Map.entry("scrollAcrossLineage", Outcome.FAILED),
               Map.entry("search", Outcome.FAILED),
@@ -363,6 +365,8 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
           Map.entry("form", "urn:li:form:sweep"),
           Map.entry("domain", "urn:li:domain:sweep"),
           Map.entry("tag", "urn:li:tag:sweep"),
+          // siblingGroups takes dataset urns; matched before "group".
+          Map.entry("sibling", "urn:li:dataset:(urn:li:dataPlatform:hive,sweep,PROD)"),
           Map.entry("group", "urn:li:corpGroup:sweep"),
           Map.entry("member", "urn:li:corpuser:sweep-victim"),
           Map.entry("user", "urn:li:corpuser:sweep-victim"),
@@ -374,6 +378,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
           Map.entry("connection", "urn:li:dataHubConnection:sweep"),
           Map.entry("pagemodule", "urn:li:dataHubPageModule:sweep"),
           Map.entry("module", "urn:li:dataHubPageModule:sweep"),
+          Map.entry("searchtemplate", "urn:li:searchTemplate:sweep"),
           Map.entry("pagetemplate", "urn:li:dataHubPageTemplate:sweep"),
           Map.entry("template", "urn:li:dataHubPageTemplate:sweep"),
           Map.entry("document", "urn:li:document:sweep"),
@@ -521,6 +526,10 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
   @MockitoBean
   @Qualifier("viewService")
   private ViewService viewService;
+
+  @MockitoBean
+  @Qualifier("searchTemplateService")
+  private SearchTemplateService searchTemplateService;
 
   @MockitoBean
   @Qualifier("ownerShipTypeService")
@@ -831,6 +840,13 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
       public int getMaxParentDepth() {
         return 10;
       }
+
+      // siblingGroups is off by default (GRAPHQL_QUERY_MAX_SIBLING_GROUP_URNS 0); turn it on so
+      // the sweep reaches its view checks instead of the "off" error.
+      @Override
+      public int getMaxSiblingGroupUrns() {
+        return 30;
+      }
     };
   }
 
@@ -845,6 +861,10 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
     // Services that gate on their own existence lookup.
     when(dataProductService.verifyEntityExists(any(), any())).thenReturn(true);
     when(applicationService.verifyEntityExists(any(), any())).thenReturn(true);
+    // Every search template is a stored global template the sweep actor does not own.
+    when(searchTemplateService.getSearchTemplateProperties(any(), any()))
+        .thenReturn(
+            new SearchTemplateProperties().setName("sweep").setType(SearchTemplateType.GLOBAL));
     for (EntityClient client : List.of(entityClient, systemEntityClient)) {
       when(client.exists(any(), any(Urn.class))).thenReturn(true);
       when(client.exists(any(), any(Urn.class), any(Boolean.class))).thenReturn(true);

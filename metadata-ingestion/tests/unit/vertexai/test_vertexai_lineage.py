@@ -3,10 +3,10 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from google.api_core.exceptions import GoogleAPICallError, NotFound
+from google.api_core.exceptions import GoogleAPICallError, NotFound, PermissionDenied
 from google.cloud.aiplatform import PipelineJob
-from google.cloud.aiplatform_v1 import PipelineTaskDetail
-from google.cloud.aiplatform_v1.types import Execution, PipelineJob as PipelineJobType
+from google.cloud.aiplatform_v1.types import Execution
+from google.rpc.error_details_pb2 import ErrorInfo
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -19,17 +19,24 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     TrainingJobMetadata,
 )
 from datahub.metadata.schema_classes import (
+    BaseDataClass,
+    DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     MLModelGroupPropertiesClass,
     MLModelPropertiesClass,
     TrainingDataClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    StoredAspectsGraph,
     gen_mock_dataset,
     gen_mock_experiment,
     gen_mock_experiment_run,
     gen_mock_model,
     gen_mock_model_version,
+    gen_mock_pipeline_resource,
+    gen_mock_root_task_detail,
+    gen_mock_task_detail,
+    serve_task_details_from_mock,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -54,7 +61,9 @@ def test_gen_run_execution_edges() -> None:
     class _Exec:
         def __init__(self):
             self.create_time = datetime.utcnow()
-            self.update_time = self.create_time + timedelta(seconds=5)
+            self.gca_resource = MagicMock(
+                update_time=self.create_time + timedelta(seconds=5)
+            )
             self.state = "COMPLETE"
             self.name = "exec1"
 
@@ -126,11 +135,14 @@ def test_training_job_external_lineage_edges() -> None:
     )
 
     job = _Job()
-    job_meta = source.training_extractor._get_training_job_metadata(cast(Any, job))
+    job_meta = source.training_extractor._get_training_job_metadata(
+        cast(Any, job), job_config=None
+    )
     uris = source.uri_parser.extract_external_uris_from_job(cast(Any, job))
     job_meta.external_input_urns = uris.input_urns
     job_meta.external_output_urns = uris.output_urns
-    mcps = list(source.training_extractor._gen_training_job_mcps(job_meta))
+    lookup = source.training_extractor._look_up_job(cast(Any, job))
+    mcps = list(source.training_extractor._gen_training_job_mcps(job_meta, lookup))
     has_ext_inputs = any(
         getattr(m.metadata.aspect, "inputEdges", None)
         and any(
@@ -203,27 +215,17 @@ def test_model_downstream_lineage_from_pipeline_tasks(source: VertexAISource) ->
     mock_pipeline.update_time = datetime(2024, 1, 2, tzinfo=timezone.utc)
     mock_pipeline.location = "us-central1"
 
-    gca_resource = MagicMock(spec=PipelineJobType)
+    gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
     mock_pipeline.gca_resource = gca_resource
 
-    task_detail = MagicMock(spec=PipelineTaskDetail)
-    task_detail.task_name = "prediction_task"
-    task_detail.task_id = 1
-    task_detail.state = MagicMock()
-    task_detail.start_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    task_detail.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    task_detail.end_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    task_detail = gen_mock_task_detail(
+        "prediction_task",
+        task_id=1,
+        input_uris=["projects/test-project/locations/us-central1/models/123456"],
+    )
 
-    model_artifact = MagicMock()
-    model_artifact.uri = "projects/test-project/locations/us-central1/models/123456"
-
-    model_input = MagicMock()
-    model_input.artifacts = [model_artifact]
-
-    task_detail.inputs = {"model": model_input}
-    task_detail.outputs = {}
-
-    mock_pipeline.task_details = [task_detail]
+    mock_pipeline.task_details = [task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -279,7 +281,9 @@ def test_model_downstream_lineage_from_experiment_executions(
     mock_execution.state = MagicMock()
     mock_execution.state.name = "COMPLETE"
     mock_execution.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_execution.update_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    mock_execution.gca_resource = MagicMock(
+        update_time=datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    )
 
     model_artifact = MagicMock()
     model_artifact.uri = "projects/test-project/locations/us-central1/models/789"
@@ -366,27 +370,17 @@ def test_model_group_downstream_lineage_from_pipeline_tasks(
     mock_pipeline.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
     mock_pipeline.update_time = datetime(2024, 1, 2, tzinfo=timezone.utc)
 
-    mock_task_detail = MagicMock(spec=PipelineTaskDetail)
-    mock_task_detail.task_name = "prediction_task"
-    mock_task_detail.task_id = 1
-    mock_task_detail.state = PipelineTaskDetail.State.SUCCEEDED
-    mock_task_detail.start_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_task_detail.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_task_detail.end_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
-
-    mock_artifact = MagicMock()
-    mock_artifact.uri = "projects/test-project/locations/us-central1/models/123456789"
-
-    mock_input_entry = MagicMock()
-    mock_input_entry.artifacts = [mock_artifact]
-
-    mock_task_detail.inputs = {"model": mock_input_entry}
-    mock_task_detail.outputs = {}
+    mock_task_detail = gen_mock_task_detail(
+        "prediction_task",
+        task_id=1,
+        input_uris=["projects/test-project/locations/us-central1/models/123456789"],
+    )
 
     # Set up the pipeline spec
-    gca_resource = MagicMock(spec=PipelineJobType)
+    gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
     mock_pipeline.gca_resource = gca_resource
-    mock_pipeline.task_details = [mock_task_detail]
+    mock_pipeline.task_details = [mock_task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -533,11 +527,20 @@ def test_logged_training_jobs_emitted_as_upstream_instances(
 
 
 @pytest.mark.parametrize(
-    "error",
-    [NotFound("no jobs"), GoogleAPICallError("permission denied")],
+    "error,warnings",
+    [
+        (NotFound("logged job deleted"), 1),
+        (GoogleAPICallError("bad request"), 1),
+        (
+            PermissionDenied(
+                "no role", error_info=ErrorInfo(reason="IAM_PERMISSION_DENIED")
+            ),
+            1,
+        ),
+    ],
 )
 def test_logged_training_jobs_api_error_skips_upstream_instances(
-    source: VertexAISource, error: Exception
+    source: VertexAISource, error: Exception, warnings: int
 ) -> None:
     run = gen_mock_experiment_run()
     cast(MagicMock, run.get_logged_custom_jobs).side_effect = error
@@ -545,6 +548,12 @@ def test_logged_training_jobs_api_error_skips_upstream_instances(
     mcps = _run_experiment_run_mcps(source, run)
 
     assert _upstream_instance_aspects(mcps) == []
+    assert any(
+        isinstance(m.metadata, MetadataChangeProposalWrapper)
+        and isinstance(m.metadata.aspect, DataProcessInstancePropertiesClass)
+        for m in mcps
+    )
+    assert len(source.report.warnings) == warnings
 
 
 def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> None:
@@ -565,7 +574,8 @@ def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> N
         output_model_version=mock_version,
     )
 
-    list(source.training_extractor._gen_training_job_mcps(job_meta))
+    lookup = source.training_extractor._look_up_job(job_meta.job)
+    list(source.training_extractor._gen_training_job_mcps(job_meta, lookup))
 
     model_urn = source.urn_builder.make_ml_model_urn(
         mock_version, source.name_formatter.format_model_name(mock_model.name)
@@ -589,8 +599,14 @@ def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> N
     assert td_aspects[0].trainingData[0].dataset == tracked[0]
 
 
-def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> None:
-    """Training data is re-emitted for models skipped in incremental mode."""
+def test_emit_pending_lineage_includes_training_data() -> None:
+    """Training data is re-emitted for models skipped in incremental mode, added
+    to the datasets DataHub stores for the model."""
+    graph = StoredAspectsGraph()
+    source = VertexAISource(
+        ctx=PipelineContext(run_id="vertexai-source-test", graph=graph),
+        config=VertexAIConfig(project_ids=[PROJECT_ID], region=REGION),
+    )
     mock_model = gen_mock_model()
     mock_version = gen_mock_model_version(mock_model)
     model_urn = source.urn_builder.make_ml_model_urn(
@@ -602,10 +618,19 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
         platform_instance=source.config.platform_instance,
         env=source.config.env,
     )
+    stored_urn = "urn:li:dataset:(urn:li:dataPlatform:vertexai,stored,PROD)"
+    graph.entity_graph[model_urn] = {
+        TrainingDataClass.ASPECT_NAME: TrainingDataClass(
+            trainingData=[BaseDataClass(dataset=stored_urn)]
+        )
+    }
 
     source.model_usage_tracker.track_model_training_data(model_urn, dataset_urn)
 
-    pending_mcps = list(source.model_extractor.emit_pending_lineage_updates())
+    extractor = source.model_extractor
+    with patch.object(extractor, "_list_models", return_value=[]):
+        list(extractor.get_model_workunits())
+    pending_mcps = list(extractor.emit_pending_lineage_updates())
     td_aspects = [
         mcp.metadata.aspect
         for mcp in pending_mcps
@@ -614,4 +639,9 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
     ]
 
     assert len(td_aspects) == 1
-    assert td_aspects[0].trainingData[0].dataset == dataset_urn
+    assert [data.dataset for data in td_aspects[0].trainingData] == [
+        stored_urn,
+        dataset_urn,
+    ]
+    # Training data alone does not ask for a properties update.
+    assert source.report.lineage_only_writes_skipped == 0

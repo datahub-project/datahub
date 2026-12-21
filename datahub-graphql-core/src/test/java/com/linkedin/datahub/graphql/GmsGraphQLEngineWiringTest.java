@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.EntityRelationship;
@@ -13,6 +14,7 @@ import com.linkedin.common.EntityRelationshipArray;
 import com.linkedin.common.EntityRelationships;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.datahub.graphql.generated.CorpUserInfo;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityRelationshipsResult;
 import com.linkedin.datahub.graphql.generated.RelationshipDirection;
@@ -26,6 +28,7 @@ import com.linkedin.metadata.graph.GraphClient;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.FieldCoordinates;
+import graphql.schema.GraphQLInterfaceType;
 import graphql.schema.GraphQLObjectType;
 import graphql.schema.GraphQLSchema;
 import java.util.List;
@@ -140,6 +143,14 @@ public class GmsGraphQLEngineWiringTest {
   }
 
   @Test
+  public void testApiPlatformFieldsAreResolvedByUrn() {
+    // The mapper only carries urns for these; the loaders hydrate the platform and the
+    // instance (whose non-null instanceId the mapper cannot fill).
+    assertFetcher("Api", "platform", LoadableTypeResolver.class);
+    assertFetcher("Api", "dataPlatformInstance", LoadableTypeResolver.class);
+  }
+
+  @Test
   public void testDataHubRoleAspectsIsWired() {
     assertFetcher("DataHubRole", "aspects", WeaklyTypedAspectsResolver.class);
   }
@@ -150,11 +161,33 @@ public class GmsGraphQLEngineWiringTest {
   }
 
   @Test
+  public void testEveryHasRelatedDocumentsTypeIsWired() {
+    List<String> types =
+        schema
+            .getImplementations((GraphQLInterfaceType) schema.getType("HasRelatedDocuments"))
+            .stream()
+            .map(GraphQLObjectType::getName)
+            .toList();
+    assertTrue(types.containsAll(List.of("Metric", "SemanticModel")), types.toString());
+    types.forEach(type -> assertFetcher(type, "relatedDocuments", RelatedDocumentsResolver.class));
+  }
+
+  @Test
   public void testGenericRelationshipsKeepTheTypesOtherFetchers() {
     // relationships is added alongside each type's own wiring, not in place of it.
     assertFetcher("AccessTokenMetadata", "owner", LoadableTypeResolver.class);
     assertFetcher("DataPlatformInstance", "platform", LoadableTypeResolver.class);
     assertFetcher("ExecutionRequest", "source", LoadableTypeResolver.class);
+  }
+
+  @Test
+  public void testCorpUserInfoManagerIsNullWhenUnset() throws Exception {
+    QueryContext context = getMockAllowContext();
+    DataFetchingEnvironment env = mock(DataFetchingEnvironment.class);
+    when(env.getContext()).thenReturn(context);
+    when(env.getSource()).thenReturn(new CorpUserInfo());
+
+    assertNull(fetcher("CorpUserInfo", "manager").get(env));
   }
 
   private void assertFetcher(String type, String field, Class<?> expected) {

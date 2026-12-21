@@ -9,13 +9,19 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.StreamReadConstraints;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.GlobalTags;
+import com.linkedin.common.Operation;
+import com.linkedin.common.Ownership;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.DataJobUrn;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.template.JacksonDataTemplateCodec;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.dataprocess.DataProcessInstanceProperties;
 import com.linkedin.dataprocess.DataProcessInstanceRelationships;
 import com.linkedin.dataprocess.RunResultType;
+import com.linkedin.dataset.DatasetProfile;
+import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.domain.Domains;
 import com.linkedin.mxe.MetadataChangeProposal;
 import datahub.client.Emitter;
@@ -57,6 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -212,6 +219,40 @@ public class DatahubEventEmitter extends EventEmitter {
     log.info("Emitting coalesced lineage completed in {} ms", elapsedTime);
   }
 
+  /**
+   * Carries the job-level decoration from one stored event onto the coalesced job. Each facet
+   * appears only on the events that happened to carry it, so the first non-null wins rather than
+   * the last event's value. Without this the coalesced path -- Spark's default -- converts tags,
+   * owners and sourceCodeLocation and then discards them, and the DataJob never receives them.
+   */
+  static void mergeJobDecoration(DatahubJob target, DatahubJob stored) {
+    if (isEmpty(target.getJobOwnership())) {
+      target.setJobOwnership(stored.getJobOwnership());
+    }
+    if (target.getJobInstitutionalMemory() == null) {
+      target.setJobInstitutionalMemory(stored.getJobInstitutionalMemory());
+    }
+    if (target.getJobGlobalTags() == null) {
+      target.setJobGlobalTags(stored.getJobGlobalTags());
+    }
+    if (target.getFlowGlobalTags() == null) {
+      target.setFlowGlobalTags(stored.getFlowGlobalTags());
+    }
+    if (target.getJobPlatformInstance() == null) {
+      target.setJobPlatformInstance(stored.getJobPlatformInstance());
+    }
+    if (target.getFlowDomains() == null) {
+      target.setFlowDomains(stored.getFlowDomains());
+    }
+    if (target.getJobDomains() == null) {
+      target.setJobDomains(stored.getJobDomains());
+    }
+  }
+
+  private static boolean isEmpty(Ownership ownership) {
+    return ownership == null || ownership.getOwners() == null || ownership.getOwners().isEmpty();
+  }
+
   public List<MetadataChangeProposal> generateCoalescedMcps() {
     List<MetadataChangeProposal> mcps = new ArrayList<>();
 
@@ -256,6 +297,8 @@ public class DatahubEventEmitter extends EventEmitter {
           if (datahubJob.getDataFlowInfo() == null) {
             datahubJob.setDataFlowInfo(storedDatahubJob.getDataFlowInfo());
           }
+
+          mergeJobDecoration(datahubJob, storedDatahubJob);
 
           if (storedDatahubJob.getStartTime() < minStartTime.get()) {
             minStartTime.set(storedDatahubJob.getStartTime());
@@ -303,25 +346,103 @@ public class DatahubEventEmitter extends EventEmitter {
     }
   }
 
-  private static void mergeDatasets(
-      Set<DatahubDataset> storedDatahubJob, Set<DatahubDataset> datahubJob) {
+  static void mergeDatasets(Set<DatahubDataset> storedDatahubJob, Set<DatahubDataset> datahubJob) {
     for (DatahubDataset dataset : storedDatahubJob) {
       Optional<DatahubDataset> oldDataset =
           datahubJob.stream().filter(ds -> ds.getUrn().equals(dataset.getUrn())).findFirst();
       if (oldDataset.isPresent()) {
+        // Every field a DatahubDataset can carry has to be merged here. A START event may
+        // introduce the dataset and a later event add its facets, so anything missed is silently
+        // dropped from coalesced lineage.
         if (dataset.getSchemaMetadata() != null) {
           oldDataset.get().setSchemaMetadata(dataset.getSchemaMetadata());
         }
         if (dataset.getLineage() != null) {
           oldDataset.get().setLineage(dataset.getLineage());
         }
+        // Timeseries aspects: every execution contributes its own point, so these accumulate
+        // rather than replace. Overwriting kept only the last execution of a coalesced run.
+        if (!dataset.getOperations().isEmpty()) {
+          List<Operation> operations = new ArrayList<>(oldDataset.get().getOperations());
+          operations.addAll(dataset.getOperations());
+          oldDataset.get().setOperations(operations);
+        }
+        if (!dataset.getProfiles().isEmpty()) {
+          List<DatasetProfile> profiles = new ArrayList<>(oldDataset.get().getProfiles());
+          profiles.addAll(dataset.getProfiles());
+          oldDataset.get().setProfiles(profiles);
+        }
+        if (dataset.getTags() != null) {
+          oldDataset.get().setTags(dataset.getTags());
+        }
+        if (dataset.getOwnership() != null) {
+          oldDataset.get().setOwnership(dataset.getOwnership());
+        }
+        if (dataset.getProperties() != null) {
+          oldDataset
+              .get()
+              .setProperties(
+                  mergeProperties(oldDataset.get().getProperties(), dataset.getProperties()));
+        }
+        if (dataset.getDocumentation() != null) {
+          oldDataset.get().setDocumentation(dataset.getDocumentation());
+        }
       } else {
-        datahubJob.add(dataset);
+        // A copy, because the merges above mutate the entry: adding the stored dataset itself
+        // would fold later events into the stored job, and each periodic coalesce would then
+        // re-append the same operation and profile points.
+        datahubJob.add(copyOf(dataset));
       }
     }
   }
 
-  private static void mergeDataProcessInstance(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
+  /**
+   * Each event reports only the facets it happened to carry, so a later event without a description
+   * or a custom property must not drop the one an earlier event reported. Later values win where
+   * both have one. Builds a new aspect so the stored events are left untouched.
+   */
+  static DatasetProperties mergeProperties(DatasetProperties earlier, DatasetProperties later) {
+    if (earlier == null) {
+      return later;
+    }
+    DatasetProperties merged = new DatasetProperties();
+    String description =
+        later.getDescription() != null ? later.getDescription() : earlier.getDescription();
+    if (description != null) {
+      merged.setDescription(description);
+    }
+    StringMap customProperties = new StringMap();
+    if (earlier.getCustomProperties() != null) {
+      customProperties.putAll(earlier.getCustomProperties());
+    }
+    if (later.getCustomProperties() != null) {
+      customProperties.putAll(later.getCustomProperties());
+    }
+    merged.setCustomProperties(customProperties);
+    return merged;
+  }
+
+  private static DatahubDataset copyOf(DatahubDataset dataset) {
+    return DatahubDataset.builder()
+        .urn(dataset.getUrn())
+        .schemaMetadata(dataset.getSchemaMetadata())
+        .lineage(dataset.getLineage())
+        .operations(dataset.getOperations())
+        .profiles(dataset.getProfiles())
+        .tags(dataset.getTags())
+        .ownership(dataset.getOwnership())
+        .properties(dataset.getProperties())
+        .documentation(dataset.getDocumentation())
+        .build();
+  }
+
+  @Nullable
+  private static Urn parentInstance(DatahubJob job) {
+    DataProcessInstanceRelationships relationships = job.getDataProcessInstanceRelationships();
+    return relationships == null ? null : relationships.getParentInstance();
+  }
+
+  static void mergeDataProcessInstance(DatahubJob datahubJob, DatahubJob storedDatahubJob) {
     // To merge multiple events into one DataProcess we should do the following steps:
     // 1. A run is only in SUCCESS if all the process instance status are SUCCESS
     // 2. A run is in failed state if any of the run events is in FAILED/UNKNOWN/SKIPPED state
@@ -333,15 +454,31 @@ public class DatahubEventEmitter extends EventEmitter {
       datahubJob.setDataProcessInstanceUrn(storedDatahubJob.getDataProcessInstanceUrn());
     }
 
+    // Only the events that carry a ParentRunFacet know the parent run, so keep the link whichever
+    // event ends up newer.
+    Urn parentInstance = parentInstance(datahubJob);
+    if (parentInstance == null) {
+      parentInstance = parentInstance(storedDatahubJob);
+    }
     if (storedDatahubJob.getEventTime() > datahubJob.getEventTime()) {
       datahubJob.setEventTime(storedDatahubJob.getEventTime());
       datahubJob.setDataProcessInstanceProperties(
-          storedDatahubJob.getDataProcessInstanceProperties());
+          mergeRunProperties(
+              storedDatahubJob.getDataProcessInstanceProperties(),
+              datahubJob.getDataProcessInstanceProperties()));
       DataProcessInstanceRelationships dataProcessInstanceRelationships =
           new DataProcessInstanceRelationships();
       dataProcessInstanceRelationships.setParentTemplate(datahubJob.getJobUrn());
       dataProcessInstanceRelationships.setUpstreamInstances(new UrnArray());
       datahubJob.setDataProcessInstanceRelationships(dataProcessInstanceRelationships);
+    } else {
+      datahubJob.setDataProcessInstanceProperties(
+          mergeRunProperties(
+              datahubJob.getDataProcessInstanceProperties(),
+              storedDatahubJob.getDataProcessInstanceProperties()));
+    }
+    if (parentInstance != null && datahubJob.getDataProcessInstanceRelationships() != null) {
+      datahubJob.getDataProcessInstanceRelationships().setParentInstance(parentInstance);
     }
     log.info("DataProcessInstanceRunEvent: {}", storedDatahubJob.getDataProcessInstanceRunEvent());
     if ((storedDatahubJob.getDataProcessInstanceRunEvent() != null)
@@ -357,6 +494,30 @@ public class DatahubEventEmitter extends EventEmitter {
       }
     }
     log.info("DataProcessInstanceRunEvent: {}", datahubJob.getDataProcessInstanceRunEvent());
+  }
+
+  /**
+   * Run diagnostics such as nominal time, external query and extraction errors arrive on whichever
+   * event carried their facet, so the custom properties of every event in the run are kept. The
+   * preferred event's fields and values win; neither input is modified.
+   */
+  static DataProcessInstanceProperties mergeRunProperties(
+      DataProcessInstanceProperties preferred, DataProcessInstanceProperties other) {
+    if (preferred == null || other == null || other.getCustomProperties() == null) {
+      return preferred != null ? preferred : other;
+    }
+    DataProcessInstanceProperties merged;
+    try {
+      merged = preferred.copy();
+    } catch (CloneNotSupportedException e) {
+      throw new IllegalStateException(e);
+    }
+    StringMap customProperties = new StringMap(other.getCustomProperties());
+    if (preferred.getCustomProperties() != null) {
+      customProperties.putAll(preferred.getCustomProperties());
+    }
+    merged.setCustomProperties(customProperties);
+    return merged;
   }
 
   private void mergeCustomProperties(DatahubJob datahubJob, DatahubJob storedDatahubJob) {

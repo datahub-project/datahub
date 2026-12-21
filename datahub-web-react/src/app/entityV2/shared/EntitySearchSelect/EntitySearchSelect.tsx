@@ -39,6 +39,7 @@ interface EntitySearchSelectProps {
     showClear?: boolean;
     isRequired?: boolean;
     icon?: any;
+    ariaDescribedBy?: string;
 }
 
 const addToCache = (cache: Map<string, Entity>, entity: Entity) => {
@@ -66,6 +67,7 @@ export const EntitySearchSelect: React.FC<EntitySearchSelectProps> = ({
     showClear = true,
     isRequired = false,
     icon,
+    ariaDescribedBy,
 }) => {
     const { t } = useTranslation(['entity.shared.selectors', 'common.feedback']);
     const entityRegistry = useEntityRegistry();
@@ -149,7 +151,7 @@ export const EntitySearchSelect: React.FC<EntitySearchSelectProps> = ({
     // Apply user filters when searching for CorpUser entities
     const defaultFilters = useMemo(() => {
         if (entityTypes.includes(EntityType.CorpUser)) {
-            return getUserFilters();
+            return getUserFilters(entityTypes);
         }
         return undefined;
     }, [entityTypes]);
@@ -210,6 +212,7 @@ export const EntitySearchSelect: React.FC<EntitySearchSelectProps> = ({
             fontSize={size}
             width={width}
             data-testid="entity-search-select-select"
+            aria-describedby={ariaDescribedBy}
         >
             <SelectLabelContainer>
                 {icon && <StyledIcon icon={icon} size="lg" />}

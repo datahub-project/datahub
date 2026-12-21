@@ -5,6 +5,7 @@ permission properties and multi-site selection in the Tableau source.
 from typing import Dict
 from unittest import mock
 
+import pytest
 from tableauserverclient import PermissionsRule
 from tableauserverclient.models.reference_item import ResourceReference
 
@@ -190,12 +191,13 @@ def test_custom_sql_parsing_is_skipped_unless_unsupported_or_forced(
     assert parsed.result.debug_info.error is None
 
 
-def test_external_upstream_tables_are_emitted_only_when_enabled(
-    site_source: SiteSourceFactory,
+@pytest.mark.parametrize("is_embedded", [False, True])
+def test_upstream_tables_are_emitted_only_when_enabled(
+    site_source: SiteSourceFactory, is_embedded: bool
 ) -> None:
     returned_by_tableau = {
         c.ID: "table-1",
-        c.IS_EMBEDDED: False,
+        c.IS_EMBEDDED: is_embedded,
         c.COLUMNS: [{c.ID: "col-1", c.NAME: "id", c.REMOTE_TYPE: "I8"}],
     }
     table = DatabaseTable(

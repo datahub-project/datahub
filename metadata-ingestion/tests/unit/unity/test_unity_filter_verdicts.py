@@ -22,19 +22,13 @@ UNITY_CONFIG: Dict[str, object] = {
     "extra, parent_path, pattern, target",
     [
         ({}, ["my cat"], r"^my_cat\.analytics$", "my_cat.analytics"),
-        (
-            {"include_metastore": True},
-            ["meta", "my cat"],
-            r"^meta\.my_cat\.analytics$",
-            "meta.my_cat.analytics",
-        ),
     ],
 )
 def test_unity_schemas_are_judged_on_the_id_ingestion_filters(
     extra: Dict[str, object], parent_path: List[str], pattern: str, target: str
 ) -> None:
     """process_schemas matches schema_pattern against Schema.id -- the escaped
-    `[metastore.]catalog.schema` -- so a correctly written recipe must not read
+    `catalog.schema` -- so a correctly written recipe must not read
     as excluded."""
     result = check_filters(
         source_type="unity-catalog",
@@ -116,6 +110,26 @@ def test_a_unity_table_under_a_catalog_outside_the_pinned_list_is_excluded() -> 
     assert (result.results[0].included, result.results[0].excluded_by) == (
         False,
         "catalogs",
+    )
+
+
+def test_a_unity_volume_under_an_excluded_schema_is_excluded_by_it() -> None:
+    # Volumes sit under catalog and schema containers, so the schema filter
+    # applies to them like it does to tables.
+    result = check_filters(
+        source_type="unity-catalog",
+        config_dict={
+            **UNITY_CONFIG,
+            "include_volumes": True,
+            "schema_pattern": {"deny": [r"^main\.staging$"]},
+        },
+        kind=str(DatasetContainerSubTypes.DATABRICKS_VOLUME),
+        parent_path=["main", "staging"],
+        names=["raw_files"],
+    )
+    assert (result.results[0].included, result.results[0].excluded_by) == (
+        False,
+        "schema_pattern",
     )
 
 

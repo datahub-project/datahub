@@ -116,7 +116,7 @@ public class StatefulTokenServiceHazelcastTest {
     serviceA.revokeAccessToken(readContext, hash);
     assertEquals(TokenRevocationMap.get(memberB).get(hash), Boolean.TRUE);
 
-    assertThrows(TokenException.class, () -> serviceB.validateAccessToken(token));
+    assertThrows(TokenRevokedException.class, () -> serviceB.validateAccessToken(token));
   }
 
   @Test

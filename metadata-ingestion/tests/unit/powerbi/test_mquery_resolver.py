@@ -18,21 +18,21 @@ from unittest import mock
 
 import pytest
 
-from datahub.ingestion.source.powerbi.m_query import (
+from datahub.ingestion.source.common.m_query import (
     _bridge,
     parser as mquery_parser,
     resolver as mquery_resolver,
 )
-from datahub.ingestion.source.powerbi.m_query._bridge import (
+from datahub.ingestion.source.common.m_query._bridge import (
     MQueryBridge,
     MQueryBridgeError,
     MQueryParseError,
     get_bridge,
 )
-from datahub.ingestion.source.powerbi.m_query.data_classes import (
+from datahub.ingestion.source.common.m_query.data_classes import (
     DataAccessFunctionDetail,
 )
-from datahub.ingestion.source.powerbi.m_query.pattern_handler import (
+from datahub.ingestion.source.common.m_query.pattern_handler import (
     MSSqlLineage,
     SupportedPattern,
     _data_platform_pair_for,
@@ -83,6 +83,31 @@ def test_if_expression_over_bound_sources_yields_both_branches() -> None:
     ]
     servers = [_get_arg_values(d.arg_list, parameters={})[0] for d in details]
     assert sorted(s or "" for s in servers) == ["dev-host", "prod-host"]
+
+
+def test_if_branches_navigating_one_source_to_different_tables_yield_both() -> None:
+    """Both arms reference the same step; the else arm must not be mistaken
+    for a circular reference and dropped because the then arm visited it."""
+    details = _resolve(
+        'let\n Source = Sql.Database("h", "db"),\n'
+        ' picked = if UseArchive then Source{[Schema="dbo",Item="archive"]}[Data]'
+        ' else Source{[Schema="dbo",Item="live"]}[Data]\nin\n picked'
+    )
+    assert [_navigation(d) for d in details] == [
+        [{"Schema": "dbo", "Item": "archive"}],
+        [{"Schema": "dbo", "Item": "live"}],
+    ]
+
+
+def test_if_branches_reaching_the_same_table_report_it_once() -> None:
+    """The row-limit toggle `if n > 0 then t else Table.FirstN(t, 5)` reads one
+    table through both arms; it must surface as a single upstream."""
+    details = _resolve(
+        'let\n Source = Sql.Database("h", "db"),\n'
+        ' t = Source{[Schema="dbo",Item="events"]}[Data],\n'
+        " limited = if ImportData > 0 then t else Table.FirstN(t, 5)\nin\n limited"
+    )
+    assert [_navigation(d) for d in details] == [[{"Schema": "dbo", "Item": "events"}]]
 
 
 @pytest.mark.xfail(

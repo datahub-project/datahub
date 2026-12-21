@@ -297,6 +297,29 @@ public class EntityGraphViewTest {
   }
 
   @Test
+  public void neighborsWithResultCountZeroReturnsMemberTotal() {
+    EntityGraphView view =
+        new EntityGraphView(
+            List.of(
+                DirectedEdge.builder()
+                    .sourceUrn(USER)
+                    .destinationUrn(GROUP)
+                    .relationshipType("IsMemberOfGroup")
+                    .build(),
+                DirectedEdge.builder()
+                    .sourceUrn("urn:li:corpuser:bob")
+                    .destinationUrn(GROUP)
+                    .relationshipType("IsMemberOfGroup")
+                    .build()));
+
+    EntityGraphView.NeighborResult members =
+        view.neighborsWithResult(
+            TraversalDirection.REVERSE, GROUP, Set.of("IsMemberOfGroup"), 1, 0, 0);
+    assertEquals(members.getTotal(), 2);
+    assertTrue(members.getNeighbors().isEmpty());
+  }
+
+  @Test
   public void neighborsWithResultPaginates() {
     EntityGraphView view =
         new EntityGraphView(
@@ -431,6 +454,27 @@ public class EntityGraphViewTest {
     } finally {
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  public void coversRootsShortCircuitsTrustedSeedsAndChecksGraphMembership() {
+    EntityGraphView view = linearView();
+    String missing = "urn:li:domain:missing";
+
+    // Roots that are themselves trusted seeds and present in the graph are covered without BFS.
+    assertTrue(
+        view.coversRoots(
+            TraversalDirection.REVERSE, List.of(ROOT, CHILD), Set.of(ROOT), List.of()));
+    // A trusted seed absent from the graph is not covered.
+    assertFalse(
+        view.coversRoots(
+            TraversalDirection.REVERSE, List.of(ROOT, missing), Set.of(missing), List.of()));
+    // Non-seed roots still fall back to traversal along trustedEdgeLines.
+    List<String> allLines = view.getEdges().stream().map(DirectedEdge::canonicalLine).toList();
+    assertTrue(
+        view.coversRoots(TraversalDirection.REVERSE, List.of(ROOT), Set.of(GRANDCHILD), allLines));
+    assertFalse(
+        view.coversRoots(TraversalDirection.REVERSE, List.of(ROOT), Set.of(GRANDCHILD), List.of()));
   }
 
   private static EntityGraphView linearView() {
