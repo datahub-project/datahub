@@ -6,6 +6,7 @@ from typing import (
     Annotated,
     Dict,
     Iterable,
+    Iterator,
     List,
     Literal,
     Optional,
@@ -40,6 +41,10 @@ from datahub.metadata.schema_classes import (
     TrainingDataClass,
 )
 from datahub.metadata.urns import DataFlowUrn, DataJobUrn, MlModelUrn
+from datahub.utilities.file_backed_collections import (
+    ConnectionWrapper,
+    FileBackedDict,
+)
 from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.urns.urn import guess_entity_type
 
@@ -139,6 +144,163 @@ class ProducerPick:
     )
 
 
+# A join reads held runs a page at a time, so a large scope is never loaded whole.
+_HELD_RUNS_PAGE = 1000
+
+
+def _output_model_ids(run: HeldTaskRun) -> Set[str]:
+    if run.execution:
+        return set()
+    return {
+        held.ref.model.model_id
+        for held in run.refs
+        if held.role == RefRole.OUTPUT and held.ref.model is not None
+    }
+
+
+@dataclass
+class _HeldRunTables:
+    db: ConnectionWrapper
+    # (sequence, run) by run URN. The sequence keeps the order runs were held:
+    # rowids are only assigned when the cache flushes.
+    runs: FileBackedDict[Tuple[int, HeldTaskRun]]
+    # (sequence, model id, run URN) for each model a run names as an output.
+    outputs: FileBackedDict[Tuple[int, str, str]]
+    counted: FileBackedDict[bool]
+
+    @classmethod
+    def open(cls) -> "_HeldRunTables":
+        db = ConnectionWrapper()
+        return cls(
+            db=db,
+            runs=FileBackedDict(
+                shared_connection=db,
+                tablename="held_runs",
+                extra_columns={
+                    "seq": lambda value: value[0],
+                    # An execution is never a candidate for its run's producer.
+                    "pipeline_run_urn": lambda value: (
+                        None if value[1].execution else value[1].pipeline_run_urn
+                    ),
+                },
+            ),
+            outputs=FileBackedDict(
+                shared_connection=db,
+                tablename="held_outputs",
+                extra_columns={
+                    "seq": lambda value: value[0],
+                    "model_id": lambda value: value[1],
+                    "run_urn": lambda value: value[2],
+                },
+            ),
+            counted=FileBackedDict(shared_connection=db, tablename="counted_runs"),
+        )
+
+
+class HeldRuns:
+    """The task runs a project and region holds until its model step has written,
+    in a temporary SQLite file so their number does not grow memory. The file is
+    opened by the first held run and removed by close(). Phase 1 holds runs from
+    worker threads, so every access takes the lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tables: Optional[_HeldRunTables] = None
+        self._sequence = 0
+        self.count = 0
+
+    def _open(self) -> _HeldRunTables:
+        if self._tables is None:
+            self._tables = _HeldRunTables.open()
+        return self._tables
+
+    def put(self, run: HeldTaskRun) -> bool:
+        """Holds the run; False when it replaced a copy held under the same URN, which
+        then moves to the end."""
+        with self._lock:
+            tables = self._open()
+            earlier = tables.runs.get(run.run_urn)
+            if earlier is not None:
+                for model_id in _output_model_ids(earlier[1]):
+                    del tables.outputs[f"{model_id}\n{run.run_urn}"]
+            self._sequence += 1
+            tables.runs[run.run_urn] = (self._sequence, run)
+            for model_id in _output_model_ids(run):
+                tables.outputs[f"{model_id}\n{run.run_urn}"] = (
+                    self._sequence,
+                    model_id,
+                    run.run_urn,
+                )
+            if earlier is None:
+                self.count += 1
+            return earlier is None
+
+    def for_pipeline_run(self, pipeline_run_urn: str) -> List[HeldTaskRun]:
+        with self._lock:
+            if self._tables is None:
+                return []
+            runs = self._tables.runs
+            return [
+                runs.deserializer(row["value"])[1]
+                for row in runs.sql_query(
+                    f"SELECT value FROM {runs.tablename} WHERE pipeline_run_urn = ? ORDER BY seq",
+                    (pipeline_run_urn,),
+                )
+            ]
+
+    def with_output_model(self, model_id: str) -> List[HeldTaskRun]:
+        with self._lock:
+            if self._tables is None:
+                return []
+            runs, outputs = self._tables.runs, self._tables.outputs
+            return [
+                runs.deserializer(row["value"])[1]
+                for row in outputs.sql_query(
+                    f"SELECT r.value FROM {outputs.tablename} o"
+                    f" JOIN {runs.tablename} r ON r.key = o.run_urn"
+                    " WHERE o.model_id = ? ORDER BY o.seq",
+                    (model_id,),
+                    refs=[runs],
+                )
+            ]
+
+    def runs(self) -> Iterator[HeldTaskRun]:
+        """Every held run, in the order held."""
+        after = 0
+        while True:
+            with self._lock:
+                if self._tables is None:
+                    return
+                runs = self._tables.runs
+                page: List[Tuple[int, HeldTaskRun]] = [
+                    runs.deserializer(row["value"])
+                    for row in runs.sql_query(
+                        f"SELECT value FROM {runs.tablename} WHERE seq > ? ORDER BY seq LIMIT ?",
+                        (after, _HELD_RUNS_PAGE),
+                    )
+                ]
+            if not page:
+                return
+            after = page[-1][0]
+            for _, run in page:
+                yield run
+
+    def mark_counted(self, run_urn: str) -> bool:
+        """True the first time only, so a run listed twice is counted once."""
+        with self._lock:
+            counted = self._open().counted
+            if run_urn in counted:
+                return False
+            counted[run_urn] = True
+            return True
+
+    def close(self) -> None:
+        with self._lock:
+            if self._tables is not None:
+                self._tables.db.close()
+                self._tables = None
+
+
 @dataclass
 class ScopeLinks:
     """What one project and region holds back for the join after its model step."""
@@ -147,11 +309,8 @@ class ScopeLinks:
     region: str = ""
     # Learned from a listed model's resource name; artifact URIs may name the project by it.
     project_number: Optional[str] = None
-    held_runs: Dict[str, HeldTaskRun] = field(default_factory=dict)
-    # Indexes over `held_runs` so a version's producer lookup reads only the runs
-    # that can name it, not every run held in the scope.
-    held_by_pipeline_run: Dict[str, List[HeldTaskRun]] = field(default_factory=dict)
-    held_by_output_model: Dict[str, List[HeldTaskRun]] = field(default_factory=dict)
+    # Held runs live in a temporary file, so scopes compare on their other fields.
+    held: HeldRuns = field(default_factory=HeldRuns, compare=False)
     pipeline_runs: Dict[str, PipelineRunRecord] = field(default_factory=dict)
     written_versions: Dict[Tuple[str, str], WrittenVersion] = field(
         default_factory=dict
@@ -168,12 +327,13 @@ class ScopeLinks:
     # Kept models whose version list is lost to a lasting error of Google's, as a stop skipped it or not.
     lost_model_ids: Set[str] = field(default_factory=set)
     kept_dataset_ids: Set[str] = field(default_factory=set)
-    counted_task_runs: Set[str] = field(default_factory=set)
     # The record phase 1 wrote for each held experiment execution; the join adds
     # its version facts to a copy of it.
     execution_properties: Dict[str, DataProcessInstancePropertiesClass] = field(
         default_factory=dict
     )
+    # Held runs the join has finished, written or kept as stored.
+    joined_runs: int = 0
 
 
 def project_number_from_resource_name(name: str) -> Optional[str]:
@@ -605,35 +765,14 @@ class ModelUsageTracker(BaseModel):
     scope: ScopeLinks = Field(default_factory=ScopeLinks)
 
     def start_scope(self, project_id: str, region: str) -> None:
+        self.scope.held.close()
         self.scope = ScopeLinks(project_id=project_id, region=region)
 
     def hold_task_run(self, run: HeldTaskRun) -> bool:
         """Holds the run; False when it replaced one held under the same URN. A paged
         listing can return a run twice, and two copies of one step would tie as producers."""
         with _HOLD_LOCK:
-            scope = self.scope
-            is_new = run.run_urn not in scope.held_runs
-            if not is_new:
-                self._drop_held_run(run.run_urn)
-            scope.held_runs[run.run_urn] = run
-            if run.execution:
-                return is_new
-            scope.held_by_pipeline_run.setdefault(run.pipeline_run_urn, []).append(run)
-            output_model_ids = {
-                held.ref.model.model_id
-                for held in run.refs
-                if held.role == RefRole.OUTPUT and held.ref.model is not None
-            }
-            for model_id in output_model_ids:
-                scope.held_by_output_model.setdefault(model_id, []).append(run)
-            return is_new
-
-    def _drop_held_run(self, run_urn: str) -> None:
-        scope = self.scope
-        del scope.held_runs[run_urn]
-        for index in (scope.held_by_pipeline_run, scope.held_by_output_model):
-            for runs in index.values():
-                runs[:] = [r for r in runs if r.run_urn != run_urn]
+            return self.scope.held.put(run)
 
     def record_pipeline_run(self, record: PipelineRunRecord) -> None:
         self.scope.pipeline_runs[record.billing_id] = record
@@ -724,7 +863,7 @@ class ModelUsageTracker(BaseModel):
             if record is None:
                 return ProducerPick(None, "run_not_read")
             candidates = self._producer_candidates(
-                version, self.scope.held_by_pipeline_run.get(record.run_urn, [])
+                version, self.scope.held.for_pipeline_run(record.run_urn)
             )
             if len(candidates) > 1:
                 candidates = [c for c in candidates if self._created_within(version, c)]
@@ -734,7 +873,7 @@ class ModelUsageTracker(BaseModel):
 
         candidates = self._producer_candidates(
             version,
-            self.scope.held_by_output_model.get(version.model_id, []),
+            self.scope.held.with_output_model(version.model_id),
             timed=True,
         )
         if len(candidates) == 1:
@@ -743,7 +882,11 @@ class ModelUsageTracker(BaseModel):
             None, "ambiguous" if candidates else "no_label_no_candidate"
         )
 
+    def unjoined_runs(self) -> int:
+        return self.scope.held.count - self.scope.joined_runs
+
     def end_scope(self) -> None:
+        self.scope.held.close()
         self.scope = ScopeLinks()
 
     def _get_or_create_relationships(self, urn: str) -> ModelLineageRelationships:

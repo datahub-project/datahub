@@ -251,6 +251,15 @@ class ResourceKinds:
     MODEL_EVALUATION = "model_evaluation"
 
 
+# The kind of a pipeline run or task run URN, taken right after the project ID (an
+# optional domain, then no dots), so another source's link that only contains the
+# kind does not match.
+PIPELINE_RUN_URN = re.compile(
+    r"^urn:li:dataProcessInstance:(?:[A-Za-z0-9.-]+:)?[A-Za-z0-9-]+\."
+    rf"(?P<kind>{ResourceKinds.PIPELINE_TASK_RUN}|{ResourceKinds.PIPELINE_RUN})\."
+)
+
+
 class PipelineSpecKeys:
     """Keys of the compiled pipeline spec that the step tree reads."""
 

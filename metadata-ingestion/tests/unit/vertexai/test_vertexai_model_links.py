@@ -1,4 +1,6 @@
 import json
+import threading
+import tracemalloc
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -10,7 +12,6 @@ from typing import (
     Iterable,
     Iterator,
     List,
-    NoReturn,
     Optional,
     Sequence,
     Set,
@@ -46,6 +47,7 @@ from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
     VertexAIModelExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    HeldRuns,
     HeldTaskRun,
     ModelUsageTracker,
     PipelineRunRecord,
@@ -73,6 +75,7 @@ from datahub.metadata.schema_classes import (
     MLModelGroupPropertiesClass,
     MLModelPropertiesClass,
 )
+from datahub.utilities.file_backed_collections import ConnectionWrapper
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
     MOCK_EXECUTION_CREATE_TIME,
@@ -253,7 +256,7 @@ def test_experiment_links_do_not_reach_written_model_entities() -> None:
     )
 
     tracker = source.model_usage_tracker
-    assert tracker.scope.held_runs, "the execution was not held"
+    assert tracker.scope.held.count == 1, "the execution was not held"
     # Experiment links are written on the execution only. When this fails, they
     # reach the model entities: a stopped experiment read must then hold the models
     # back (LINKS_LOST_ON_STOP and the ledger's hold-back), or rebuild the links,
@@ -447,37 +450,19 @@ def test_sdk_uploaded_version_without_label_and_no_typed_output_gets_no_producer
     assert source.report.model_versions_without_producer == 1
 
 
-class _UnscannableRuns(Dict[str, HeldTaskRun]):
-    """Held runs that fail a scan, which the labelled path must not need."""
-
-    def values(self) -> NoReturn:
-        raise AssertionError("pick_producer scanned every held run")
-
-    def items(self) -> NoReturn:
-        raise AssertionError("pick_producer scanned every held run")
-
-    def keys(self) -> NoReturn:
-        raise AssertionError("pick_producer scanned every held run")
-
-    def __iter__(self) -> NoReturn:
-        raise AssertionError("pick_producer scanned every held run")
-
-
 @pytest.mark.parametrize(
-    "billing_id,other_uri,other_pipeline_run,unscannable",
+    "billing_id,other_uri,other_pipeline_run",
     [
         pytest.param(
             BILLING_ID,
             f"{MODELS}@2",
             f"{PIPELINE_RUN}-other",
-            True,
             id="test_pick_producer_reads_only_runs_of_the_labelled_pipeline_run",
         ),
         pytest.param(
             None,
             "projects/123456789012/locations/us-central1/models/9999@1",
             PIPELINE_RUN,
-            False,
             id="test_pick_producer_reads_only_runs_naming_the_versions_model",
         ),
     ],
@@ -486,7 +471,6 @@ def test_pick_producer_reads_only_the_runs_that_can_name_the_version(
     billing_id: Optional[str],
     other_uri: str,
     other_pipeline_run: str,
-    unscannable: bool,
 ) -> None:
     version = _version("2", billing_id=billing_id)
     mine = _held("mine", f"{MODELS}@2")
@@ -497,19 +481,94 @@ def test_pick_producer_reads_only_the_runs_that_can_name_the_version(
     tracker = _tracker(
         [version], [*others, mine], [_run_record()] if billing_id else []
     )
-    if unscannable:
-        tracker.scope.held_runs = _UnscannableRuns(tracker.scope.held_runs)
-
-    with patch.object(
-        ModelUsageTracker,
-        "resolve_model_ref",
-        autospec=True,
-        side_effect=ModelUsageTracker.resolve_model_ref,
-    ) as resolve:
+    with (
+        patch.object(
+            HeldRuns, "runs", side_effect=AssertionError("scanned every held run")
+        ),
+        patch.object(
+            ModelUsageTracker,
+            "resolve_model_ref",
+            autospec=True,
+            side_effect=ModelUsageTracker.resolve_model_ref,
+        ) as resolve,
+    ):
         pick = tracker.pick_producer(version)
 
     assert pick.producer_urn == mine.run_urn
     assert resolve.call_count <= 2
+
+
+def test_a_run_held_again_moves_to_the_end_and_the_file_goes_with_the_scope() -> None:
+    tracker = ModelUsageTracker()
+    tracker.start_scope(PROJECT, "us-central1")
+    first, second = _held("first", f"{MODELS}@2"), _held("second", f"{MODELS}@2")
+    held = tracker.scope.held
+    tracker.hold_task_run(first)
+    # A read writes the cache to the file, so the order below cannot come from it.
+    assert held.for_pipeline_run(PIPELINE_RUN) == [first]
+    for run in (second, first):
+        tracker.hold_task_run(run)
+
+    assert held.count == 2
+    assert list(held.runs()) == [second, first]
+    assert held.for_pipeline_run(PIPELINE_RUN) == [second, first]
+    assert held.with_output_model("4242") == [second, first]
+    with patch.object(
+        ConnectionWrapper, "close", autospec=True, side_effect=ConnectionWrapper.close
+    ) as close:
+        tracker.end_scope()
+    close.assert_called_once()
+
+
+def test_runs_held_from_two_threads_are_all_read_back() -> None:
+    # Phase 1 holds runs from worker threads into one scope.
+    template = _held("step", f"{MODELS}@2")
+    tracker = ModelUsageTracker()
+    tracker.start_scope(PROJECT, "us-central1")
+
+    def hold(prefix: str) -> None:
+        for i in range(2_000):
+            tracker.hold_task_run(replace(template, run_urn=f"{prefix}-{i}"))
+
+    threads = [threading.Thread(target=hold, args=(p,)) for p in ("a", "b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    held = tracker.scope.held
+    expected = {f"{p}-{i}" for p in "ab" for i in range(2_000)}
+    assert held.count == 4_000
+    assert {run.run_urn for run in held.runs()} == expected
+    assert {run.run_urn for run in held.with_output_model("4242")} == expected
+    tracker.end_scope()
+
+
+def test_held_runs_spill_to_disk_so_memory_stays_flat() -> None:
+    # tracemalloc traces the Python heap only. FileBackedDict keeps up to 900 runs in
+    # its cache there; SQLite's own page cache (about 2 MiB by default) is outside it.
+    # The traced peak stays near 3 MiB from 25k runs to 100k; held in memory, 25k
+    # runs took about 26 MiB.
+    runs = 25_000
+    template = _held("step", f"{MODELS}@2")
+    tracker = ModelUsageTracker()
+    tracker.start_scope(PROJECT, "us-central1")
+    tracemalloc.start()
+    try:
+        before, _ = tracemalloc.get_traced_memory()
+        for i in range(runs):
+            tracker.hold_task_run(replace(template, run_urn=f"run-{i}"))
+        read = 0
+        for i, run in enumerate(tracker.scope.held.runs()):
+            assert run.run_urn == f"run-{i}"
+            read += 1
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        tracker.end_scope()
+
+    assert read == runs
+    assert peak - before < 8 * 2**20
 
 
 def _links_source(**overrides: object) -> VertexAISource:
@@ -582,16 +641,26 @@ def test_pipeline_run_producer_is_counted_when_an_automl_job_is_the_training_job
 
 _OLD_STEP = f"urn:li:dataProcessInstance:{PROJECT}.pipeline_task_run.run_old-step"
 _OTHER_JOB = f"urn:li:dataProcessInstance:{PROJECT}.job.other-job"
+# Another source's link whose name happens to contain a run kind.
+_FOREIGN_JOB = (
+    "urn:li:dataJob:(urn:li:dataFlow:(airflow,my_dag,PROD),group.pipeline_task_run.t)"
+)
 
 
-def _source_storing(version_id: str, training_jobs: List[str]) -> VertexAISource:
-    """The links source, with DataHub storing these training jobs on the version."""
+def _source_storing(
+    version_id: str,
+    training_jobs: List[str],
+    downstream_jobs: Optional[List[str]] = None,
+) -> VertexAISource:
+    """The links source, with DataHub storing these job links on the version."""
     source = _links_source()
     source.model_extractor._graph = StoredAspectsGraph(
         {
             _version_urn(version_id): {
                 MLModelPropertiesClass.ASPECT_NAME: MLModelPropertiesClass(
-                    name="stored", trainingJobs=training_jobs
+                    name="stored",
+                    trainingJobs=training_jobs,
+                    downstreamJobs=downstream_jobs,
                 )
             }
         }
@@ -607,6 +676,19 @@ def test_a_step_pick_replaces_a_stored_pipeline_run_producer() -> None:
     written = _properties(_write_models(source, [_links_model(["1"])]))
 
     assert written[_version_urn("1")].trainingJobs == [_OTHER_JOB, held.run_urn]
+
+
+def test_a_link_from_another_source_naming_a_run_kind_is_kept() -> None:
+    source = _source_storing(
+        "1", [_FOREIGN_JOB, PIPELINE_RUN], downstream_jobs=[_FOREIGN_JOB, _OLD_STEP]
+    )
+    held = _held("model-upload", f"{MODELS}@1", window=WORLD_WINDOW)
+    source.model_usage_tracker.hold_task_run(held)
+
+    written = _properties(_write_models(source, [_links_model(["1"])]))
+
+    assert written[_version_urn("1")].trainingJobs == [_FOREIGN_JOB, held.run_urn]
+    assert written[_version_urn("1")].downstreamJobs == [_FOREIGN_JOB]
 
 
 def test_an_automl_job_naming_the_version_replaces_a_stored_step_producer() -> None:
@@ -1729,7 +1811,10 @@ def _assert_held_runs_unwritten(world: LinksWorld) -> None:
                 _fault(VertexAISource, "_keep_lost_phase1", RuntimeError("broke")),
                 allow_failures=True,
             ),
-            {"model_links_task_runs_held": len(HELD_RUNS)},
+            {
+                "model_links_task_runs_held": len(HELD_RUNS),
+                "model_links_task_runs_dropped": len(HELD_RUNS),
+            },
             id="test_held_records_released_when_an_error_ends_the_project",
         ),
         pytest.param(
@@ -2338,14 +2423,19 @@ def test_misses_world_counts_each_reference_under_its_reason(
 def test_only_runs_with_an_unusable_reference_are_recorded_as_counted(
     base: LinksWorld, tmp_path: Path
 ) -> None:
-    recorded: List[Set[str]] = []
+    calls: List[str] = []
+    counted: List[str] = []
     count = VertexAIPipelineExtractor._count_unusable_refs
 
     def record(
         extractor: VertexAIPipelineExtractor, dpi_urn: str, refs: List[TaskRunRef]
     ) -> None:
+        report = extractor.report
+        before = report.artifact_refs_not_a_model + report.artifact_refs_unparseable
         count(extractor, dpi_urn, refs)
-        recorded.append(extractor.model_usage_tracker.scope.counted_task_runs)
+        calls.append(dpi_urn)
+        if report.artifact_refs_not_a_model + report.artifact_refs_unparseable > before:
+            counted.append(dpi_urn)
 
     def listed_twice(
         edit: Callable[[Dict[str, Any]], None],
@@ -2353,6 +2443,7 @@ def test_only_runs_with_an_unusable_reference_are_recorded_as_counted(
         edit_again: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> VertexAISourceReport:
         (tmp_path / name).mkdir()
+        counted.clear()
         again = json.loads(
             (PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text()
         )
@@ -2368,12 +2459,14 @@ def test_only_runs_with_an_unusable_reference_are_recorded_as_counted(
             ).report
 
     clean = listed_twice(lambda run: None, "clean")
-    assert recorded and not any(recorded)
+    assert calls and not counted
     assert clean.artifact_refs_not_a_model == base.report.artifact_refs_not_a_model
     assert clean.artifact_refs_unparseable == base.report.artifact_refs_unparseable
 
     misses = listed_twice(_edit_misses, "misses")
-    assert recorded[-1] == {_task_run("not-a-model"), _task_run("unparseable")}
+    assert sorted(counted) == sorted(
+        [_task_run("not-a-model"), _task_run("unparseable")]
+    )
     assert misses.artifact_refs_not_a_model == 1
     assert misses.artifact_refs_unparseable == 1
 
@@ -2388,7 +2481,7 @@ def test_only_runs_with_an_unusable_reference_are_recorded_as_counted(
             inputs=["projects/123456789012/locations/us-central1/endpoints/77"],
         ),
     )
-    assert recorded[-1] == {_task_run("not-a-model")}
+    assert counted == [_task_run("not-a-model")]
     assert later.artifact_refs_not_a_model == 1
 
 

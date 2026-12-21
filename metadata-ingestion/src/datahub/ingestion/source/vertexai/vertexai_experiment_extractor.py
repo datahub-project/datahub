@@ -819,7 +819,7 @@ class VertexAIExperimentExtractor:
         )
         if is_new:
             self.report.report_model_links_task_runs_held()
-        self.report.report_model_links_task_runs_held_peak(len(tracker.scope.held_runs))
+        self.report.report_model_links_task_runs_held_peak(tracker.scope.held.count)
 
     def _read_run(
         self, experiment: Experiment, run: ExperimentRun

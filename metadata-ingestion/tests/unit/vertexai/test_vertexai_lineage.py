@@ -1,4 +1,3 @@
-import inspect
 from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
@@ -522,14 +521,3 @@ def test_project_number_maps_to_id_from_execution_metadata() -> None:
 
     assert tracker.in_scope(_model_ref(project=SCOPE_PROJECT))
     assert tracker.in_scope(_model_ref(project=SCOPE_PROJECT_NUMBER))
-
-
-def test_tracker_read_method_signatures_unchanged() -> None:
-    head_signatures = {
-        "get_model_group_training_jobs": "(self, model_group_urn: str) -> List[str]",
-        "get_model_training_job": "(self, model_urn: str) -> Optional[str]",
-        "get_pending_lineage_urns": "(self) -> List[str]",
-        "get_model_training_data": "(self, model_urn: str) -> List[str]",
-    }
-    for name, signature in head_signatures.items():
-        assert str(inspect.signature(getattr(ModelUsageTracker, name))) == signature

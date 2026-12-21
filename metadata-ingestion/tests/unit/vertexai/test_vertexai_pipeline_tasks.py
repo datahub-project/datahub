@@ -44,7 +44,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     PIPELINE_LIST_LOST_JOBS,
     UNMATCHED_DETAILS_TITLE,
     ResourceReads,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
     ArtifactRefKind,
@@ -63,7 +62,6 @@ from datahub.ingestion.source.vertexai.vertexai_result_type_utils import (
     task_run_outcome,
 )
 from datahub.ingestion.source.vertexai.vertexai_scope import DetailResult
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.metadata.schema_classes import (
     DataProcessInstanceRunEventClass,
     MetadataChangeProposalClass,
@@ -1914,26 +1912,6 @@ def test_skipped_backing_jobs_not_warned_when_pipeline_list_lost() -> None:
     assert [w for w in report.warnings if w.message.endswith(PIPELINE_LIST_LOST_JOBS)]
 
 
-def test_skipped_backing_jobs_warned_after_checkpoint_stop() -> None:
-    # cache_first_run was last updated before this checkpoint, so the listing stops
-    # at it and its jobs, like those of runs never listed, are skipped.
-    checkpoint = millis("2026-11-24T00:00:00Z")
-    with patch.object(
-        VertexAIStateHandler,
-        "get_last_update_time",
-        side_effect=lambda resource_type: (
-            checkpoint if resource_type == ResourceTypes.PIPELINE_JOB else None
-        ),
-    ):
-        world, report = run_world_with_report(["cache_first_run", "custom_jobs"])
-    assert not job_records(world)
-    assert report.backing_jobs_skipped_run_not_read == len(listed_custom_jobs())
-    (warning,) = skipped_backing_job_warnings(report)
-    (context,) = warning.context
-    assert f"run_not_read={len(listed_custom_jobs())}, task_not_found=0" in context
-    assert listed_job(FLAKY_MAIN)["display_name"] in context
-
-
 def test_skipped_backing_jobs_warning_names_at_most_ten() -> None:
     unread = [
         extra_job(
@@ -2310,19 +2288,6 @@ def test_task_lineage_flushed_when_region_read_fails() -> None:
     assert links == union_of_single_runs([first])
     lost = source._ledger.lost_phase1_kinds("my-project", "us-central1")
     assert lost == {ResourceReads.PIPELINES: error}
-
-
-def test_task_lineage_flushed_when_checkpoint_stops_listing() -> None:
-    first, second = loop_run_copies(2)
-    second["updateTime"] = "2026-11-01T00:00:00Z"
-    source = bare_source()
-    handler = source.pipeline_extractor.state_handler
-    checkpoint = millis("2026-11-02T00:00:00Z")
-    jobs = [gen_pipeline_job_from_fixture(data) for data in (first, second)]
-    with patch.object(handler, "get_last_update_time", return_value=checkpoint):
-        links = read_region_pipelines(source, lambda *_a, **_k: iter(jobs))
-    assert links
-    assert links == union_of_single_runs([first])
 
 
 def test_task_lineage_skips_runs_with_lost_details() -> None:

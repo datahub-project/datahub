@@ -103,7 +103,6 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     Scope,
     StoppedScopes,
 )
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
     artifact_uri,
@@ -111,7 +110,6 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     gen_edge_aspects,
     gen_resource_subfolder_container,
     get_actor_from_labels,
-    log_checkpoint_time,
     log_progress,
     output_edges_workunit,
     rate_limited_gapic_list,
@@ -195,7 +193,6 @@ class VertexAIPipelineExtractor:
         yield_common_aspects_fn: YieldCommonAspectsProtocol,
         model_usage_tracker: ModelUsageTracker,
         platform: str,
-        state_handler: VertexAIStateHandler,
         report: VertexAISourceReport,
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
@@ -212,7 +209,6 @@ class VertexAIPipelineExtractor:
         self._yield_common_aspects = yield_common_aspects_fn
         self.model_usage_tracker = model_usage_tracker
         self.platform = platform
-        self.state_handler = state_handler
         self.report = report
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -356,12 +352,6 @@ class VertexAIPipelineExtractor:
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Fetching PipelineJobs from Vertex AI")
 
-        last_checkpoint_millis = self.state_handler.get_last_update_time(
-            ResourceTypes.PIPELINE_JOB
-        )
-        if last_checkpoint_millis:
-            log_checkpoint_time(last_checkpoint_millis, "PipelineJob")
-
         pipeline_jobs: List[PipelineJob] = rate_limited_gapic_list(
             self.client.PipelineJob,
             self._caller,
@@ -372,20 +362,6 @@ class VertexAIPipelineExtractor:
         pending = _PendingTaskLineage()
         try:
             for job_count, pipeline in enumerate(pipeline_jobs, start=1):
-                if last_checkpoint_millis:
-                    job_update_millis = int(
-                        pipeline.gca_resource.update_time.timestamp() * 1000
-                    )
-                    if job_update_millis <= last_checkpoint_millis:
-                        logger.info(
-                            f"Reached checkpoint timestamp for PipelineJobs, stopping early (processed {job_count - 1} new jobs)"
-                        )
-                        break
-
-                    self.state_handler.update_resource_timestamp(
-                        ResourceTypes.PIPELINE_JOB, job_update_millis
-                    )
-
                 log_progress(job_count, None, f"{ResourceTypes.PIPELINE_JOB}s")
 
                 logger.debug(f"Fetching pipeline ({pipeline.name})")
@@ -678,10 +654,10 @@ class VertexAIPipelineExtractor:
             if held.ref.kind
             in (ArtifactRefKind.NOT_A_MODEL, ArtifactRefKind.UNPARSEABLE)
         ]
-        counted = self.model_usage_tracker.scope.counted_task_runs
-        if not unusable or dpi_urn in counted:
+        if not unusable or not self.model_usage_tracker.scope.held.mark_counted(
+            dpi_urn
+        ):
             return
-        counted.add(dpi_urn)
         for held in unusable:
             if held.ref.kind == ArtifactRefKind.NOT_A_MODEL:
                 self.report.report_artifact_refs_not_a_model()
@@ -788,7 +764,7 @@ class VertexAIPipelineExtractor:
             ):
                 self.report.report_model_links_task_runs_held()
             self.report.report_model_links_task_runs_held_peak(
-                len(self.model_usage_tracker.scope.held_runs)
+                self.model_usage_tracker.scope.held.count
             )
             return
 
@@ -823,7 +799,7 @@ class VertexAIPipelineExtractor:
     ) -> Iterable[MetadataWorkUnit]:
         """Writes each held run's input and output aspects. With `write` off, or for a
         run that `_keeps_stored_aspects`, it is skipped and its references count as not written."""
-        for run in scope.held_runs.values():
+        for run in scope.held.runs():
             skipped = not write or self._keeps_stored_aspects(
                 scope, run, datasets_lost_for_now
             )
@@ -863,13 +839,14 @@ class VertexAIPipelineExtractor:
                 self.report.report_external_dataset_refs_not_written_this_run(
                     len(input_urns) + len(output_urns)
                 )
-                continue
-            # Written even when empty, so a stored edge to a version this run no
-            # longer links is replaced.
-            yield from gen_edge_aspects(run.run_urn, input_urns, output_urns)
-            record = scope.execution_properties.get(run.run_urn)
-            if facts and record is not None:
-                yield self._execution_facts_workunit(run.run_urn, record, facts)
+            else:
+                # Written even when empty, so a stored edge to a version this run no
+                # longer links is replaced.
+                yield from gen_edge_aspects(run.run_urn, input_urns, output_urns)
+                record = scope.execution_properties.get(run.run_urn)
+                if facts and record is not None:
+                    yield self._execution_facts_workunit(run.run_urn, record, facts)
+            scope.joined_runs += 1
 
         # A model kept for now has versions not read, so a labelled run may still have
         # produced one of them; its stored output stays as it is. A model lost for good

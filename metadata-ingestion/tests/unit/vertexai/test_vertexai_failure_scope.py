@@ -3547,7 +3547,7 @@ def test_join_error_warns_and_releases_held_runs() -> None:
     def join_failing_partway(
         scope: ScopeLinks, write: bool, datasets_lost_for_now: bool
     ) -> Iterator[MetadataWorkUnit]:
-        held_at_join.append(len(scope.held_runs))
+        held_at_join.append(scope.held.count)
         yield _wu(_PIPELINE_URN)
         raise RuntimeError("join broke partway")
 
@@ -3567,7 +3567,9 @@ def test_join_error_warns_and_releases_held_runs() -> None:
     ]
     (context,) = warning.context
     assert context.startswith(f"project=proj-one, region={REGION}")
-    assert tracker.scope.held_runs == {}
+    assert "task_runs_not_written=1" in context
+    assert source.report.model_links_task_runs_dropped == 1
+    assert tracker.scope.held.count == 0
 
 
 _COUNTER_NAMES = (
@@ -3591,6 +3593,7 @@ _COUNTER_NAMES = (
     "artifact_refs_unparseable",
     "model_versions_without_producer",
     "model_links_task_runs_held",
+    "model_links_task_runs_dropped",
 )
 
 
@@ -3692,29 +3695,6 @@ def test_ledger_keep_cause_of_an_unreadable_project_ignores_read_order(
     bug = TypeError("bad")
     ledger.record_read("proj-one", REGION, "training_jobs", error=bug)
     assert ledger.keep_cause("proj-one") is bug
-
-
-def test_pipeline_checkpoint_early_stop_reads_listed_update_time() -> None:
-    source = _pipeline_source()
-    newer, older = get_mock_pipeline_job(), get_mock_pipeline_job()
-    _mock(newer).name = "mock_pipeline_job_newer"
-    _mock(older).name = "mock_pipeline_job_older"
-    checkpoint = newer.gca_resource.update_time
-    newer.gca_resource.update_time = checkpoint + timedelta(days=1)
-    for job in (newer, older):
-        type(_mock(job)).update_time = PropertyMock(side_effect=_throttled())
-
-    with patch.object(
-        source.pipeline_extractor.state_handler,
-        "get_last_update_time",
-        return_value=int(checkpoint.timestamp() * 1000),
-    ):
-        workunits = _read_pipelines(source, [newer, older])
-
-    urns = {wu.get_urn() for wu in workunits}
-    assert any(urn.endswith("mock_pipeline_job_newer") for urn in urns)
-    assert not any(urn.endswith("mock_pipeline_job_older") for urn in urns)
-    assert not source.report.warnings
 
 
 def test_retry_budget_other_region_still_asked() -> None:

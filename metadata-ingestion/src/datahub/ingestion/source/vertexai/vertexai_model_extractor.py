@@ -41,6 +41,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     NON_DATAHUB_SINK_TYPES,
     ORDER_BY_UPDATE_TIME_DESC,
     PIPELINE_BILLING_LABEL,
+    PIPELINE_RUN_URN,
     STORED_MODEL_LINKS_FILE_SINK,
     STORED_MODEL_LINKS_NO_CONNECTION,
     STORED_MODEL_LINKS_NOT_READ_TITLE,
@@ -126,11 +127,6 @@ class _PlannedModel:
     versions: Optional[List[VersionInfo]]
 
 
-@dataclass
-class _ModelPlan:
-    writes: List[_PlannedModel]
-
-
 def _merged_job_links(
     stored: Optional[P], training_jobs: Sequence[str], source_run: Optional[str] = None
 ) -> Tuple[Optional[List[str]], Optional[List[str]]]:
@@ -138,26 +134,31 @@ def _merged_job_links(
     empty. A stored pipeline task run is dropped from downstreamJobs. Given a
     version's source run (this run's pick, or the AutoML job that names it),
     stored pipeline producers leave trainingJobs; without one, they stay."""
-    task_run = f".{ResourceKinds.PIPELINE_TASK_RUN}."
     stored_downstream = (stored.downstreamJobs or []) if stored else []
     training = merge_links(stored.trainingJobs if stored else None, training_jobs)
     if source_run:
         training = [
             urn
             for urn in training
-            if urn == source_run or not _is_pipeline_producer(urn)
+            if urn == source_run or _pipeline_run_kind(urn) is None
         ]
     return (
         training or None,
-        list(dict.fromkeys(u for u in stored_downstream if task_run not in u)) or None,
+        merge_links(
+            [
+                urn
+                for urn in stored_downstream
+                if _pipeline_run_kind(urn) != ResourceKinds.PIPELINE_TASK_RUN
+            ],
+            (),
+        )
+        or None,
     )
 
 
-def _is_pipeline_producer(urn: str) -> bool:
-    return any(
-        f".{kind}." in urn
-        for kind in (ResourceKinds.PIPELINE_TASK_RUN, ResourceKinds.PIPELINE_RUN)
-    )
+def _pipeline_run_kind(urn: str) -> Optional[str]:
+    match = PIPELINE_RUN_URN.match(urn)
+    return match.group("kind") if match else None
 
 
 def _same_links(
@@ -294,7 +295,7 @@ class VertexAIModelExtractor:
         self._stored_aspects = self._read_stored_aspects(self._urns_to_merge(planned))
 
         total_versions = 0
-        for entry in planned.writes:
+        for entry in planned:
             model = entry.model
             yield from self._gen_ml_group_container(model)
 
@@ -316,10 +317,10 @@ class VertexAIModelExtractor:
                 f"Finished processing {total_versions} model versions from Vertex AI"
             )
 
-    def _plan_model_writes(self) -> _ModelPlan:
+    def _plan_model_writes(self) -> List[_PlannedModel]:
         # Every model is read in every run: a model left out would be neither
         # written nor kept, and the task runs naming it would lose their links.
-        plan = _ModelPlan(writes=[])
+        plan: List[_PlannedModel] = []
         for model_idx, model in enumerate(self._list_models(), start=1):
             self.model_usage_tracker.learn_project_number(
                 project_number_from_resource_name(model.resource_name)
@@ -327,7 +328,7 @@ class VertexAIModelExtractor:
             if not self.config.model_name_pattern.allowed(model.display_name or ""):
                 continue
 
-            plan.writes.append(_PlannedModel(model, self._versions_to_write(model)))
+            plan.append(_PlannedModel(model, self._versions_to_write(model)))
 
             if (
                 self.config.max_models is not None
@@ -336,9 +337,9 @@ class VertexAIModelExtractor:
                 break
         return plan
 
-    def _urns_to_merge(self, plan: _ModelPlan) -> List[str]:
+    def _urns_to_merge(self, plan: List[_PlannedModel]) -> List[str]:
         urns: List[str] = []
-        for entry in plan.writes:
+        for entry in plan:
             if entry.versions is None:
                 continue
             model_name = self.name_formatter.format_model_name(
