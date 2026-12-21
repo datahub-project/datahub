@@ -493,6 +493,7 @@ import {
     SHAREPOINT_MODE,
     SHAREPOINT_SITE_ALLOW,
     SHAREPOINT_SITE_DENY,
+    SHAREPOINT_SITE_PATHS,
     SHAREPOINT_TENANT_ID,
 } from '@app/ingestV2/source/builder/RecipeForm/sharepoint';
 import {
@@ -1215,6 +1216,7 @@ export const RECIPE_FIELDS: RecipeFields = {
             SHAREPOINT_CLIENT_ID,
             SHAREPOINT_CLIENT_SECRET,
             SHAREPOINT_HOSTNAME,
+            SHAREPOINT_SITE_PATHS,
             SHAREPOINT_MODE,
         ],
         filterFields: [SHAREPOINT_SITE_ALLOW, SHAREPOINT_SITE_DENY],

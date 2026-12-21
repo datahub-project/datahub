@@ -6,6 +6,7 @@ import {
     SHAREPOINT_MODE,
     SHAREPOINT_SITE_ALLOW,
     SHAREPOINT_SITE_DENY,
+    SHAREPOINT_SITE_PATHS,
 } from '@app/ingestV2/source/builder/RecipeForm/sharepoint';
 
 describe('sharepoint recipe form', () => {
@@ -24,5 +25,10 @@ describe('sharepoint recipe form', () => {
         const denied = SHAREPOINT_SITE_DENY.setValueOnRecipeOverride?.(allowed, ['/sites/Archive']);
         expect(get(denied, 'source.config.site.site_pattern.allow')).toEqual(['/sites/Engineering']);
         expect(get(denied, 'source.config.site.site_pattern.deny')).toEqual(['/sites/Archive']);
+    });
+
+    it('writes site paths to site.site_paths, which reads the listed sites without discovery', () => {
+        const recipe = SHAREPOINT_SITE_PATHS.setValueOnRecipeOverride?.({}, ['/sites/Engineering']);
+        expect(get(recipe, 'source.config.site.site_paths')).toEqual(['/sites/Engineering']);
     });
 });

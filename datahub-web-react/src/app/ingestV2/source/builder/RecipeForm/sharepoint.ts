@@ -99,6 +99,30 @@ export const SHAREPOINT_HOSTNAME: RecipeField = {
     },
 };
 
+const sitePathsFieldPath = 'source.config.site.site_paths';
+export const SHAREPOINT_SITE_PATHS: RecipeField = {
+    name: 'site_paths',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sitePaths.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sitePaths.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sitePaths.tooltip');
+    },
+    type: FieldType.LIST,
+    fieldPath: sitePathsFieldPath,
+    placeholder: '/sites/Engineering',
+    get buttonLabel() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.addSite');
+    },
+    rules: null,
+    required: false,
+    setValueOnRecipeOverride: (recipe: any, values: string[]) =>
+        setListValuesOnRecipe(recipe, values, sitePathsFieldPath),
+};
+
 const siteAllowFieldPath = 'source.config.site.site_pattern.allow';
 export const SHAREPOINT_SITE_ALLOW: FilterRecipeField = {
     name: 'site_pattern.allow',
