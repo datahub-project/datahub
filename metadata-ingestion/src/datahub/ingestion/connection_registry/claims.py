@@ -218,17 +218,14 @@ class Resolution(Enum):
     # Recipes disagree and the claim does not resolve: consumers build URNs as with no
     # claim, and can say why.
     CONFLICTED = "CONFLICTED"
-    # The recipe that held it dropped its instance: it resolves like no claim.
+    # Nobody holds an instance on it (state WITHDRAWN): it resolves like no claim.
     WITHDRAWN = "WITHDRAWN"
 
 
 def resolution(info: DataPlatformConnectionInfoClass) -> Resolution:
     if is_conflicted(info):
         return Resolution.CONFLICTED
-    if (
-        info.instance is None
-        and info.state == DataPlatformConnectionClaimStateClass.RETIRED
-    ):
+    if info.state == DataPlatformConnectionClaimStateClass.WITHDRAWN:
         return Resolution.WITHDRAWN
     if is_disputed(info):
         return Resolution.RESOLVES_DISPUTED

@@ -4,9 +4,10 @@ import com.linkedin.common.Urn
 import com.linkedin.common.FabricTypeName
 
 /**
- * A claim: which platform instance a connection belongs to. Written by the connector that
- * ingests the platform (or by hand); read by consumers such as BI sources, Spark and
- * Airflow, so they can build the same dataset URNs without their own instance mapping.
+ * A claim: which platform instance a connection belongs to. Only GMS writes it, deciding from what
+ * the connectors that ingest the platform report (or what an operator states); consumers such as BI
+ * sources, Spark and Airflow read it, so they can build the same dataset URNs without their own
+ * instance mapping.
  */
 @Aspect = {
   "name": "dataPlatformConnectionInfo"
@@ -68,7 +69,9 @@ record DataPlatformConnectionInfo {
   origin: DataPlatformConnectionClaimOrigin
 
   /**
-   * ACTIVE while some pipeline holds this connection, or while a manual claim stands.
+   * ACTIVE while some pipeline holds this connection, or while a manual claim stands; RETIRED once
+   * no pipeline presents it (it still resolves); WITHDRAWN once nobody holds an instance on it (it
+   * resolves like no claim).
    */
   state: DataPlatformConnectionClaimState = "ACTIVE"
 

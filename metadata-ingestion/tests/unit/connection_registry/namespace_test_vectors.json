@@ -137,7 +137,7 @@
     {
       "name": "withdrawn",
       "origin": "CONNECTOR",
-      "state": "RETIRED",
+      "state": "WITHDRAWN",
       "instance": null,
       "established": true,
       "others": [],
@@ -148,7 +148,7 @@
     {
       "name": "withdrawn while a recipe claims an instance",
       "origin": "CONNECTOR",
-      "state": "RETIRED",
+      "state": "WITHDRAWN",
       "instance": null,
       "established": true,
       "others": [
@@ -1432,7 +1432,7 @@
       "name": "claiming from a withdrawn claim starts over",
       "previous": {
         "instance": null,
-        "state": "RETIRED",
+        "state": "WITHDRAWN",
         "participants": [
           {
             "pipeline": "p1",

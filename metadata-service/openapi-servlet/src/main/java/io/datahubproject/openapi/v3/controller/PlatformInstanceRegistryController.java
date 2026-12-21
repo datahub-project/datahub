@@ -1,14 +1,11 @@
 package io.datahubproject.openapi.v3.controller;
 
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
-import static com.linkedin.metadata.Constants.INGESTION_SOURCE_ENTITY_NAME;
 
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
-import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
 import com.linkedin.metadata.connectionregistry.ClaimOutcome;
@@ -124,24 +121,6 @@ public class PlatformInstanceRegistryController {
             visible.claims(), pipeline, platformFilter, visible.complete()));
   }
 
-  /**
-   * Only the server writes claims, as the system; a caller needs CREATE or UPDATE on each
-   * connection it claims or releases.
-   */
-  private static final ClaimAuthorizer CLAIM_AUTHORIZER =
-      new ClaimAuthorizer() {
-        @Override
-        public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
-          return AuthUtil.isAPIAuthorizedEntityUrns(
-              caller, exists ? ApiOperation.UPDATE : ApiOperation.CREATE, List.of(connection));
-        }
-
-        @Override
-        public boolean mayRead(OperationContext caller, Urn connection) {
-          return AuthUtil.isAPIAuthorizedEntityUrns(caller, ApiOperation.READ, List.of(connection));
-        }
-      };
-
   @PostMapping(
       value = "/runs",
       consumes = MediaType.APPLICATION_JSON_VALUE,
@@ -173,7 +152,7 @@ public class PlatformInstanceRegistryController {
     return ResponseEntity.ok(
         claimService.reportRun(
             session(request, "reportPlatformInstanceRun"),
-            CLAIM_AUTHORIZER,
+            ClaimAuthorizer.POLICIES,
             report.pipeline(),
             intents,
             report.complete(),
@@ -191,13 +170,14 @@ public class PlatformInstanceRegistryController {
   public ResponseEntity<ClaimOutcome> claimManually(
       HttpServletRequest request, @RequestBody RunReport.ReportedClaim claim) {
     OperationContext caller = session(request, "claimPlatformInstanceManually");
-    if (!mayManageClaims(caller)) {
+    if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
     if (!isWellFormed(claim)) {
       return ResponseEntity.badRequest().build();
     }
-    return ResponseEntity.ok(claimService.claimManually(caller, CLAIM_AUTHORIZER, toIntent(claim)));
+    return ResponseEntity.ok(
+        claimService.claimManually(caller, ClaimAuthorizer.POLICIES, toIntent(claim)));
   }
 
   @PostMapping(
@@ -211,23 +191,14 @@ public class PlatformInstanceRegistryController {
   public ResponseEntity<ClaimOutcome> unclaim(
       HttpServletRequest request, @RequestBody ConnectionRef connection) {
     OperationContext caller = session(request, "unclaimPlatformInstance");
-    if (!mayManageClaims(caller)) {
+    if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
     Urn urn = connectionUrn(connection);
     if (urn == null) {
       return ResponseEntity.badRequest().build();
     }
-    return ResponseEntity.ok(claimService.unclaim(caller, CLAIM_AUTHORIZER, urn));
-  }
-
-  /**
-   * A manual claim overrides what every recipe says, so it takes the privilege that manages the
-   * recipes themselves: creating an ingestion source needs exactly Manage Metadata Ingestion.
-   */
-  private static boolean mayManageClaims(OperationContext caller) {
-    return AuthUtil.isAPIAuthorizedEntityType(
-        caller, ApiOperation.CREATE, INGESTION_SOURCE_ENTITY_NAME);
+    return ResponseEntity.ok(claimService.unclaim(caller, ClaimAuthorizer.POLICIES, urn));
   }
 
   @Nullable

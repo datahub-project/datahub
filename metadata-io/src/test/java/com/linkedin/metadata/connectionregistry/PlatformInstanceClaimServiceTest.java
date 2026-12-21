@@ -7,6 +7,7 @@ import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.PLATFORM;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.holders;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.instance;
+import static com.linkedin.metadata.connectionregistry.ClaimFixtures.name;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,7 +52,27 @@ public class PlatformInstanceClaimServiceTest {
   private static final Urn CALLER_URN = UrnUtils.getUrn("urn:li:corpuser:ingestion");
   private static final OperationContext CALLER =
       TestOperationContexts.userContextNoSearchAuthorization(CALLER_URN);
-  private static final ClaimAuthorizer ANYONE = (caller, connection, exists) -> true;
+  private static final Urn OTHER_URN = UrnUtils.getUrn("urn:li:corpuser:someone_else");
+  private static final OperationContext OTHER =
+      TestOperationContexts.userContextNoSearchAuthorization(OTHER_URN);
+
+  /** May update and read every connection, and manage claims. */
+  private static final ClaimAuthorizer ANYONE =
+      new ClaimAuthorizer() {
+        @Override
+        public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+          return true;
+        }
+
+        @Override
+        public boolean mayManage(OperationContext caller) {
+          return true;
+        }
+      };
+
+  /** An ingestion token: may update every connection, but not manage claims. */
+  private static final ClaimAuthorizer INGESTION = (caller, connection, exists) -> true;
+
   private static final String OTHER_NAMESPACE = "postgres://pg-replica.internal:5432";
   private static final String UNPRESENTED_NAMESPACE = "postgres://pg-old.internal:5432";
 
@@ -413,6 +434,98 @@ public class PlatformInstanceClaimServiceTest {
 
     assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
     assertEquals(manual.outcome(), ClaimOutcome.UNAUTHORIZED);
+  }
+
+  @Test
+  public void testARunRecordsWhoReportedItsPipeline() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+
+    DataPlatformConnectionInfo claim =
+        stored.get(intent(ClaimFixtures.NAMESPACE, null).connectionUrn());
+    assertEquals(claim.getParticipants().get(0).getReportedBy(), CALLER_URN);
+  }
+
+  @Test
+  public void testAnotherActorCannotMoveAPipelineItDoesNotRun() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    int written = writes.size();
+
+    RunResult result =
+        service.reportRun(
+            OTHER,
+            INGESTION,
+            "sf-prod",
+            List.of(intent(ClaimFixtures.NAMESPACE, "attacker")),
+            true,
+            null);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(writes.size(), written);
+    assertEquals(
+        name(stored.get(intent(ClaimFixtures.NAMESPACE, null).connectionUrn()).getInstance()),
+        "prod_a");
+  }
+
+  @Test
+  public void testAnotherActorCannotReleaseAPipelineItDoesNotRun() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    refreshCache();
+    int written = writes.size();
+
+    RunResult result = service.reportRun(OTHER, INGESTION, "sf-prod", List.of(), true, null);
+
+    assertEquals(writes.size(), written);
+    assertEquals(result.released(), List.of());
+    assertEquals(result.retired(), List.of());
+  }
+
+  @Test
+  public void testAManagerMayReportForAPipelineAnotherActorRan() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+
+    RunResult result =
+        service.reportRun(
+            OTHER,
+            ANYONE,
+            "sf-prod",
+            List.of(intent(ClaimFixtures.NAMESPACE, "prod_b")),
+            true,
+            null);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimTransition.MOVE.name());
+    DataPlatformConnectionInfo claim =
+        stored.get(intent(ClaimFixtures.NAMESPACE, null).connectionUrn());
+    assertEquals(claim.getParticipants().get(0).getReportedBy(), OTHER_URN);
+  }
+
+  @Test
+  public void testAPipelineWithNoRecordedReporterIsAdoptedByTheNextRun() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    Urn urn = intent(ClaimFixtures.NAMESPACE, null).connectionUrn();
+    DataPlatformConnectionInfo legacy = ClaimPlanner.copy(stored.get(urn));
+    legacy.getParticipants().get(0).removeReportedBy();
+    store(urn, legacy);
+
+    RunResult result =
+        service.reportRun(
+            OTHER,
+            INGESTION,
+            "sf-prod",
+            List.of(intent(ClaimFixtures.NAMESPACE, "prod_a")),
+            true,
+            null);
+
+    assertEquals(result.claims().get(0).outcome(), ClaimTransition.JOIN.name());
+    assertEquals(stored.get(urn).getParticipants().get(0).getReportedBy(), OTHER_URN);
+  }
+
+  @Test
+  public void testAManualClaimNeedsTheManagePrivilege() {
+    ClaimOutcome outcome =
+        service.claimManually(CALLER, INGESTION, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+
+    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertTrue(stored.isEmpty());
   }
 
   @Test

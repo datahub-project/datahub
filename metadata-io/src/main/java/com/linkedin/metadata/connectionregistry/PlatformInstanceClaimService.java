@@ -11,6 +11,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.entity.EntityService;
@@ -144,7 +145,9 @@ public class PlatformInstanceClaimService {
                   : unique.values().stream().map(ClaimIntent::platform).collect(Collectors.toSet());
       releases
           .leftClaims()
-          .forEach((urn, platform) -> release(caller, urn, pipeline, Set.of(platform), releases));
+          .forEach(
+              (urn, platform) ->
+                  release(caller, authorizer, urn, pipeline, Set.of(platform), releases));
       releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
     }
     return new RunResult(
@@ -167,7 +170,9 @@ public class PlatformInstanceClaimService {
     }
     Urn urn = intent.connectionUrn();
     try {
-      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
+      // A manual claim outranks every recipe, so it is an operator's decision, not an ingestion
+      // token's.
+      if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, urn, read(urn) != null)) {
         return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
       }
       if (isRemoved(urn)) {
@@ -177,7 +182,7 @@ public class PlatformInstanceClaimService {
           write(
               caller,
               urn,
-              exists -> authorizer.mayUpdate(caller, urn, exists),
+              existing -> authorizer.mayUpdate(caller, urn, existing != null),
               existing -> ClaimPlanner.planManualClaim(intent, existing));
       return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
     } catch (NotAllowed e) {
@@ -201,10 +206,10 @@ public class PlatformInstanceClaimService {
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn connection) {
     try {
-      if (!authorizer.mayUpdate(caller, connection, true)) {
+      if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
         return ClaimOutcome.refused(connection.getId(), ClaimOutcome.UNAUTHORIZED, null);
       }
-      Written written = write(caller, connection, ClaimPlanner::planUnclaim);
+      Written written = write(caller, connection, existing -> true, ClaimPlanner::planUnclaim);
       return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
     } catch (WriteFailed e) {
       log.warn("Failed to unclaim {}", connection, e);
@@ -240,12 +245,16 @@ public class PlatformInstanceClaimService {
       if (isRemoved(urn)) {
         return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.DELETED, null);
       }
+      Urn reporter = caller.getAuditStamp().getActor();
       Written written =
           write(
               caller,
               urn,
-              exists -> authorizer.mayUpdate(caller, urn, exists),
-              existing -> ClaimPlanner.planConnectorClaim(claim, existing, pipeline));
+              existing ->
+                  authorizer.mayUpdate(caller, urn, existing != null)
+                      && mayActFor(caller, authorizer, existing, pipeline),
+              existing ->
+                  ClaimPlanner.planConnectorClaim(claim.reportedBy(reporter), existing, pipeline));
       if (written.plan().releaseAfter()) {
         // Released with the run's other releases, so a run that releases nothing leaves the
         // recipe on the claim too.
@@ -292,19 +301,24 @@ public class PlatformInstanceClaimService {
         }
         continue;
       }
-      release(caller, urn, pipeline, platforms, releases);
+      release(caller, authorizer, urn, pipeline, platforms, releases);
     }
   }
 
   private void release(
       @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn urn,
       @Nonnull String pipeline,
       @Nullable Set<Urn> platforms,
       @Nonnull Releases releases) {
     try {
       Written written =
-          write(caller, urn, existing -> ClaimPlanner.planRelease(existing, pipeline, platforms));
+          write(
+              caller,
+              urn,
+              existing -> mayActFor(caller, authorizer, existing, pipeline),
+              existing -> ClaimPlanner.planRelease(existing, pipeline, platforms));
       if (!written.written()) {
         return;
       }
@@ -313,6 +327,8 @@ public class PlatformInstanceClaimService {
               ? releases.retired()
               : releases.released())
           .add(namespace);
+    } catch (NotAllowed e) {
+      releases.unauthorized().add(urn.toString());
     } catch (Exception e) {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
       releases.failed().add(urn + ": " + e.getMessage());
@@ -321,26 +337,14 @@ public class PlatformInstanceClaimService {
 
   /**
    * Reads the claim, writes what {@code decide} plans for it with {@code If-Version-Match}, and
-   * decides again when another writer got in between.
-   */
-  @Nonnull
-  private Written write(
-      @Nonnull OperationContext caller,
-      @Nonnull Urn urn,
-      @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
-      throws Exception {
-    return write(caller, urn, exists -> true, decide);
-  }
-
-  /**
-   * As {@link #write(OperationContext, Urn, Function)}, checking {@code mayWrite} against what each
+   * decides again when another writer got in between. {@code mayWrite} is checked against what each
    * attempt read: a caller allowed only to create may not act on a claim made in between.
    */
   @Nonnull
   private Written write(
       @Nonnull OperationContext caller,
       @Nonnull Urn urn,
-      @Nonnull Predicate<Boolean> mayWrite,
+      @Nonnull Predicate<DataPlatformConnectionInfo> mayWrite,
       @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
       throws Exception {
     for (int attempt = 1; ; attempt++) {
@@ -349,7 +353,7 @@ public class PlatformInstanceClaimService {
           envelope == null || envelope.getValue() == null
               ? null
               : new DataPlatformConnectionInfo(envelope.getValue().data());
-      if (!mayWrite.test(existing != null)) {
+      if (!mayWrite.test(existing)) {
         throw new NotAllowed();
       }
       ClaimPlan plan = decide.apply(existing);
@@ -388,6 +392,31 @@ public class PlatformInstanceClaimService {
         throw new WriteFailed(plan, e);
       }
     }
+  }
+
+  /**
+   * Whether {@code caller} may change what {@code pipeline} reported on {@code existing}. A
+   * pipeline name is chosen by whoever runs the recipe, so another actor reusing it could otherwise
+   * move or release that recipe's claims; doing so needs the privilege to manage claims. A
+   * participant with no recorded reporter is adopted by the next run.
+   */
+  private static boolean mayActFor(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nullable DataPlatformConnectionInfo existing,
+      @Nonnull String pipeline) {
+    if (existing == null || !existing.hasParticipants()) {
+      return true;
+    }
+    Urn actor = caller.getAuditStamp().getActor();
+    for (DataPlatformConnectionParticipant participant : existing.getParticipants()) {
+      if (pipeline.equals(participant.getPipeline())
+          && participant.hasReportedBy()
+          && !participant.getReportedBy().equals(actor)) {
+        return authorizer.mayManage(caller);
+      }
+    }
+    return true;
   }
 
   @Nullable

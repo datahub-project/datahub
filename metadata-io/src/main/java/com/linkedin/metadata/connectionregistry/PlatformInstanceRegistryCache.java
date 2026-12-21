@@ -251,7 +251,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   private boolean expired(@Nonnull DataPlatformConnectionInfo info, @Nullable Long lastWritten) {
     return retiredClaimTtl != null
         && lastWritten != null
-        && info.getState() == DataPlatformConnectionClaimState.RETIRED
+        && info.getState() != DataPlatformConnectionClaimState.ACTIVE
         && clock.millis() - lastWritten > retiredClaimTtl.toMillis();
   }
 
@@ -295,7 +295,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     if (isConflicted(info)) {
       return Resolution.CONFLICTED;
     }
-    if (!info.hasInstance() && info.getState() == DataPlatformConnectionClaimState.RETIRED) {
+    if (info.getState() == DataPlatformConnectionClaimState.WITHDRAWN) {
       return Resolution.WITHDRAWN;
     }
     return isDisputed(info) ? Resolution.RESOLVES_DISPUTED : Resolution.RESOLVES;
@@ -312,7 +312,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
      * consumers build URNs as with no claim, and listed as conflicted so they can say why.
      */
     CONFLICTED,
-    /** The recipe that held it dropped its instance: it resolves like no claim. */
+    /** Nobody holds an instance on it (state WITHDRAWN): it resolves like no claim. */
     WITHDRAWN
   }
 
@@ -358,8 +358,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     @Nullable String env;
 
     /**
-     * ACTIVE, or RETIRED: no pipeline presents it, but it still resolves until replaced or until
-     * the retired-claim TTL passes.
+     * ACTIVE; RETIRED: no pipeline presents it, but it still resolves until replaced or until the
+     * retired-claim TTL passes; or WITHDRAWN: it resolves like no claim.
      */
     String state;
 

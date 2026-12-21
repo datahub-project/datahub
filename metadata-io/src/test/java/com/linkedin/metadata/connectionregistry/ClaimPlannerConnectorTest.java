@@ -97,7 +97,7 @@ public class ClaimPlannerConnectorTest {
     assertEquals(store.run("sf-prod", null).transition(), ClaimTransition.WITHDRAW);
     DataPlatformConnectionInfo stored = store.claim();
     assertFalse(stored.hasInstance());
-    assertEquals(stored.getState(), DataPlatformConnectionClaimState.RETIRED);
+    assertEquals(stored.getState(), DataPlatformConnectionClaimState.WITHDRAWN);
     assertEquals(store.run("sf-prod", null).transition(), ClaimTransition.AGREE);
 
     ClaimPlan taken = store.run("other", "prod_b");

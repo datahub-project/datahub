@@ -419,7 +419,7 @@ public class ClaimPlannerManualReleaseTest {
     assertEquals(plan.transition(), ClaimTransition.RETIRE);
     assertNotNull(plan.write());
     assertFalse(store.stored.hasInstance());
-    assertEquals(store.stored.getState(), DataPlatformConnectionClaimState.RETIRED);
+    assertEquals(store.stored.getState(), DataPlatformConnectionClaimState.WITHDRAWN);
     assertEquals(store.stored.getOrigin(), DataPlatformConnectionClaimOrigin.CONNECTOR);
     assertTrue(store.stored.getParticipants().isEmpty());
 

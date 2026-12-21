@@ -68,7 +68,7 @@ public final class ClaimPlanner {
       info.setFingerprints(new StringArray());
     }
     // A holder carries an established claim to a new instance only from an active claim. A
-    // withdrawn claim (retired, no instance) lists its recipe and any recipe that used no
+    // withdrawn claim lists its recipe and any recipe that used no
     // instance; neither held a resolving instance, so claiming one from there starts over.
     boolean continuing =
         previous != null
@@ -130,7 +130,8 @@ public final class ClaimPlanner {
               intent,
               instance,
               null,
-              withParticipant(null, pipeline, instance, intent.env(), intent.fingerprints()),
+              withParticipant(
+                  null, pipeline, instance, intent.env(), intent.fingerprints(), intent.reporter()),
               CONNECTOR,
               null,
               List.of(),
@@ -143,8 +144,7 @@ public final class ClaimPlanner {
         // Another recipe claims this server for another instance. This pipeline is listed as
         // disagreeing and warned. An established claim keeps resolving, since consumers already
         // use its instance; one that never resolved stays off until the recipes agree.
-        DataPlatformConnectionInfo listed =
-            listedAs(existing, pipeline, instance, intent.env(), intent.fingerprints());
+        DataPlatformConnectionInfo listed = listedAs(existing, pipeline, instance, intent);
         return plan(ClaimTransition.CONFLICT, existing, listed, null, null, null);
       }
       // This pipeline no longer presents the stored instance, so it stops holding it: when the
@@ -171,7 +171,13 @@ public final class ClaimPlanner {
             intent,
             instance,
             existing,
-            withParticipant(existing, pipeline, instance, intent.env(), intent.fingerprints()),
+            withParticipant(
+                existing,
+                pipeline,
+                instance,
+                intent.env(),
+                intent.fingerprints(),
+                intent.reporter()),
             CONNECTOR,
             null,
             List.of(),
@@ -290,13 +296,13 @@ public final class ClaimPlanner {
     }
     if (ClaimParticipants.claimants(existing).isEmpty()) {
       // No recipe holds the pinned instance, so nothing takes the claim back. It is withdrawn:
-      // retired without an instance, it resolves like no claim and the next recipe's run takes it
+      // it resolves like no claim and the next recipe's run takes it
       // over. Writing that, rather than deleting, keeps it a versioned write: a recipe that joins
       // meanwhile forces a retry instead of being lost. Recipes that disagree stay listed, so the
       // recipe that takes it over meets their dispute.
       DataPlatformConnectionInfo withdrawn = copy(existing);
       withdrawn.removeInstance();
-      withdrawn.setState(DataPlatformConnectionClaimState.RETIRED);
+      withdrawn.setState(DataPlatformConnectionClaimState.WITHDRAWN);
       withdrawn.setOrigin(CONNECTOR);
       return plan(ClaimTransition.RETIRE, existing, settle(existing, withdrawn), null, null, null);
     }
@@ -355,8 +361,13 @@ public final class ClaimPlanner {
     // A manual claim stays active when the connectors that confirmed it move on: a retired claim
     // can be taken over at any precedence, which would undo a decision made by hand.
     if (ClaimParticipants.claimants(released).isEmpty()
-        && existing.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL) {
-      released.setState(DataPlatformConnectionClaimState.RETIRED);
+        && existing.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL
+        && released.getState() == DataPlatformConnectionClaimState.ACTIVE) {
+      // A claim with no instance has nothing left to resolve once nobody presents it.
+      released.setState(
+          released.hasInstance()
+              ? DataPlatformConnectionClaimState.RETIRED
+              : DataPlatformConnectionClaimState.WITHDRAWN);
     }
     return settle(existing, released);
   }
@@ -382,7 +393,8 @@ public final class ClaimPlanner {
       return ClaimPlan.of(ClaimTransition.NOTHING);
     }
     List<DataPlatformConnectionParticipant> participants =
-        withParticipant(existing, pipeline, null, intent.env(), intent.fingerprints());
+        withParticipant(
+            existing, pipeline, null, intent.env(), intent.fingerprints(), intent.reporter());
     if (!existing.hasInstance()) {
       // The claim already says no instance; this pipeline agrees with it and is listed with it,
       // so a recipe that later takes the claim over lists this one as disagreeing instead of
@@ -423,11 +435,10 @@ public final class ClaimPlanner {
               CONNECTOR,
               null,
               List.of(),
-              DataPlatformConnectionClaimState.RETIRED);
+              DataPlatformConnectionClaimState.WITHDRAWN);
       return plan(ClaimTransition.WITHDRAW, existing, withdrawn, null, null, null);
     }
-    DataPlatformConnectionInfo listed =
-        listedAs(existing, pipeline, null, intent.env(), intent.fingerprints());
+    DataPlatformConnectionInfo listed = listedAs(existing, pipeline, null, intent);
     return plan(ClaimTransition.CONFLICT, existing, listed, null, null, null);
   }
 
@@ -500,7 +511,8 @@ public final class ClaimPlanner {
       @Nonnull String pipeline,
       @Nullable Urn instance,
       @Nullable String env,
-      @Nonnull List<String> read) {
+      @Nonnull List<String> read,
+      @Nullable Urn reporter) {
     List<DataPlatformConnectionParticipant> participants = new ArrayList<>();
     DataPlatformConnectionParticipant last = null;
     if (existing != null) {
@@ -525,6 +537,11 @@ public final class ClaimPlanner {
     }
     if (env != null) {
       participant.setEnv(env);
+    }
+    if (reporter != null) {
+      participant.setReportedBy(reporter);
+    } else if (last != null && last.hasReportedBy()) {
+      participant.setReportedBy(last.getReportedBy());
     }
     participants.add(participant);
     return participants;
@@ -580,19 +597,24 @@ public final class ClaimPlanner {
       @Nonnull DataPlatformConnectionInfo existing,
       @Nonnull String pipeline,
       @Nullable Urn instance,
-      @Nullable String env,
-      @Nonnull List<String> read) {
+      @Nonnull ClaimIntent intent) {
     DataPlatformConnectionInfo listed = copy(existing);
     listed.setParticipants(
         new DataPlatformConnectionParticipantArray(
-            withParticipant(existing, pipeline, instance, env, read)));
+            withParticipant(
+                existing,
+                pipeline,
+                instance,
+                intent.env(),
+                intent.fingerprints(),
+                intent.reporter())));
     return settle(existing, listed);
   }
 
   /**
    * Whether a write of this origin may change what the stored claim says: a higher precedence
-   * always may; a retired claim may be taken at equal precedence; and at equal precedence the only
-   * pipeline presenting a claim may move it.
+   * always may; a retired or withdrawn claim may be taken at equal precedence; and at equal
+   * precedence the only pipeline presenting a claim may move it.
    */
   private static boolean mayReplace(
       @Nonnull DataPlatformConnectionInfo existing,
@@ -601,7 +623,7 @@ public final class ClaimPlanner {
     if (precedence(origin) != precedence(existing.getOrigin())) {
       return precedence(origin) > precedence(existing.getOrigin());
     }
-    return existing.getState() == DataPlatformConnectionClaimState.RETIRED
+    return existing.getState() != DataPlatformConnectionClaimState.ACTIVE
         || (pipeline != null && isOnlyClaimant(existing, pipeline));
   }
 
