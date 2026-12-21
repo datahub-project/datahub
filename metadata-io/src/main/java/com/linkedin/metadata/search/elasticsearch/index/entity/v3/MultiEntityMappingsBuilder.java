@@ -136,31 +136,12 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
   private final boolean businessAttributeExpansionEnabled;
 
   /**
-   * Constructs a new MultiEntityMappingsBuilder with business attribute expansion disabled.
+   * Constructs a new MultiEntityMappingsBuilder.
    *
    * <p>Optionally loads base mapping configuration from a resource file if specified in the
    * configuration. The base configuration is merged with generated mappings. Callers pass {@code
    * null} for the search client, {@link ESUtils#KEYWORD_MAXLENGTH}, or {@link List#of()} when they
    * have no engine-specific ngram config, keyword limit, or extra mapping contributor.
-   *
-   * @param entityIndexConfiguration the configuration containing v3 search settings and optional
-   *     mapping configuration resource path
-   * @param searchClientShim engine client used for partial-ngram mapping, or null for the default
-   * @param keywordMaxLength maximum keyword length, or a non-positive value for the default
-   * @param mappingContributors extra V3 mapping contributors
-   * @throws IOException if there's an error loading the mapping configuration resource
-   */
-  public MultiEntityMappingsBuilder(
-      @Nonnull EntityIndexConfiguration entityIndexConfiguration,
-      @Nullable SearchClientShim<?> searchClientShim,
-      int keywordMaxLength,
-      @Nonnull List<V3MappingContributor> mappingContributors)
-      throws IOException {
-    this(entityIndexConfiguration, searchClientShim, keywordMaxLength, mappingContributors, false);
-  }
-
-  /**
-   * Constructs a new MultiEntityMappingsBuilder.
    *
    * @param entityIndexConfiguration the configuration containing v3 search settings and optional
    *     mapping configuration resource path

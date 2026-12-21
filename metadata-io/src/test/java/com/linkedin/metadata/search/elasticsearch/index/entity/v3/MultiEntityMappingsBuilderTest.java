@@ -111,7 +111,8 @@ public class MultiEntityMappingsBuilderTest {
     // We'll work with the real SearchContext it provides
 
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
   }
 
   @Test
@@ -122,7 +123,7 @@ public class MultiEntityMappingsBuilderTest {
   @Test
   public void testConstructorWithNullConfiguration() {
     try {
-      new MultiEntityMappingsBuilder(null, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+      new MultiEntityMappingsBuilder(null, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
       fail("Constructor should not accept null EntityIndexConfiguration");
     } catch (Exception e) {
       assertTrue(
@@ -150,7 +151,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testGetIndexMappingsMergesMappingContributorRootFields() throws IOException {
     V3MappingContributor contributor =
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
 
     IndexMapping mapping = mappingsBuilder.getIndexMappings(operationContext).iterator().next();
     @SuppressWarnings("unchecked")
@@ -165,7 +167,8 @@ public class MultiEntityMappingsBuilderTest {
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
     V3MappingContributor second =
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second), false);
 
     IndexMapping mapping = mappingsBuilder.getIndexMappings(operationContext).iterator().next();
     @SuppressWarnings("unchecked")
@@ -180,7 +183,8 @@ public class MultiEntityMappingsBuilderTest {
     V3MappingContributor first =
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
     V3MappingContributor second = () -> Collections.singletonMap("_ext", other);
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second), false);
 
     expectThrows(
         IllegalArgumentException.class, () -> mappingsBuilder.getIndexMappings(operationContext));
@@ -196,7 +200,8 @@ public class MultiEntityMappingsBuilderTest {
     Map<String, Object> different = new HashMap<>(FieldTypeMapper.getMappingsForKeyword());
     different.put("eager_global_ordinals", true);
     V3MappingContributor contributor = () -> Collections.singletonMap("testField", different);
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
 
     expectThrows(
         IllegalArgumentException.class, () -> mappingsBuilder.getIndexMappings(operationContext));
@@ -212,7 +217,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     Collection<IndexMapping> mappings =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext);
 
     assertFalse(mappings.isEmpty());
@@ -256,7 +262,8 @@ public class MultiEntityMappingsBuilderTest {
     ObjectMapper objectMapper = new ObjectMapper();
 
     Collection<IndexMapping> mappings =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext);
 
     assertFalse(mappings.isEmpty());
@@ -291,7 +298,8 @@ public class MultiEntityMappingsBuilderTest {
 
     Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       propertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
     }
@@ -386,7 +394,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     Collection<IndexMapping> mappings =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext);
 
     assertFalse(mappings.isEmpty());
@@ -415,7 +424,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       propertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
     }
@@ -561,7 +571,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testChildCopyAndSharedRecordUseTheirOwnDegree() throws IOException {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> properties =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)
             .iterator()
             .next()
@@ -645,7 +656,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     IndexMapping mapping =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)
             .iterator()
             .next();
@@ -699,7 +711,8 @@ public class MultiEntityMappingsBuilderTest {
 
     Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       propertiesByIndex.put(mapping.getIndexName(), properties);
@@ -972,7 +985,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Map<String, Object>> v3PropertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       v3PropertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
     }
@@ -1271,7 +1285,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> root = mapping.getMappings();
       forEachAlias(
@@ -1287,7 +1302,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testGetIndexMappingsRejectsReservedSystemField() throws IOException {
     V3MappingContributor contributor =
         () -> Collections.singletonMap("_system", FieldTypeMapper.getMappingsForKeyword());
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
 
     expectThrows(
         IllegalArgumentException.class, () -> mappingsBuilder.getIndexMappings(operationContext));
@@ -1310,7 +1326,8 @@ public class MultiEntityMappingsBuilderTest {
             return Map.of();
           }
         };
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
     mappingsBuilder.getIndexMappings(operationContext);
     assertEquals(seenKey.get(), "testEntity");
   }
@@ -1322,7 +1339,8 @@ public class MultiEntityMappingsBuilderTest {
     when(mockConfig.getV3()).thenReturn(mockV3Config);
 
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     Collection<IndexMapping> mappings = mappingsBuilder.getIndexMappings(operationContext);
 
@@ -1754,7 +1772,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testGeneratedRootUrnIsKeywordCopiedToOtherSearchField() throws IOException {
     when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     EntitySpec entitySpec = createMockEntitySpec("chart", "title", FieldType.WORD_GRAM);
     when(entitySpec.getSearchGroup()).thenReturn("primary");
@@ -1811,7 +1830,8 @@ public class MultiEntityMappingsBuilderTest {
 
     Map<String, Object> properties =
         getProperties(
-            new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            new MultiEntityMappingsBuilder(
+                    mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
                 .getIndexMappings(registryContext)
                 .iterator()
                 .next()
@@ -1997,7 +2017,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> aspectBoolean = null;
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       Map<String, Object> aspects = (Map<String, Object>) properties.get("_aspects");
@@ -2029,7 +2050,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> datasetProperties = null;
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       Map<String, Object> aspects = (Map<String, Object>) properties.get("_aspects");
@@ -2067,7 +2089,8 @@ public class MultiEntityMappingsBuilderTest {
     Map<String, Object> dataProductBoolean = null;
     Map<String, Object> dataProductProperties = null;
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       if (properties.containsKey("hasParent") && properties.containsKey("hasParentNode")) {
@@ -2139,7 +2162,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testProjectorRootKeysAreMappedFields() throws IOException {
     when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     EntitySpec entitySpec = createMockEntitySpec("dataset", "name", FieldType.KEYWORD);
     when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
@@ -2283,7 +2307,7 @@ public class MultiEntityMappingsBuilderTest {
     when(mockConfig.getV3()).thenReturn(mockV3Config);
 
     try {
-      new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+      new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
       fail("Constructor should fail with invalid mapping configuration");
     } catch (IOException e) {
       // Expected behavior - should throw IOException for invalid resource
@@ -2347,7 +2371,8 @@ public class MultiEntityMappingsBuilderTest {
     Set<String> allReferencedAnalyzers = new HashSet<>();
     Set<String> allReferencedNormalizers = new HashSet<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Set<String> referencedAnalyzers = new HashSet<>();
       Set<String> referencedNormalizers = new HashSet<>();

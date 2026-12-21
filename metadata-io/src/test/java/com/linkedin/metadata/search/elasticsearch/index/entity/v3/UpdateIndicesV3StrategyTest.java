@@ -4515,7 +4515,8 @@ public class UpdateIndicesV3StrategyTest {
                 EntityIndexConfiguration.builder().v3(v3Config).build(),
                 null,
                 ESUtils.KEYWORD_MAXLENGTH,
-                List.of())
+                List.of(),
+                false)
             .getIndexMappingsWithNewStructuredProperty(operationContext, propertyUrn, property));
   }
 
