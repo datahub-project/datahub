@@ -676,6 +676,40 @@ public class MultiEntityMappingsBuilderTest {
   }
 
   /**
+   * Off, the shipped value, is the mapping without the two template-only roots and without a copy
+   * into them. On adds exactly those: taking them out of the on mapping gives the off mapping.
+   */
+  @Test
+  public void testTemplateFieldsAreInTheMappingOnlyWhenTheSettingIsOn() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(false);
+    Map<String, Object> off = datasetMappings(registryContext);
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(true);
+    Map<String, Object> on = datasetMappings(registryContext);
+
+    assertFalse(getProperties(off).containsKey("display_name"));
+    assertFalse(getProperties(off).containsKey("user_defined_1"));
+    assertFalse(off.toString().contains("display_name"), "no copy into display_name");
+    assertFalse(off.toString().contains("user_defined_1"), "no copy into user_defined_1");
+    assertTrue(getProperties(on).containsKey("display_name"));
+    assertTrue(getProperties(on).containsKey("user_defined_1"));
+    assertEquals(V3SearchFields.withoutTemplateFields(on), off);
+  }
+
+  private Map<String, Object> datasetMappings(OperationContext registryContext) throws IOException {
+    for (IndexMapping mapping :
+        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            .getIndexMappings(registryContext)) {
+      if ("datasetindex_v3".equals(mapping.getIndexName())) {
+        return mapping.getMappings();
+      }
+    }
+    throw new IllegalStateException("no dataset index mapping");
+  }
+
+  /**
    * display_name is fed by the fields that hold an entity's name and not by its key, so a template
    * can tell a dataset named like the query from one whose path holds the words.
    */
@@ -683,6 +717,7 @@ public class MultiEntityMappingsBuilderTest {
   @SuppressWarnings("unchecked")
   public void testDisplayNameHoldsOwnNamesAndNotTheDatasetKey() throws IOException {
     when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(true);
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> properties = null;
     for (IndexMapping mapping :

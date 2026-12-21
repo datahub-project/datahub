@@ -384,11 +384,19 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
       Collection<Pair<Urn, StructuredPropertyDefinition>> structuredProperties) {
     // The index mapping is shared. Embeddings stay on it when semantic search is enabled; index
     // settings decide which indices turn knn on.
-    return buildMappings(
-        entityRegistry,
-        searchableEntitySpecs(entityRegistry),
-        structuredProperties,
-        PRIMARY_SEARCH_GROUP);
+    final Map<String, Object> mappings =
+        buildMappings(
+            entityRegistry,
+            searchableEntitySpecs(entityRegistry),
+            structuredProperties,
+            PRIMARY_SEARCH_GROUP);
+    // Off, the shipped value, is the mapping an index has had: without the two roots only a
+    // stored search template reads, and without a copy into them.
+    final boolean templateFields =
+        entityIndexConfiguration != null
+            && entityIndexConfiguration.getV3() != null
+            && entityIndexConfiguration.getV3().isTemplateFieldsEnabled();
+    return templateFields ? mappings : V3SearchFields.withoutTemplateFields(mappings);
   }
 
   /**

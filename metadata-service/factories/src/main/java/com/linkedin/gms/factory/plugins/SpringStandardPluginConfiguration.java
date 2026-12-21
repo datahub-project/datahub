@@ -1528,6 +1528,15 @@ public class SpringStandardPluginConfiguration {
             searchConfiguration,
             entityRegistry.getEntitySpecs().values(),
             searchTemplateComponentRegistry.getIfAvailable(SearchTemplateComponentRegistry::empty))
+        .setTemplateFieldsEnabled(
+            configProvider.getElasticSearch() != null
+                && configProvider.getElasticSearch().getEntityIndex() != null
+                && configProvider.getElasticSearch().getEntityIndex().getV3() != null
+                && configProvider
+                    .getElasticSearch()
+                    .getEntityIndex()
+                    .getV3()
+                    .isTemplateFieldsEnabled())
         .setConfig(
             AspectPluginConfig.builder()
                 .className(SearchTemplateValidator.class.getName())

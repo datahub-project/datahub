@@ -1335,6 +1335,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "elasticsearch.entityIndex.v3.cutoverAcknowledged",
           "elasticsearch.entityIndex.v3.hybridReadEnabled",
           "elasticsearch.entityIndex.v3.maxFieldsLimit",
+          "elasticsearch.entityIndex.v3.templateFieldsEnabled",
           // Semantic search configuration
           "elasticsearch.entityIndex.semanticSearch.enabled",
           "elasticsearch.entityIndex.semanticSearch.enabledEntities",

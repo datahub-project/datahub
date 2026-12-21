@@ -30,6 +30,14 @@ public class EntityIndexVersionConfiguration {
    */
   private boolean cutoverAcknowledged;
 
+  /**
+   * When true, the V3 mapping carries the two roots only a stored search template reads, {@code
+   * display_name} and {@code user_defined_1}, and the copies into them. False, the shipped value, is
+   * the mapping without them, so an upgrade does not change an existing index. Turning it on
+   * changes the mapping of every V3 entity index, and system-update rebuilds them.
+   */
+  private boolean templateFieldsEnabled;
+
   @Builder.Default
   private SearchGroupIndexSettingsConfiguration defaultSettings =
       new SearchGroupIndexSettingsConfiguration();

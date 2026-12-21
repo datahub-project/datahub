@@ -1099,6 +1099,13 @@ elasticsearch:
       analyzerConfig: ${ELASTICSEARCH_ENTITY_INDEX_V3_ANALYZER_CONFIG:search_entity_analyzer_config.yaml}
       mappingConfig: ${ELASTICSEARCH_ENTITY_INDEX_V3_MAPPING_CONFIG:search_entity_mapping_config.yaml}
       maxFieldsLimit: ${ELASTICSEARCH_ENTITY_INDEX_V3_MAX_FIELDS_LIMIT:5000}
+      # Adds two fields that only a stored search template reads: display_name, an entity's
+      # names without its key, and user_defined_1, a general-purpose field that a structured
+      # property fills by naming it in searchConfiguration.copyTo. Off by default: the mapping
+      # does not have them, and writing a template that reads either is rejected. Turning it on
+      # changes the mapping of every Search V3 entity index, so the next system-update rebuilds
+      # them.
+      templateFieldsEnabled: ${ELASTICSEARCH_ENTITY_INDEX_V3_TEMPLATE_FIELDS_ENABLED:false}
     semanticSearch:
       enabled: ${ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED:false}
       enabledEntities: ${ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES:document}

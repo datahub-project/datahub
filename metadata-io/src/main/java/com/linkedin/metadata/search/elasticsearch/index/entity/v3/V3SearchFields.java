@@ -1264,6 +1264,54 @@ public final class V3SearchFields {
   }
 
   /**
+   * The roots only a stored search template reads. A setting decides whether a mapping has them.
+   */
+  public static final Set<String> TEMPLATE_FIELDS = Set.of(DISPLAY_NAME, USER_DEFINED_1);
+
+  /**
+   * A copy of {@code mappings} without the {@link #TEMPLATE_FIELDS} roots and without any {@code
+   * copy_to} into them. A {@code copy_to} left empty is dropped, so the result is the mapping an
+   * index has when the fields were never declared.
+   */
+  @Nonnull
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> withoutTemplateFields(
+      @Nonnull final Map<String, Object> mappings) {
+    final Map<String, Object> copy = (Map<String, Object>) withoutTemplateCopies(mappings);
+    if (copy.get("properties") instanceof Map<?, ?> properties) {
+      final Map<String, Object> kept = new LinkedHashMap<>((Map<String, Object>) properties);
+      kept.keySet().removeAll(TEMPLATE_FIELDS);
+      copy.put("properties", kept);
+    }
+    return copy;
+  }
+
+  private static Object withoutTemplateCopies(final Object node) {
+    if (node instanceof Map<?, ?> map) {
+      final Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach(
+          (key, value) -> {
+            if (!ESUtils.COPY_TO.equals(key)) {
+              copy.put(String.valueOf(key), withoutTemplateCopies(value));
+              return;
+            }
+            final List<Object> targets =
+                (value instanceof Collection<?> list ? list.stream() : Stream.of(value))
+                    .filter(target -> !TEMPLATE_FIELDS.contains(String.valueOf(target)))
+                    .collect(Collectors.toList());
+            if (!targets.isEmpty()) {
+              copy.put(ESUtils.COPY_TO, targets);
+            }
+          });
+      return copy;
+    }
+    if (node instanceof List<?> list) {
+      return list.stream().map(V3SearchFields::withoutTemplateCopies).collect(Collectors.toList());
+    }
+    return node;
+  }
+
+  /**
    * The mapping of {@link #USER_DEFINED_1}: a keyword with {@code lowercase}, {@code text} and {@code
    * stemmed}, so a template can match a copied value whole, by its start, or by its words.
    */

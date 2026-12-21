@@ -10,6 +10,7 @@ import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
 import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
+import com.datahub.util.RecordUtils;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.Aspect;
@@ -77,11 +78,22 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
 
   private static final Pattern DEPRECATED_KNN_NAME = Pattern.compile("\"(?:model|field)\"\\s*:");
 
+  /** A quoted field name that is one of the two template-only roots, with or without a subfield. */
+  private static final Pattern TEMPLATE_FIELD =
+      Pattern.compile("\\\\?\"(?:display_name|user_defined_1)(?:\\.[a-z]+)?\\\\?\"");
+
   @Nonnull private AspectPluginConfig config;
   @Nonnull private final SearchTemplateLoader loader;
   private final int maxLeafClauses;
   private final int maxRoutes;
   private final int maxRoutePatternLength;
+
+  /**
+   * Whether the V3 mapping has {@code display_name} and {@code user_defined_1}. Set from {@code
+   * elasticsearch.entityIndex.v3.templateFieldsEnabled}. False rejects a template that reads them.
+   */
+  private boolean templateFieldsEnabled;
+
   @Nonnull private final List<EntitySpec> entitySpecs;
   @Nonnull private final SearchTemplateComponentRegistry registry;
 
@@ -219,6 +231,15 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     }
     if (!(item.getRecordTemplate() instanceof SearchTemplateProperties properties)) {
       return;
+    }
+    // Without the fields in the mapping, a clause on one of them matches nothing and the write
+    // would still pass.
+    if (!templateFieldsEnabled
+        && TEMPLATE_FIELD.matcher(RecordUtils.toJsonString(properties)).find()) {
+      throw new SearchTemplateException(
+          "Search template reads display_name or user_defined_1, which this deployment's Search V3"
+              + " indices do not have. Set ELASTICSEARCH_ENTITY_INDEX_V3_TEMPLATE_FIELDS_ENABLED=true"
+              + " and run system-update to use them");
     }
     validateParent(
         operationContext,
