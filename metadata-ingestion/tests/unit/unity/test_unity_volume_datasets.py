@@ -648,6 +648,16 @@ _RECURSIVE_SPEC_FILES = {
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.*", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/report.*", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.gz", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.{{json.gz,csv}}", None),
+        (
+            {
+                **_RECURSIVE_SPEC,
+                "enable_compression": True,
+                "default_extension": "parquet",
+            },
+            f"{ROOT}/raw/orders/*.gzip",
+            None,
+        ),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.json.gz", f"{ROOT}/raw/orders"),
         # Names files the spec does not ingest.
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.tx?", None),

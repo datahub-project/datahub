@@ -7,7 +7,10 @@ from typing import List, Optional
 from pydantic import BaseModel, ConfigDict
 
 from datahub.ingestion.source.common.object_store_files import has_glob_characters
-from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
+from datahub.ingestion.source.data_lake_common.path_spec import (
+    SUPPORTED_COMPRESSIONS,
+    PathSpec,
+)
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.unity.proxy_types import VolumeFile
 from datahub.metadata.schema_classes import SchemaFieldClass
@@ -170,11 +173,14 @@ def _newer(candidate: VolumeFile, current: Optional[VolumeFile]) -> bool:
 def glob_names_ingested_files(spec: PathSpec, path: str) -> bool:
     """Whether a glob naming files (`*.parquet`) names ones the spec ingests,
     judged as a file of that literal name, as a wildcard in a pattern matches
-    one in the path. Only a literal format can be judged: `*.*`, `*.[cC]sv` or
-    `*.gz` (no inner format) could mean files the spec skips."""
+    one in the path. Only a literal format can be judged: `*.*`, `*.[cC]sv`,
+    braces or `*.gz` (no inner format) could mean files the spec skips."""
     name = path.rsplit("/", 1)[-1]
+    if "{" in name:
+        # Braces may hide the format (`*.{json.gz,csv}`).
+        return False
     stem, _, extension = name.rpartition(".")
-    if f".{extension.lower()}" in _COMPRESSION_SUFFIXES:
+    if spec.enable_compression and extension.lower() in SUPPORTED_COMPRESSIONS:
         stem, dot, extension = stem.rpartition(".")
         if not dot:
             return False
