@@ -647,10 +647,19 @@ _RECURSIVE_SPEC_FILES = {
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.*", f"{ROOT}/raw/orders"),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.[pP]arquet", f"{ROOT}/raw/orders"),
         # Names files the spec does not ingest.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.tx?", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.{{txt,log}}", None),
+        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*/*.c[s]v", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.txt", None),
         (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/year=*/*.csv", None),
         (_RECURSIVE_SPEC_FILES, f"{ROOT}/raw/orders/*/*.parquet", f"{ROOT}/raw/orders"),
         (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*/*.parquet", f"{ROOT}/raw/orders"),
+        (
+            {**_RECURSIVE_SPEC, "exclude": [f"{ROOT}/raw/*/tmp_*/**"]},
+            f"{ROOT}/raw/orders/tmp_*/x.parquet",
+            None,
+        ),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/_tmp*", None),
         # The glob's own later segments still count.
         (
             {**_RECURSIVE_SPEC, "exclude": [f"{ROOT}/raw/*/*/tmp/**"]},
