@@ -3,21 +3,23 @@ instance a consumer (Spark, Tableau, LookML, ...) resolves for an address. Also 
 a pipeline from a claim when its recipe is gone."""
 
 import json
+from datetime import datetime, timezone
 from typing import NoReturn, Optional
 
 import click
 
 from datahub.ingestion.connection_registry.admin import (
     AddressResolution,
-    ClaimRow,
     RegistryAdminError,
-    ReleaseResult,
     list_claims,
     release_pipeline,
     resolve_address,
 )
 from datahub.ingestion.connection_registry.namespace import NORMALIZER_VERSION
-from datahub.ingestion.graph.client import get_default_graph
+from datahub.ingestion.graph.client import (
+    PlatformInstanceListedClaim,
+    get_default_graph,
+)
 from datahub.ingestion.graph.config import ClientMode
 from datahub.upgrade import upgrade
 
@@ -43,7 +45,8 @@ def platform_instance() -> None:
 @click.option(
     "--include-deleted",
     is_flag=True,
-    help="Also list soft-deleted claims, which consumers ignore.",
+    help="Also list soft-deleted claims, which consumers ignore. Needs the Manage "
+    "Metadata Ingestion privilege.",
 )
 @click.option(
     "--conflicted",
@@ -69,7 +72,7 @@ def list_command(
     """List the connections connectors claimed, with their instance and state."""
     graph = get_default_graph(ClientMode.CLI)
     try:
-        claims = list_claims(
+        listing = list_claims(
             graph,
             platform=platform,
             claimed_by=claimed_by,
@@ -79,21 +82,21 @@ def list_command(
         )
     except RegistryAdminError as e:
         _fail(e)
-    if not claims.complete:
+    if not listing.get("complete", True):
         click.secho(
             "This token may not read every claim, so some may be missing.",
             fg="yellow",
             err=True,
         )
-    rows = claims.rows
+    claims = listing["claims"]
     if output_format == "json":
-        click.echo(json.dumps([row.to_json() for row in rows], indent=2))
+        click.echo(json.dumps(claims, indent=2))
         return
-    if not rows:
+    if not claims:
         click.echo("No claims found.")
         return
-    for row in rows:
-        _echo_claim(row)
+    for claim in claims:
+        _echo_claim(claim)
         click.echo()
 
 
@@ -119,51 +122,78 @@ def resolve_command(address: str, platform: Optional[str], output_format: str) -
     graph = get_default_graph(ClientMode.CLI)
     resolution = resolve_address(graph, address, platform)
     if output_format == "json":
-        click.echo(json.dumps(resolution.to_json(), indent=2))
+        key = resolution.key
+        click.echo(
+            json.dumps(
+                {
+                    "namespace": key.namespace if key else None,
+                    "key": key.id if key else None,
+                    "urn": key.urn if key else None,
+                    "claim": resolution.claim,
+                    "resolved": resolution.resolved,
+                    "verdict": resolution.verdict,
+                    "serverNormalizerVersion": resolution.server_normalizer_version,
+                },
+                indent=2,
+            )
+        )
     else:
         _echo_resolution(resolution)
     if resolution.key is None:
         raise SystemExit(1)
 
 
-def _echo_claim(row: ClaimRow) -> None:
-    state_color = "green" if row.state == "ACTIVE" else "yellow"
-    deleted = click.style("  (soft-deleted)", fg="red") if row.deleted else ""
-    click.echo(click.style(row.namespace, bold=True) + deleted)
-    click.echo(f"  instance      {row.instance or '-'}   env {row.env or '-'}")
+def _echo_claim(claim: PlatformInstanceListedClaim) -> None:
+    reported = claim.get("lastReported", {})
+
+    def pipeline_line(pipeline: str) -> str:
+        if pipeline not in reported:
+            return pipeline
+        day = datetime.fromtimestamp(reported[pipeline] / 1000, tz=timezone.utc)
+        return f"{pipeline} (last reported {day:%Y-%m-%d})"
+
+    instance = claim.get("instance") or "no instance"
+    state_color = "green" if claim["state"] == "ACTIVE" else "yellow"
+    deleted = click.style("  (soft-deleted)", fg="red") if claim.get("removed") else ""
+    click.echo(click.style(claim.get("namespace") or "", bold=True) + deleted)
+    click.echo(f"  instance      {instance}   env {claim.get('env') or '-'}")
     click.echo(
-        f"  state         {click.style(row.state, fg=state_color)}   origin {row.origin}"
+        f"  state         {click.style(claim['state'], fg=state_color)}   "
+        f"origin {claim['origin']}"
     )
-    click.echo(f"  claimed by    {', '.join(row.claimed_by) or '-'}")
-    for pipeline, instance in sorted(row.conflicts.items()):
-        click.echo(f"  conflict      {pipeline} uses {instance or 'no instance'}")
-    if row.conflicted:
+    holders = ", ".join(pipeline_line(p) for p in claim["claimedBy"])
+    click.echo(f"  claimed by    {holders or '-'}")
+    for other in claim["conflicts"]:
+        click.echo(
+            f"  conflict      {pipeline_line(other['pipeline'])} uses "
+            f"{other.get('instance') or 'no instance'}"
+        )
+    if claim["resolution"] == "CONFLICTED":
         click.secho(
             "  not resolved  recipes disagree on the platform instance", fg="red"
         )
-    elif row.disputed:
+    elif claim["resolution"] == "RESOLVES_DISPUTED":
         click.secho(
-            "  disputed      recipes disagree; the claim keeps resolving to "
-            f"{row.instance or 'no instance'}",
+            f"  disputed      recipes disagree; the claim keeps resolving to {instance}",
             fg="yellow",
         )
-    click.echo(f"  fingerprints  {', '.join(row.fingerprints) or '-'}")
-    click.echo(click.style(f"  {row.urn}", dim=True))
+    click.echo(f"  server        {', '.join(claim.get('server', [])) or '-'}")
+    click.echo(click.style(f"  {claim['urn']}", dim=True))
 
 
 def _echo_resolution(resolution: AddressResolution) -> None:
     if resolution.key is None:
         click.secho(resolution.verdict, fg="red")
         return
-    click.echo(f"namespace  {resolution.namespace}")
-    click.echo(f"key        {resolution.key}")
+    click.echo(f"namespace  {resolution.key.namespace}")
+    click.echo(f"key        {resolution.key.id}")
     click.echo()
     if resolution.claim is not None:
         _echo_claim(resolution.claim)
     else:
         click.echo("claim      none")
     click.echo()
-    color = "green" if resolution.in_snapshot else "yellow"
+    color = "green" if resolution.resolved is not None else "yellow"
     click.secho(resolution.verdict, fg=color)
     if resolution.server_normalizer_version is not None:
         click.secho(
@@ -172,40 +202,6 @@ def _echo_resolution(resolution: AddressResolution) -> None:
             "so the key above may not match. Use a CLI of the server's version.",
             fg="yellow",
         )
-
-
-def _describe_release(result: ReleaseResult) -> str:
-    pipeline, before, after = result.pipeline, result.before, result.after
-    role = "a conflict on" if pipeline in before.conflicts else "a claimant of"
-    lines = [f"Removed {pipeline}, {role} {after.namespace}."]
-    if after.state != before.state:
-        lines.append(
-            "No pipeline holds the claim any more, so it is retired; the next recipe "
-            "that reaches the server with an instance claims it."
-        )
-    if after.disputed:
-        others = ", ".join(
-            f"{p} uses {i or 'no instance'}" for p, i in sorted(after.conflicts.items())
-        )
-        outcome = (
-            "consumers do not resolve the server"
-            if after.conflicted
-            else f"the claim keeps resolving to {after.instance or 'no instance'}"
-        )
-        lines.append(
-            f"Recipes still disagree on the platform instance ({others}); {outcome}."
-        )
-    elif before.conflicted:
-        lines.append(
-            "Recipes no longer disagree on the platform instance, so consumers resolve "
-            "the server again."
-        )
-    elif before.disputed:
-        lines.append("Recipes no longer disagree on the platform instance.")
-    lines.append(
-        f"If {pipeline} still runs and reaches this server, its next run adds it back."
-    )
-    return "\n".join(lines)
 
 
 @platform_instance.command("release")
@@ -224,15 +220,25 @@ def release_command(address: str, pipeline: str, platform: Optional[str]) -> Non
     """Remove a pipeline from the claim at ADDRESS.
 
     A recipe's own run does this when it stops ingesting a server. Use it for a recipe
-    that was deleted without a last run: otherwise it stays on the claim, and if it
-    disagreed on the platform instance, the server never resolves again.
+    that was deleted without a last run: otherwise it stays on the claim. When it was the
+    last recipe holding the claim, recipes that disagreed with it take the claim over if
+    they agree with each other.
     """
     graph = get_default_graph(ClientMode.CLI)
     try:
-        result = release_pipeline(graph, address, pipeline, platform)
+        claim = release_pipeline(graph, address, pipeline, platform)
     except RegistryAdminError as e:
         _fail(e)
-    click.echo(_describe_release(result))
+    click.echo(
+        f"Removed {pipeline}. If it still runs and reaches this server, its next run "
+        "adds it back. The claim is now:"
+    )
+    click.echo()
+    if claim is not None:
+        _echo_claim(claim)
+    else:
+        click.echo("none")
+    click.echo()
     click.echo(
         "Consumers see the change once GMS refreshes its claim cache; check with "
         "`datahub platform-instance resolve`."

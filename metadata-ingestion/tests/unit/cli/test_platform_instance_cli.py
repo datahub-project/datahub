@@ -68,7 +68,8 @@ class _FakeGraph:
     def __init__(self) -> None:
         self.listed: Dict[str, PlatformInstanceListedClaim] = {}
         self.complete = True
-        self.release_error: Optional[requests.HTTPError] = None
+        # What GMS answers a caller without Manage Metadata Ingestion.
+        self.forbidden: Optional[Exception] = None
         self.snapshot: Optional[PlatformInstanceSnapshot] = {
             "normalizerVersion": NORMALIZER_VERSION,
             "entries": [],
@@ -100,14 +101,18 @@ class _FakeGraph:
         self,
         pipeline: Optional[str] = None,
         platforms: Optional[Sequence[str]] = None,
+        connection: Optional[str] = None,
         include_removed: bool = False,
     ) -> Optional[PlatformInstanceClaimListing]:
         if self.snapshot is None:
             return None
+        if include_removed and self.forbidden is not None:
+            raise self.forbidden
         claims = [
             claim
             for claim in self.listed.values()
             if (include_removed or not claim["removed"])
+            and connection in (None, claim["urn"])
             and (not platforms or claim["platform"] in platforms)
             and (
                 pipeline is None
@@ -128,8 +133,8 @@ class _FakeGraph:
         dry_run: bool = False,
     ) -> Optional[PlatformInstanceRunResult]:
         self.releases.append((pipeline, connections))
-        if self.release_error is not None:
-            raise self.release_error
+        if self.forbidden is not None:
+            raise self.forbidden
         self.listed.update(self.after_release)
         return self.release_result
 
@@ -162,7 +167,7 @@ def test_resolve_normalizes_a_jdbc_url_and_reports_the_claimed_instance() -> Non
     resolution = json.loads(result.output)
     assert resolution["namespace"] == "postgres://pg.internal:5432"
     assert resolution["key"] == _key("pg.internal:5432").id
-    assert resolution["resolved_instance"] == "orders_prod"
+    assert resolution["resolved"]["instance"] == "orders_prod"
     assert "secret" not in result.output
 
 
@@ -183,11 +188,11 @@ def test_resolve_explains_a_claim_the_snapshot_does_not_have_yet() -> None:
     )
 
     assert resolution["claim"]["instance"] == "orders_prod"
-    assert not resolution["in_snapshot"]
-    assert "not in the snapshot yet" in resolution["verdict"]
+    assert resolution["resolved"] is None
+    assert "not in the snapshot" in resolution["verdict"]
 
 
-def test_resolve_reports_a_soft_deleted_claim() -> None:
+def test_resolve_says_how_to_find_a_soft_deleted_claim() -> None:
     graph = _FakeGraph()
     graph.add(_claim("pg.internal:5432", "orders_prod"), removed=True)
 
@@ -203,9 +208,10 @@ def test_resolve_reports_a_soft_deleted_claim() -> None:
         ).output
     )
 
-    assert resolution["claim"]["deleted"]
-    assert resolution["resolved_instance"] is None
-    assert "soft-deleted" in resolution["verdict"]
+    # Reading soft-deleted claims needs a privilege `resolve` does not ask for.
+    assert resolution["claim"] is None
+    assert resolution["resolved"] is None
+    assert "--include-deleted" in resolution["verdict"]
 
 
 def test_resolve_without_a_key_fails() -> None:
@@ -276,8 +282,8 @@ def test_list_shows_and_filters_servers_recipes_disagree_on() -> None:
     text = _run(graph, "list", "--conflicted").output
 
     assert row["namespace"] == "postgres://pg-b.internal:5432"
-    assert row["conflicted"]
-    assert row["conflicts"] == {"pipeline-adhoc": None}
+    assert row["resolution"] == "CONFLICTED"
+    assert row["conflicts"] == [{"pipeline": "pipeline-adhoc", "instance": None}]
     assert [r["namespace"] for r in by_pipeline] == ["postgres://pg-b.internal:5432"]
     assert "pipeline-adhoc uses no instance" in text
 
@@ -289,7 +295,7 @@ def test_list_shows_a_disputed_claim_that_still_resolves() -> None:
     [row] = json.loads(_run(graph, "list", "--conflicted", "--format", "json").output)
     text = _run(graph, "list", "--conflicted").output
 
-    assert row["disputed"] and not row["conflicted"]
+    assert row["resolution"] == "RESOLVES_DISPUTED"
     assert "keeps resolving to orders_prod" in text
 
 
@@ -309,7 +315,7 @@ def test_resolve_explains_a_server_recipes_disagree_on() -> None:
         ).output
     )
 
-    assert not resolution["in_snapshot"]
+    assert resolution["resolved"] is None
     assert "different platform instances" in resolution["verdict"]
 
 
@@ -367,48 +373,31 @@ def _server_releases(
     return key.urn
 
 
-def test_release_of_a_deleted_recipe_lets_the_server_resolve_again() -> None:
+def test_release_shows_the_claim_as_it_is_afterwards() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
-    urn = _server_releases(
-        graph, "pg.internal:5432", _claim("pg.internal:5432", "orders_prod")
-    )
-
-    result = _release(graph, "pipeline-adhoc")
-
-    assert result.exit_code == 0, result.output
-    assert graph.releases == [("pipeline-adhoc", [urn])]
-    assert "resolve the server again" in result.output
-
-
-def test_release_of_the_last_claimant_reports_recipes_that_still_disagree() -> None:
-    graph = _FakeGraph()
-    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
-    after = _claim(
-        "pg.internal:5432",
-        "orders_prod",
-        "RETIRED",
-        claimed_by=[],
-        resolution="CONFLICTED",
-        conflicts={"pipeline-adhoc": None},
-    )
-    _server_releases(graph, "pg.internal:5432", after, retired=True)
+    # The last claimant left, so GMS handed the claim to the recipe that disagreed.
+    after = _claim("pg.internal:5432", "orders_new", claimed_by=["pipeline-new"])
+    urn = _server_releases(graph, "pg.internal:5432", after)
 
     result = _release(graph, "pipeline-a")
 
     assert result.exit_code == 0, result.output
-    assert "still disagree" in result.output
+    assert graph.releases == [("pipeline-a", [urn])]
+    assert "orders_new" in result.output
+    assert "pipeline-new" in result.output
 
 
-def test_release_of_a_pipeline_not_on_the_claim_asks_nothing_of_the_server() -> None:
+def test_release_of_a_pipeline_not_on_the_claim_says_who_is() -> None:
     graph = _FakeGraph()
-    graph.add(_claim("pg.internal:5432", "orders_prod"))
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    graph.release_result = {"claims": [], "released": [], "retired": []}
 
     result = _release(graph, "pipeline-other")
 
     assert result.exit_code == 1
-    assert graph.releases == []
     assert "pipeline-a" in result.output
+    assert "pipeline-adhoc" in result.output
 
 
 def test_a_release_the_server_refuses_is_an_error() -> None:
@@ -425,15 +414,49 @@ def test_a_release_the_server_refuses_is_an_error() -> None:
     assert "not allowed" in result.output
 
 
-def test_release_without_the_privilege_names_it() -> None:
-    graph = _FakeGraph()
-    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+def _http_403() -> requests.HTTPError:
     forbidden = requests.Response()
     forbidden.status_code = 403
-    graph.release_error = requests.HTTPError(response=forbidden)
+    return requests.HTTPError(response=forbidden)
+
+
+def test_commands_that_need_the_privilege_name_it() -> None:
+    graph = _FakeGraph()
+    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
+    graph.forbidden = _http_403()
 
     with pytest.raises(RegistryAdminError, match="Manage Metadata Ingestion"):
         release_pipeline(graph, "pg.internal", "pipeline-adhoc", "postgres")
+    with pytest.raises(RegistryAdminError, match="Manage Metadata Ingestion"):
+        list_claims(graph, include_deleted=True)
+
+
+def test_a_refusal_without_a_json_body_still_names_the_privilege() -> None:
+    # A proxy's 403 has no JSON body: the client raises a decode error while handling the
+    # HTTPError, so the status sits on the wrapped error.
+    graph = _FakeGraph()
+    wrapped = ValueError("Expecting value: line 1 column 1 (char 0)")
+    wrapped.__context__ = _http_403()
+    graph.forbidden = wrapped
+
+    with pytest.raises(RegistryAdminError, match="Manage Metadata Ingestion"):
+        release_pipeline(graph, "pg.internal", "pipeline-adhoc", "postgres")
+
+
+def test_list_shows_when_each_pipeline_last_reported() -> None:
+    graph = _FakeGraph()
+    claim = _conflicted("pg.internal:5432")
+    # 2026-01-02 and 2026-03-04, midnight UTC.
+    claim["lastReported"] = {
+        "pipeline-a": 1767312000000,
+        "pipeline-adhoc": 1772582400000,
+    }
+    graph.add(claim, in_snapshot=False)
+
+    text = _run(graph, "list").output
+
+    assert "2026-01-02" in text
+    assert "2026-03-04" in text
 
 
 def test_release_needs_a_server_with_the_registry() -> None:
@@ -452,7 +475,7 @@ def test_list_hides_soft_deleted_claims_unless_asked() -> None:
     [row] = json.loads(
         _run(graph, "list", "--include-deleted", "--format", "json").output
     )
-    assert row["deleted"]
+    assert row["removed"]
 
 
 def test_list_says_when_the_token_may_not_read_every_claim() -> None:
@@ -477,34 +500,10 @@ def test_list_fails_on_a_server_without_the_registry() -> None:
 # The admin actions called directly, without the CLI.
 
 
-def test_release_returns_the_claim_before_and_after() -> None:
-    graph = _FakeGraph()
-    graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
-    after = _claim(
-        "pg.internal:5432",
-        "orders_prod",
-        "RETIRED",
-        claimed_by=[],
-        resolution="CONFLICTED",
-        conflicts={"pipeline-adhoc": None},
-    )
-    _server_releases(graph, "pg.internal:5432", after, retired=True)
-
-    result = release_pipeline(graph, "pg.internal", "pipeline-a", "postgres")
-
-    assert result.before.claimed_by == ["pipeline-a"]
-    assert result.before.conflicted
-    assert result.after.claimed_by == []
-    assert result.after.state == "RETIRED"
-    assert result.after.conflicts == {"pipeline-adhoc": None}
-
-
 def test_admin_errors_write_nothing() -> None:
     graph = _FakeGraph()
     graph.add(_claim("pg.internal:5432", "orders_prod"))
 
-    with pytest.raises(RegistryAdminError, match="pipeline-a"):
-        release_pipeline(graph, "pg.internal", "pipeline-other", "postgres")
     with pytest.raises(RegistryAdminError, match="--platform"):
         release_pipeline(graph, "pg.internal", "pipeline-a", None)
     assert graph.releases == []
