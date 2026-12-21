@@ -1,4 +1,4 @@
-import React from 'react';
+import i18next from 'i18next';
 
 import {
     FieldType,
@@ -10,47 +10,53 @@ import {
 
 export const SHAREPOINT_MODE: RecipeField = {
     name: 'mode',
-    label: 'Ingestion Mode',
-    helper: React.createElement(
-        React.Fragment,
-        null,
-        React.createElement('strong', null, 'Data Lake'),
-        ' — ingest structured files (CSV, Parquet, Excel, etc.) as Datasets. ',
-        React.createElement('strong', null, 'Document'),
-        ' — ingest SharePoint pages and Office files as Documents with optional semantic search. ',
-        React.createElement('strong', null, 'Both'),
-        ' — run both in a single pipeline.',
-    ),
-    tooltip:
-        "Select 'Data Lake' to ingest structured files as Datasets, 'Document' to ingest pages and Office files as Documents, or 'Both' to run both in a single pipeline.",
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.mode.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.mode.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.mode.tooltip');
+    },
     type: FieldType.SELECT,
     fieldPath: 'source.config.mode',
-    options: [
-        { label: 'Data Lake', value: 'data_lake' },
-        { label: 'Document', value: 'document' },
-        { label: 'Both', value: 'both' },
-    ],
-    rules: [{ required: true, message: 'Ingestion mode is required' }],
+    get options() {
+        return [
+            { label: i18next.t('ingestion.sourceBuilder:sharepoint.mode.dataLake'), value: 'data_lake' },
+            { label: i18next.t('ingestion.sourceBuilder:sharepoint.mode.document'), value: 'document' },
+            { label: i18next.t('ingestion.sourceBuilder:sharepoint.mode.both'), value: 'both' },
+        ];
+    },
+    get rules() {
+        return [{ required: true, message: i18next.t('ingestion.sourceBuilder:sharepoint.mode.required') }];
+    },
     required: true,
 };
 
 export const SHAREPOINT_TENANT_ID: RecipeField = {
     name: 'tenant_id',
-    label: 'Tenant ID',
-    helper: 'Azure AD tenant ID for the registered application.',
-    tooltip: 'Azure AD tenant ID for the registered application.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.tenantId.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.tenantId.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.auth.tenant_id',
-    placeholder: 'a949d688-67c0-4bf1-a344-e939411c6c0a',
+    placeholder: '00000000-0000-0000-0000-000000000000',
     required: true,
     rules: null,
 };
 
 export const SHAREPOINT_CLIENT_ID: RecipeField = {
     name: 'client_id',
-    label: 'Client ID',
-    helper: 'Azure AD client (application) ID for the registered application.',
-    tooltip: 'Azure AD client (application) ID for the registered application.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientId.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientId.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.auth.client_id',
     placeholder: '00000000-0000-0000-0000-000000000000',
@@ -60,23 +66,15 @@ export const SHAREPOINT_CLIENT_ID: RecipeField = {
 
 export const SHAREPOINT_CLIENT_SECRET: RecipeField = {
     name: 'client_secret',
-    label: 'Client Secret',
-    helper: React.createElement(
-        React.Fragment,
-        null,
-        'Azure AD client secret. Create one in ',
-        React.createElement(
-            'a',
-            {
-                href: 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
-                target: '_blank',
-                rel: 'noreferrer',
-            },
-            'Azure App Registrations',
-        ),
-        ' under Certificates & Secrets.',
-    ),
-    tooltip: 'Azure AD client secret for the registered application.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientSecret.label');
+    },
+    get helper() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientSecret.helper');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientSecret.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: 'source.config.auth.client_secret',
     placeholder: 'client secret',
@@ -86,40 +84,43 @@ export const SHAREPOINT_CLIENT_SECRET: RecipeField = {
 
 export const SHAREPOINT_HOSTNAME: RecipeField = {
     name: 'hostname',
-    label: 'SharePoint Hostname',
-    helper: React.createElement(
-        React.Fragment,
-        null,
-        "Your organisation's SharePoint hostname. Example: ",
-        React.createElement('code', null, 'myorg.sharepoint.com'),
-    ),
-    tooltip: "Your organisation's SharePoint hostname, e.g. myorg.sharepoint.com",
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.hostname.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.hostname.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.site.hostname',
     placeholder: 'myorg.sharepoint.com',
     required: true,
-    rules: [{ required: true, message: 'SharePoint hostname is required' }],
+    get rules() {
+        return [{ required: true, message: i18next.t('ingestion.sourceBuilder:sharepoint.hostname.required') }];
+    },
 };
 
 const siteAllowFieldPath = 'source.config.site.site_pattern.allow';
 export const SHAREPOINT_SITE_ALLOW: FilterRecipeField = {
     name: 'site_pattern.allow',
-    label: 'Include',
-    tooltip: 'Site URL paths to include. Leave empty to ingest all accessible sites.',
-    helper: React.createElement(
-        React.Fragment,
-        null,
-        'Specify site paths to include (e.g., ',
-        React.createElement('code', null, '/sites/Engineering'),
-        '). Leave empty to ingest all accessible sites.',
-    ),
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteAllow.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteAllow.tooltip');
+    },
     type: FieldType.LIST,
     fieldPath: siteAllowFieldPath,
     placeholder: '/sites/Engineering',
-    buttonLabel: 'Add site',
+    get buttonLabel() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.addSite');
+    },
     rules: null,
-    section: 'Sites',
-    filteringResource: 'Site',
+    get section() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.section');
+    },
+    get filteringResource() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.resource');
+    },
     rule: FilterRule.INCLUDE,
     setValueOnRecipeOverride: (recipe: any, values: string[]) =>
         setListValuesOnRecipe(recipe, values, siteAllowFieldPath),
@@ -128,22 +129,25 @@ export const SHAREPOINT_SITE_ALLOW: FilterRecipeField = {
 const siteDenyFieldPath = 'source.config.site.site_pattern.deny';
 export const SHAREPOINT_SITE_DENY: FilterRecipeField = {
     name: 'site_pattern.deny',
-    label: 'Exclude',
-    tooltip: 'Site URL paths to exclude. Exclude always takes precedence over Include.',
-    helper: React.createElement(
-        React.Fragment,
-        null,
-        'Exclude specific sites by path (e.g., ',
-        React.createElement('code', null, '/sites/Archive'),
-        '). Exclude always takes precedence over Include.',
-    ),
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteDeny.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteDeny.tooltip');
+    },
     type: FieldType.LIST,
     fieldPath: siteDenyFieldPath,
     placeholder: '/sites/Archive',
-    buttonLabel: 'Add site',
+    get buttonLabel() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.addSite');
+    },
     rules: null,
-    section: 'Sites',
-    filteringResource: 'Site',
+    get section() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.section');
+    },
+    get filteringResource() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.resource');
+    },
     rule: FilterRule.EXCLUDE,
     setValueOnRecipeOverride: (recipe: any, values: string[]) =>
         setListValuesOnRecipe(recipe, values, siteDenyFieldPath),

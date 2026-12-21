@@ -1219,8 +1219,9 @@ export const RECIPE_FIELDS: RecipeFields = {
         ],
         filterFields: [SHAREPOINT_SITE_ALLOW, SHAREPOINT_SITE_DENY],
         advancedFields: [],
-        filterSectionTooltip:
-            'Control which SharePoint sites are ingested. Leave empty to ingest all accessible sites.',
+        get filterSectionTooltip() {
+            return i18next.t('ingestion.sourceBuilder:sharepoint.filterSection.tooltip');
+        },
         defaultOpenSections: [RecipeSections.Filter],
     },
     [AZURE]: {

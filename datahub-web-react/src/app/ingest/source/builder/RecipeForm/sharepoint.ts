@@ -1,36 +1,53 @@
+import i18next from 'i18next';
+
 import { FieldType, RecipeField, setListValuesOnRecipe } from '@app/ingest/source/builder/RecipeForm/common';
 
 export const SHAREPOINT_MODE: RecipeField = {
     name: 'mode',
-    label: 'Ingestion Mode',
-    tooltip:
-        "Select 'Data Lake' to ingest structured files as Datasets, 'Document' to ingest pages and Office files as Documents, or 'Both' to run both in a single pipeline.",
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.mode.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.mode.tooltip');
+    },
     type: FieldType.SELECT,
     fieldPath: 'source.config.mode',
-    options: [
-        { label: 'Data Lake', value: 'data_lake' },
-        { label: 'Document', value: 'document' },
-        { label: 'Both', value: 'both' },
-    ],
-    rules: null,
+    get options() {
+        return [
+            { label: i18next.t('ingestion.sourceBuilder:sharepoint.mode.dataLake'), value: 'data_lake' },
+            { label: i18next.t('ingestion.sourceBuilder:sharepoint.mode.document'), value: 'document' },
+            { label: i18next.t('ingestion.sourceBuilder:sharepoint.mode.both'), value: 'both' },
+        ];
+    },
+    get rules() {
+        return [{ required: true, message: i18next.t('ingestion.sourceBuilder:sharepoint.mode.required') }];
+    },
     required: true,
 };
 
 export const SHAREPOINT_TENANT_ID: RecipeField = {
     name: 'tenant_id',
-    label: 'Tenant ID',
-    tooltip: 'Azure AD tenant ID for the registered application.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.tenantId.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.tenantId.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.auth.tenant_id',
-    placeholder: 'a949d688-67c0-4bf1-a344-e939411c6c0a',
+    placeholder: '00000000-0000-0000-0000-000000000000',
     required: true,
     rules: null,
 };
 
 export const SHAREPOINT_CLIENT_ID: RecipeField = {
     name: 'client_id',
-    label: 'Client ID',
-    tooltip: 'Azure AD client (application) ID for the registered application.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientId.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientId.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.auth.client_id',
     placeholder: '00000000-0000-0000-0000-000000000000',
@@ -40,8 +57,12 @@ export const SHAREPOINT_CLIENT_ID: RecipeField = {
 
 export const SHAREPOINT_CLIENT_SECRET: RecipeField = {
     name: 'client_secret',
-    label: 'Client Secret',
-    tooltip: 'Azure AD client secret for the registered application.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientSecret.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.clientSecret.tooltip');
+    },
     type: FieldType.SECRET,
     fieldPath: 'source.config.auth.client_secret',
     placeholder: 'client secret',
@@ -51,24 +72,36 @@ export const SHAREPOINT_CLIENT_SECRET: RecipeField = {
 
 export const SHAREPOINT_HOSTNAME: RecipeField = {
     name: 'hostname',
-    label: 'SharePoint Hostname',
-    tooltip: "Your organisation's SharePoint hostname, e.g. myorg.sharepoint.com",
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.hostname.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.hostname.tooltip');
+    },
     type: FieldType.TEXT,
     fieldPath: 'source.config.site.hostname',
     placeholder: 'myorg.sharepoint.com',
     required: true,
-    rules: null,
+    get rules() {
+        return [{ required: true, message: i18next.t('ingestion.sourceBuilder:sharepoint.hostname.required') }];
+    },
 };
 
 const siteAllowFieldPath = 'source.config.site.site_pattern.allow';
 export const SHAREPOINT_SITE_ALLOW: RecipeField = {
     name: 'site_pattern.allow',
-    label: 'Allow Sites',
-    tooltip: 'Site URL paths to include. Leave empty to ingest all accessible sites.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteAllow.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteAllow.tooltip');
+    },
     type: FieldType.LIST,
     fieldPath: siteAllowFieldPath,
     placeholder: '/sites/Engineering',
-    buttonLabel: 'Add site',
+    get buttonLabel() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.addSite');
+    },
     rules: null,
     setValueOnRecipeOverride: (recipe: any, values: string[]) =>
         setListValuesOnRecipe(recipe, values, siteAllowFieldPath),
@@ -77,12 +110,18 @@ export const SHAREPOINT_SITE_ALLOW: RecipeField = {
 const siteDenyFieldPath = 'source.config.site.site_pattern.deny';
 export const SHAREPOINT_SITE_DENY: RecipeField = {
     name: 'site_pattern.deny',
-    label: 'Deny Sites',
-    tooltip: 'Site URL paths to exclude.',
+    get label() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteDeny.label');
+    },
+    get tooltip() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.siteDeny.tooltip');
+    },
     type: FieldType.LIST,
     fieldPath: siteDenyFieldPath,
     placeholder: '/sites/Archive',
-    buttonLabel: 'Add site',
+    get buttonLabel() {
+        return i18next.t('ingestion.sourceBuilder:sharepoint.sites.addSite');
+    },
     rules: null,
     setValueOnRecipeOverride: (recipe: any, values: string[]) =>
         setListValuesOnRecipe(recipe, values, siteDenyFieldPath),
