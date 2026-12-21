@@ -641,8 +641,9 @@ def resolve_sql_type(
             TypeClass = resolve_trino_modified_type(column_type)
         elif platform == "athena":
             TypeClass = resolve_athena_modified_type(column_type)
-        elif platform == "postgres" or platform == "redshift":
-            # Redshift uses a variant of Postgres, so we can use the same logic.
+        elif platform in ("postgres", "redshift", "alloydb"):
+            # Redshift uses a variant of Postgres, and AlloyDB is Postgres, so
+            # we can use the same logic.
             TypeClass = resolve_postgres_modified_type(column_type)
         elif platform == "vertica":
             TypeClass = resolve_vertica_modified_type(column_type)

@@ -13,6 +13,7 @@
     "sources.aerospike.description": "Aerospikeからネームスペース、セット、推測されたSchemaをインポートします。",
     "sources.airbyte.description": "Airbyte（OSSおよびCloud）から接続、ソース、送信先、Lineageをインポートします。",
     "sources.airflow.description": "AirflowからDAG、タスク、Lineageをインポートします。",
+    "sources.alloydb.description": "AlloyDBからテーブル、ビュー、データベース、Schema、統計情報をインポートします。",
     "sources.athena.description": "AthenaからSchema、テーブル、ビュー、S3へのLineageをインポートします。",
     "sources.azureAd.description": "Azure Active Directoryからユーザーとグループをインポートします。",
     "sources.azureDataFactory.description": "Azure Data Factoryからデータファクトリ、パイプライン、アクティビティ、実行履歴、Lineageをインポートします。",

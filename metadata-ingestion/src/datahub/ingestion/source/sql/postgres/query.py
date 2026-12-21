@@ -8,10 +8,19 @@ from sqlalchemy.sql.elements import TextClause
 # Databases Postgres/RDS always excludes from enumeration, independent of
 # database_pattern -- template databases can't be connected to (see
 # https://www.postgresql.org/docs/current/manage-ag-templatedbs.html) and
-# rdsadmin is AWS RDS's internal administrative database. Single source of
-# truth for PostgresQuery.list_databases() below and the agent probe
+# rdsadmin is AWS RDS's internal administrative database, as alloydbadmin and
+# alloydbmetadata are Google AlloyDB's (users cannot connect to either). The
+# AlloyDB names are here rather than only in the alloydb source because
+# `type: postgres` recipes are pointed at AlloyDB too. Single
+# source of truth for PostgresQuery.list_databases() below and the agent probe
 # (PostgresConfig.default_databases()).
-POSTGRES_SYSTEM_DATABASES = ("template0", "template1", "rdsadmin")
+POSTGRES_SYSTEM_DATABASES = (
+    "template0",
+    "template1",
+    "rdsadmin",
+    "alloydbadmin",
+    "alloydbmetadata",
+)
 _SYSTEM_DATABASE_EXCLUSION = ", ".join(
     f"'{name}'" for name in POSTGRES_SYSTEM_DATABASES
 )
