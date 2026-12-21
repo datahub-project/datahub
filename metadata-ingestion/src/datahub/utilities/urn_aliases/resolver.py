@@ -1,4 +1,3 @@
-import functools
 import logging
 from typing import TYPE_CHECKING, List, Optional
 
@@ -90,12 +89,8 @@ class UrnAliasResolver:
         self._urns_by_key.close()
 
 
-@functools.lru_cache(maxsize=None)
 def dataset_aliases_backfilled(graph: "DataHubGraph") -> bool:
-    """Whether the dataset `aliases` backfill has succeeded, so a stored casing is findable.
-
-    Read once per graph: a pipeline's graph lives for one run, the CLI's for the
-    process. A failed read raises and is not cached."""
+    """Whether the dataset `aliases` backfill has succeeded, so a stored casing is findable."""
     # No marker means never run: get_aspect answers None on the 404.
     result = graph.get_aspect(_ALIASES_BACKFILL_URN, DataHubUpgradeResultClass)
     return result is not None and result.state == DataHubUpgradeStateClass.SUCCEEDED

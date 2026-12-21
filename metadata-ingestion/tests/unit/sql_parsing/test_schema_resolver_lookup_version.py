@@ -3,6 +3,7 @@ from typing import Iterator, Optional
 from unittest.mock import patch
 
 import pytest
+from avro.errors import AvroTypeException
 from requests import HTTPError, Response
 
 from datahub.configuration.common import GraphError
@@ -24,7 +25,9 @@ _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 @pytest.fixture(autouse=True)
 def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(_ENV_VAR, raising=False)
+    lookup_version_for.cache_clear()
     yield
+    lookup_version_for.cache_clear()
 
 
 def _graph() -> DataHubGraph:
@@ -39,7 +42,7 @@ def _http_error(status: int) -> HTTPError:
 
 
 @pytest.mark.parametrize("mode", ["true", "shadow"])
-def test_unfinished_backfill_runs_v1_with_a_warning(
+def test_unfinished_backfill_runs_v1_with_one_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, mode)
@@ -48,8 +51,12 @@ def test_unfinished_backfill_runs_v1_with_a_warning(
         patch.object(graph, "get_aspect", return_value=None),
         caplog.at_level(logging.WARNING),
     ):
-        assert lookup_version_for(graph) == "v1"
-    assert "dataset-aliases-v1" in caplog.text
+        for _ in range(3):
+            assert (
+                make_schema_resolver(platform="snowflake", graph=graph).lookup_version
+                == "v1"
+            )
+    assert caplog.text.count("dataset-aliases-v1") == 1
 
 
 @pytest.mark.parametrize("mode", ["", "false", "off"])
@@ -124,18 +131,23 @@ def test_unreadable_marker_fails_rather_than_falling_back(
 
 @pytest.mark.parametrize(
     "error",
-    [_http_error(500), ConnectionError("refused")],
-    ids=["500", "connection"],
+    [
+        _http_error(500),
+        ConnectionError("refused"),
+        AvroTypeException("Datum NEW_STATE cannot be parsed"),
+    ],
+    ids=["500", "connection", "unknown_state"],
 )
-def test_unreadable_marker_in_shadow_runs_v1(
+def test_unreadable_marker_in_shadow_runs_v1_and_reads_once(
     monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "shadow")
     graph = _graph()
-    with patch.object(graph, "get_aspect", side_effect=error):
-        resolver = make_schema_resolver(platform="snowflake", graph=graph)
-        assert lookup_version_for(graph) == "v1"
-    assert resolver.lookup_version == "v1"
+    with patch.object(graph, "get_aspect", side_effect=error) as get_aspect:
+        for _ in range(3):
+            resolver = make_schema_resolver(platform="snowflake", graph=graph)
+            assert resolver.lookup_version == "v1"
+    assert get_aspect.call_count == 1
 
 
 @pytest.mark.parametrize(

@@ -95,7 +95,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         keep_platform_instance_case: bool = False,
         lookup_version: LookupVersion = "v1",
     ):
-        """Build through `make_schema_resolver`, which decides `version` for the run."""
+        """Build through `make_schema_resolver`, which decides `lookup_version` for the run."""
         # Also supports platform with an urn prefix.
         self._platform = DataPlatformUrn(platform).platform_name
         self.platform_instance = platform_instance
