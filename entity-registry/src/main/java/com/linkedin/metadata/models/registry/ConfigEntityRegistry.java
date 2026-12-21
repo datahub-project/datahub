@@ -111,7 +111,8 @@ public class ConfigEntityRegistry implements EntityRegistry {
       try (Stream<Path> walk = Files.walk(entityRegistryRootLoc, 1)) {
         yamlFiles =
             walk.filter(Files::isRegularFile)
-                .filter(f -> f.endsWith("entity-registry.yml") || f.endsWith("entity-registry.yaml"))
+                .filter(
+                    f -> f.endsWith("entity-registry.yml") || f.endsWith("entity-registry.yaml"))
                 .collect(Collectors.toList());
       }
       if (yamlFiles.isEmpty()) {
@@ -347,4 +348,3 @@ public class ConfigEntityRegistry implements EntityRegistry {
     return new AspectTemplateEngine();
   }
 }
-

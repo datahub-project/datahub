@@ -103,8 +103,7 @@ public class PluginEntityRegistryLoader {
             List<Path> paths;
             try (Stream<Path> walk = Files.walk(rootPath, 2)) {
               paths =
-                  walk.filter(x -> x.getNameCount() - rootDepth == 2)
-                      .collect(Collectors.toList());
+                  walk.filter(x -> x.getNameCount() - rootDepth == 2).collect(Collectors.toList());
             }
             log.debug("Size of list {}", paths.size());
             if (log.isDebugEnabled()) {
@@ -305,4 +304,3 @@ public class PluginEntityRegistryLoader {
     patchRegistries.put(registryName, nameTree);
   }
 }
-
