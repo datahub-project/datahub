@@ -321,10 +321,20 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     if (isConflicted(info)) {
       return Resolution.CONFLICTED;
     }
-    if (info.getState() == DataPlatformConnectionClaimState.WITHDRAWN) {
+    if (isWithdrawn(info)) {
       return Resolution.WITHDRAWN;
     }
     return isDisputed(info) ? Resolution.RESOLVES_DISPUTED : Resolution.RESOLVES;
+  }
+
+  /**
+   * A claim nobody holds an instance on. Earlier builds stored a withdrawn claim as {@code RETIRED}
+   * with no instance, which must keep resolving like no claim; a retired claim that keeps its
+   * instance still resolves.
+   */
+  private static boolean isWithdrawn(@Nonnull DataPlatformConnectionInfo info) {
+    return info.getState() == DataPlatformConnectionClaimState.WITHDRAWN
+        || (info.getState() == DataPlatformConnectionClaimState.RETIRED && !info.hasInstance());
   }
 
   /** What consumers do with a claim. */

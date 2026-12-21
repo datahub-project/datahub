@@ -312,9 +312,13 @@ public class PlatformInstanceRegistryControllerTest {
           HttpStatus.NOT_MODIFIED,
           sent);
     }
-    assertEquals(
-        controller.getSnapshot(new MockHttpServletRequest(), null, "\"other\"").getStatusCode(),
-        HttpStatus.OK);
+    // A quoted tag may contain commas and an asterisk; only a bare * is the wildcard.
+    for (String sent : List.of("\"other\"", "\"a, *, b\"")) {
+      assertEquals(
+          controller.getSnapshot(new MockHttpServletRequest(), null, sent).getStatusCode(),
+          HttpStatus.OK,
+          sent);
+    }
   }
 
   @Test

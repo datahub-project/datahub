@@ -142,6 +142,17 @@
       "resolution": "WITHDRAWN"
     },
     {
+      "name": "retired without an instance, as an earlier build withdrew",
+      "origin": "CONNECTOR",
+      "state": "RETIRED",
+      "instance": null,
+      "established": true,
+      "others": [],
+      "disputed": false,
+      "conflicted": false,
+      "resolution": "WITHDRAWN"
+    },
+    {
       "name": "withdrawn while a recipe claims an instance",
       "origin": "CONNECTOR",
       "state": "WITHDRAWN",

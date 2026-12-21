@@ -390,6 +390,56 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
+  public void testASoftDeletedConnectionTheRunOmitsIsNotReleased() {
+    ClaimIntent deleted = intent(OTHER_NAMESPACE, "prod_a");
+    ClaimIntent kept = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, deleted, kept);
+    refreshCache();
+    removed.add(deleted.connectionUrn());
+    DataPlatformConnectionInfo deletedClaim = stored.get(deleted.connectionUrn());
+
+    // The cache still lists the deleted connection, but a release would change a claim nobody
+    // can see, and restoring the connection would not bring it back.
+    RunResult result = run("sf-prod", true, kept);
+
+    assertTrue(result.released().isEmpty());
+    assertTrue(result.retired().isEmpty());
+    assertEquals(stored.get(deleted.connectionUrn()), deletedClaim);
+  }
+
+  @Test
+  public void testAReleaseRefusedOnAClaimTheCallerMayNotReadDoesNotNameIt() {
+    ClaimIntent hidden = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, hidden);
+    refreshCache();
+    int written = writes.size();
+
+    // May update every connection but read none: the participant was reported by another actor,
+    // so the release is refused, and naming the claim would reveal it.
+    RunResult result =
+        service.reportRun(
+            OTHER,
+            new ClaimAuthorizer() {
+              @Override
+              public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+                return true;
+              }
+
+              @Override
+              public boolean mayRead(OperationContext caller, Urn connection) {
+                return false;
+              }
+            },
+            "sf-prod",
+            List.of(),
+            true,
+            null);
+
+    assertTrue(result.unauthorized().isEmpty());
+    assertEquals(writes.size(), written);
+  }
+
+  @Test
   public void testWritesKeepTheCallerInTheAuditStamp() {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
 

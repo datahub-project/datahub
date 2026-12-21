@@ -504,6 +504,10 @@ public class PlatformInstanceRegistryCacheTest {
           PlatformInstanceRegistryCache.isDisputed(info), c.get("disputed").asBoolean(), name);
       assertEquals(
           PlatformInstanceRegistryCache.isConflicted(info), c.get("conflicted").asBoolean(), name);
+      assertEquals(
+          PlatformInstanceRegistryCache.resolution(info).name(),
+          c.get("resolution").asText(),
+          name);
     }
   }
 

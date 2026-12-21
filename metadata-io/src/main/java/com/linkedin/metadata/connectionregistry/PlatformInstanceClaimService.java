@@ -436,6 +436,11 @@ public class PlatformInstanceClaimService {
     }
     Prefetched reads = prefetch(candidates);
     for (Urn urn : candidates) {
+      if (reads.isRemoved(urn)) {
+        // The cache may still list a soft-deleted connection. Releasing it would change a claim
+        // nobody can see, and restoring the connection would not bring the claim back.
+        continue;
+      }
       if (!authorizer.mayUpdate(caller, urn, true)) {
         // The candidates come from a cache read as the system, and any caller may name any
         // pipeline: a connection the caller may not read is left out entirely, since even a
@@ -474,7 +479,11 @@ public class PlatformInstanceClaimService {
               : releases.released())
           .add(new ClaimRelease(urn.toString(), namespace, null));
     } catch (NotAllowed e) {
-      releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
+      // Refused because another actor reported the participant; the caller may still be unable
+      // to read the connection, and naming it would reveal it.
+      if (authorizer.mayRead(caller, urn)) {
+        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
+      }
     } catch (Exception e) {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
       releases.failed().add(new ClaimRelease(urn.toString(), null, NOT_RELEASED));

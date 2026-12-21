@@ -25,6 +25,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -304,14 +306,18 @@ public class PlatformInstanceRegistryController {
     if (ifNoneMatch == null) {
       return false;
     }
-    for (String sent : ifNoneMatch.split(",")) {
-      String tag = sent.trim();
-      if (tag.equals("*") || (tag.startsWith("W/") ? tag.substring(2) : tag).equals(etag)) {
+    // Read tag by tag, so a comma or an asterisk inside a quoted tag is part of that tag.
+    Matcher tags = ENTITY_TAG.matcher(ifNoneMatch);
+    while (tags.find()) {
+      if (tags.group(2) == null || ("\"" + tags.group(2) + "\"").equals(etag)) {
         return true;
       }
     }
     return false;
   }
+
+  /** A bare {@code *}, or an entity tag with an optional weak prefix. */
+  private static final Pattern ENTITY_TAG = Pattern.compile("\\*|(W/)?\"([^\"]*)\"");
 
   @Nullable
   private static Set<String> parsePlatforms(@Nullable String platforms) {
