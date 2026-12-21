@@ -10,8 +10,6 @@ from datahub.ingestion.connection_registry.namespace import (
 from datahub.ingestion.connection_registry.resolver import (
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
-    describe_conflict,
-    describe_disputed,
 )
 from datahub.ingestion.graph.client import (
     PlatformInstanceSnapshotConflicted,
@@ -118,9 +116,7 @@ def test_a_conflicted_claim_is_reported_with_who_uses_which_instance() -> None:
                 {
                     "platform": "postgres",
                     "key": key.id,
-                    "instance": "pg_c",
-                    "claimedBy": ["analytics"],
-                    "conflicts": [{"pipeline": "reporting", "instance": None}],
+                    "dispute": "analytics uses pg_c; reporting uses no instance",
                 }
             ],
         }
@@ -133,10 +129,7 @@ def test_a_conflicted_claim_is_reported_with_who_uses_which_instance() -> None:
     assert resolver.report.unresolved == 0
     assert resolver.report.conflicted == 1
     (reported,) = list(resolver.report.conflicted_connections)
-    assert reported.startswith("orders view: ")
-    assert (
-        "analytics uses pg_c" in reported and "reporting uses no instance" in reported
-    )
+    assert reported == "orders view: analytics uses pg_c; reporting uses no instance"
 
 
 def test_a_disputed_claim_that_still_resolves_says_so() -> None:
@@ -151,7 +144,7 @@ def test_a_disputed_claim_that_still_resolves_says_so() -> None:
                     "key": key.id,
                     "instance": "billing_prod",
                     "state": "ACTIVE",
-                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                    "dispute": "finance uses finance_prod",
                 }
             ],
         }
@@ -164,8 +157,7 @@ def test_a_disputed_claim_that_still_resolves_says_so() -> None:
     # Lineage keeps resolving, but its owner can see the other recipe's tables may not.
     assert resolver.report.resolved_disputed == 1
     (reported,) = list(resolver.report.disputed_connections)
-    assert reported.startswith("orders view: ")
-    assert "finance uses finance_prod" in reported
+    assert reported == "orders view: finance uses finance_prod"
 
 
 def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
@@ -180,7 +172,7 @@ def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
                     "key": key.id,
                     "instance": "billing_prod",
                     "state": "ACTIVE",
-                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                    "dispute": "finance uses finance_prod",
                 }
             ],
         },
@@ -277,19 +269,6 @@ def test_claims_keyed_by_another_normalizer_are_counted() -> None:
     assert resolver.report.claims_from_other_normalizer == 1
 
 
-def test_conflict_descriptions_match_the_shared_vectors() -> None:
-    vectors = json.loads(
-        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
-    )
-    for case in vectors["conflictDescriptions"]:
-        conflicts = [(c["pipeline"], c["instance"]) for c in case["conflicts"]]
-        if case["kind"] == "conflicted":
-            text = describe_conflict(case["instance"], case["claimedBy"], conflicts)
-        else:
-            text = describe_disputed(case["instance"], conflicts)
-        assert text == case["text"], case["name"]
-
-
 def _counts(report: PlatformInstanceRegistryReport) -> Tuple[int, int, int, int]:
     return (
         len(report.drift),
@@ -332,16 +311,14 @@ def test_resolution_ladder_matches_the_shared_vectors() -> None:
                 "env": claim["env"],
             }
             if claim["disputed"]:
-                entry["conflicts"] = [{"pipeline": "other", "instance": "pg_other"}]
+                entry["dispute"] = "other uses pg_other"
             entries.append(entry)
         if case["conflicted"]:
             conflicted.append(
                 {
                     "platform": "postgres",
                     "key": key.id,
-                    "instance": "pg_a",
-                    "claimedBy": ["one"],
-                    "conflicts": [{"pipeline": "other", "instance": "pg_other"}],
+                    "dispute": "one uses pg_a; other uses pg_other",
                 }
             )
         resolver = PlatformInstanceResolver.from_snapshot(

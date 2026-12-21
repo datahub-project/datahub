@@ -8,7 +8,7 @@ the registry is reported as drift and changes nothing, unless the operator opted
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Sequence, Set, Tuple
 
 from datahub.configuration.source_common import is_env_name
 from datahub.ingestion.api.report import Report
@@ -25,9 +25,6 @@ if TYPE_CHECKING:
     from datahub.ingestion.graph.client import (
         DataHubGraph,
         PlatformInstanceSnapshot,
-        PlatformInstanceSnapshotConflict,
-        PlatformInstanceSnapshotConflicted,
-        PlatformInstanceSnapshotEntry,
     )
 
 logger = logging.getLogger(__name__)
@@ -37,8 +34,8 @@ logger = logging.getLogger(__name__)
 class RegistryEntry:
     instance: Optional[str]
     env: Optional[str]
-    # Set when recipes disagree on this claim's instance but it still resolves: who
-    # uses which instance, for the consumer's run report.
+    # Set when recipes disagree on this claim's instance but it still resolves: the
+    # server's words for who uses which instance, reported as they are.
     disputed: Optional[str] = None
 
 
@@ -67,64 +64,6 @@ class Resolution:
 
 
 UNRESOLVED = Resolution(resolved=False)
-
-
-def uses(pipeline: Optional[str], instance: Optional[str]) -> str:
-    """How every report and message says which instance a pipeline uses."""
-    return f"{pipeline} uses {instance or 'no instance'}"
-
-
-_GUIDE = "https://docs.datahub.com/docs/platform-instances/"
-
-
-def describe_conflict(
-    instance: Optional[str],
-    claimed_by: Sequence[str],
-    conflicts: Sequence[Tuple[str, Optional[str]]],
-) -> str:
-    """Who uses which instance on a claim recipes disagree on. Pipeline names and
-    instances are safe to report; the address is not part of it. Java's
-    SnapshotPlatformInstanceRegistry.describeConflict says the same, pinned by the
-    conflictDescriptions block of namespace_test_vectors.json."""
-    listed = [uses(pipeline, instance) for pipeline in claimed_by] + [
-        uses(pipeline, other) for pipeline, other in conflicts
-    ]
-    return "recipes disagree on its platform instance (" + "; ".join(listed) + ")"
-
-
-def describe_disputed(
-    instance: Optional[str], conflicts: Sequence[Tuple[str, Optional[str]]]
-) -> str:
-    """Why a claim recipes disagree on still resolves, and what that costs. Pinned with
-    describe_conflict."""
-    target = instance or "no instance"
-    others = "; ".join(uses(pipeline, other) for pipeline, other in conflicts)
-    return (
-        f"resolved to {target}, which it resolved to before other recipes disagreed "
-        f"({others}); tables those recipes ingest may resolve to {target} by mistake"
-    )
-
-
-def _conflicts(
-    raw: Sequence["PlatformInstanceSnapshotConflict"],
-) -> List[Tuple[str, Optional[str]]]:
-    return [(str(c.get("pipeline")), c.get("instance")) for c in raw]
-
-
-def _describe_conflicted(raw: "PlatformInstanceSnapshotConflicted") -> str:
-    text = describe_conflict(
-        raw.get("instance"),
-        raw.get("claimedBy") or [],
-        _conflicts(raw.get("conflicts") or []),
-    )
-    return f"{text}; see {_GUIDE}"
-
-
-def _describe_disputed(raw: "PlatformInstanceSnapshotEntry") -> str:
-    text = describe_disputed(
-        raw.get("instance"), _conflicts(raw.get("conflicts") or [])
-    )
-    return f"{text}. See {_GUIDE}"
 
 
 @dataclass
@@ -242,7 +181,7 @@ class PlatformInstanceResolver:
                 entries[(platform, key)] = RegistryEntry(
                     instance=raw.get("instance"),
                     env=raw.get("env"),
-                    disputed=_describe_disputed(raw) if raw.get("conflicts") else None,
+                    disputed=raw.get("dispute"),
                 )
                 claim_version = raw.get("normalizerVersion")
                 if claim_version is not None and claim_version != NORMALIZER_VERSION:
@@ -259,7 +198,7 @@ class PlatformInstanceResolver:
         for raw_conflict in snapshot.get("conflicted") or []:
             platform, key = raw_conflict.get("platform"), raw_conflict.get("key")
             if platform and key:
-                conflicted[(platform, key)] = _describe_conflicted(raw_conflict)
+                conflicted[(platform, key)] = raw_conflict.get("dispute", "")
         report.snapshot_loaded = True
         report.snapshot_entries = len(entries)
         report.snapshot_complete = bool(snapshot.get("complete", True))

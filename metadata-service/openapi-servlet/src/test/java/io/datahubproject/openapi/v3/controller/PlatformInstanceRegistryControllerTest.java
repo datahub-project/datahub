@@ -442,7 +442,6 @@ public class PlatformInstanceRegistryControllerTest {
             DATA_PLATFORM_CONNECTION_ENTITY_NAME));
   }
 
-  /** An active policy granting every privilege READ on a connection needs. */
   @Test
   public void testARunIsReportedAndItsResultReturned() {
     PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
@@ -725,6 +724,7 @@ public class PlatformInstanceRegistryControllerTest {
     verify(service, never()).unclaim(any(), any(), any());
   }
 
+  /** An active policy granting every privilege READ on a connection needs. */
   private static DataHubPolicyInfo readPolicy(DataHubResourceFilter resources) {
     List<String> privileges =
         AuthUtil.lookupAPIPrivilege(

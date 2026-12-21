@@ -327,10 +327,10 @@ public final class ClaimPlanner {
 
   /**
    * For an address this run reaches without a platform instance. A claim this pipeline alone
-   * presents is retired with no instance: consumers stop resolving the old instance, and any recipe
-   * may claim the address. On a connector claim other recipes make, the pipeline is listed as
-   * disagreeing, since no instance is a choice too; the claim keeps resolving only if it is
-   * established. From a manual claim the pipeline only drops out. Nothing is created.
+   * presents is withdrawn: consumers stop resolving the old instance, and any recipe may claim the
+   * address. On a connector claim other recipes make, the pipeline is listed as disagreeing, since
+   * no instance is a choice too; the claim keeps resolving only if it is established. From a manual
+   * claim the pipeline only drops out. Nothing is created.
    */
   @Nonnull
   private static ClaimPlan planWithoutInstance(

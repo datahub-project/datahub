@@ -831,7 +831,10 @@ class TestPlatformInstanceClaims:
         session.get.return_value = self._response(200, listing)
 
         result = _graph(session).list_platform_instance_claims(
-            pipeline="pg_recipe", platforms=["postgres"], include_removed=True
+            pipeline="pg_recipe",
+            platforms=["postgres"],
+            connection="urn:li:dataPlatformConnection:abc",
+            include_removed=True,
         )
 
         assert result == listing
@@ -839,6 +842,7 @@ class TestPlatformInstanceClaims:
         assert session.get.call_args.kwargs["params"] == {
             "pipeline": "pg_recipe",
             "platforms": "postgres",
+            "connection": "urn:li:dataPlatformConnection:abc",
             "includeRemoved": "true",
         }
 
@@ -853,11 +857,15 @@ class TestPlatformInstanceClaims:
 
     def test_a_manual_claim_is_posted(self) -> None:
         session = MagicMock()
-        session.post.return_value = self._response(200, {"status": "WRITTEN"})
+        change = {
+            "outcome": {"status": "WRITTEN"},
+            "claim": {"instance": "pg_a", "resolution": "RESOLVES"},
+        }
+        session.post.return_value = self._response(200, change)
 
         result = _graph(session).claim_platform_instance_manually(self._claim())
 
-        assert result == {"status": "WRITTEN"}
+        assert result == change
         assert session.post.call_args.args[0].endswith(
             "/platform-instances/claims/manual"
         )

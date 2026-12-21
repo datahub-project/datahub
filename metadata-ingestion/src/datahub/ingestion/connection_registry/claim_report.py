@@ -48,8 +48,8 @@ class ConnectionClaimReport(Report):
     # instance, so their tables already collide under it.
     claims_shared_instance: LossyList[str] = field(default_factory=LossyList)
     # Addresses this recipe reaches without a platform_instance. A connector never holds
-    # a claim with no instance. A claim this pipeline alone held is withdrawn (retired, no
-    # instance); on a claim other recipes make, the recipe is listed as a conflict.
+    # a claim with no instance. A claim this pipeline alone held is withdrawn; on a claim
+    # other recipes make, the recipe is listed as a conflict.
     addresses_without_instance: LossyList[str] = field(default_factory=LossyList)
     # Connections an operator soft-deleted. They no longer resolve, and the connector
     # does not claim them again: undoing an operator's removal is the operator's call.

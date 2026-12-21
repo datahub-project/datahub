@@ -363,10 +363,6 @@ public class PolicyEngine {
   }
 
   /**
-   * Get filter object from policy resource filter. Make sure it is backward compatible by
-   * constructing PolicyMatchFilter object from other fields if the filter field is not set
-   */
-  /**
    * Whether {@code policy} grants its privileges on every entity of {@code entityType}: it is
    * active, its resource filter, read as {@link #isResourceMatch} reads it, names only that type,
    * and it does not grant only to the owners of some resources. Read from the policy alone, so the
@@ -396,6 +392,10 @@ public class PolicyEngine {
                     && criterion.getValues().contains(entityType));
   }
 
+  /**
+   * Get filter object from policy resource filter. Make sure it is backward compatible by
+   * constructing PolicyMatchFilter object from other fields if the filter field is not set
+   */
   private static PolicyMatchFilter getFilter(DataHubResourceFilter policyResourceFilter) {
     if (policyResourceFilter.hasFilter()) {
       return policyResourceFilter.getFilter();

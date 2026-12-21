@@ -212,7 +212,7 @@ retired, and stops resolving after the retired-claim TTL.
   `Two servers use the same platform instance` on every run. Tables with the same name and env
   on the two servers overwrite each other in DataHub; give each server its own
   `platform_instance`. The claim records each recipe's server, so if one of them still ingests
-  the address but changes or drops its instance, the claim turns off: the recipes now disagree
+  the address but changes or drops its instance, the claim turns off for as long as they disagree
   and read different servers. A recipe that stops ingesting the address is released and takes
   its server with it.
 - **Two recipes, same server, different instances.** A server should have one platform instance.
@@ -226,7 +226,8 @@ retired, and stops resolving after the retired-claim TTL.
   URNs exactly as they would without the registry and report the connection as conflicted, naming
   the recipes and their instances. The same happens when the recipes' server fingerprints show
   two different servers behind one address, such as two AWS accounts on one Athena region
-  endpoint: no recipe wins there. The conflict ends once the recipes agree, or once one of them
+  endpoint: no recipe wins there. A claim that resolved before resolves again as soon as the
+  recipes report the same server. The conflict ends once the recipes agree, or once one of them
   stops ingesting the server. A manual claim resolves regardless. Which recipe's instance a
   disputed claim keeps depends on which recipe claimed the server first, so give every recipe
   that ingests a server the same instance, or pin it with a manual claim.
@@ -246,7 +247,7 @@ retired, and stops resolving after the retired-claim TTL.
   written for 90 days stops resolving; set `PLATFORM_INSTANCE_REGISTRY_RETIRED_CLAIM_TTL_DAYS` on
   GMS to change that, or `0` to keep them.
 - **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
-  retired without an instance, so consumers stop resolving the old one and another recipe may claim
+  withdrawn, so consumers stop resolving the old one and another recipe may claim
   the server. When other recipes make the claim, no instance counts as a different instance: the
   recipe is listed as a conflict, and the claim keeps resolving only if it already did. A recipe without an instance on a
   server nobody has claimed creates nothing, so the conflict shows up only once a recipe with an
@@ -266,14 +267,16 @@ from datahub.ingestion.graph.client import get_default_graph
 key = make_connection_key("db.example.com:5432", platform="postgres")
 assert key is not None
 with get_default_graph() as graph:
-    outcome = graph.claim_platform_instance_manually(
+    change = graph.claim_platform_instance_manually(
         ConnectionClaim(key=key, instance="core", env="PROD")
     )
 ```
 
 `graph.unclaim_platform_instance(key.urn)` hands a manual claim back to the recipes that ingest
-the server. When none does, the claim is withdrawn: it resolves like no claim, and the next recipe
-that ingests the server claims it.
+the server. When the only ones left disagreed with the manual claim but agree on one instance among
+themselves, the claim moves to theirs. When no recipe ingests the server, the claim is withdrawn: it
+resolves like no claim, and the next recipe that ingests the server claims it. Both calls answer
+with the claim as it is after the write.
 
 ### Who writes claims
 
@@ -295,8 +298,9 @@ is refused, so no client can store a claim that breaks these rules.
 
 `GET /openapi/v3/platform-instances/claims` lists the claims the caller may read, with what
 consumers do with each (resolves, resolves while disputed, conflicted or withdrawn), the server
-each recipe read, and the recipes that disagree. Filter it with `pipeline` and `platforms`, and add
-`includeRemoved=true` to include soft-deleted claims. The `datahub platform-instance` CLI reads it.
+each recipe read, the day each recipe last reported, and the recipes that disagree. Filter it with
+`pipeline` and `platforms`, or read one connection with `connection=<urn>`. Adding
+`includeRemoved=true` includes soft-deleted claims and needs **Manage Metadata Ingestion**. The `datahub platform-instance` CLI reads it.
 
 ### Known limitations
 
