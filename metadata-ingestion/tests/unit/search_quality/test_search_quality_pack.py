@@ -5,7 +5,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from generate_search_quality_pack import (
+    TIER_DEFINITIONS_SHARD,
+    TIER_GROUPS,
+    TIER_PROFILE,
+    TIER_SHARD,
     bootstrap_platform_aspects,
+    business_name_oriented_tiers_profile,
     cranfield_relevance,
     pack_dir,
     parse_cranfield_queries,
@@ -405,3 +410,13 @@ def test_structured_property_judgments_cover_fulltext_probes() -> None:
             "value": "structuredProperties.catalogProbeTier",
             "hits": 1,
         }
+
+
+def test_business_name_oriented_tiers_profile_matches_the_generator() -> None:
+    definitions, proposals, judgments = business_name_oriented_tiers_profile()
+    directory = pack_dir()
+    assert json.loads((directory / TIER_DEFINITIONS_SHARD).read_text()) == definitions
+    assert json.loads((directory / TIER_SHARD).read_text()) == proposals
+    profile = json.loads((directory / f"judgments.{TIER_PROFILE}.json").read_text())
+    assert profile["groups"] == list(TIER_GROUPS)
+    assert profile["judgments"] == judgments

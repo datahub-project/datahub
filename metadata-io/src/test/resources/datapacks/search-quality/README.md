@@ -72,6 +72,72 @@ query and each probe records its top hits with rank, urn, name, score, and relev
 metadata-io job fails, CI uploads that directory as `Search Quality (metadata-io <suite>)` and
 keeps it for one day.
 
+## The business-name-oriented tier profile
+
+`index.business-name-oriented-tiers.json` and `judgments.business-name-oriented-tiers.json` add a petshop catalog
+and five probe groups on top of the core pack. The generator writes both shards and the
+judgments. `SearchQualityBusinessNameOrientedTiersV3OpenSearchTest` and
+`SearchQualityBusinessNameOrientedTiersV3ElasticSearchTest` run them.
+
+The profile is for Search V3 only. A stored search template ranks it, and the Java query
+builder of Search V2.5 and a Search V2 index do not use search templates, so nothing here
+describes or changes them.
+
+The business-name-oriented tier profile checks that a deployment can configure keyword search to rank in
+fixed tiers by how well a plainly typed query matches an asset's name or alternative name. The
+ranking is built from a stored search template and is opt-in; the profile does not judge the
+default ranking, which is unchanged. Results come in fixed tiers, and a stronger tier always
+ranks above a weaker one. Words are the query or a name split on any separator, ignoring case:
+`adopted pet`, `adopted_pet` and `Adopted-Pet` are the same two words. An alternative name is the
+value of a structured property that an admin has marked as another name for the asset, here the
+business name. Best first:
+
+1. Exact match: the words of the name, or of an alternative name, are the query's words.
+2. Prefix match: the name or an alternative name starts with the query's words and continues.
+3. All-words match: the name or an alternative name has every query word.
+4. Path match: the path has the query's words together, such as a schema named `adopted_pet`.
+5. Any-word match.
+
+`exact-as-typed` is the headline case. A name typed exactly as it is stored, ignoring case, is an
+exact match and comes first: `big_dog` finds the table named `big_dog` before `big_dog_foo`,
+`8348342_big_dog`, `big_hairy_dog` and a table with a `big_dog` column. A second pair does the
+same for an uppercase name with a dotted key and a wide schema.
+
+Several alternative-name properties can hold values on one asset. The `business-name-oriented-tiers`
+group pins that a match is made inside one value: two values that each hold one of the query's
+words are an any-word match, an exact value beside a weaker value makes the asset an exact match,
+and the same value in two properties ranks in the properties' order.
+
+`flood` pins that a flood of weaker matches does not push a stronger match down: popular tables
+that hold the word in a column, hundreds of alternative names that are prefix matches.
+`tier-paging` walks one flood page by page and compares it with one large page. An alternative
+name set on a column belongs to the column: one probe pins that it does not lift the column's
+dataset above a dataset matched by its name.
+
+`name-order` runs the long-tail queries of the core pack under the same template. Each probe lists
+checks that hold for any query, read from the names its results matched on: an exact match comes
+first, name matches come in tier order, no result matched only through its columns is above a
+name match, the same case comes first among exact matches, and a dotted query brings the asset
+whose path ends with it first. A few more probes pin orders that catalog is known by, such as
+`pet_profiles` first for `pet profiles`.
+
+The probes do not test a template's syntax. They test whether a deployment can configure Search V3
+to return these tiers, using only what a deployment may change: structured property definitions
+and a stored search template. `12-business-name-oriented-tiers-definitions.json` carries both. Each probe
+names that template in `searchTemplate`, which the test passes as a search flag, so the core
+judgments keep the shipped templates. The template is one constant score per tier inside a
+`dis_max`. It reads only fields the stock mapping builds and variables the stock render context
+has: the name and its lowercase and text subfields, a column's id, and each alternative-name
+property's own field. It needs no mapping file and no analyzer file. Its clauses are `term`,
+`prefix`, `match` and `match_phrase`, and one `wildcard` that starts with the query's own text.
+No clause starts with a wildcard, so no clause reads every name in the index.
+
+The profile holds the probes such a template passes. The stock mapping has no field for an
+asset's names apart from its path, and none for the segments of a dataset key, so the profile
+does not check the order between a name and an alternative name that match equally well, a
+dataset that has no name aspect and is known by the last segment of its key, or the path tier
+against the tiers beside it.
+
 Until this pack is on `master`, load the checkout instead of the registry name:
 
 ```bash
