@@ -11,17 +11,10 @@
           "state": 3
         },
         "parentTaskId": "0",
-        "pipelineTaskStatus": [
-          {
-            "state": 3,
-            "updateTime": "2026-12-11T22:29:40Z"
-          }
-        ],
         "startTime": "2026-12-11T22:25:50Z",
         "state": 3,
         "taskId": "3000000000000000001",
-        "taskName": "upload-pipe-20261211222550",
-        "taskUniqueName": "upload-pipe-20261211222550"
+        "taskName": "upload-pipe-20261211222550"
       },
       {
         "createTime": "2026-12-11T22:26:08.201903Z",
@@ -34,36 +27,20 @@
           "artifact": {
             "artifacts": [
               {
-                "createTime": "2026-12-11T22:26:08.761Z",
-                "description": "",
-                "displayName": "importer.artifact",
-                "etag": "2000000000000000010",
-                "labels": {},
                 "metadata": {
                   "resourceName": "projects/123456789012/locations/us-central1/models/4242"
                 },
-                "name": "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000007",
                 "schemaTitle": "google.VertexModel",
-                "schemaVersion": "0.0.1",
-                "state": 2,
-                "updateTime": "2026-12-11T22:32:28.468Z",
                 "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242"
               }
             ]
           }
         },
         "parentTaskId": "3000000000000000001",
-        "pipelineTaskStatus": [
-          {
-            "state": 3,
-            "updateTime": "2026-12-11T22:26:08.800000Z"
-          }
-        ],
         "startTime": "2026-12-11T22:26:08.201903Z",
         "state": 3,
         "taskId": "3000000000000000101",
-        "taskName": "importer",
-        "taskUniqueName": "importer"
+        "taskName": "importer"
       },
       {
         "createTime": "2026-12-11T22:26:08.201903Z",
@@ -76,124 +53,39 @@
           "artifact": {
             "artifacts": [
               {
-                "createTime": "2026-12-11T22:26:08.399Z",
-                "description": "",
-                "displayName": "importer-2.artifact",
-                "etag": "2000000000000000009",
-                "labels": {},
-                "metadata": {
-                  "containerSpec": {
-                    "imageUri": "us-docker.pkg.dev/vertex-ai/prediction/sklearn-cpu.1-0:latest"
-                  }
-                },
-                "name": "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000005",
                 "schemaTitle": "google.UnmanagedContainerModel",
-                "schemaVersion": "0.0.1",
-                "state": 2,
-                "updateTime": "2026-12-11T22:26:08.399Z",
                 "uri": "gs://my-bucket/model/a/"
               }
             ]
           }
         },
         "parentTaskId": "3000000000000000001",
-        "pipelineTaskStatus": [
-          {
-            "state": 3,
-            "updateTime": "2026-12-11T22:26:08.450000Z"
-          }
-        ],
         "startTime": "2026-12-11T22:26:08.201903Z",
         "state": 3,
         "taskId": "3000000000000000102",
-        "taskName": "importer-2",
-        "taskUniqueName": "importer-2"
+        "taskName": "importer-2"
       },
       {
         "createTime": "2026-12-11T22:26:08.201903Z",
         "endTime": "2026-12-11T22:29:35.344630Z",
         "execution": {
-          "createTime": "2026-12-11T22:26:08.943Z",
-          "description": "",
-          "displayName": "model-upload",
-          "etag": "2000000000000000004",
-          "labels": {},
-          "metadata": {
-            "input:description": "",
-            "input:display_name": "my-model",
-            "input:encryption_spec_key_name": "",
-            "input:explanation_metadata": {},
-            "input:explanation_parameters": {},
-            "input:labels": {
-              "stage": "test"
-            },
-            "input:location": "us-central1",
-            "input:project": "{{$.pipeline_google_cloud_project_id}}",
-            "input:version_aliases": [
-              "default"
-            ],
-            "not_presented_inputs": [
-              "encryption_spec_key_name",
-              "description",
-              "project",
-              "explanation_parameters",
-              "explanation_metadata"
-            ],
-            "output:gcp_resources": "{\"resources\":[{\"resourceType\":\"VertexLro\",\"resourceUri\":\"https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242/operations/2000000000000000008\"}]}",
-            "vertex-ai-pipelines-artifact-argument-binding": {
-              "input:parent_model": [
-                "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000007"
-              ],
-              "input:unmanaged_container_model": [
-                "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000005"
-              ],
-              "output:model": [
-                "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000006"
-              ]
-            },
-            "vmlmd_lineage_integration": {
-              "pipeline_run_component": {
-                "location_id": "us-central1",
-                "parent_task_names": [
-                  "upload-pipe-20261211222550"
-                ],
-                "pipeline_run_id": "upload-pipe-20261211222550",
-                "project_id": "my-project",
-                "task_name": "model-upload"
-              }
-            }
-          },
-          "name": "projects/123456789012/locations/us-central1/metadataStores/default/executions/2000000000000000003",
           "schemaTitle": "system.ContainerExecution",
-          "schemaVersion": "0.0.1",
-          "state": 3,
-          "updateTime": "2026-12-11T22:29:35.316Z"
+          "state": 3
         },
         "executorDetail": {
           "containerDetail": {
             "failedMainJobs": [],
-            "failedPreCachingCheckJobs": [],
-            "mainJob": "projects/123456789012/locations/us-central1/customJobs/2000000000000000002",
-            "preCachingCheckJob": ""
+            "mainJob": "projects/123456789012/locations/us-central1/customJobs/2000000000000000002"
           }
         },
         "inputs": {
           "parent_model": {
             "artifacts": [
               {
-                "createTime": "2026-12-11T22:26:08.761Z",
-                "description": "",
-                "displayName": "importer.artifact",
-                "etag": "2000000000000000010",
-                "labels": {},
                 "metadata": {
                   "resourceName": "projects/123456789012/locations/us-central1/models/4242"
                 },
-                "name": "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000007",
                 "schemaTitle": "google.VertexModel",
-                "schemaVersion": "0.0.1",
-                "state": 2,
-                "updateTime": "2026-12-11T22:32:28.468Z",
                 "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242"
               }
             ]
@@ -201,21 +93,7 @@
           "unmanaged_container_model": {
             "artifacts": [
               {
-                "createTime": "2026-12-11T22:26:08.399Z",
-                "description": "",
-                "displayName": "importer-2.artifact",
-                "etag": "2000000000000000009",
-                "labels": {},
-                "metadata": {
-                  "containerSpec": {
-                    "imageUri": "us-docker.pkg.dev/vertex-ai/prediction/sklearn-cpu.1-0:latest"
-                  }
-                },
-                "name": "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000005",
                 "schemaTitle": "google.UnmanagedContainerModel",
-                "schemaVersion": "0.0.1",
-                "state": 2,
-                "updateTime": "2026-12-11T22:26:08.399Z",
                 "uri": "gs://my-bucket/model/a/"
               }
             ]
@@ -225,36 +103,20 @@
           "model": {
             "artifacts": [
               {
-                "createTime": "2026-12-11T22:26:09.190Z",
-                "description": "",
-                "displayName": "model",
-                "etag": "2000000000000000011",
-                "labels": {},
                 "metadata": {
                   "resourceName": "projects/123456789012/locations/us-central1/models/4242@2"
                 },
-                "name": "projects/123456789012/locations/us-central1/metadataStores/default/artifacts/2000000000000000006",
                 "schemaTitle": "google.VertexModel",
-                "schemaVersion": "0.0.1",
-                "state": 2,
-                "updateTime": "2026-12-11T22:29:35.291Z",
                 "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242@2"
               }
             ]
           }
         },
         "parentTaskId": "3000000000000000001",
-        "pipelineTaskStatus": [
-          {
-            "state": 3,
-            "updateTime": "2026-12-11T22:29:35.211369579Z"
-          }
-        ],
         "startTime": "2026-12-11T22:26:09.308540Z",
         "state": 3,
         "taskId": "2000000000000000112",
-        "taskName": "model-upload",
-        "taskUniqueName": "model-upload"
+        "taskName": "model-upload"
       }
     ]
   },

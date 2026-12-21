@@ -11,17 +11,10 @@
      "state": 3
     },
     "parentTaskId": "0",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:09:00Z"
-     }
-    ],
     "startTime": "2026-12-01T10:00:00Z",
     "state": 3,
     "taskId": "-1000000000000000101",
-    "taskName": "links-pipe-20261201100000",
-    "taskUniqueName": "links-pipe-20261201100000"
+    "taskName": "links-pipe-20261201100000"
    },
    {
     "createTime": "2026-12-01T10:00:05Z",
@@ -40,17 +33,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:01:00Z"
-     }
-    ],
     "startTime": "2026-12-01T10:00:05Z",
     "state": 3,
     "taskId": "1000000000000000102",
-    "taskName": "preprocess",
-    "taskUniqueName": "preprocess"
+    "taskName": "preprocess"
    },
    {
     "createTime": "2026-12-01T10:01:05Z",
@@ -77,17 +63,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:04:00Z"
-     }
-    ],
     "startTime": "2026-12-01T10:01:05Z",
     "state": 3,
     "taskId": "1000000000000000103",
-    "taskName": "train",
-    "taskUniqueName": "train"
+    "taskName": "train"
    },
    {
     "createTime": "2026-12-01T10:04:05Z",
@@ -119,17 +98,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:06:00Z"
-     }
-    ],
     "startTime": "2026-12-01T10:04:05Z",
     "state": 3,
     "taskId": "1000000000000000104",
-    "taskName": "model-upload",
-    "taskUniqueName": "model-upload"
+    "taskName": "model-upload"
    },
    {
     "createTime": "2026-12-01T10:00:05Z",
@@ -142,7 +114,6 @@
      "artifact": {
       "artifacts": [
        {
-        "metadata": {},
         "schemaTitle": "system.Artifact",
         "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/models/4242@champion"
        }
@@ -150,17 +121,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:00:06Z"
-     }
-    ],
     "startTime": "2026-12-01T10:00:05Z",
     "state": 3,
     "taskId": "-1000000000000000105",
-    "taskName": "importer",
-    "taskUniqueName": "importer"
+    "taskName": "importer"
    },
    {
     "createTime": "2026-12-01T10:06:05Z",
@@ -179,17 +143,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:00Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:05Z",
     "state": 3,
     "taskId": "1000000000000000106",
-    "taskName": "use-model",
-    "taskUniqueName": "use-model"
+    "taskName": "use-model"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -208,17 +165,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000110",
-    "taskName": "form-1",
-    "taskUniqueName": "form-1"
+    "taskName": "form-1"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -237,17 +187,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000111",
-    "taskName": "form-2",
-    "taskUniqueName": "form-2"
+    "taskName": "form-2"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -266,17 +209,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000112",
-    "taskName": "form-3",
-    "taskUniqueName": "form-3"
+    "taskName": "form-3"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -295,17 +231,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000113",
-    "taskName": "form-4",
-    "taskUniqueName": "form-4"
+    "taskName": "form-4"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -324,17 +253,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000114",
-    "taskName": "form-5",
-    "taskUniqueName": "form-5"
+    "taskName": "form-5"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -353,17 +275,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000115",
-    "taskName": "form-6",
-    "taskUniqueName": "form-6"
+    "taskName": "form-6"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -382,17 +297,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000116",
-    "taskName": "form-7",
-    "taskUniqueName": "form-7"
+    "taskName": "form-7"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -411,17 +319,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000117",
-    "taskName": "form-8",
-    "taskUniqueName": "form-8"
+    "taskName": "form-8"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -440,17 +341,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000118",
-    "taskName": "form-9",
-    "taskUniqueName": "form-9"
+    "taskName": "form-9"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -469,17 +363,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000119",
-    "taskName": "form-10",
-    "taskUniqueName": "form-10"
+    "taskName": "form-10"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -498,17 +385,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000120",
-    "taskName": "form-11",
-    "taskUniqueName": "form-11"
+    "taskName": "form-11"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -527,17 +407,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000121",
-    "taskName": "form-12",
-    "taskUniqueName": "form-12"
+    "taskName": "form-12"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -556,17 +429,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000122",
-    "taskName": "form-13",
-    "taskUniqueName": "form-13"
+    "taskName": "form-13"
    },
    {
     "createTime": "2026-12-01T10:06:10Z",
@@ -585,17 +451,10 @@
      }
     },
     "parentTaskId": "-1000000000000000101",
-    "pipelineTaskStatus": [
-     {
-      "state": 3,
-      "updateTime": "2026-12-01T10:08:30Z"
-     }
-    ],
     "startTime": "2026-12-01T10:06:10Z",
     "state": 3,
     "taskId": "1000000000000000123",
-    "taskName": "form-14",
-    "taskUniqueName": "form-14"
+    "taskName": "form-14"
    }
   ]
  },
