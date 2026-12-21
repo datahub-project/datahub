@@ -32,6 +32,12 @@ from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
+from datahub.utilities.urn_aliases.provider import graph_urn_alias_resolver
+from datahub.utilities.urn_aliases.resolver import (
+    dataset_aliases_backfilled,
+    lowercased_urn,
+    pick_match,
+)
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 
 logger = logging.getLogger(__name__)
@@ -48,8 +54,11 @@ class SchemaResolverReport:
     num_schema_cache_misses: int = 0
     # Hits on a registered URN whose casing differs from every candidate casing.
     num_case_insensitive_hits: int = 0
-    # Lookups left unresolved because several registered URNs differ only by case.
+    # Lookups left unresolved because several registered URNs differ only by case and
+    # none of them is the lowercase-named one.
     num_case_insensitive_collisions: int = 0
+    # Case-insensitive DataHub lookups that failed; the resolver fell back to its cache.
+    num_case_insensitive_lookups_failed: int = 0
 
 
 class GraphQLSchemaField(TypedDict):
@@ -116,12 +125,15 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self._original_field_paths: FileBackedDict[Dict[str, str]] = FileBackedDict(
             shared_connection=self._conn, tablename="original_field_paths"
         )
-        # {lowercased urn: registered urns}, on case-insensitive platforms only. The
-        # exact/lower/mixed candidates in resolve_table cannot reach a table registered
-        # as e.g. `Db.Table` when SQL references `db.table`; this does.
+        # {lowercased_urn: cached urns with a schema}, on case-insensitive platforms
+        # only. The exact/lower/mixed candidates in resolve_table cannot reach a table
+        # registered as e.g. `Db.Table` when SQL references `db.table`; this does,
+        # for a resolver with no graph to ask.
         self._urns_by_lower_urn: FileBackedDict[List[str]] = FileBackedDict(
             shared_connection=self._conn, tablename="urns_by_lower_urn"
         )
+        # Whether DataHub can answer a case-insensitive lookup; read once, lazily.
+        self._aliases_searchable: Optional[bool] = None
 
     @property
     def platform(self) -> str:
@@ -230,61 +242,19 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     self._track_cache_hit()
                     return candidate_urn, schema_info
 
-        case_insensitive_hit = self._resolve_case_insensitive(urn)
-        if case_insensitive_hit is not None:
-            return case_insensitive_hit
-
         if self.graph:
-            # Skip URNs already in cache (None entries included) to avoid repeated API calls.
-            urns_to_fetch = [u for u in urns_to_try if u not in self._schema_cache]
-
-            if urns_to_fetch:
-                try:
-                    entity_results = self.graph.get_entities(
-                        entity_name="dataset",
-                        urns=urns_to_fetch,
-                        aspects=[SchemaMetadataClass.ASPECT_NAME],
-                        with_system_metadata=False,
-                    )
-
-                    for fetch_urn in urns_to_fetch:
-                        schema_metadata: Optional[SchemaMetadataClass] = None
-
-                        if fetch_urn in entity_results:
-                            entity_aspects = entity_results[fetch_urn]
-                            if SchemaMetadataClass.ASPECT_NAME in entity_aspects:
-                                aspect_value, _ = entity_aspects[
-                                    SchemaMetadataClass.ASPECT_NAME
-                                ]
-                                if isinstance(aspect_value, SchemaMetadataClass):
-                                    schema_metadata = aspect_value
-
-                        self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
-
-                except (
-                    TimeoutError,
-                    ConnectionError,
-                    OSError,
-                    HTTPError,
-                    json.JSONDecodeError,
-                    ValueError,
-                    KeyError,
-                    GraphError,
-                    AssertionError,
-                ) as e:
-                    logger.warning(
-                        f"Batch schema fetch failed ({type(e).__name__}): {e}. "
-                        f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
-                        exc_info=True,
-                    )
-                    for fetch_urn in urns_to_fetch:
-                        self._save_to_cache(fetch_urn, None)
-
+            self._fetch_schemas(urns_to_try)
             for candidate_urn in urns_to_try:
                 schema_info = self._schema_cache.get(candidate_urn)
                 if schema_info is not None:
                     self._track_cache_hit()
                     return candidate_urn, schema_info
+
+        # After the exact casings had their chance, so a table DataHub holds under the
+        # referenced casing always wins over another casing of it.
+        case_insensitive_hit = self._resolve_case_insensitive(urn)
+        if case_insensitive_hit is not None:
+            return case_insensitive_hit
 
         logger.debug(
             f"Schema resolution failed for table {table}. Tried URNs: "
@@ -328,29 +298,115 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         if self.report is not None:
             self.report.num_schema_cache_hits += 1
 
+    def _fetch_schemas(self, urns: List[str]) -> None:
+        """Cache the schemas DataHub holds for `urns`, None for each it has none for."""
+        assert self.graph is not None
+        # Skip URNs already in cache (None entries included) to avoid repeated API calls.
+        urns_to_fetch = [u for u in urns if u not in self._schema_cache]
+        if not urns_to_fetch:
+            return
+        try:
+            entity_results = self.graph.get_entities(
+                entity_name="dataset",
+                urns=urns_to_fetch,
+                aspects=[SchemaMetadataClass.ASPECT_NAME],
+                with_system_metadata=False,
+            )
+
+            for fetch_urn in urns_to_fetch:
+                schema_metadata: Optional[SchemaMetadataClass] = None
+
+                if fetch_urn in entity_results:
+                    entity_aspects = entity_results[fetch_urn]
+                    if SchemaMetadataClass.ASPECT_NAME in entity_aspects:
+                        aspect_value, _ = entity_aspects[
+                            SchemaMetadataClass.ASPECT_NAME
+                        ]
+                        if isinstance(aspect_value, SchemaMetadataClass):
+                            schema_metadata = aspect_value
+
+                self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
+
+        except (
+            TimeoutError,
+            ConnectionError,
+            OSError,
+            HTTPError,
+            json.JSONDecodeError,
+            ValueError,
+            KeyError,
+            GraphError,
+            AssertionError,
+        ) as e:
+            logger.warning(
+                f"Batch schema fetch failed ({type(e).__name__}): {e}. "
+                f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
+                exc_info=True,
+            )
+            for fetch_urn in urns_to_fetch:
+                self._save_to_cache(fetch_urn, None)
+
+    def _can_search_aliases(self) -> bool:
+        """Whether DataHub can list every stored casing of a dataset name."""
+        if self._aliases_searchable is None:
+            self._aliases_searchable = False
+            if self.graph is not None:
+                # Until the aliases backfill succeeds, a dataset it has not reached
+                # reads as absent, so the cache is the better answer.
+                try:
+                    self._aliases_searchable = dataset_aliases_backfilled(self.graph)
+                except Exception:
+                    logger.debug(
+                        "Could not read the dataset aliases backfill marker",
+                        exc_info=True,
+                    )
+        return self._aliases_searchable
+
+    def _registered_casings(self, urn: str) -> List[str]:
+        """Every casing of `urn` DataHub holds, or, with no graph to ask, every casing
+        this resolver has a schema for."""
+        if self._can_search_aliases():
+            assert self.graph is not None
+            try:
+                # Exhaustive, so casings no query here has touched still count, and a
+                # collision does not depend on what was cached first.
+                return graph_urn_alias_resolver(self.graph).find_match(urn)
+            except Exception:
+                if self.report is not None:
+                    self.report.num_case_insensitive_lookups_failed += 1
+                logger.debug(
+                    f"Case-insensitive lookup failed for {urn}; using the cache",
+                    exc_info=True,
+                )
+        key = lowercased_urn(urn)
+        return self._urns_by_lower_urn.get(key, []) if key is not None else []
+
     def _resolve_case_insensitive(self, urn: str) -> Optional[Tuple[str, SchemaInfo]]:
         if not self._prefers_urn_lower():
             # On case-sensitive platforms `MyTable` and `mytable` are different tables.
             return None
-        registered = [
-            (candidate, schema_info)
-            for candidate in self._urns_by_lower_urn.get(urn.lower(), [])
-            if (schema_info := self._schema_cache.get(candidate)) is not None
-        ]
-        if len(registered) > 1:
-            if self.report is not None:
-                self.report.num_case_insensitive_collisions += 1
-            logger.debug(
-                f"Not resolving {urn}: registered under several casings "
-                f"{sorted(candidate for candidate, _ in registered)}"
-            )
+        registered = self._registered_casings(urn)
+        # The same rule AutoResolveLineageUrnsProcessor applies to emitted lineage, so
+        # the parser and the processor pick the same entity.
+        match = pick_match(urn, registered)
+        if match is None:
+            if len(registered) > 1:
+                if self.report is not None:
+                    self.report.num_case_insensitive_collisions += 1
+                logger.debug(
+                    f"Not resolving {urn}: registered under several casings "
+                    f"{sorted(registered)}"
+                )
             return None
-        if not registered:
+        if self.graph is not None:
+            self._fetch_schemas([match])
+        schema_info = self._schema_cache.get(match)
+        if schema_info is None:
             return None
         self._track_cache_hit()
         if self.report is not None:
             self.report.num_case_insensitive_hits += 1
-        return registered[0]
+        return match, schema_info
 
     def _track_cache_miss(self) -> None:
         """Track a cache miss if reporting is enabled."""
@@ -427,11 +483,11 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         original_field_paths: Optional[Dict[str, str]] = None,
     ) -> None:
         self._schema_cache[urn] = schema_info
-        if schema_info is not None and self._prefers_urn_lower():
-            lower_urn = urn.lower()
-            registered = self._urns_by_lower_urn.get(lower_urn, [])
+        key = lowercased_urn(urn)
+        if schema_info is not None and key is not None and self._prefers_urn_lower():
+            registered = self._urns_by_lower_urn.get(key, [])
             if urn not in registered:
-                self._urns_by_lower_urn[lower_urn] = [*registered, urn]
+                self._urns_by_lower_urn[key] = [*registered, urn]
         if original_field_paths:
             self._original_field_paths[urn] = original_field_paths
         else:

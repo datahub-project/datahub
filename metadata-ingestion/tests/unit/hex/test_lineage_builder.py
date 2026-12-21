@@ -16,7 +16,17 @@ from datahub.ingestion.source.hex.lineage_builder import (
     _qualify_table_name,
 )
 from datahub.ingestion.source.hex.model import HexConnection, SqlCell
+from datahub.metadata.schema_classes import (
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
+    NumberTypeClass,
+    OtherSchemaClass,
+    SchemaFieldClass,
+    SchemaFieldDataTypeClass,
+    SchemaMetadataClass,
+)
 from datahub.metadata.urns import SchemaFieldUrn
+from datahub.utilities.urn_aliases.resolver import lowercased_urn
 
 SNOWFLAKE_CONN = "conn-snowflake-1"
 BIGQUERY_CONN = "conn-bq-1"
@@ -1169,8 +1179,45 @@ def test_build_from_queried_tables_snowflake_uppercase_urn_overrides_lowercase_d
 
 def test_build_from_queried_tables_mssql_case_preserved_urn_matched_by_resolver():
     """``normalize_identifiers`` folds the tableName before the resolver probes
-    DataHub; the resolver still matches the case-preserved registered URN on
-    case-insensitive platforms."""
+    DataHub; the resolver still finds the case-preserved URN DataHub holds on
+    case-insensitive platforms. Nothing is seeded: the lazy graph-backed resolver
+    has to find that casing itself."""
+    landed_urn = make_dataset_urn_with_platform_instance(
+        platform="mssql",
+        name="MyDb.dbo.Orders",
+        platform_instance=None,
+        env="PROD",
+    )
+    graph = MagicMock()
+    graph.get_entities.side_effect = lambda entity_name, urns, **_: {
+        urn: {
+            SchemaMetadataClass.ASPECT_NAME: (
+                SchemaMetadataClass(
+                    schemaName="Orders",
+                    platform="urn:li:dataPlatform:mssql",
+                    version=0,
+                    hash="",
+                    platformSchema=OtherSchemaClass(rawSchema=""),
+                    fields=[
+                        SchemaFieldClass(
+                            fieldPath="OrderId",
+                            nativeDataType="int",
+                            type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                        )
+                    ],
+                ),
+                None,
+            )
+        }
+        for urn in urns
+        if urn == landed_urn
+    }
+    graph.get_aspect.return_value = DataHubUpgradeResultClass(
+        timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+    )
+    graph.get_dataset_urns_ignoring_case.side_effect = lambda key: (
+        [landed_urn] if lowercased_urn(landed_urn) == key else []
+    )
     report = LineageBuilderReport()
     b = _builder(
         report=report,
@@ -1182,16 +1229,8 @@ def test_build_from_queried_tables_mssql_case_preserved_urn_matched_by_resolver(
                 default_schema="dbo",
             ),
         },
-        graph=_empty_graph(),
+        graph=graph,
     )
-    landed_urn = make_dataset_urn_with_platform_instance(
-        platform="mssql",
-        name="MyDb.dbo.Orders",
-        platform_instance=None,
-        env="PROD",
-    )
-    r = b._get_resolver("mssql", None)
-    r.add_raw_schema_info(landed_urn, {"OrderId": "int"})
 
     urns = b.build_from_queried_tables(
         [{"dataConnectionId": "conn-mssql", "tableName": "Orders"}]
