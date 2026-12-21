@@ -600,7 +600,8 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(SnapshotPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(
+                    List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE, RESTATE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
