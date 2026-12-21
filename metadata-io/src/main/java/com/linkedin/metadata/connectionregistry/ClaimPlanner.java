@@ -102,6 +102,13 @@ public final class ClaimPlanner {
       @Nonnull ClaimIntent intent,
       @Nullable DataPlatformConnectionInfo existing,
       @Nonnull ClaimReporter reporter) {
+    if (existing != null && existing.hasAliasOf()) {
+      // An alias belongs to whoever made it: a recipe neither joins nor withdraws it. One with no
+      // instance has nothing to disagree with, since an alias stores no instance of its own.
+      return intent.instance() == null
+          ? ClaimPlan.of(ClaimTransition.NOTHING)
+          : rejected(isAnAlias(existing));
+    }
     if (intent.instance() == null) {
       return planWithoutInstance(intent, existing, reporter);
     }
@@ -205,6 +212,9 @@ public final class ClaimPlanner {
   @Nonnull
   public static ClaimPlan planManualClaim(
       @Nonnull ClaimIntent intent, @Nullable DataPlatformConnectionInfo existing) {
+    if (existing != null && existing.hasAliasOf()) {
+      return rejected(isAnAlias(existing));
+    }
     Urn instance = intent.instance();
     String env = intent.env();
     if (existing != null
@@ -247,6 +257,9 @@ public final class ClaimPlanner {
     if (existing == null) {
       return rejected("the connection has no claim");
     }
+    if (existing.hasAliasOf()) {
+      return rejected(isAnAlias(existing));
+    }
     if (!isManual(existing)) {
       List<String> holders = ClaimParticipants.claimants(existing);
       return rejected(
@@ -273,6 +286,108 @@ public final class ClaimPlanner {
     DataPlatformConnectionInfo handedBack = copy(existing);
     handedBack.setOrigin(CONNECTOR);
     return plan(ClaimTransition.JOIN, existing, settle(existing, handedBack));
+  }
+
+  /**
+   * Makes the connection {@code self} an alias of {@code target}: another address of the same
+   * server, for example a load balancer, that resolves to whatever the target's claim resolves to.
+   * An alias stores no instance of its own, so it follows a renamed instance. It names a claim of
+   * the same platform that is not itself an alias, so there is no chain to follow and nothing
+   * dangles when written; it never replaces a claim the address has in its own right.
+   */
+  @Nonnull
+  public static ClaimPlan planAlias(
+      @Nonnull Urn platform,
+      @Nonnull String namespace,
+      @Nonnull Urn self,
+      @Nonnull Urn target,
+      @Nullable DataPlatformConnectionInfo targetInfo,
+      @Nullable DataPlatformConnectionInfo existing) {
+    if (target.equals(self)) {
+      return rejected(namespace + " cannot be an alias of itself");
+    }
+    if (targetInfo == null) {
+      return rejected(String.format("alias target %s is not a claimed connection", target));
+    }
+    if (!targetInfo.getPlatform().equals(platform)) {
+      return rejected(
+          String.format(
+              "alias target %s is a %s connection, not %s",
+              targetInfo.getConnectionNamespace(),
+              targetInfo.getPlatform().getId(),
+              platform.getId()));
+    }
+    if (targetInfo.hasAliasOf()) {
+      return rejected(
+          targetInfo.getConnectionNamespace()
+              + " is itself an alias; name the server it stands for instead");
+    }
+    if (existing != null && !existing.hasAliasOf() && !isVacant(existing)) {
+      List<String> holders = ClaimParticipants.claimants(existing);
+      return rejected(
+          String.format(
+              "%s is claimed in its own right, for %s by %s; an alias cannot replace it",
+              namespace,
+              describe(instanceOf(existing)),
+              holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
+    }
+    if (existing != null && target.equals(existing.getAliasOf())) {
+      return new ClaimPlan(ClaimTransition.NOTHING, null, true, List.of(), false);
+    }
+    DataPlatformConnectionInfo alias =
+        new DataPlatformConnectionInfo()
+            .setPlatform(platform)
+            .setConnectionNamespace(namespace)
+            .setOrigin(DataPlatformConnectionClaimOrigin.MANUAL)
+            .setState(DataPlatformConnectionClaimState.ACTIVE)
+            .setParticipants(new DataPlatformConnectionParticipantArray())
+            .setNormalizerVersion(ConnectionKeys.NORMALIZER_VERSION)
+            .setAliasOf(target);
+    return plan(existing == null ? ClaimTransition.CREATE : ClaimTransition.MOVE, existing, alias);
+  }
+
+  /**
+   * Why a claim on an alias's address is refused. It does not name the alias's target, which the
+   * caller may not be allowed to read.
+   */
+  @Nonnull
+  private static String isAnAlias(@Nonnull DataPlatformConnectionInfo existing) {
+    return existing.getConnectionNamespace()
+        + " is an alias of another address; remove the alias to change it";
+  }
+
+  /**
+   * A claim no recipe is on and no operator pinned: what a removed alias, an unclaimed manual claim
+   * or a server whose last recipe left leaves. An alias may take it as a recipe could; consumers
+   * that still resolved a retired claim's instance get the target's instead.
+   */
+  private static boolean isVacant(@Nonnull DataPlatformConnectionInfo existing) {
+    return existing.getParticipants().isEmpty()
+        && existing.getState() != DataPlatformConnectionClaimState.ACTIVE;
+  }
+
+  /**
+   * Removes an alias. It is withdrawn rather than deleted, like an unclaimed manual claim: it
+   * resolves like no claim, a recipe that reaches the address may claim it, and the write stays
+   * versioned, so a manual claim made meanwhile forces a retry instead of being deleted with it.
+   */
+  @Nonnull
+  public static ClaimPlan planRemoveAlias(@Nullable DataPlatformConnectionInfo existing) {
+    if (existing == null) {
+      return rejected("the connection has no claim");
+    }
+    if (!existing.hasAliasOf()) {
+      return rejected(
+          existing.getConnectionNamespace()
+              + " is a claim, not an alias; only an alias can be removed as one");
+    }
+    DataPlatformConnectionInfo withdrawn = copy(existing);
+    withdrawn.removeAliasOf();
+    withdrawn.removeInstance();
+    withdrawn.setState(DataPlatformConnectionClaimState.WITHDRAWN);
+    withdrawn.setOrigin(CONNECTOR);
+    withdrawn.setParticipants(new DataPlatformConnectionParticipantArray());
+    return plan(ClaimTransition.WITHDRAW, existing, settle(existing, withdrawn));
   }
 
   /**

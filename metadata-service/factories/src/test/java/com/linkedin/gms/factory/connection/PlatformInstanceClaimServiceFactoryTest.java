@@ -7,6 +7,7 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.entity.EntityService;
@@ -23,6 +24,10 @@ public class PlatformInstanceClaimServiceFactoryTest {
           .withInitializer(WiringCoverage.initializer())
           .withUserConfiguration(PlatformInstanceClaimServiceFactory.class)
           .withBean(EntityService.class, () -> mock(EntityService.class))
+          .withBean(
+              "connectionClaimStore",
+              ConnectionClaimStore.class,
+              () -> mock(ConnectionClaimStore.class))
           .withBean(
               "platformInstanceRegistryCache",
               PlatformInstanceRegistryCache.class,

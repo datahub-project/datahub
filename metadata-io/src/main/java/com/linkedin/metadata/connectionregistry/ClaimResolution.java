@@ -40,6 +40,8 @@ public enum ClaimResolution {
    */
   private static boolean isWithdrawn(@Nonnull DataPlatformConnectionInfo info) {
     return info.getState() == DataPlatformConnectionClaimState.WITHDRAWN
-        || (info.getState() == DataPlatformConnectionClaimState.RETIRED && !info.hasInstance());
+        || (info.getState() == DataPlatformConnectionClaimState.RETIRED
+            && !info.hasInstance()
+            && !info.hasAliasOf());
   }
 }

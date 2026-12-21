@@ -1,6 +1,7 @@
 package com.linkedin.gms.factory.connection;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
@@ -18,11 +19,13 @@ public class PlatformInstanceClaimServiceFactory {
   @Nonnull
   protected PlatformInstanceClaimService getInstance(
       final EntityService<?> entityService,
+      @Qualifier("connectionClaimStore") final ConnectionClaimStore store,
       @Qualifier("platformInstanceRegistryCache") final PlatformInstanceRegistryCache cache,
       @Qualifier("systemOperationContext") final OperationContext systemOperationContext) {
     return new PlatformInstanceClaimService(
         systemOperationContext,
         entityService,
+        store,
         cache,
         PlatformInstanceClaimServiceFactory::isCanonical);
   }

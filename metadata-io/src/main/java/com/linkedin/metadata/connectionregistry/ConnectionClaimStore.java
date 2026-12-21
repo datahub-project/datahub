@@ -3,6 +3,7 @@ package com.linkedin.metadata.connectionregistry;
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
@@ -15,6 +16,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -71,10 +73,23 @@ public class ConnectionClaimStore {
   /**
    * One connection's claim read from storage now, or null when it has none: for an operator asking
    * about it, who would otherwise see what it was at the last refresh. An expired claim resolves to
-   * nothing here too.
+   * nothing here too. An alias comes with what its target resolves to; one whose target is gone is
+   * still returned, as resolving to nothing.
    */
   @Nullable
   public ConnectionClaim load(@Nonnull Urn connection) {
+    ConnectionClaim claim = loadStored(connection);
+    if (claim == null || claim.getAliasOf() == null) {
+      return claim;
+    }
+    ConnectionClaim target = loadStored(claim.getAliasOf());
+    return target != null && !target.isRemoved() && canStandFor(target, claim)
+        ? through(claim, target)
+        : claim.toBuilder().resolution(ClaimResolution.WITHDRAWN).build();
+  }
+
+  @Nullable
+  private ConnectionClaim loadStored(@Nonnull Urn connection) {
     for (EnvelopedAspect aspect : latest(Set.of(connection)).getOrDefault(connection, List.of())) {
       if (DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME.equals(aspect.getName())) {
         DataPlatformConnectionInfo info = new DataPlatformConnectionInfo(aspect.getValue().data());
@@ -151,7 +166,54 @@ public class ConnectionClaimStore {
       }
       start = page.getNextStart();
     }
-    return List.copyOf(loaded.values());
+    return resolveAliases(List.copyOf(loaded.values()));
+  }
+
+  /**
+   * Gives each alias the current instance and env of the claim it names, so an alias follows a
+   * renamed instance. An alias whose target is missing, soft-deleted, of another platform or itself
+   * an alias resolves to nothing: it is left out, as an unclaimed connection would be.
+   */
+  @VisibleForTesting
+  @Nonnull
+  static List<ConnectionClaim> resolveAliases(@Nonnull List<ConnectionClaim> claims) {
+    Map<Urn, ConnectionClaim> targets =
+        claims.stream()
+            .filter(c -> c.getAliasOf() == null)
+            .collect(Collectors.toMap(ConnectionClaim::getUrn, c -> c, (a, b) -> a));
+    List<ConnectionClaim> resolved = new ArrayList<>(claims.size());
+    for (ConnectionClaim claim : claims) {
+      if (claim.getAliasOf() == null) {
+        resolved.add(claim);
+        continue;
+      }
+      ConnectionClaim target = targets.get(claim.getAliasOf());
+      if (target == null || !canStandFor(target, claim)) {
+        log.debug("Alias {} names no live claim of its platform; leaving it out", claim.getUrn());
+        continue;
+      }
+      resolved.add(through(claim, target));
+    }
+    return List.copyOf(resolved);
+  }
+
+  /** An alias of an alias resolves to nothing, so there is no chain to follow. */
+  private static boolean canStandFor(
+      @Nonnull ConnectionClaim target, @Nonnull ConnectionClaim alias) {
+    return target.getAliasOf() == null && target.getPlatform().equals(alias.getPlatform());
+  }
+
+  /** The alias resolving exactly as its target does: withdrawn, conflicted or disputed with it. */
+  @Nonnull
+  private static ConnectionClaim through(
+      @Nonnull ConnectionClaim alias, @Nonnull ConnectionClaim target) {
+    return alias.toBuilder()
+        .instance(target.getInstance())
+        .env(target.getEnv())
+        .state(target.getState())
+        .resolution(target.getResolution())
+        .dispute(target.getDispute())
+        .build();
   }
 
   private Map<Urn, List<EnvelopedAspect>> latest(Set<Urn> urns) {

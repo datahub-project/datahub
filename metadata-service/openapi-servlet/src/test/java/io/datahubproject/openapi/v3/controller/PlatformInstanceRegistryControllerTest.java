@@ -57,6 +57,7 @@ import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.openapi.platforminstance.AliasRequest;
 import io.datahubproject.openapi.platforminstance.ClaimChangeResponse;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PipelineRelease;
@@ -169,6 +170,21 @@ public class PlatformInstanceRegistryControllerTest {
     assertEquals(hidden.getClaims(), List.of());
     assertEquals(malformed.getStatusCode(), HttpStatus.BAD_REQUEST);
     verify(cache, never()).getClaims();
+  }
+
+  @Test
+  public void testTheListingNamesTheClaimAnAliasResolvesThrough() {
+    ConnectionClaim alias =
+        claim("snowflake", 'c', List.of()).toBuilder()
+            .aliasOf(CLAIM_A.getUrn())
+            .resolution(ClaimResolution.CONFLICTED)
+            .build();
+
+    ListedClaim listed =
+        PlatformInstanceSnapshots.listing(List.of(alias), null, null, true).getClaims().get(0);
+
+    assertEquals(listed.getAliasOf(), CLAIM_A.getUrn().toString());
+    assertEquals(listed.getResolution(), "CONFLICTED");
   }
 
   @Test
@@ -835,6 +851,81 @@ public class PlatformInstanceRegistryControllerTest {
     verifyNoInteractions(entityService);
   }
 
+  private static final AliasRequest ALIAS =
+      new AliasRequest("postgres", "postgres://pg-lb.internal:5432", CLAIM_B.getUrn().toString());
+
+  @Test
+  public void testAliasesNeedManageIngestion() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("no-manage-alias", r -> false);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    assertEquals(
+        controller.addAlias(new MockHttpServletRequest(), ALIAS).getStatusCode(),
+        HttpStatus.FORBIDDEN);
+    assertEquals(
+        controller
+            .removeAlias(
+                new MockHttpServletRequest(), new ConnectionRef(CLAIM_A.getUrn().toString()))
+            .getStatusCode(),
+        HttpStatus.FORBIDDEN);
+    verify(service, never()).addAlias(any(), any(), any(), any(), any());
+    verify(service, never()).removeAlias(any(), any(), any());
+  }
+
+  @Test
+  public void testAnAliasIsWritten() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    ClaimOutcome outcome =
+        new ClaimOutcome(
+            "postgres://pg-lb.internal:5432",
+            ClaimStatus.WRITTEN,
+            ClaimTransition.CREATE,
+            List.of());
+    when(service.addAlias(any(), any(), any(), any(), any()))
+        .thenReturn(new ClaimChange(outcome, null));
+    PlatformInstanceRegistryController controller = controller("manages-alias", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<?> response = controller.addAlias(new MockHttpServletRequest(), ALIAS);
+
+    assertEquals(response.getStatusCode(), HttpStatus.OK);
+    assertSame(((ClaimChangeResponse) response.getBody()).outcome(), outcome);
+    verify(service)
+        .addAlias(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq(UrnUtils.getUrn("urn:li:dataPlatform:postgres")),
+            eq("postgres://pg-lb.internal:5432"),
+            eq(CLAIM_B.getUrn()));
+  }
+
+  @Test
+  public void testAnAliasOfSomethingOtherThanAConnectionIs400() {
+    EntityService<?> entityService = mock(EntityService.class);
+    PlatformInstanceRegistryController controller = controller("aliases-a-dataset", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
+
+    assertEquals(
+        controller
+            .addAlias(
+                new MockHttpServletRequest(),
+                new AliasRequest(
+                    "postgres",
+                    "postgres://pg-lb.internal:5432",
+                    "urn:li:dataset:(urn:li:dataPlatform:postgres,db.t,PROD)"))
+            .getStatusCode(),
+        HttpStatus.BAD_REQUEST);
+    assertEquals(
+        controller
+            .addAlias(
+                new MockHttpServletRequest(),
+                new AliasRequest("postgres", " ", CLAIM_B.getUrn().toString()))
+            .getStatusCode(),
+        HttpStatus.BAD_REQUEST);
+    verifyNoInteractions(entityService);
+  }
+
   /** An active policy granting every privilege READ on a connection needs. */
   private static DataHubPolicyInfo readPolicy(DataHubResourceFilter resources) {
     List<String> privileges =
@@ -1158,6 +1249,7 @@ public class PlatformInstanceRegistryControllerTest {
     return new PlatformInstanceClaimService(
         TestOperationContexts.systemContextNoSearchAuthorization(),
         entityService,
+        mock(ConnectionClaimStore.class),
         mock(PlatformInstanceRegistryCache.class),
         (platform, namespace) -> true);
   }

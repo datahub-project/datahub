@@ -101,10 +101,10 @@ sink:
 ## Automatic Platform Instance Resolution
 
 A platform instance only lines up when every recipe that refers to a server uses the same instance
-name. Sources that only see a server from the outside, such as a BI tool, have needed their own
-mapping from connection to instance, repeated in each recipe. Automatic resolution removes that
-mapping: the connector that ingests a server records which instance its connection belongs to, and
-the other sources look it up.
+name. Sources that only see a server from the outside, such as a BI tool or a Spark job, have
+needed their own mapping from connection to instance, repeated in each recipe. Automatic
+resolution removes that mapping: the connector that ingests a server records which instance its
+connection belongs to, and the other sources look it up.
 
 ### How it works
 
@@ -164,6 +164,10 @@ retire them; its run report says `Platform instance claims may not be readable`.
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | SQLAlchemy-based sources configured with `host_port` (Postgres, MySQL ...) | The server address. Postgres, MySQL and Oracle add a server id   |
 | Snowflake                                                                  | The account, under its account URL, org-account name and locator |
+| Redshift                                                                   | The cluster endpoint                                             |
+| Glue                                                                       | The account's Data Catalog in its region                         |
+| Unity Catalog                                                              | The workspace URL, with the metastore id                         |
+| Kafka                                                                      | The bootstrap servers and every broker the cluster advertises    |
 | Athena                                                                     | The AWS account and region, and the region's endpoint            |
 
 Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
@@ -176,6 +180,9 @@ conflicting and retired. Only a claim someone has to fix is a run warning: one t
 written or was refused, a recipe that a manual claim overrides, and two servers sharing one
 instance. The other outcomes, such as a disagreement the claim already settles or a local address
 left unclaimed, are infos.
+
+Environment variables in a recipe are expanded before the connector starts, so a claim uses the
+real address, not `${VAR}`.
 
 The server id is a fingerprint: an identity that survives a change of address. Reading it needs
 a grant on some platforms; without it the claim is still made, and the run report says why it has
@@ -194,10 +201,12 @@ a match later.
 
 ### Consumers: who resolves
 
-| Source  | Setting                                                     |
-| ------- | ----------------------------------------------------------- |
-| Tableau | `resolve_platform_instances_from_registry` (default `true`) |
-| LookML  | `resolve_platform_instances_from_registry` (default `true`) |
+| Source               | Setting                                                                         |
+| -------------------- | ------------------------------------------------------------------------------- |
+| Tableau              | `resolve_platform_instances_from_registry` (default `true`)                     |
+| LookML               | `resolve_platform_instances_from_registry` (default `true`)                     |
+| Spark (acryl-spark)  | `spark.datahub.metadata.dataset.resolvePlatformInstancesFromRegistry` (`true`)  |
+| OpenLineage endpoint | `DATAHUB_OPENLINEAGE_RESOLVE_PLATFORM_INSTANCES_FROM_REGISTRY` (default `true`) |
 
 An instance configured in the consumer's own recipe always wins, unless the recipe sets
 `registry_overrides_config: true`. The consumer compares it with the claim and shows a disagreement
@@ -212,8 +221,8 @@ Tableau reads the database servers to learn each table's host. When it reads the
 registry and the read fails, the run continues without resolving from the registry and reports a
 warning.
 
-A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
-before.
+A consumer reads the claims once per run (Spark: when the application starts, then every 15 minutes).
+If DataHub cannot be reached, URNs are built exactly as before.
 
 The run report names a connection that did not resolve, or that drifted, by the consumer's own
 name for it, such as a Tableau database id or a Looker connection name, never by its address: a
@@ -278,7 +287,7 @@ release.
   first, or remove it: once it stops ingesting the server, the recipe with the right instance takes
   the claim over on its next run. Deleting a recipe without a last run leaves it on the claim;
   `datahub platform-instance release <address> --pipeline <name>` takes it off and hands the claim
-  over at once.
+  over at once. To pick the right instance whatever the recipes say, write a manual claim (below).
 - **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
   claim, the claim follows it on its next run, and keeps resolving even if another recipe
   disagrees with it. When other recipes share the claim, it is listed as
@@ -354,8 +363,8 @@ is refused, so no client can store a claim that breaks these rules.
 - Reporting a run needs the **Edit Entity** privilege on each connection it claims or releases, or
   **Create Entity** for one with no claim yet. Grant them on the `dataPlatformConnection` entity
   type to the ingestion token.
-- A manual claim, `unclaim` and `datahub platform-instance release` also need **Manage Metadata
-  Ingestion**: each overrides what a recipe says about a server.
+- A manual claim, `unclaim`, an alias and `datahub platform-instance release` also need **Manage
+  Metadata Ingestion**: each overrides what a recipe says about a server.
 - A pipeline on a claim is tied to the user or token that last reported it. Changing or releasing
   it with another one needs **Manage Metadata Ingestion**, so a token cannot take over a pipeline
   name another team's token reports. Running a recipe with a new token therefore needs that
@@ -370,6 +379,53 @@ who last reported it and on which day, and whether it holds the claim. Filter it
 `pipeline` and `platforms`, or read one connection with `connection=<urn>`. Adding
 `includeRemoved=true` includes soft-deleted claims and needs **Manage Metadata Ingestion**. The `datahub platform-instance` CLI reads it.
 
+### Inspecting claims
+
+```shell
+# Every claim, with its instance, env, state and the pipelines that present it
+datahub platform-instance list
+
+# The key a consumer builds for an address, and the instance it resolves to
+datahub platform-instance resolve "jdbc:postgresql://pg.internal:5432/app"
+```
+
+When `resolve` reports that an address is not claimed, compare its namespace with `list`: the
+producer usually reaches the same server under another host name or port. See
+[the CLI reference](./cli.md#platform-instance).
+
+### Manual claims
+
+An admin can claim a server by hand, for a connector that cannot reach DataHub or for a server
+whose recipes disagree on the instance when you know which one is right:
+
+```shell
+datahub platform-instance claim pg.internal --platform postgres --instance orders_prod
+```
+
+A manual claim outranks recipes and resolves even while they disagree. Recipes that reach the
+server stay listed on it, so `datahub platform-instance unclaim <address>` hands the claim back to
+those that use its instance. If none does but the recipes on it agree on another instance, the claim
+becomes theirs. Otherwise `unclaim` withdraws the claim: it resolves like
+no claim, and the next recipe to run claims the server again. Use `--no-instance` to state that the server's datasets have no
+platform instance.
+
+### Aliases: one server, several addresses
+
+A consumer can reach a server through an address no recipe uses, for example Spark connecting
+through a load balancer while the recipe connects to the primary. The two addresses produce
+different keys, so the consumer finds no claim. Add an alias:
+
+```shell
+datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --platform postgres
+```
+
+An alias points at the server's claim and resolves to that claim's current instance and env, so it
+follows a renamed instance. A server can have any number of aliases, and each address can be an
+alias of one server. An alias cannot replace a claim a recipe or an operator still holds, but it can take
+over a retired one that no recipe is on. It cannot point at another alias. A connector that later claims an alias's address for an instance is rejected and says so
+in its report, and a manual claim of it is refused; remove the alias with
+`datahub platform-instance alias remove <address>` first. A recipe with no instance leaves it alone.
+
 ### Known limitations
 
 - **One instance per server address.** Every database on a server resolves to the same instance.
@@ -377,17 +433,23 @@ who last reported it and on which day, and whether it holds the claim. Filter it
   keeps the first recipe's instance, so the second recipe's tables are not matched until the
   recipes agree or a manual claim pins the server.
 - **Different addresses do not match on their own.** A consumer that reaches a server through a
-  DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
-  in the consumer's recipe.
+  DNS alias, a load balancer, a private endpoint or another port finds no claim. Add an
+  [alias](#aliases-one-server-several-addresses), or map the instance in the consumer's recipe.
 - **Local addresses are not claimed.** A source connecting through `localhost`, a loopback IP or `host.docker.internal`
   claims nothing for it, because that address means a different server on every machine. The run
   report notes it.
 - **A Tableau server without a port resolves at the default port.** Tableau looks a server up at
   the port it reports for it. When Tableau reports none, it uses the platform's default port; for
-  a server on another port, map the instance in the Tableau recipe.
+  a server on another port, add an alias for the host or map the instance in the Tableau recipe.
+- **Platforms without platform instances need no claim.** BigQuery, Dataplex and SnapLogic never
+  put a platform instance in their dataset URNs; BigQuery uses the project id as the top-level
+  container instead. A consumer that finds no claim for them builds the right URN already.
+- **Object stores have no server address to claim.** S3, GCS, Azure Blob Storage and Delta Lake
+  tables are identified by path, not by a server. Map their instance in the consumer's recipe, for
+  Spark with `path_spec_list`.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
-  seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
-  consumer on its next run.
+  seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim or alias
+  reaches a consumer on its next run, or Spark within 15 minutes.
 
 ## Alternative Solutions to URN Immutability Challenges
 
