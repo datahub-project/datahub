@@ -170,6 +170,8 @@ public final class SearchTemplateMustache {
     context.put(SearchTemplateContextVariables.LETTER_DIGIT_QUERY, "orders 2017");
     context.put(SearchTemplateContextVariables.FQN_QUERY, "db schema table");
     context.put(SearchTemplateContextVariables.WHOLE_IDENTIFIER, "orders2017");
+    context.put(SearchTemplateContextVariables.SEPARATED_WORDS, "orders");
+    context.put(SearchTemplateContextVariables.SEPARATED_PATTERN, "orders");
     context.put(SearchTemplateContextVariables.WILDCARD_TERM, "orders");
     Map<String, Object> nameWildcard = new LinkedHashMap<>();
     nameWildcard.put(SearchTemplateContextVariables.FIELD, "name.text");
