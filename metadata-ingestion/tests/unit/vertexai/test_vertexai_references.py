@@ -7,6 +7,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ArtifactRef,
     ArtifactRefKind,
     ModelRef,
+    VertexDatasetRef,
 )
 
 RESOURCE = "projects/123456789012/locations/us-central1/models/4242"
@@ -52,6 +53,7 @@ def _parse(uri: str) -> ArtifactRef:
             None,
         ),
         (f"{CONSOLE}?project=my-project", "my-project", "4242", None, None),
+        (f"{CONSOLE}/versions/3?project=my-project", "my-project", "4242", "3", None),
         (
             "projects/my-project/locations/us-central1/models/churn-model-a@3",
             "my-project",
@@ -70,6 +72,7 @@ def _parse(uri: str) -> ArtifactRef:
         "test_rest_url_forms_parse_to_model_reference-version",
         "test_rest_url_forms_parse_to_model_reference-global-host",
         "test_console_link_parses_to_model_reference",
+        "test_console_link_with_a_version_parses_to_model_reference",
         "test_user_chosen_model_id_parses",
         "test_numeric_suffix_is_version_not_alias",
     ],
@@ -90,6 +93,28 @@ def test_model_reference_forms_parse_to_model_reference(
         version_id=version_id,
         alias=alias,
     )
+
+
+@pytest.mark.parametrize(
+    "uri,project",
+    [
+        ("projects/123456789012/locations/us-central1/datasets/5150", "123456789012"),
+        (
+            f"{REST_HOST}/projects/my-project/locations/us-central1/datasets/5150",
+            "my-project",
+        ),
+    ],
+    ids=["resource_name", "rest_url"],
+)
+def test_vertex_dataset_reference_parses_to_dataset_reference(
+    uri: str, project: str
+) -> None:
+    ref = _parse(uri)
+    assert ref.kind == ArtifactRefKind.VERTEX_DATASET
+    assert ref.dataset == VertexDatasetRef(
+        project=project, region="us-central1", dataset_id="5150"
+    )
+    assert ref.model is None
 
 
 def test_gs_path_with_models_segment_is_not_a_model_reference() -> None:
@@ -120,6 +145,7 @@ def test_trailing_slash_and_query_are_ignored(plain: str, decorated: str) -> Non
             "projects//locations/models/",
             id="test_malformed_projects_text_is_unparseable",
         ),
+        pytest.param(CONSOLE, id="test_console_link_without_a_project_is_unparseable"),
         f"{RESOURCE}@",
         f"{RESOURCE}@2@3",
         "projects/my-project/locations/us-central1/models/my model",

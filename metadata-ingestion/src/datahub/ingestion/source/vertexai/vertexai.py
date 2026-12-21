@@ -424,7 +424,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             yield_common_aspects_fn=self._yield_common_aspects,
             model_usage_tracker=self.model_usage_tracker,
             platform=self.platform,
-            state_handler=self.state_handler,
             report=self.report,
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
@@ -563,7 +562,11 @@ class VertexAISource(StatefulIngestionSourceBase):
             self._carry.keep_all_flows(lost, cause=cause)
 
     def _handle_project_error(
-        self, project_id: str, exc: Exception, keep_cause: Optional[Exception] = None
+        self,
+        project_id: str,
+        exc: Exception,
+        keep_cause: Optional[Exception] = None,
+        task_runs_not_written: int = 0,
     ) -> None:
         # Discovery returns every project the account can see, with no check
         # that the API is on or that a Vertex AI role is held, so nobody chose
@@ -571,6 +574,8 @@ class VertexAISource(StatefulIngestionSourceBase):
         kind = classify_error(exc)
         listed = bool(self.config.project_ids)
         context = scope_context(Scope(project=project_id), exc)
+        if task_runs_not_written:
+            context += f", task_runs_not_written={task_runs_not_written}"
         self.report.report_lost_read(
             project_id, context, temporary=kind is ErrorKind.TRANSIENT
         )
@@ -646,8 +651,12 @@ class VertexAISource(StatefulIngestionSourceBase):
                 try:
                     yield from self._gen_workunits_for_project(project_id)
                 except Exception as e:
+                    dropped = self.model_usage_tracker.unjoined_runs()
                     self.model_usage_tracker.end_scope()
-                    self._handle_project_error(project_id, e)
+                    self.report.report_model_links_task_runs_dropped(dropped)
+                    self._handle_project_error(
+                        project_id, e, task_runs_not_written=dropped
+                    )
                     self._ledger.record_lost_reads(project_id)
             # Flushing runs on this thread and a pass costs every earlier URN, so it
             # runs once, before the stale-removal diff that follows the stream.
@@ -922,10 +931,12 @@ class VertexAISource(StatefulIngestionSourceBase):
                 )
             )
         except Exception as e:
+            dropped = tracker.unjoined_runs()
+            self.report.report_model_links_task_runs_dropped(dropped)
             self.report.warning(
                 title=MODEL_LINKS_NOT_WRITTEN_TITLE,
                 message=MODEL_LINKS_NOT_WRITTEN,
-                context=scope_context(Scope(project=project_id, region=region)),
+                context=f"{scope_context(Scope(project=project_id, region=region))}, task_runs_not_written={dropped}",
                 exc=e,
             )
         finally:

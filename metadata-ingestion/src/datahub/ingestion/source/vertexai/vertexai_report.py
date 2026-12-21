@@ -110,6 +110,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         for the project reports it.
     model_links_task_runs_held_peak: the most task runs held at once in any one
         project and region.
+    model_links_task_runs_dropped: held task runs an error left unwritten, in the
+        writing of a region (named in the warning "Pipeline task run links not fully
+        written") or before it (named in the entry for the project). Each keeps what
+        it had stored.
     """
 
     urns_carried_forward: int = 0
@@ -143,6 +147,7 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_versions_without_producer: int = 0
     model_links_task_runs_held: int = 0
     model_links_task_runs_held_peak: int = 0
+    model_links_task_runs_dropped: int = 0
     # Lineage-only updates not written: DataHub stores nothing to add them to, or
     # there is no connection to read it with.
     lineage_only_writes_skipped: int = 0
@@ -276,6 +281,10 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
             self.model_links_task_runs_held_peak = max(
                 self.model_links_task_runs_held_peak, held
             )
+
+    def report_model_links_task_runs_dropped(self, dropped: int) -> None:
+        with _COUNTER_LOCK:
+            self.model_links_task_runs_dropped += dropped
 
     def report_lineage_only_write_skipped(self) -> None:
         with _COUNTER_LOCK:

@@ -84,11 +84,11 @@ class VertexAIConfig(
     # Feature flags to control ingestion scope
     include_models: bool = Field(
         default=True,
-        description="Ingest models and model versions from the registry.",
+        description="Ingest models and model versions from the registry. Pipeline task runs link to model versions only when this and `include_pipelines` are both on.",
     )
     include_training_jobs: bool = Field(
         default=True,
-        description="Ingest training jobs and related run events. With include_pipelines on, this also decides whether job records are written for custom jobs that pipeline tasks ran.",
+        description="Ingest training jobs and related run events. With include_pipelines on, this also decides whether job records are written for custom jobs that pipeline tasks ran, and pipeline task runs link to a Vertex AI dataset only when an AutoML training job read in the same ingestion used it.",
     )
     include_experiments: bool = Field(
         default=True,
@@ -96,7 +96,7 @@ class VertexAIConfig(
     )
     include_pipelines: bool = Field(
         default=True,
-        description="Ingest pipelines and tasks. With this on, a custom job that a pipeline task ran is written as a job record under that task run instead of as a Training Job. This needs the CustomJob listing: `include_training_jobs` on, `CustomJob` allowed, and within `max_training_jobs_per_type`.",
+        description="Ingest pipelines and tasks. With this on, a custom job that a pipeline task ran is written as a job record under that task run instead of as a Training Job. This needs the CustomJob listing: `include_training_jobs` on, `CustomJob` allowed, and within `max_training_jobs_per_type`. Task-run links to model versions also need `include_models`, and links to Vertex AI datasets need `include_training_jobs`.",
     )
     include_evaluations: bool = Field(
         default=True,
