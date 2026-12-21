@@ -1627,10 +1627,12 @@ def upstream_lineage_patch_workunit(
             for i in reversed(range(num_columns))
         ],
     )
-    return convert_upstream_lineage_to_patch(
-        downstream,
-        lineage,
-        SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
+    return MetadataWorkUnit.from_metadata(
+        convert_upstream_lineage_to_patch(
+            downstream,
+            lineage,
+            SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
+        )
     )
 
 
@@ -1719,10 +1721,12 @@ def test_upstream_lineage_patch_keeps_dataset_level_before_field_set_level(proce
             ),
         ],
     )
-    wu = convert_upstream_lineage_to_patch(
-        downstream,
-        lineage,
-        SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
+    wu = MetadataWorkUnit.from_metadata(
+        convert_upstream_lineage_to_patch(
+            downstream,
+            lineage,
+            SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
+        )
     )
     upstream_op, field_set_op, dataset_op = sorted(
         patch_operations(wu), key=lambda op: op["path"].startswith("/fine")

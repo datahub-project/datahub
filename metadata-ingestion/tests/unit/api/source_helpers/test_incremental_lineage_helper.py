@@ -209,14 +209,12 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
         )
 
     def _validate_dashboard_info_patch(
-        self, result: Optional[MetadataWorkUnit], expected_aspect_value: bytes
+        self,
+        result: Optional[models.MetadataChangeProposalClass],
+        expected_aspect_value: bytes,
     ) -> None:
-        assert (
-            result
-            and result.metadata
-            and isinstance(result.metadata, models.MetadataChangeProposalClass)
-        )
-        mcp: models.MetadataChangeProposalClass = result.metadata
+        assert result and isinstance(result, models.MetadataChangeProposalClass)
+        mcp: models.MetadataChangeProposalClass = result
         assert (
             mcp.entityUrn == self.urn
             and mcp.entityType == "dashboard"
@@ -336,3 +334,24 @@ def test_non_primary_lineage_keeps_flag_after_patch_conversion():
 
     assert len(result) == 1
     assert result[0].is_primary_source is False
+
+
+def test_non_primary_mce_lineage_keeps_flag_after_patch_conversion():
+    urn = make_dataset_urn(platform, "downstream")
+    mce = models.MetadataChangeEventClass(
+        proposedSnapshot=models.DatasetSnapshotClass(
+            urn=urn,
+            aspects=[
+                models.StatusClass(removed=False),
+                make_lineage_aspect("downstream", ["upstream"]),
+            ],
+        ),
+    )
+    wu = MetadataWorkUnit(id="mce-test", mce=mce, is_primary_source=False)
+
+    processor = AutoIncrementalLineageProcessor(mock.MagicMock())
+    result = list(processor.process([wu]))
+
+    # Remaining MCE plus the lineage patch; both keep the flag.
+    assert len(result) == 2
+    assert all(not result_wu.is_primary_source for result_wu in result)

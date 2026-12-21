@@ -506,10 +506,7 @@ class Mapper:
         dashboard_urn = self.get_dashboard_urn(project.id)
         patch_builder = DashboardPatchBuilder(dashboard_urn.urn())
         patch_builder.set_last_refreshed(last_refreshed_ms)
-        for mcp in patch_builder.build():
-            yield MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
-            )
+        yield from patch_builder.as_workunits()
 
     def _maybe_patch_wu(self, wu: MetadataWorkUnit) -> Optional[MetadataWorkUnit]:
         # So far we only have support for DashboardInfo aspect
@@ -519,10 +516,11 @@ class Mapper:
         )
 
         if dashboard_info_aspect and self._patch_metadata:
-            return convert_dashboard_info_to_patch(
+            mcp = convert_dashboard_info_to_patch(
                 wu.get_urn(),
                 dashboard_info_aspect,
                 wu.metadata.systemMetadata,
             )
+            return wu.derive(mcp) if mcp is not None else None
         else:
             return wu

@@ -2255,8 +2255,8 @@ class SQLServerSource(SQLAlchemySource):
                 )
                 continue
 
-            if patch.workunits:
-                yield from patch.workunits
+            if patch.mcps:
+                yield from (workunit.derive(mcp) for mcp in patch.mcps)
                 if patch.skipped:
                     # The rest converted, so the aspect is still emitted and the run
                     # looks clean. Without this the partial loss is log-only.

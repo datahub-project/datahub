@@ -46,11 +46,12 @@ class AutoIncrementalOwnershipProcessor(
                         yield wu
 
                     if ownership_aspect and ownership_aspect.owners:
-                        yield convert_ownership_to_patch(
-                            urn,
-                            ownership_aspect,
-                            wu.metadata.systemMetadata,
-                            is_primary_source=wu.is_primary_source,
+                        yield wu.derive(
+                            convert_ownership_to_patch(
+                                urn,
+                                ownership_aspect,
+                                wu.metadata.systemMetadata,
+                            )
                         )
                 else:
                     yield wu
@@ -61,11 +62,12 @@ class AutoIncrementalOwnershipProcessor(
             ):
                 ownership_aspect = wu.metadata.aspect
                 if ownership_aspect.owners:
-                    yield convert_ownership_to_patch(
-                        urn,
-                        ownership_aspect,
-                        wu.metadata.systemMetadata,
-                        is_primary_source=wu.is_primary_source,
+                    yield wu.derive(
+                        convert_ownership_to_patch(
+                            urn,
+                            ownership_aspect,
+                            wu.metadata.systemMetadata,
+                        )
                     )
             else:
                 yield wu

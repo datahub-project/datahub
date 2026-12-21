@@ -6,13 +6,13 @@ from pydantic.fields import Field
 
 from datahub.configuration.common import ConfigModel
 from datahub.emitter.mce_builder import datahub_guid
-from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.metadata.schema_classes import (
     ChartInfoClass,
     DashboardInfoClass,
     DataJobInputOutputClass,
     EdgeClass,
     FineGrainedLineageClass,
+    MetadataChangeProposalClass,
     SystemMetadataClass,
     UpstreamLineageClass,
 )
@@ -25,22 +25,30 @@ from datahub.utilities.urns.error import InvalidUrnError
 logger = logging.getLogger(__name__)
 
 
-def convert_upstream_lineage_to_patch(
+def upstream_lineage_patch_builder(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
-    is_primary_source: bool = True,
-) -> MetadataWorkUnit:
+) -> DatasetPatchBuilder:
+    """A patch adding the aspect's lineage, for callers that emit it as
+    workunits themselves (``as_workunits``) rather than deriving from an
+    original workunit."""
     patch_builder = DatasetPatchBuilder(urn, system_metadata)
     for upstream in aspect.upstreams:
         patch_builder.add_upstream_lineage(upstream)
     for fine_upstream in aspect.fineGrainedLineages or []:
         patch_builder.add_fine_grained_lineage(fine_upstream)
-    mcp = next(iter(patch_builder.build()))
-    return MetadataWorkUnit(
-        id=MetadataWorkUnit.generate_workunit_id(mcp),
-        mcp_raw=mcp,
-        is_primary_source=is_primary_source,
+    return patch_builder
+
+
+def convert_upstream_lineage_to_patch(
+    urn: str,
+    aspect: UpstreamLineageClass,
+    system_metadata: Optional[SystemMetadataClass],
+) -> MetadataChangeProposalClass:
+    # One aspect, no array primary keys, so build() yields exactly one MCP.
+    return next(
+        iter(upstream_lineage_patch_builder(urn, aspect, system_metadata).build())
     )
 
 
@@ -74,7 +82,7 @@ class DataJobLineagePatch:
     caller surfaces it, and only the caller has somewhere to put it.
     """
 
-    workunits: List[MetadataWorkUnit]
+    mcps: List[MetadataChangeProposalClass]
     skipped: List[str]
 
 
@@ -82,7 +90,6 @@ def convert_datajob_input_output_to_patch(
     urn: str,
     aspect: DataJobInputOutputClass,
     system_metadata: Optional[SystemMetadataClass],
-    is_primary_source: bool = True,
 ) -> DataJobLineagePatch:
     """Convert a full dataJobInputOutput aspect into additive patches.
 
@@ -93,8 +100,8 @@ def convert_datajob_input_output_to_patch(
     server-side template does not cover the deprecated plain arrays, so entries left
     there by earlier non-patch runs persist.
 
-    Returns one work unit per MCP: usually one, but `build()` also groups by array
-    primary key, so callers must not assume it.
+    Usually one MCP, but `build()` also groups by array primary key, so
+    callers must not assume it.
     """
     patch_builder = DataJobPatchBuilder(urn, system_metadata)
     skipped: List[str] = []
@@ -144,25 +151,14 @@ def convert_datajob_input_output_to_patch(
                 f"column lineage with {len(fine_upstream.downstreams or [])} downstreams"
             )
 
-    return DataJobLineagePatch(
-        workunits=[
-            MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp),
-                mcp_raw=mcp,
-                is_primary_source=is_primary_source,
-            )
-            for mcp in patch_builder.build()
-        ],
-        skipped=skipped,
-    )
+    return DataJobLineagePatch(mcps=patch_builder.build(), skipped=skipped)
 
 
 def convert_chart_info_to_patch(
     urn: str,
     aspect: ChartInfoClass,
     system_metadata: Optional[SystemMetadataClass],
-    is_primary_source: bool = True,
-) -> Optional[MetadataWorkUnit]:
+) -> Optional[MetadataChangeProposalClass]:
     patch_builder = ChartPatchBuilder(urn, system_metadata)
 
     if aspect.customProperties:
@@ -185,12 +181,7 @@ def convert_chart_info_to_patch(
 
     values = patch_builder.build()
     if values:
-        mcp = next(iter(values))
-        return MetadataWorkUnit(
-            id=MetadataWorkUnit.generate_workunit_id(mcp),
-            mcp_raw=mcp,
-            is_primary_source=is_primary_source,
-        )
+        return next(iter(values))
     return None
 
 
@@ -250,20 +241,12 @@ def convert_dashboard_info_to_patch(
     urn: str,
     aspect: DashboardInfoClass,
     system_metadata: Optional[SystemMetadataClass],
-    is_primary_source: bool = True,
-) -> Optional[MetadataWorkUnit]:
+) -> Optional[MetadataChangeProposalClass]:
     values = dashboard_info_patch_builder(urn, aspect, system_metadata).build()
 
     if values:
-        logger.debug(
-            f"Generating patch DashboardInfo MetadataWorkUnit for dashboard {aspect.title}"
-        )
-        mcp = next(iter(values))
-        return MetadataWorkUnit(
-            id=MetadataWorkUnit.generate_workunit_id(mcp),
-            mcp_raw=mcp,
-            is_primary_source=is_primary_source,
-        )
+        logger.debug(f"Generating patch DashboardInfo MCP for dashboard {aspect.title}")
+        return next(iter(values))
     return None
 
 

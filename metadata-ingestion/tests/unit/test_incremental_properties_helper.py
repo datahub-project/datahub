@@ -46,4 +46,4 @@ def test_non_primary_mce_keeps_flag_after_patch_conversion():
 
     # Remaining MCE plus the properties patch; both keep the flag.
     assert len(result) == 2
-    assert all(not wu.is_primary_source for wu in result)
+    assert all(not result_wu.is_primary_source for result_wu in result)

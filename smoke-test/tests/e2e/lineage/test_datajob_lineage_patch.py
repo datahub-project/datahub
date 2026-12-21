@@ -105,8 +105,8 @@ def test_procedure_lineage_patch_preserves_manual_edges(
         procedure_job_urn, parsed_aspect, None
     )
     assert not patch.skipped
-    assert len(patch.workunits) == 1
-    patch_mcp = patch.workunits[0].metadata
+    assert len(patch.mcps) == 1
+    patch_mcp = patch.mcps[0]
     assert isinstance(patch_mcp, MetadataChangeProposalClass)
     graph_client.emit_mcp(patch_mcp)
     wait_for_writes_to_sync()
