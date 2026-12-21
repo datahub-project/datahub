@@ -1,4 +1,6 @@
+import gc
 import logging
+import weakref
 from typing import Iterator, Optional
 from unittest.mock import patch
 
@@ -25,9 +27,7 @@ _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 @pytest.fixture(autouse=True)
 def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(_ENV_VAR, raising=False)
-    lookup_version_for.cache_clear()
     yield
-    lookup_version_for.cache_clear()
 
 
 def _graph() -> DataHubGraph:
@@ -218,3 +218,18 @@ def test_factory_builds_the_given_class(monkeypatch: pytest.MonkeyPatch) -> None
         )
     assert isinstance(resolver, _Custom)
     assert resolver.lookup_version == "v2"
+
+
+@pytest.mark.parametrize("mode", ["", "true"])
+def test_a_dropped_graph_is_not_kept_alive(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, mode)
+    graph = _graph()
+    with patch.object(graph, "get_aspect", return_value=None):
+        lookup_version_for(graph)
+    graph.close()
+    graph_ref = weakref.ref(graph)
+    del graph
+    gc.collect()
+    assert graph_ref() is None
