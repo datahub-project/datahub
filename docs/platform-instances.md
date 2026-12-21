@@ -277,7 +277,8 @@ release.
   other recipe's tables resolve to the wrong instance. Fix the instance in the recipe that claimed
   first, or remove it: once it stops ingesting the server, the recipe with the right instance takes
   the claim over on its next run. Deleting a recipe without a last run leaves it on the claim;
-  `datahub platform-instance release <address> --pipeline <name>` takes it off.
+  `datahub platform-instance release <address> --pipeline <name>` takes it off and hands the claim
+  over at once.
 - **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
   claim, the claim follows it on its next run, and keeps resolving even if another recipe
   disagrees with it. When other recipes share the claim, it is listed as
@@ -289,9 +290,11 @@ release.
   address keep matching, and a later active claim replaces it. A retired claim that has not been
   written for 90 days stops resolving; set `PLATFORM_INSTANCE_REGISTRY_RETIRED_CLAIM_TTL_DAYS` on
   GMS to change that, or `0` to keep them.
-- **A recipe is deleted without a last run.** Nothing releases its claim, and when it disagreed
-  on the instance, the server does not resolve. Remove it with
-  `datahub platform-instance release <address> --pipeline <name>`.
+- **A recipe is deleted without a last run.** Nothing releases its claim, so it stays on it, and a
+  disagreement with it lasts. Remove it with
+  `datahub platform-instance release <address> --pipeline <name>`. When it was the last recipe
+  holding the claim and the recipes that disagreed with it agree with each other, the claim becomes
+  theirs at once.
 - **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
   withdrawn, so consumers stop resolving the old one and another recipe may claim
   the server. When other recipes make the claim, no instance counts as a different instance: the
@@ -310,10 +313,11 @@ creating a new recipe. The recipe keeps its `pipeline_name`, so when it is the o
 server, its next run moves the claim and the server keeps resolving. A recipe run from the UI is
 named after its ingestion source unless it sets a `pipeline_name`, so edit that source rather than
 creating another one. If you do create a new recipe, the old one still holds the claim and the new
-one is listed as a conflict, so the server stops resolving. Then give the old recipe one last run
-without that server, or with `claim_platform_instance_connections: false`, before deleting it, or
-remove it with `datahub platform-instance release <address> --pipeline <old name>`. The new
-recipe's next run takes the claim over. Either way, changing the instance also changes the URNs of
+one is listed as a conflict, so the server keeps resolving to the old instance. Take the old recipe
+off with `datahub platform-instance release <address> --pipeline <old name>`, which hands the claim
+to the new one at once. Or, before deleting the old recipe, give it one last run without that server
+or with `claim_platform_instance_connections: false`; the new recipe's next run then takes the claim
+over. Either way, changing the instance also changes the URNs of
 the recipe's own datasets; see the URN immutability section at the top of this page.
 
 A claim written by hand (origin `MANUAL`) takes precedence over claims made by connectors: a

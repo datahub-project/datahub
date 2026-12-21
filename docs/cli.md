@@ -1444,8 +1444,9 @@ connectors claimed, and the platform instance that consumers such as Spark, Tabl
 resolve for an address. See the [Platform Instance Guide](./platform-instances.md).
 
 `list` shows the stored claims. Filter with `--platform`, `--claimed-by <pipeline name>` and
-`--state active|retired`. Soft-deleted claims are hidden, because consumers ignore them; add
-`--include-deleted` to see them. `--conflicted` lists only the servers that recipes ingest with
+`--state active|retired|withdrawn`. It shows the day each pipeline last reported the claim. Soft-deleted
+claims are hidden, because consumers ignore them; add `--include-deleted` to see them, which needs
+the Manage Metadata Ingestion privilege. `--conflicted` lists only the servers that recipes ingest with
 different platform instances, and each one shows which pipeline uses which instance. Most keep
 resolving to the instance they already had and are marked `disputed`; one marked `not resolved`
 never resolved with every recipe agreeing, and consumers ignore it until the recipes agree.
@@ -1470,9 +1471,10 @@ Both commands accept `--format json`.
 
 `release` removes a pipeline from the claim at an address. A recipe's own run does this when it
 stops ingesting a server, so you only need it for a recipe that was deleted without a last run.
-Such a recipe stays on the claim, and when it disagreed on the platform instance, every run of
-the other recipes keeps warning until it is released. When the pipeline was the last one on the claim, the claim is
-retired. A pipeline that still runs and reaches the server adds itself back on its next run.
+Such a recipe stays on the claim, and a disagreement with it lasts until it is released. When the
+pipeline was the last one holding the claim, recipes that disagreed with it take the claim over at
+once if they agree with each other; otherwise the claim is retired. The command prints the claim as
+it is afterwards. A pipeline that still runs and reaches the server adds itself back on its next run.
 DataHub decides and writes the change, as it does for a run; `release` needs the Manage Metadata
 Ingestion privilege.
 
