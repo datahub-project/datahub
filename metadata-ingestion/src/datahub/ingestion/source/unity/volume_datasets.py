@@ -167,19 +167,32 @@ def _newer(candidate: VolumeFile, current: Optional[VolumeFile]) -> bool:
     )
 
 
+def glob_names_ingested_files(spec: PathSpec, path: str) -> bool:
+    """Whether a glob naming files (`*.parquet`) names ones the spec ingests,
+    judged as a file of that literal name, as a wildcard in a pattern matches
+    one in the path. Only a literal format can be judged: `*.*`, `*.[cC]sv` or
+    `*.gz` (no inner format) could mean files the spec skips."""
+    name = path.rsplit("/", 1)[-1]
+    stem, _, extension = name.rpartition(".")
+    if f".{extension.lower()}" in _COMPRESSION_SUFFIXES:
+        stem, dot, extension = stem.rpartition(".")
+        if not dot:
+            return False
+    return not is_glob_path(extension) and spec.allowed(path)
+
+
 def glob_table_path(spec: PathSpec, path: str) -> Optional[str]:
     """The table a glob read covers, never one that may not exist. A glob
-    naming files (`*.parquet`) counts when the spec would ingest a file of that
-    literal name, as a wildcard in a pattern matches one in the path; any other
-    glob covers the folder above its first glob segment. Either way the table
-    must sit above the glob."""
+    naming files counts when glob_names_ingested_files says so; any other glob
+    covers the folder above its first glob segment. Either way the table must
+    sit above the glob."""
     parts = path.split("/")
     first_glob = next(
         (i for i, part in enumerate(parts) if is_glob_path(part)), len(parts)
     )
     table_path: Optional[str] = None
     if lineage_path_is_file(parts[-1]):
-        if spec.allowed(path):
+        if glob_names_ingested_files(spec, path):
             table_path = spec.extract_table_name_and_path(path)[1]
     else:
         folder = "/".join(parts[:first_glob])

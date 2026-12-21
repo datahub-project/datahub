@@ -644,7 +644,11 @@ _RECURSIVE_SPEC_FILES = {
             f"{ROOT}/raw/orders/year={{2025,2026}}",
             f"{ROOT}/raw/orders",
         ),
-        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.*", f"{ROOT}/raw/orders"),
+        # Only a literal format can be judged.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.*", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/report.*", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.gz", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.json.gz", f"{ROOT}/raw/orders"),
         # Names files the spec does not ingest.
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.tx?", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.{{txt,log}}", None),
@@ -688,6 +692,37 @@ def test_glob_lineage_path_folds_only_below_the_table(
     expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
     assert source._resolve_volume_lineage_path(path) == expected
     lookup.assert_not_called()
+
+
+def test_glob_with_patterned_extension_is_not_claimed_by_a_broader_spec() -> None:
+    source = _source(
+        volume_path_specs=[
+            {"include": f"{ROOT}/raw/{{table}}/*.parquet"},
+            {
+                "include": f"{ROOT}/{{table}}/**",
+                "allow_double_stars": True,
+                "default_extension": "parquet",
+            },
+        ]
+    )
+    assert (
+        source._resolve_volume_lineage_path(f"{ROOT}/raw/orders/*.[pP]arquet") is None
+    )
+
+
+def test_glob_owned_by_an_earlier_spec_is_not_claimed_by_a_later_one() -> None:
+    # The first spec ingests each file as its own table, so the glob names no
+    # one dataset; the second spec must not take it.
+    source = _source(
+        volume_path_specs=[
+            {
+                "include": f"{ROOT}/raw/{{table}}/**/*.parquet",
+                "allow_double_stars": True,
+            },
+            _RECURSIVE_SPEC,
+        ]
+    )
+    assert source._resolve_volume_lineage_path(f"{ROOT}/raw/orders/*.parquet") is None
 
 
 def test_guessed_lineage_path_is_counted_once() -> None:

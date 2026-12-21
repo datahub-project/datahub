@@ -161,6 +161,7 @@ from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.ingestion.source.unity.volume_datasets import (
     VolumeDataset,
     VolumeFileFormat,
+    glob_names_ingested_files,
     glob_table_path,
     infer_volume_file_schema,
     is_glob_path,
@@ -1886,6 +1887,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         for spec in self.config.volume_path_specs:
             if is_glob_path(normalized):
                 table_path: Optional[str] = glob_table_path(spec, normalized)
+                if table_path is None and glob_names_ingested_files(spec, normalized):
+                    # This spec ingests the files but cannot name one table
+                    # for them; ingestion gives them to the first spec that
+                    # allows them, so a later spec must not claim the read.
+                    return None
             elif spec.allowed(normalized):
                 table_path = spec.extract_table_name_and_path(normalized)[1]
             elif not spec_may_hold(spec, normalized) or spec_skips_folder(
