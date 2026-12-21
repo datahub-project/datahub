@@ -174,17 +174,16 @@ def glob_names_ingested_files(spec: PathSpec, path: str) -> bool:
     """Whether a glob naming files (`*.parquet`) names ones the spec ingests,
     judged as a file of that literal name, as a wildcard in a pattern matches
     one in the path. Only a literal format can be judged: `*.*`, `*.[cC]sv`,
-    braces or `*.gz` (no inner format) could mean files the spec skips."""
+    `*.{json.gz,csv}` or a compressed `*.gz` with no inner format could mean
+    files the spec skips."""
     name = path.rsplit("/", 1)[-1]
-    if "{" in name:
-        # Braces may hide the format (`*.{json.gz,csv}`).
-        return False
     stem, _, extension = name.rpartition(".")
     if spec.enable_compression and extension.lower() in SUPPORTED_COMPRESSIONS:
         stem, dot, extension = stem.rpartition(".")
         if not dot:
             return False
-    return not is_glob_path(extension) and spec.allowed(path)
+    # `}` catches a brace list cut at a dot inside it.
+    return not is_glob_path(extension) and "}" not in extension and spec.allowed(path)
 
 
 def glob_table_path(spec: PathSpec, path: str) -> Optional[str]:

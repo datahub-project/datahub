@@ -650,6 +650,11 @@ _RECURSIVE_SPEC_FILES = {
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.gz", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.{{json.gz,csv}}", None),
         (
+            _RECURSIVE_SPEC,
+            f"{ROOT}/raw/orders/part-{{0,1}}.parquet",
+            f"{ROOT}/raw/orders",
+        ),
+        (
             {
                 **_RECURSIVE_SPEC,
                 "enable_compression": True,
