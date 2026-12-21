@@ -372,6 +372,32 @@ public class StructuredPropertyMappingBuilderTest {
     return fieldsMap.get(name);
   }
 
+  /**
+   * The user-defined root takes a copy although the default query does not read it, and it has the
+   * subfields a template needs to match a copied value whole, by its start, and by its words.
+   */
+  @Test
+  public void testCopyToTheUserDefinedRoot() throws URISyntaxException {
+    EntitySpec dataset = TestOperationContexts.defaultEntityRegistry().getEntitySpec("dataset");
+    StructuredPropertyDefinition businessName =
+        propertyOfType("string")
+            .setSearchConfiguration(
+                new DataHubSearchConfig()
+                    .setQueryByDefault(false)
+                    .setCopyTo(new StringArray(List.of(V3SearchFields.USER_DEFINED_1))));
+
+    Map<String, Object> mapping =
+        StructuredPropertyMappingBuilder.getMappingsForStructuredProperty(
+            businessName, List.of(dataset));
+
+    assertEquals(mapping.get("copy_to"), List.of(V3SearchFields.USER_DEFINED_1));
+    assertFalse(
+        V3SearchFields.fullTextFields(List.of(dataset)).containsKey(V3SearchFields.USER_DEFINED_1));
+    assertEquals(
+        analyzedSubfields(V3SearchFields.userDefinedMapping()),
+        Set.of("lowercase", "text", "stemmed"));
+  }
+
   @Test
   public void testCopyToTargetsTheSharedFieldARootFieldFeeds() throws URISyntaxException {
     EntitySpec dataset = TestOperationContexts.defaultEntityRegistry().getEntitySpec("dataset");

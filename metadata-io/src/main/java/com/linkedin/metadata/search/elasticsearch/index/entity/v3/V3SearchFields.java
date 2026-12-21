@@ -101,6 +101,14 @@ public final class V3SearchFields {
   public static final String OTHER = "other";
 
   /**
+   * A general-purpose built-in root with no meaning of its own. Only a structured property that
+   * names it in {@code copyTo} fills it. No model field feeds it and the default query does not
+   * read it. A search template reads it by name, to rank the values of those properties as one
+   * field.
+   */
+  public static final String USER_DEFINED_1 = "user_defined_1";
+
+  /**
    * Suffix of the aspect keyword that stores a field's parsed URN name. The field is {@code
    * _aspects.<aspect>.<field>__urn_name}.
    */
@@ -1137,7 +1145,8 @@ public final class V3SearchFields {
   /**
    * Shared fields a structured property's {@code copyTo} writes into for these entities. An entry
    * names a shared field ({@code entityName}) or a root field that feeds one ({@code name}). A name
-   * that is neither is skipped. Only a field full-text search reads is kept.
+   * that is neither is skipped. Only a field full-text search reads is kept, and {@link
+   * #USER_DEFINED_1}, which only a template reads.
    */
   @Nonnull
   public static List<String> copyDestinations(
@@ -1169,7 +1178,7 @@ public final class V3SearchFields {
       }
       final String name =
           entry.startsWith("_search.") ? entry.substring("_search.".length()) : entry;
-      if (fullText.contains(name)) {
+      if (fullText.contains(name) || USER_DEFINED_1.equals(name)) {
         destinations.add(name);
         continue;
       }
@@ -1238,6 +1247,21 @@ public final class V3SearchFields {
     final Map<String, Object> subfields = new HashMap<>();
     subfields.put(TEXT, textMapping(TEXT_ANALYZER, TEXT_SEARCH_ANALYZER));
     subfields.put(STEMMED, textMapping(STEMMED_ANALYZER, STEMMED_SEARCH_ANALYZER));
+    mapping.put(FIELDS, subfields);
+    return mapping;
+  }
+
+  /**
+   * The mapping of {@link #USER_DEFINED_1}: a keyword with {@code lowercase}, {@code text} and {@code
+   * stemmed}, so a template can match a copied value whole, by its start, or by its words.
+   */
+  @Nonnull
+  public static Map<String, Object> userDefinedMapping() {
+    final Map<String, Object> mapping = new HashMap<>();
+    mapping.put(TYPE, KEYWORD_FIELD_TYPE);
+    mapping.put(IGNORE_ABOVE, KEYWORD_IGNORE_ABOVE);
+    final Map<String, Object> subfields = new HashMap<>(analyzedSubfields());
+    subfields.put(LOWERCASE, lowercaseKeywordField());
     mapping.put(FIELDS, subfields);
     return mapping;
   }

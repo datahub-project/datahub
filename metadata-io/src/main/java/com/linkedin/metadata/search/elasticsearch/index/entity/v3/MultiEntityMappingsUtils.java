@@ -408,6 +408,10 @@ public class MultiEntityMappingsUtils {
       searchProperties.put(
           V3SearchFields.OTHER, V3SearchFields.mapping(V3SearchFields.OTHER, true));
     }
+    if (!entitySpecs.isEmpty()) {
+      // Present before any property names it, so a property that names it is a mapping addition.
+      searchProperties.put(V3SearchFields.USER_DEFINED_1, V3SearchFields.userDefinedMapping());
+    }
     for (String destination : copyToDestinations) {
       searchProperties.putIfAbsent(
           destination, new HashMap<>(FieldTypeMapper.getMappingsForKeywordWithIgnoreAbove()));
