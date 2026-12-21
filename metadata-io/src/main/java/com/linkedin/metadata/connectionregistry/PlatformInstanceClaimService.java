@@ -22,6 +22,9 @@ import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +110,60 @@ public class PlatformInstanceClaimService {
   }
 
   /**
+   * The claims and status of a batch of connections, read in one call. Each claim is used once, by
+   * the first attempt of the write that follows; a retry after a version conflict reads it again.
+   */
+  private final class Prefetched {
+    private final Set<Urn> loaded = new HashSet<>();
+    private final Map<Urn, EnvelopedAspect> claims = new HashMap<>();
+    private final Set<Urn> removed = new HashSet<>();
+
+    Prefetched load(@Nonnull Collection<Urn> urns) throws Exception {
+      Set<Urn> missing = new HashSet<>(urns);
+      missing.removeAll(loaded);
+      if (missing.isEmpty()) {
+        return this;
+      }
+      Map<Urn, List<EnvelopedAspect>> found =
+          entityService.getLatestEnvelopedAspects(
+              systemContext,
+              missing,
+              Set.of(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME, STATUS_ASPECT_NAME),
+              false);
+      found.forEach(
+          (urn, aspects) -> {
+            for (EnvelopedAspect aspect : aspects) {
+              if (DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME.equals(aspect.getName())) {
+                claims.put(urn, aspect);
+              } else if (STATUS_ASPECT_NAME.equals(aspect.getName())
+                  && aspect.getValue() != null
+                  && Boolean.TRUE.equals(new Status(aspect.getValue().data()).isRemoved())) {
+                removed.add(urn);
+              }
+            }
+          });
+      loaded.addAll(missing);
+      return this;
+    }
+
+    @Nullable
+    DataPlatformConnectionInfo peek(@Nonnull Urn urn) throws Exception {
+      return claimOf(loaded.contains(urn) ? claims.get(urn) : readEnvelope(urn));
+    }
+
+    @Nullable
+    EnvelopedAspect take(@Nonnull Urn urn) throws Exception {
+      return loaded.remove(urn) ? claims.remove(urn) : readEnvelope(urn);
+    }
+
+    boolean isRemoved(@Nonnull Urn urn) {
+      return loaded.contains(urn)
+          ? removed.contains(urn)
+          : PlatformInstanceClaimService.this.isRemoved(urn);
+    }
+  }
+
+  /**
    * Records what one run of {@code pipeline} observed. Each claim is decided and written on its
    * own; one that fails does not stop the rest. Claims the pipeline no longer presents are then
    * released, but only when {@code complete} and every claim was written: after a partial read or a
@@ -144,10 +201,11 @@ public class PlatformInstanceClaimService {
     claims.forEach(claim -> unique.putIfAbsent(claim.connectionUrn(), claim));
     List<ClaimOutcome> outcomes = new ArrayList<>();
     Releases releases = new Releases();
+    Prefetched reads = prefetch(unique.keySet());
     boolean everyClaimWritten = true;
     for (ClaimIntent claim : unique.values()) {
       ClaimOutcome outcome =
-          claimOne(caller, authorizer, pipeline, claim, clientNormalizerVersion, releases);
+          claimOne(caller, authorizer, pipeline, claim, clientNormalizerVersion, releases, reads);
       outcomes.add(outcome);
       // A claim the run could not record leaves its claim set unknown: one it still presents
       // could look abandoned. A soft-deleted connection is not among them: the run presented it,
@@ -169,11 +227,12 @@ public class PlatformInstanceClaimService {
               : unique.isEmpty()
                   ? null
                   : unique.values().stream().map(ClaimIntent::platform).collect(Collectors.toSet());
+      Prefetched released = prefetch(releases.leftClaims().keySet());
       releases
           .leftClaims()
           .forEach(
               (urn, platform) ->
-                  release(caller, authorizer, urn, pipeline, Set.of(platform), releases));
+                  release(caller, authorizer, urn, pipeline, Set.of(platform), releases, released));
       releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
     }
     return new RunResult(
@@ -195,31 +254,29 @@ public class PlatformInstanceClaimService {
       return ClaimOutcome.refused(intent.namespace(), ClaimStatus.REJECTED_KEY, null);
     }
     Urn urn = intent.connectionUrn();
-    try {
-      // A manual claim outranks every recipe, so it is an operator's decision, not an ingestion
-      // token's.
-      if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, urn, read(urn) != null)) {
-        return ClaimOutcome.refused(intent.namespace(), ClaimStatus.UNAUTHORIZED, null);
-      }
-      if (isRemoved(urn)) {
-        return ClaimOutcome.refused(intent.namespace(), ClaimStatus.DELETED, null);
-      }
-      Written written =
-          write(
-              caller,
-              urn,
-              existing -> authorizer.mayUpdate(caller, urn, existing != null),
-              existing -> ClaimPlanner.planManualClaim(intent, existing));
-      return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
-    } catch (NotAllowed e) {
-      return ClaimOutcome.refused(intent.namespace(), ClaimStatus.UNAUTHORIZED, null);
-    } catch (WriteFailed e) {
-      log.warn("Failed to claim {} manually", intent.namespace(), e);
-      return ClaimOutcome.failed(intent.namespace(), e.plan, e.reason());
-    } catch (Exception e) {
-      log.warn("Failed to claim {} manually", intent.namespace(), e);
-      return ClaimOutcome.refused(intent.namespace(), ClaimStatus.FAILED, NOT_WRITTEN);
-    }
+    return guarded(
+        intent.namespace(),
+        "claim manually",
+        () -> {
+          // A manual claim outranks every recipe, so it is an operator's decision, not an ingestion
+          // token's.
+          Prefetched reads = new Prefetched();
+          if (!authorizer.mayManage(caller)
+              || !authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
+            return ClaimOutcome.refused(intent.namespace(), ClaimStatus.UNAUTHORIZED, null);
+          }
+          if (reads.isRemoved(urn)) {
+            return ClaimOutcome.refused(intent.namespace(), ClaimStatus.DELETED, null);
+          }
+          Written written =
+              write(
+                  caller,
+                  reads,
+                  urn,
+                  existing -> authorizer.mayUpdate(caller, urn, existing != null),
+                  existing -> ClaimPlanner.planManualClaim(intent, existing));
+          return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
+        });
   }
 
   /**
@@ -231,19 +288,22 @@ public class PlatformInstanceClaimService {
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn connection) {
-    try {
-      if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
-        return ClaimOutcome.refused(connection.getId(), ClaimStatus.UNAUTHORIZED, null);
-      }
-      Written written = write(caller, connection, existing -> true, ClaimPlanner::planUnclaim);
-      return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
-    } catch (WriteFailed e) {
-      log.warn("Failed to unclaim {}", connection, e);
-      return ClaimOutcome.failed(connection.getId(), e.plan, e.reason());
-    } catch (Exception e) {
-      log.warn("Failed to unclaim {}", connection, e);
-      return ClaimOutcome.refused(connection.getId(), ClaimStatus.FAILED, NOT_WRITTEN);
-    }
+    return guarded(
+        connection.getId(),
+        "unclaim",
+        () -> {
+          if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
+            return ClaimOutcome.refused(connection.getId(), ClaimStatus.UNAUTHORIZED, null);
+          }
+          Written written =
+              write(
+                  caller,
+                  new Prefetched(),
+                  connection,
+                  existing -> true,
+                  ClaimPlanner::planUnclaim);
+          return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
+        });
   }
 
   @Nonnull
@@ -253,47 +313,71 @@ public class PlatformInstanceClaimService {
       @Nonnull String pipeline,
       @Nonnull ClaimIntent claim,
       @Nullable Integer clientNormalizerVersion,
-      @Nonnull Releases releases) {
+      @Nonnull Releases releases,
+      @Nonnull Prefetched reads) {
     Urn urn = claim.connectionUrn();
     if (!isKeyed(claim)) {
       return ClaimOutcome.refused(
           claim.namespace(), ClaimStatus.REJECTED_KEY, rejectedKey(clientNormalizerVersion));
     }
+    return guarded(
+        claim.namespace(),
+        "claim",
+        () -> {
+          // Authorized first: telling a caller who may not update it that the connection is
+          // soft-deleted would reveal that it exists.
+          if (!authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
+            return ClaimOutcome.refused(claim.namespace(), ClaimStatus.UNAUTHORIZED, null);
+          }
+          // A soft-deleted claim drops out of the registry, but writing the claim does not touch
+          // its
+          // status, so the write would look accepted while the connection no longer resolves.
+          if (reads.isRemoved(urn)) {
+            return ClaimOutcome.refused(claim.namespace(), ClaimStatus.DELETED, null);
+          }
+          Urn reporter = caller.getAuditStamp().getActor();
+          Written written =
+              write(
+                  caller,
+                  reads,
+                  urn,
+                  existing ->
+                      authorizer.mayUpdate(caller, urn, existing != null)
+                          && mayActFor(caller, authorizer, existing, pipeline),
+                  existing ->
+                      ClaimPlanner.planConnectorClaim(
+                          claim.reportedBy(reporter), existing, pipeline));
+          if (written.plan().releaseAfter()) {
+            // Released with the run's other releases, so a run that releases nothing leaves the
+            // recipe on the claim too.
+            releases.leftClaims().put(urn, claim.platform());
+          }
+          return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
+        });
+  }
+
+  @FunctionalInterface
+  private interface ClaimWrite {
+    ClaimOutcome run() throws Exception;
+  }
+
+  /**
+   * Runs one claim write and turns its failure into an outcome: a refused authorization, a write
+   * that kept failing, or any other error, whose detail stays in the log.
+   */
+  @Nonnull
+  private static ClaimOutcome guarded(
+      @Nonnull String namespace, @Nonnull String action, @Nonnull ClaimWrite write) {
     try {
-      // Authorized first: telling a caller who may not update it that the connection is
-      // soft-deleted would reveal that it exists.
-      if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
-        return ClaimOutcome.refused(claim.namespace(), ClaimStatus.UNAUTHORIZED, null);
-      }
-      // A soft-deleted claim drops out of the registry, but writing the claim does not touch its
-      // status, so the write would look accepted while the connection no longer resolves.
-      if (isRemoved(urn)) {
-        return ClaimOutcome.refused(claim.namespace(), ClaimStatus.DELETED, null);
-      }
-      Urn reporter = caller.getAuditStamp().getActor();
-      Written written =
-          write(
-              caller,
-              urn,
-              existing ->
-                  authorizer.mayUpdate(caller, urn, existing != null)
-                      && mayActFor(caller, authorizer, existing, pipeline),
-              existing ->
-                  ClaimPlanner.planConnectorClaim(claim.reportedBy(reporter), existing, pipeline));
-      if (written.plan().releaseAfter()) {
-        // Released with the run's other releases, so a run that releases nothing leaves the
-        // recipe on the claim too.
-        releases.leftClaims().put(urn, claim.platform());
-      }
-      return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
+      return write.run();
     } catch (NotAllowed e) {
-      return ClaimOutcome.refused(claim.namespace(), ClaimStatus.UNAUTHORIZED, null);
+      return ClaimOutcome.refused(namespace, ClaimStatus.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
-      log.warn("Failed to claim {}", claim.namespace(), e);
-      return ClaimOutcome.failed(claim.namespace(), e.plan, e.reason());
+      log.warn("Failed to {} {}", action, namespace, e);
+      return ClaimOutcome.failed(namespace, e.plan, e.reason());
     } catch (Exception e) {
-      log.warn("Failed to claim {}", claim.namespace(), e);
-      return ClaimOutcome.refused(claim.namespace(), ClaimStatus.FAILED, NOT_WRITTEN);
+      log.warn("Failed to {} {}", action, namespace, e);
+      return ClaimOutcome.refused(namespace, ClaimStatus.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -310,13 +394,17 @@ public class PlatformInstanceClaimService {
       @Nonnull Releases releases) {
     Set<String> platformIds =
         platforms == null ? null : platforms.stream().map(Urn::getId).collect(Collectors.toSet());
+    List<Urn> candidates = new ArrayList<>();
     for (PlatformInstanceRegistryCache.Claim candidate : cache.getClaims()) {
       Urn urn = candidate.getUrn();
-      if (presented.contains(urn)
-          || !candidate.isListing(pipeline)
-          || (platformIds != null && !platformIds.contains(candidate.getPlatform()))) {
-        continue;
+      if (!presented.contains(urn)
+          && candidate.isListing(pipeline)
+          && (platformIds == null || platformIds.contains(candidate.getPlatform()))) {
+        candidates.add(urn);
       }
+    }
+    Prefetched reads = prefetch(candidates);
+    for (Urn urn : candidates) {
       if (!authorizer.mayUpdate(caller, urn, true)) {
         // The candidates come from a cache read as the system, and any caller may name any
         // pipeline: a connection the caller may not read is left out entirely, since even a
@@ -326,7 +414,7 @@ public class PlatformInstanceClaimService {
         }
         continue;
       }
-      release(caller, authorizer, urn, pipeline, platforms, releases);
+      release(caller, authorizer, urn, pipeline, platforms, releases, reads);
     }
   }
 
@@ -336,11 +424,13 @@ public class PlatformInstanceClaimService {
       @Nonnull Urn urn,
       @Nonnull String pipeline,
       @Nullable Set<Urn> platforms,
-      @Nonnull Releases releases) {
+      @Nonnull Releases releases,
+      @Nonnull Prefetched reads) {
     try {
       Written written =
           write(
               caller,
+              reads,
               urn,
               existing -> mayActFor(caller, authorizer, existing, pipeline),
               existing -> ClaimPlanner.planRelease(existing, pipeline, platforms));
@@ -368,16 +458,14 @@ public class PlatformInstanceClaimService {
   @Nonnull
   private Written write(
       @Nonnull OperationContext caller,
+      @Nonnull Prefetched reads,
       @Nonnull Urn urn,
       @Nonnull Predicate<DataPlatformConnectionInfo> mayWrite,
       @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
       throws Exception {
     for (int attempt = 1; ; attempt++) {
-      EnvelopedAspect envelope = readEnvelope(urn);
-      DataPlatformConnectionInfo existing =
-          envelope == null || envelope.getValue() == null
-              ? null
-              : new DataPlatformConnectionInfo(envelope.getValue().data());
+      EnvelopedAspect envelope = attempt == 1 ? reads.take(urn) : readEnvelope(urn);
+      DataPlatformConnectionInfo existing = claimOf(envelope);
       if (!mayWrite.test(existing)) {
         throw new NotAllowed();
       }
@@ -467,11 +555,25 @@ public class PlatformInstanceClaimService {
   }
 
   @Nullable
-  private DataPlatformConnectionInfo read(@Nonnull Urn urn) throws Exception {
-    EnvelopedAspect envelope = readEnvelope(urn);
+  private static DataPlatformConnectionInfo claimOf(@Nullable EnvelopedAspect envelope) {
     return envelope == null || envelope.getValue() == null
         ? null
         : new DataPlatformConnectionInfo(envelope.getValue().data());
+  }
+
+  /**
+   * Reads {@code urns} in one call. A failed batch read falls back to reading each connection as it
+   * is written, so one bad row cannot fail the run.
+   */
+  @Nonnull
+  private Prefetched prefetch(@Nonnull Collection<Urn> urns) {
+    Prefetched reads = new Prefetched();
+    try {
+      return reads.load(urns);
+    } catch (Exception e) {
+      log.warn("Failed to read {} connection claims in one batch; reading each", urns.size(), e);
+      return reads;
+    }
   }
 
   @Nullable

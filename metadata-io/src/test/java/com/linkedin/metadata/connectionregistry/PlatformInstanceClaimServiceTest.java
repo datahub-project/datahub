@@ -11,7 +11,10 @@ import static com.linkedin.metadata.connectionregistry.ClaimFixtures.name;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -78,6 +81,7 @@ public class PlatformInstanceClaimServiceTest {
   private static final String UNPRESENTED_NAMESPACE = "postgres://pg-old.internal:5432";
 
   private Map<Urn, DataPlatformConnectionInfo> stored;
+  private EntityService<?> entityService;
   private Map<Urn, Long> versions;
   private Set<Urn> removed;
   private List<MetadataChangeProposal> writes;
@@ -98,7 +102,35 @@ public class PlatformInstanceClaimServiceTest {
     beforeNextWrite = null;
     cached = new ArrayList<>();
 
-    EntityService<?> entityService = mock(EntityService.class);
+    entityService = mock(EntityService.class);
+    when(entityService.getLatestEnvelopedAspects(any(), any(), any(), anyBoolean()))
+        .thenAnswer(
+            invocation -> {
+              Set<Urn> urns = invocation.getArgument(1);
+              Map<Urn, List<EnvelopedAspect>> found = new HashMap<>();
+              for (Urn urn : urns) {
+                List<EnvelopedAspect> aspects = new ArrayList<>();
+                DataPlatformConnectionInfo info = stored.get(urn);
+                if (info != null) {
+                  aspects.add(
+                      new EnvelopedAspect()
+                          .setName(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME)
+                          .setValue(new Aspect(ClaimPlanner.copy(info).data()))
+                          .setSystemMetadata(
+                              new SystemMetadata().setVersion(String.valueOf(versions.get(urn)))));
+                }
+                if (removed.contains(urn)) {
+                  aspects.add(
+                      new EnvelopedAspect()
+                          .setName(STATUS_ASPECT_NAME)
+                          .setValue(new Aspect(new Status().setRemoved(true).data())));
+                }
+                if (!aspects.isEmpty()) {
+                  found.put(urn, aspects);
+                }
+              }
+              return found;
+            });
     when(entityService.getLatestEnvelopedAspect(
             any(),
             eq(DATA_PLATFORM_CONNECTION_ENTITY_NAME),
@@ -554,6 +586,24 @@ public class PlatformInstanceClaimServiceTest {
 
     assertTrue(newerClient.contains("upgrade DataHub"));
     assertTrue(olderClient.contains("upgrade the client"));
+  }
+
+  @Test
+  public void testARunReadsItsClaimsInOneBatch() throws Exception {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    refreshCache();
+    clearInvocations(entityService);
+
+    run(
+        "sf-prod",
+        true,
+        intent(ClaimFixtures.NAMESPACE, "prod_a"),
+        intent(OTHER_NAMESPACE, "prod_a"));
+
+    verify(entityService, never())
+        .getLatestEnvelopedAspect(
+            any(), any(), any(), eq(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME));
+    verify(entityService, never()).getLatestAspect(any(), any(), eq(STATUS_ASPECT_NAME));
   }
 
   @Test
