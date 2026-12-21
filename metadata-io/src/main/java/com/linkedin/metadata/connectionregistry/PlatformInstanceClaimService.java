@@ -132,9 +132,10 @@ public class PlatformInstanceClaimService {
       ClaimOutcome outcome = claimOne(caller, authorizer, pipeline, claim, releases);
       outcomes.add(outcome);
       // A claim the run could not record leaves its claim set unknown: one it still presents
-      // could look abandoned.
+      // could look abandoned. A soft-deleted connection is not among them: the run presented it,
+      // so the release sweep leaves it alone.
       switch (outcome.status()) {
-        case FAILED, UNAUTHORIZED, REJECTED_KEY, DELETED -> everyClaimWritten = false;
+        case FAILED, UNAUTHORIZED, REJECTED_KEY -> everyClaimWritten = false;
         default -> {}
       }
     }

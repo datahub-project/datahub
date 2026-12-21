@@ -338,25 +338,21 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
-  public void testARunWithASoftDeletedConnectionReleasesNothing() {
-    ClaimIntent pinned = intent(ClaimFixtures.NAMESPACE, "prod_a");
+  public void testASoftDeletedConnectionDoesNotStopTheRunReleasing() {
     ClaimIntent deleted = intent(OTHER_NAMESPACE, "prod_a");
     ClaimIntent unpresented = intent(UNPRESENTED_NAMESPACE, "prod_a");
-    service.claimManually(CALLER, ANYONE, pinned);
-    run("sf-prod", true, pinned, unpresented);
+    run("sf-prod", true, deleted, unpresented);
     refreshCache();
     removed.add(deleted.connectionUrn());
+    DataPlatformConnectionInfo deletedClaim = stored.get(deleted.connectionUrn());
 
-    // Both releases wait on the same check: the drop-out from the pin, and the sweep of a claim
-    // this run no longer presents.
-    RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_b"), deleted);
+    // The run still presents the soft-deleted connection, so its claim set is known.
+    RunResult result = run("sf-prod", true, deleted);
 
-    assertEquals(result.claims().get(1).status(), ClaimStatus.DELETED);
-    assertNotNull(result.notReleased());
-    assertTrue(result.released().isEmpty());
-    assertTrue(result.retired().isEmpty());
-    assertEquals(holders(stored.get(pinned.connectionUrn())), List.of("sf-prod"));
-    assertEquals(holders(stored.get(unpresented.connectionUrn())), List.of("sf-prod"));
+    assertEquals(result.claims().get(0).status(), ClaimStatus.DELETED);
+    assertNull(result.notReleased());
+    assertEquals(namespaces(result.retired()), List.of(UNPRESENTED_NAMESPACE));
+    assertEquals(stored.get(deleted.connectionUrn()), deletedClaim);
   }
 
   @Test
