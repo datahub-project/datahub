@@ -56,8 +56,8 @@ type VersionProperties {
   isLatest: Boolean!
 
   """
-  Whether this version is labelled HEAD. In a set with snapshots that is its live entity (HEAD).
-  In a set without snapshots HEAD is an ordinary free-text label.
+  Whether this entity is the live entity (HEAD) its version set records. A version labelled HEAD
+  in a set without snapshots is not HEAD: there the label is ordinary free text.
   """
   isHead: Boolean!
 
@@ -184,7 +184,10 @@ input SnapshotVersionInput {
   version: String!
 
   """
-  Orders the snapshot in its set, compared as plain strings (zero-pad semver parts)
+  Orders the snapshot in its set. sortIds compare as plain strings, so the client encodes its own
+  ordering: zero-pad numeric parts, and encode a pre-release so it sorts below its release (as a
+  string, 1.0.0-rc.1 sorts above 1.0.0). Each new snapshot's sortId must be strictly above the
+  current latest's, so create versions in increasing order.
   """
   sortId: String!
 }
@@ -377,12 +380,15 @@ extend type Mutation {
 
 extend type Query {
   """
-  Resolve a live URN and a version (HEAD, latest or a snapshot label) to an entity
+  Resolve a live URN and a version (HEAD, latest or a snapshot label) to an entity.
+  The snapshot URN format is not a contract: use resolveVersion or batchResolveVersions and never
+  build snapshot URNs.
   """
   resolveVersion(urn: String!, version: String!): Entity
 
   """
   Resolve many (live URN, version) pairs. A bad item fails only itself (errorCode/errorMessage).
+  Snapshot URNs are not a contract; resolve them here rather than building them.
   Results come back in request order. At most 1000 items.
   """
   batchResolveVersions(

@@ -528,7 +528,15 @@ public class EntityController
   @PostMapping(
       value = "/versioning/snapshot/{entityUrn}",
       produces = MediaType.APPLICATION_JSON_VALUE)
-  @Operation(summary = "Copy a live entity into a new labelled, read-only version snapshot")
+  @Operation(
+      summary = "Copy a live entity into a new labelled, read-only version snapshot",
+      description =
+          "sortIds compare as plain strings, so the client encodes its own ordering: zero-pad"
+              + " numeric parts, and encode a pre-release so it sorts below its release (as a"
+              + " string, 1.0.0-rc.1 sorts above 1.0.0). Each new snapshot's sortId must be"
+              + " strictly above the current latest's, so create versions in increasing order."
+              + " The snapshot URN format is not a contract: read snapshots through the resolve"
+              + " endpoints and never build their URNs.")
   @ApiResponse(responseCode = "200", description = "The snapshot, or the existing one on a retry")
   @ApiResponse(responseCode = "400", description = "Invalid label, sortId or request")
   @ApiResponse(responseCode = "403", description = "Missing edit rights on the entity or its set")
@@ -608,7 +616,9 @@ public class EntityController
   @Operation(
       summary = "Read an entity at a version (HEAD, latest or a snapshot label)",
       description =
-          "Needs read rights on the live entity (403 otherwise, before any lookup). The resolved"
+          "The snapshot URN format is not a contract: use this or the batch resolve endpoint, and"
+              + " never build snapshot URNs. Needs read rights on the live entity (403 otherwise,"
+              + " before any lookup). The resolved"
               + " label is in the X-DataHub-Version header. Unlike GraphQL resolveVersion, which"
               + " returns null, nothing to return is a 404. A version the caller may not read or view"
               + " is answered as if it did not exist: a label is a 404 like an unknown label, and"
@@ -682,7 +692,9 @@ public class EntityController
   @Operation(
       summary = "Resolve many (urn, version) pairs",
       description =
-          "Needs read rights on every live entity named (403 otherwise). One result per item in"
+          "The snapshot URN format is not a contract: resolve versions here and never build"
+              + " snapshot URNs. Needs read rights on every live entity named (403 otherwise). One"
+              + " result per item in"
               + " request order; a bad item fails only itself. An item the caller may not view or"
               + " read looks the same as one that does not exist: a hidden live entity resolves"
               + " with no version and no entity; a hidden label resolves with that label and no"
