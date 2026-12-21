@@ -29,6 +29,7 @@ record DataTypeInfo {
      * An optional display name for the data type.
      */
     @Searchable = {
+      "entityFieldName": "display_name",
       "fieldType": "WORD_GRAM",
       "boostScore": 10.0,
       "v3": {

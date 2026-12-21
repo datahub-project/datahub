@@ -15,6 +15,7 @@ record ApplicationProperties includes CustomProperties, ExternalReference  {
    * Display name of the Application
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

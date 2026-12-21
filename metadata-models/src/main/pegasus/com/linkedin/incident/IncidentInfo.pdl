@@ -43,6 +43,7 @@ record IncidentInfo {
   * Optional title associated with the incident
   */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "boostScore": 10.0,
     "v3": {

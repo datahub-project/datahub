@@ -1377,7 +1377,10 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     return rootFieldMapping;
   }
 
-  /** Fields whose Search V3 name is this root, including a field copied in by a label. */
+  /**
+   * Fields whose Search V3 name is this root, including a field copied in by a label or by its
+   * {@code entityFieldName}.
+   */
   @Nonnull
   private static List<SearchableFieldSpec> lowercaseContributors(
       @Nonnull String rootFieldName, @Nonnull Collection<EntitySpec> entitySpecs) {
@@ -1397,7 +1400,8 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
             continue;
           }
           String indexed = resolved.indexedFieldName().orElse(resolved.getFieldName());
-          if (rootFieldName.equals(indexed)) {
+          if (rootFieldName.equals(indexed)
+              || resolved.getEntityFieldName().filter(rootFieldName::equals).isPresent()) {
             boolean value = resolved.isV3Lowercase();
             if (lowercase != null && lowercase != value) {
               throw new IllegalArgumentException(

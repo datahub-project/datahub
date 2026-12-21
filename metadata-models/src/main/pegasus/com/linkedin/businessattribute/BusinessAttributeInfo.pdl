@@ -16,6 +16,7 @@ record BusinessAttributeInfo includes EditableSchemaFieldInfo, CustomProperties,
    * Display name of the BusinessAttribute
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

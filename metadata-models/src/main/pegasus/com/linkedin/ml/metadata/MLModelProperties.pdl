@@ -21,6 +21,7 @@ record MLModelProperties includes CustomProperties, ExternalReference, MLModelLi
    * Display name of the MLModel
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

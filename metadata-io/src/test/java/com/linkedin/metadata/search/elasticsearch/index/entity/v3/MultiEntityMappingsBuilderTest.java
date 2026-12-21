@@ -676,6 +676,47 @@ public class MultiEntityMappingsBuilderTest {
   }
 
   /**
+   * display_name is fed by the fields that hold an entity's name and not by its key, so a template
+   * can tell a dataset named like the query from one whose path holds the words.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testDisplayNameHoldsOwnNamesAndNotTheDatasetKey() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Map<String, Object> properties = null;
+    for (IndexMapping mapping :
+        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            .getIndexMappings(registryContext)) {
+      if ("datasetindex_v3".equals(mapping.getIndexName())) {
+        properties = getProperties(mapping.getMappings());
+      }
+    }
+    assertNotNull(properties);
+
+    Map<String, Object> displayName = (Map<String, Object>) properties.get("display_name");
+    assertNotNull(displayName, "display_name is a root field");
+    assertEquals(displayName.get("type"), "keyword");
+    // The same subfields as name, so a template reads either field the same way
+    assertEquals(
+        ((Map<String, Object>) displayName.get("fields")).keySet(),
+        ((Map<String, Object>) ((Map<String, Object>) properties.get("name")).get("fields"))
+            .keySet());
+
+    assertTrue(copyTo(properties, "name").contains("display_name"), "the dataset's name");
+    assertTrue(
+        ((Collection<?>)
+                getAspectFieldMapping(properties, "editableDatasetProperties", "editedName")
+                    .get("copy_to"))
+            .containsAll(List.of("name", "display_name")),
+        "the edited name");
+    assertEquals(
+        getAspectFieldMapping(properties, "datasetKey", "id").get("copy_to"),
+        List.of("name"),
+        "the key feeds name only");
+  }
+
+  /**
    * The base configuration types the root _system object that per-aspect system metadata copies
    * into. Reference fields are mapped at the root, where V2 queries and filters read them, and
    * under their aspect in _aspects, where the projector writes the aspect copy.

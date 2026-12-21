@@ -17,6 +17,7 @@ record ERModelRelationshipProperties includes CustomProperties {
    * Name of the ERModelRelation
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "enableAutocomplete": true,
     "boostScore": 10.0,

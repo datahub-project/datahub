@@ -40,6 +40,7 @@ record QueryProperties includes CustomProperties {
    * Optional display name to identify the query.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

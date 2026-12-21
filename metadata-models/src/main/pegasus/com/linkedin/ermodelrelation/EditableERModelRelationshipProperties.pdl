@@ -34,6 +34,7 @@ record EditableERModelRelationshipProperties includes ChangeAuditStamps {
    * Display name of the ERModelRelation
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "fieldName": "editedName",
     "boostScore": 10.0,

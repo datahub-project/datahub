@@ -18,6 +18,7 @@ record NotebookInfo includes CustomProperties, ExternalReference {
    * Title of the Notebook
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

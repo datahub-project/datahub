@@ -16,6 +16,7 @@ record DataHubAccessTokenInfo {
    * User defined name for the access token if defined.
    */
   @Searchable = {
+   "entityFieldName": "display_name",
    "fieldType": "TEXT_PARTIAL",
    "boostScore": 10.0,
    "v3": {

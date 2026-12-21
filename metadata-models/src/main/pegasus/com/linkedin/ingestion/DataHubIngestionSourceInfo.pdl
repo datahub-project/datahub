@@ -15,6 +15,7 @@ record DataHubIngestionSourceInfo {
    * The display name of the ingestion source
    */
   @Searchable = {
+   "entityFieldName": "display_name",
    "fieldType": "TEXT_PARTIAL",
    "boostScore": 10.0,
    "v3": {

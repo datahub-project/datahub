@@ -35,6 +35,7 @@ record EditableDatasetProperties includes ChangeAuditStamps {
    * Editable display name of the Dataset
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "fieldName": "editedName",
     "boostScore": 10.0,

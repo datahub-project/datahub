@@ -19,6 +19,7 @@ record DataHubFileInfo {
    * The original filename as uploaded by the user
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "v3": {
       "queryByDefault": true,
       "searchLabel": "name",

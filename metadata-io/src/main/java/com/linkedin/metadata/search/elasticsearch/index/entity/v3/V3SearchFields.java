@@ -50,7 +50,10 @@ import javax.annotation.Nullable;
  *       {@code tags_1}, or the field its {@code entityFieldName} names. A label is the semantic
  *       bucket. Degree 0 is the value on the entity, and a higher degree is a child or related
  *       copy. The entity name is {@code name}. A schema field path or label is that name at degree
- *       1 ({@code name_1});
+ *       1 ({@code name_1}). A field that sets both copies into both, and an unqualified query reads
+ *       only its label: {@code display_name} is fed that way by every field that holds an entity's
+ *       name, so it has the names {@code name} has without the entity keys that also feed {@code
+ *       name};
  *   <li>a string field queried by default in V3 that names none copies into the root field {@code
  *       other}. A field with {@code v3.queryByDefault: false} is excluded even when V2 queries it
  *       by default. {@code v3.copyToOther: true} also copies into {@code other}, including a URN's
@@ -96,6 +99,14 @@ import javax.annotation.Nullable;
 public final class V3SearchFields {
 
   public static final String ENTITY_NAME = "name";
+
+  /**
+   * The names an entity is given in its aspects, such as a dataset's name and edited name or a
+   * dashboard's title, without the key fields that also feed {@link #ENTITY_NAME}. Those fields
+   * name it as their {@code entityFieldName}, so it is not in the default query.
+   */
+  public static final String DISPLAY_NAME = "display_name";
+
   public static final String QUALIFIED_NAME = "qualifiedName";
   public static final String DESCRIPTION = "description";
   public static final String OTHER = "other";
@@ -1006,6 +1017,7 @@ public final class V3SearchFields {
                     .anyMatch(
                         spec ->
                             landsIn(spec, destination, fallbacks, groupHasLabel)
+                                && !isSecondCopy(spec, destination)
                                 && declaresText(spec)
                                 && isQueriedByDefault(spec))) {
                   queried.add(destination);
@@ -1342,6 +1354,22 @@ public final class V3SearchFields {
       return false;
     }
     return destination.equals(entityNameFallbacks.contains(fieldSpec) ? ENTITY_NAME : OTHER);
+  }
+
+  /**
+   * Whether {@code destination} is the root this source's {@code entityFieldName} names while its
+   * {@code searchLabel} names another. An unqualified query matches such a source through its
+   * label. The second root holds the same value again, so it would only match that value twice. A
+   * template or a filter reads it by name, and a source with no label still joins the default query
+   * through its {@code entityFieldName}.
+   */
+  private static boolean isSecondCopy(
+      @Nonnull final SearchableFieldSpec fieldSpec, @Nonnull final String destination) {
+    final SearchableAnnotation resolved = fieldSpec.getSearchableAnnotation().resolvedForV3();
+    final Optional<String> label = resolved.indexedFieldName();
+    return label.isPresent()
+        && !label.get().equals(destination)
+        && resolved.getEntityFieldName().filter(destination::equals).isPresent();
   }
 
   @Nonnull

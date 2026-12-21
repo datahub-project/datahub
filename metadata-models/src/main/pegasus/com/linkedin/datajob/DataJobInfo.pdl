@@ -20,6 +20,7 @@ record DataJobInfo includes CustomProperties, ExternalReference {
    * Job name
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

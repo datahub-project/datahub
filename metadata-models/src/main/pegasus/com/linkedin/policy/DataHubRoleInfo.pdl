@@ -13,6 +13,7 @@ record DataHubRoleInfo {
    * Name of the Role
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "boostScore": 10.0,
     "v3": {

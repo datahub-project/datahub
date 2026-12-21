@@ -21,6 +21,7 @@ record ApiProperties {
    * Display name of the API.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,
