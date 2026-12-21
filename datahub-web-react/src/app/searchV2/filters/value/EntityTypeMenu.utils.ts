@@ -1,5 +1,5 @@
 import { FilterValueOption } from '@app/searchV2/filters/types';
-import { filterOptionsWithSearch } from '@app/searchV2/filters/utils';
+import { filterOptionsWithSearch, getSubTypeLabel } from '@app/searchV2/filters/utils';
 import { FILTER_DELIMITER } from '@app/searchV2/utils/constants';
 
 export type EntityTypeMenuOption = {
@@ -20,9 +20,9 @@ function getSubTypeOptions(parent: FilterValueOption, aggOptions: FilterValueOpt
 }
 
 function subTypeMatches(searchQuery: string, subTypeOption: FilterValueOption): boolean {
-    // Matches the stored value, not the label. This works while getEntityTypeFilterValueDisplayName only changes case and spacing.
+    // Matches the label the menu shows, which is pluralized (e.g. "Databases"), so searching for what you see works.
     const subType = subTypeOption.value.split(FILTER_DELIMITER)[1] ?? '';
-    return filterOptionsWithSearch(searchQuery, subType);
+    return filterOptionsWithSearch(searchQuery, getSubTypeLabel(subType) ?? subType);
 }
 
 /**

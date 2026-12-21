@@ -49,6 +49,13 @@ describe('getEntityTypeMenuOptions', () => {
         expect(search('table', [])).toEqual([{ parent: 'DATASET', subTypes: ['DATASET␞Table'] }]);
     });
 
+    it('matches a subtype by the plural label the menu shows', () => {
+        expect(search('tables', [])).toEqual([{ parent: 'DATASET', subTypes: ['DATASET␞Table'] }]);
+        expect(search('service accounts', [])).toEqual([
+            { parent: 'CORP_USER', subTypes: ['CORP_USER␞SERVICE_ACCOUNT'] },
+        ]);
+    });
+
     it('lists a subtype only under its own entity type', () => {
         const SERVICE = option('SERVICE');
         const options = [SERVICE, PEOPLE, SERVICE_ACCOUNT];
