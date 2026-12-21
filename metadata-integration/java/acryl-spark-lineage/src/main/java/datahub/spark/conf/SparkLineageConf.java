@@ -39,7 +39,15 @@ public class SparkLineageConf {
     PlatformInstanceRegistry registry = null;
     if (SparkConfigParser.isResolvePlatformInstancesFromRegistry(sparkConfig)) {
       if (datahubEmitterConfig instanceof RestDatahubEmitterConfig rest) {
-        registry = PlatformInstanceRegistryLoader.load(rest.getRestEmitterConfig());
+        try {
+          registry = PlatformInstanceRegistryLoader.load(rest.getRestEmitterConfig());
+        } catch (RuntimeException | Error e) {
+          // The registry only improves URNs; the job's lineage must not depend on it. Only the
+          // type is logged: the message can carry the server URL, which may hold credentials.
+          log.warn(
+              "Could not set up the platform instance registry ({}); continuing without it",
+              e.getClass().getName());
+        }
       } else if (datahubEmitterConfig != null && NON_REST_LOGGED.compareAndSet(false, true)) {
         log.info(
             "The platform instance registry needs the REST emitter; the {} emitter does not"

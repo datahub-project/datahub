@@ -87,6 +87,22 @@ public class RestEmitterTest {
   }
 
   @Test
+  public void testConditionalGetRefusesABodyOverItsLimit() throws Exception {
+    TestDataHubServer testDataHubServer = new TestDataHubServer();
+    Integer port = testDataHubServer.getMockServer().getPort();
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things"))
+        .respond(HttpResponse.response().withStatusCode(200).withBody("x".repeat(2048)));
+    RestEmitter emitter = RestEmitter.create(b -> b.server("http://localhost:" + port));
+
+    Assert.assertThrows(
+        ExecutionException.class, () -> emitter.conditionalGet("/things", null, 5_000, 1024));
+    Assert.assertEquals(2048, emitter.conditionalGet("/things", null, 5_000, 4096).body().length());
+    emitter.close();
+  }
+
+  @Test
   public void testConditionalGetReturnsAnErrorBody() throws Exception {
     TestDataHubServer testDataHubServer = new TestDataHubServer();
     Integer port = testDataHubServer.getMockServer().getPort();
