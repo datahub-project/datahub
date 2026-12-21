@@ -33,6 +33,7 @@ import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
 import com.linkedin.metadata.aspect.validation.CustomFabricTypeDeleteValidator;
 import com.linkedin.metadata.aspect.validation.CustomFabricTypeKeyValidator;
 import com.linkedin.metadata.aspect.validation.DataHubViewSearchTemplateValidator;
+import com.linkedin.metadata.aspect.validation.DataPlatformConnectionAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformConnectionClaimValidator;
 import com.linkedin.metadata.aspect.validation.DataPlatformInstanceWriteAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.DataProductDeleteValidator;
@@ -495,6 +496,31 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
                             .aspectName(DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator dataPlatformConnectionAuthorizationValidator() {
+    return new DataPlatformConnectionAuthorizationValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(DataPlatformConnectionAuthorizationValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of(
+                        "CREATE",
+                        "CREATE_ENTITY",
+                        "UPSERT",
+                        "UPDATE",
+                        "RESTATE",
+                        "PATCH",
+                        "DELETE"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(DATA_PLATFORM_CONNECTION_ENTITY_NAME)
+                            .aspectName("*")
                             .build()))
                 .build());
   }
