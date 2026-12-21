@@ -706,7 +706,8 @@ def test_glob_lineage_path_folds_only_below_the_table(
     source.unity_catalog_api_proxy.volume_path_is_directory = lookup  # type: ignore[method-assign]
     expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
     assert source._resolve_volume_lineage_path(path) == expected
-    lookup.assert_not_called()
+    # One lookup: whether the glob is in fact a literal name.
+    lookup.assert_called_once_with(path)
 
 
 def test_glob_with_patterned_extension_is_not_claimed_by_a_broader_spec() -> None:
@@ -738,6 +739,21 @@ def test_glob_owned_by_an_earlier_spec_is_not_claimed_by_a_later_one() -> None:
         ]
     )
     assert source._resolve_volume_lineage_path(f"{ROOT}/raw/orders/*.parquet") is None
+
+
+@pytest.mark.parametrize("is_directory", [False, True])
+def test_existing_path_with_glob_characters_is_read_literally(
+    is_directory: bool,
+) -> None:
+    source = _source(volume_path_specs=[_RECURSIVE_SPEC])
+    source.unity_catalog_api_proxy.volume_path_is_directory = MagicMock(  # type: ignore[method-assign]
+        return_value=is_directory
+    )
+    path = f"{ROOT}/raw/orders[v2]/2025/a.parquet"
+    assert source._resolve_volume_lineage_path(path) == source.gen_volume_dataset_urn(
+        f"{ROOT}/raw/orders[v2]"
+    )
+    assert source.report.num_external_upstreams_volume_kind_guessed == 0
 
 
 def test_guessed_lineage_path_is_counted_once() -> None:

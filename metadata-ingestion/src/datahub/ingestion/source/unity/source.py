@@ -1884,8 +1884,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         ):
             return None
         normalized = "/" + "/".join(parts)
+        # Names may hold glob characters; a path that exists is read literally.
+        is_glob = is_glob_path(normalized) and not self._volume_path_exists(normalized)
         for spec in self.config.volume_path_specs:
-            if is_glob_path(normalized):
+            if is_glob:
                 table_path: Optional[str] = glob_table_path(spec, normalized)
                 if table_path is None and glob_names_ingested_files(spec, normalized):
                     # This spec ingests the files but cannot name one table
@@ -1913,6 +1915,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             urn = self.gen_volume_dataset_urn(table_path)
             return urn if urn_encoded_length(urn) <= MAX_URN_BYTES else None
         return None
+
+    def _volume_path_exists(self, path: str) -> bool:
+        if path not in self._volume_path_is_directory:
+            self._volume_path_is_directory[path] = (
+                self.unity_catalog_api_proxy.volume_path_is_directory(path)
+            )
+        return self._volume_path_is_directory[path] is not None
 
     def _volume_lineage_path_is_file(self, path: str) -> bool:
         """Whether a lineage path names a file. Databricks reports reads of
