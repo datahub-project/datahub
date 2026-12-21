@@ -300,10 +300,11 @@ such a release.
   written for 90 days stops resolving; set `PLATFORM_INSTANCE_REGISTRY_RETIRED_CLAIM_TTL_DAYS` on
   GMS to change that, or `0` to keep them.
 - **A recipe is deleted without a last run.** Nothing releases its claim, so it stays on it, and a
-  disagreement with it lasts. Remove it with
-  `datahub platform-instance release <address> --pipeline <name>`. When it was the last recipe
-  holding the claim and the recipes that disagreed with it agree with each other, the claim becomes
-  theirs at once.
+  disagreement with it lasts. For a recipe run from the UI, the DataHub GC source removes it on its
+  next run, since the recipe's pipeline is named after its ingestion source. For any other recipe,
+  remove it with `datahub platform-instance release <address> --pipeline <name>`. When it was the
+  last recipe holding the claim and the recipes that disagreed with it agree with each other, the
+  claim becomes theirs at once.
 - **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
   withdrawn, so consumers stop resolving the old one and another recipe may claim
   the server. When other recipes make the claim, no instance counts as a different instance: the
