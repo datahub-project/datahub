@@ -2,6 +2,7 @@ package com.linkedin.metadata.dataproducts.sideeffects;
 
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -58,6 +59,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.testng.annotations.BeforeMethod;
@@ -262,29 +264,34 @@ public class DataProductUnsetSideEffectTest {
     patchOp.setOp(PatchOperationType.REMOVE.getValue());
     patchOp.setPath(String.format("/assets/%s", DATASET_URN_2));
 
+    // The old data product may have been deleted since the graph listed it; the patch must not
+    // re-create it.
+    assertEquals(testOutput.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    PatchItemImpl expected =
+        PatchItemImpl.builder()
+            .urn(TEST_PRODUCT_URN_2)
+            .aspectName(DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+            .patch(
+                GenericJsonPatch.builder()
+                    .arrayPrimaryKeys(
+                        Map.of(
+                            DataProductPropertiesTemplate.ASSETS_FIELD_NAME,
+                            List.of(DataProductPropertiesTemplate.KEY_FIELD_NAME)))
+                    .patch(List.of(patchOp))
+                    .build()
+                    .getJsonPatch())
+            .entitySpec(TEST_REGISTRY.getEntitySpec(DATA_PRODUCT_ENTITY_NAME))
+            .aspectSpec(
+                TEST_REGISTRY
+                    .getEntitySpec(DATA_PRODUCT_ENTITY_NAME)
+                    .getAspectSpec(DATA_PRODUCT_PROPERTIES_ASPECT_NAME))
+            .auditStamp(dataProductPropertiesChangeItem.getAuditStamp())
+            .systemMetadata(dataProductPropertiesChangeItem.getSystemMetadata())
+            .build(mockAspectRetriever.getEntityRegistry());
     assertEquals(
         testOutput,
         List.of(
-            PatchItemImpl.builder()
-                .urn(TEST_PRODUCT_URN_2)
-                .aspectName(DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
-                .patch(
-                    GenericJsonPatch.builder()
-                        .arrayPrimaryKeys(
-                            Map.of(
-                                DataProductPropertiesTemplate.ASSETS_FIELD_NAME,
-                                List.of(DataProductPropertiesTemplate.KEY_FIELD_NAME)))
-                        .patch(List.of(patchOp))
-                        .build()
-                        .getJsonPatch())
-                .entitySpec(TEST_REGISTRY.getEntitySpec(DATA_PRODUCT_ENTITY_NAME))
-                .aspectSpec(
-                    TEST_REGISTRY
-                        .getEntitySpec(DATA_PRODUCT_ENTITY_NAME)
-                        .getAspectSpec(DATA_PRODUCT_PROPERTIES_ASPECT_NAME))
-                .auditStamp(dataProductPropertiesChangeItem.getAuditStamp())
-                .systemMetadata(dataProductPropertiesChangeItem.getSystemMetadata())
-                .build(mockAspectRetriever.getEntityRegistry())));
+            PatchItemImpl.withIfEntityExists(expected, mockAspectRetriever.getEntityRegistry())));
   }
 
   @Test

@@ -1,5 +1,6 @@
 package com.linkedin.metadata.structuredproperties.hooks;
 
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.utils.CriterionUtils.buildExistsCriterion;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.UrnArray;
@@ -36,6 +38,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCL;
@@ -43,6 +46,7 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.testng.annotations.AfterMethod;
@@ -157,6 +161,14 @@ public class PropertyDefinitionDeleteSideEffectTest {
     JsonPatch expectedPatch =
         Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
     assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    assertEquals(result.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    assertTrue(
+        result
+            .get(0)
+            .getMetadataChangeProposal()
+            .getSystemMetadata()
+            .getProperties()
+            .containsKey(CascadeOperationContext.SYSTEM_METADATA_CASCADE_ID_KEY));
   }
 
   @Test
@@ -224,6 +236,8 @@ public class PropertyDefinitionDeleteSideEffectTest {
     JsonPatch expectedPatch =
         Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
     assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    // Search can still list a carrier deleted since; the patch must not re-create it.
+    assertEquals(result.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
   }
 
   @Test
