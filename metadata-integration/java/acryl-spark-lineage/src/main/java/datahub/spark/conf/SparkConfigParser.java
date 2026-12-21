@@ -71,6 +71,8 @@ public class SparkConfigParser {
   public static final String DATASET_CONNECTIONS_KEY = "metadata.dataset.connections";
   public static final String DATASET_RESOLVE_FROM_REGISTRY_KEY =
       "metadata.dataset.resolvePlatformInstancesFromRegistry";
+  public static final String DATASET_REGISTRY_REFRESH_MINUTES_KEY =
+      "metadata.dataset.platformInstanceRegistryRefreshMinutes";
   public static final String DATASET_INCLUDE_SCHEMA_METADATA_DEPRECATED_ALIAS =
       "metadata.dataset.experimental_include_schema_metadata";
   public static final String DATASET_INCLUDE_SCHEMA_METADATA =
@@ -497,6 +499,15 @@ public class SparkConfigParser {
 
     return datahubConfig.hasPath(STAGE_METADATA_COALESCING)
         && datahubConfig.getBoolean(STAGE_METADATA_COALESCING);
+  }
+
+  /** How often a long-running application refreshes the registry snapshot; at least a minute. */
+  public static long getRegistryRefreshMillis(Config datahubConfig) {
+    long minutes =
+        datahubConfig.hasPath(DATASET_REGISTRY_REFRESH_MINUTES_KEY)
+            ? datahubConfig.getLong(DATASET_REGISTRY_REFRESH_MINUTES_KEY)
+            : 15;
+    return Math.max(1, minutes) * 60_000L;
   }
 
   public static boolean isResolvePlatformInstancesFromRegistry(Config datahubConfig) {

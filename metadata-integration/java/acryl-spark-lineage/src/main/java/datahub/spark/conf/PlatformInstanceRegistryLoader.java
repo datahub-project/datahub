@@ -83,6 +83,14 @@ public final class PlatformInstanceRegistryLoader {
    * application that verifies TLS never shares a client that does not.
    */
   public static PlatformInstanceRegistry load(RestEmitterConfig config) {
+    return load(config, REFRESH_AFTER_MILLIS);
+  }
+
+  /**
+   * As {@link #load(RestEmitterConfig)}, refreshing the snapshot every {@code refreshAfterMillis}.
+   * Applications that share a client refresh at the shortest interval any of them asked for.
+   */
+  public static PlatformInstanceRegistry load(RestEmitterConfig config, long refreshAfterMillis) {
     String key = cacheKey(config);
     Entry entry;
     List<Entry> evicted = new ArrayList<>();
@@ -108,6 +116,7 @@ public final class PlatformInstanceRegistryLoader {
         log.debug("Could not schedule closing an evicted registry client: {}", redact(e));
       }
     }
+    entry.shortenRefresh(refreshAfterMillis);
     entry.ensureLoaded();
     return entry.view;
   }
@@ -196,9 +205,14 @@ public final class PlatformInstanceRegistryLoader {
     private volatile PlatformInstanceRegistry registry;
     private volatile String etag;
     private volatile long expiresAt;
+    private volatile long refreshAfterMillis = REFRESH_AFTER_MILLIS;
 
     Entry(RestEmitterConfig config) {
       this.config = config;
+    }
+
+    synchronized void shortenRefresh(long requested) {
+      refreshAfterMillis = Math.min(refreshAfterMillis, Math.max(RETRY_AFTER_MILLIS, requested));
     }
 
     // Applications starting together wait for one fetch rather than each making their own. Checked
@@ -260,7 +274,7 @@ public final class PlatformInstanceRegistryLoader {
         // In a finally so that an Error the fetch did not catch still schedules a retry instead of
         // one on every lookup. The deadline is written before the registry is published, so
         // whoever sees the result of this refresh also sees when the next one is due.
-        expiresAt = clock.getAsLong() + (fetched.ok() ? REFRESH_AFTER_MILLIS : RETRY_AFTER_MILLIS);
+        expiresAt = clock.getAsLong() + (fetched.ok() ? refreshAfterMillis : RETRY_AFTER_MILLIS);
         if (fetched.registry() != null) {
           registry = fetched.registry();
         } else if (registry == null) {

@@ -121,6 +121,20 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void aShorterRefreshIntervalRefreshesSooner() throws Exception {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    long twoMinutes = 2 * 60_000L;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config(), twoMinutes);
+
+    now.addAndGet(twoMinutes);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    assertEquals(2, requests.get());
+  }
+
+  @Test
   void serverWithoutTheRegistryResolvesNothing() {
     status = 404;
 

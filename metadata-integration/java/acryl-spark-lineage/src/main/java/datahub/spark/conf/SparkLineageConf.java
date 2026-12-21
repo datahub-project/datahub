@@ -40,7 +40,10 @@ public class SparkLineageConf {
     if (SparkConfigParser.isResolvePlatformInstancesFromRegistry(sparkConfig)) {
       if (datahubEmitterConfig instanceof RestDatahubEmitterConfig rest) {
         try {
-          registry = PlatformInstanceRegistryLoader.load(rest.getRestEmitterConfig());
+          registry =
+              PlatformInstanceRegistryLoader.load(
+                  rest.getRestEmitterConfig(),
+                  SparkConfigParser.getRegistryRefreshMillis(sparkConfig));
         } catch (RuntimeException | Error e) {
           // The registry only improves URNs; the job's lineage must not depend on it. Only the
           // type is logged: the message can carry the server URL, which may hold credentials.
