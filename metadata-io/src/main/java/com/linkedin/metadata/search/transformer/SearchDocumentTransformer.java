@@ -58,6 +58,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -107,7 +108,7 @@ public class SearchDocumentTransformer {
    * Search V3 copies a business attribute's searchable fields only when this is set. The default
    * stores the URN from the event. V2 expansion does not read this flag.
    */
-  @Setter private boolean v3BusinessAttributeExpansionEnabled;
+  @Getter @Setter private boolean v3BusinessAttributeExpansionEnabled;
 
   private List<SearchDocumentEnricher> enrichers = List.of();
 

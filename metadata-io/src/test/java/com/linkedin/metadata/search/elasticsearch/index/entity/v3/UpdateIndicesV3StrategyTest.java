@@ -6114,6 +6114,54 @@ public class UpdateIndicesV3StrategyTest {
         .collect(Collectors.toSet());
   }
 
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testGetIndexMappingsMirrorsBusinessAttributeExpansionFlag() {
+    String schemaFieldIndexName =
+        operationContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                operationContext,
+                V3IndexKeys.resolve(
+                    operationContext.getEntityRegistry().getEntitySpec("schemaField")));
+
+    for (boolean expansionEnabled : new boolean[] {false, true}) {
+      SearchDocumentTransformer transformer =
+          new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+      transformer.setV3BusinessAttributeExpansionEnabled(expansionEnabled);
+      UpdateIndicesV3Strategy localStrategy =
+          UpdateIndicesV3Strategy.builder()
+              .v3Config(v3Config)
+              .elasticSearchService(elasticSearchService)
+              .searchDocumentTransformer(transformer)
+              .timeseriesAspectService(timeseriesAspectService)
+              .v2Enabled(false)
+              .entityDocumentIdHasher(new Sha256UrnEntityDocumentIdHasher())
+              .documentContributors(List.of())
+              .build();
+
+      Map<String, Object> properties =
+          (Map<String, Object>)
+              localStrategy.getIndexMappings(operationContext).stream()
+                  .filter(mapping -> mapping.getIndexName().equals(schemaFieldIndexName))
+                  .findFirst()
+                  .orElseThrow()
+                  .getMappings()
+                  .get("properties");
+      Map<String, Object> businessAttributeRef =
+          (Map<String, Object>) properties.get("businessAttributeRef");
+      if (expansionEnabled) {
+        assertTrue(
+            ((Map<String, Object>) businessAttributeRef.get("properties")).containsKey("urn"),
+            businessAttributeRef.toString());
+      } else {
+        assertEquals(
+            businessAttributeRef, Map.of("type", "keyword"), businessAttributeRef.toString());
+      }
+    }
+  }
+
   /** The one V3 document written for {@code searchGroup}'s alias, parsed. */
   private ObjectNode capturedDocument(String searchGroup) throws Exception {
     ArgumentCaptor<V3SearchDocumentWrite> writeCaptor =
