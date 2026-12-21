@@ -3338,6 +3338,33 @@ class _TierCatalog:
             }
         )
 
+    def walk(
+        self,
+        query_id: str,
+        query: str,
+        *,
+        page_size: int,
+        pages: int,
+        tiers: list[tuple[str, list[str]]],
+        whole_flood: bool,
+    ) -> None:
+        """A page-by-page walk. The tiers are every asset the walk may return, best first."""
+        self.judgments.append(
+            {
+                "id": f"tier-paging-{query_id}",
+                "group": "tier-paging",
+                "query": query,
+                "surfaces": ["keyword"],
+                "entityTypes": ["dataset"],
+                "grades": [],
+                "searchTemplate": TIER_TEMPLATE,
+                "pageSize": page_size,
+                "pages": pages,
+                "tiers": [{"name": name, "urns": urns} for name, urns in tiers],
+                "wholeFlood": whole_flood,
+            }
+        )
+
     def tier(self, query_id: str, query: str, **conditions: Any) -> None:
         self.check("business-name-oriented-tiers", query_id, query, **conditions)
 
@@ -3514,27 +3541,91 @@ def _tier_overflow(c: _TierCatalog) -> None:
     # start with the word, and 300 business names that hold it.
     groomed = [c.table(f"salon_{i}.grooming") for i in range(3)]
     appointments = [c.table(f"shop.core.grooming_appointments_{i}") for i in range(5)]
-    for i in range(300):
+    logs = [
         c.table(f"shop.logs.log_{i:03}", business=f"Daily Grooming Log {i}")
+        for i in range(300)
+    ]
     c.flood("overflow-exact-names", "grooming", containsInTop=_top(groomed))
     c.flood(
         "overflow-name-prefixes",
         "grooming",
         containsInTop=_top(groomed + appointments),
     )
-    c.judgments.append(
-        {
-            "id": "tier-paging-flood",
-            "group": "tier-paging",
-            "query": "grooming",
-            "surfaces": ["keyword"],
-            "entityTypes": ["dataset"],
-            "grades": [],
-            "searchTemplate": TIER_TEMPLATE,
-            "pageSize": 10,
-            "pages": 6,
-        }
+    c.walk(
+        "flood",
+        "grooming",
+        page_size=10,
+        pages=6,
+        tiers=[
+            ("exact name", groomed),
+            ("name prefix", appointments),
+            ("business name holds the word", logs),
+        ],
+        whole_flood=False,
     )
+
+
+def _tier_deep_flood(c: _TierCatalog) -> None:
+    # A flood deep enough to walk for more than thirty pages. Every asset that holds a
+    # word of the query is in one of the tiers, and the sizes are uneven so some tier
+    # boundaries fall inside a page and some on a page edge: after 7, 20, 26, 30, 64,
+    # 110, 171 and 220 results, with 333 in all. A key holds neither word, so a
+    # dataset is in a tier only by its name, an alternative name or its description.
+    count = 0
+
+    def tables(
+        size: int,
+        *,
+        name: str | None = None,
+        business: str | None = None,
+        sku: str | None = None,
+        alias: str | None = None,
+        description: str | None = None,
+    ) -> list[str]:
+        nonlocal count
+        urns = []
+        for i in range(size):
+            count += 1
+            urns.append(
+                c.table(
+                    f"deep.pool.r_{count:03}",
+                    name.format(i=i) if name else f"pool record {count:03}",
+                    business=business.format(i=i) if business else None,
+                    sku=sku,
+                    alias=alias,
+                    description=description.format(i=i) if description else None,
+                )
+            )
+        return urns
+
+    tiers = [
+        ("exact name", tables(7, name="axolotl lagoon")),
+        ("exact business name", tables(13, business="Axolotl Lagoon")),
+        ("exact SKU", tables(6, sku="Axolotl Lagoon")),
+        ("exact alias", tables(4, alias="Axolotl Lagoon")),
+        ("name prefix", tables(34, name="axolotl lagoon census {i}")),
+        ("business name prefix", tables(46, business="Axolotl Lagoon Survey {i}")),
+        ("every word in the name", tables(61, name="daily lagoon axolotl count {i}")),
+        (
+            "every word in the business name",
+            tables(49, business="Weekly Lagoon Axolotl Sheet {i}"),
+        ),
+        (
+            "one word",
+            tables(40, name="axolotl feeding {i}")
+            + tables(40, name="lagoon cleaning {i}")
+            + tables(33, description="Notes on the axolotl tank, sheet {i}."),
+        ),
+    ]
+    for page_size, pages in ((10, 33), (20, 16)):
+        c.walk(
+            f"deep-flood-pages-of-{page_size}",
+            "axolotl lagoon",
+            page_size=page_size,
+            pages=pages,
+            tiers=tiers,
+            whole_flood=True,
+        )
 
 
 def _tier_exact_value(c: _TierCatalog) -> None:
@@ -4087,6 +4178,7 @@ def business_name_oriented_tiers_profile() -> tuple[
         _tier_all_tiers,
         _tier_single_word,
         _tier_overflow,
+        _tier_deep_flood,
         _tier_exact_value,
         _tier_name_over_property,
         _tier_columns,
@@ -4159,6 +4251,8 @@ def validate_business_name_oriented_tiers_profile(directory: Path) -> None:
         named += (judgment.get("containsInTop") or {}).get("values") or []
         if judgment.get("exactTopHit"):
             named.append(judgment["exactTopHit"])
+        for tier in judgment.get("tiers") or []:
+            named += tier["urns"]
         for urn in named:
             # A probe names an asset by its URN or by a part of one.
             if not any(urn in loaded for loaded in seen):

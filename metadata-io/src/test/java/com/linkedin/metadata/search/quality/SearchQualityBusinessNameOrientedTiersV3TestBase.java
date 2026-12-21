@@ -7,6 +7,7 @@ import static org.testng.Assert.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.datahubproject.test.search.RankedSearchHit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -101,6 +102,52 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
       assertEquals(whole.size(), size * pages, walk.path("id").asText() + " flood is too small");
       assertEquals(paged, whole, walk.path("id").asText());
     }
+  }
+
+  /**
+   * A flood stays in tier order page after page. Each walk lists the flood's assets by tier, as the
+   * catalog was written, and {@link TierWalkChecks} grades the results against them. A walk of the
+   * whole flood goes on until a page comes back short and must cover at least the pages it names.
+   */
+  @Test
+  public void testTiersHoldAcrossPages() throws Exception {
+    List<JsonNode> walks =
+        judgments(PAGING).stream().filter(walk -> walk.path("tiers").isArray()).toList();
+    assertEquals(walks.size(), 3, "tier walks loaded");
+    List<String> failures = new ArrayList<>();
+    for (JsonNode walk : walks) {
+      String id = walk.path("id").asText();
+      int size = walk.path("pageSize").asInt();
+      int pages = walk.path("pages").asInt();
+      boolean wholeFlood = walk.path("wholeFlood").asBoolean();
+      List<TierWalkChecks.Tier> tiers = new ArrayList<>();
+      int assets = 0;
+      for (JsonNode tier : walk.path("tiers")) {
+        Set<String> urns = new HashSet<>();
+        tier.path("urns").forEach(urn -> urns.add(urn.asText()));
+        tiers.add(new TierWalkChecks.Tier(tier.path("name").asText(), urns));
+        assets += urns.size();
+      }
+      // One page past the flood, so a result the catalog does not expect is read too.
+      int lastPage = wholeFlood ? assets / size + 2 : pages;
+      List<RankedSearchHit> hits = new ArrayList<>();
+      int fullPages = 0;
+      for (int page = 0; page < lastPage; page++) {
+        List<RankedSearchHit> read = page(walk, page * size, size).getHits();
+        hits.addAll(read);
+        if (read.size() < size) {
+          break;
+        }
+        fullPages++;
+      }
+      if (fullPages < pages) {
+        failures.add(id + ": " + fullPages + " full pages, fewer than " + pages);
+      }
+      for (String failure : TierWalkChecks.failures(hits, tiers, size, wholeFlood)) {
+        failures.add(id + ": " + failure);
+      }
+    }
+    assertTrue(failures.isEmpty(), String.join("\n", failures));
   }
 
   @Nonnull

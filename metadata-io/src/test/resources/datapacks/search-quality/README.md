@@ -109,10 +109,31 @@ words are an any-word match, an exact value beside a weaker value makes the asse
 and the same value in two properties ranks in the properties' order.
 
 `flood` pins that a flood of weaker matches does not push a stronger match down: popular tables
-that hold the word in a column, hundreds of alternative names that are prefix matches.
-`tier-paging` walks one flood page by page and compares it with one large page. An alternative
-name set on a column belongs to the column: one probe pins that it does not lift the column's
-dataset above a dataset matched by its name.
+that hold the word in a column, hundreds of alternative names that are prefix matches. Those
+probes read the first page. An alternative name set on a column belongs to the column: one probe
+pins that it does not lift the column's dataset above a dataset matched by its name.
+
+`tier-paging` checks the pages after the first. It walks a flood page by page and holds two
+things:
+
+- The pages are stable: read page by page, a flood is the same results in the same order as one
+  large page.
+- The pages stay in tier order. Each walk lists the flood's assets by tier, as the generator
+  wrote them, and a result's tier is read from that list, not from its score. No result repeats,
+  every result is an asset of the flood, a result is never in a better tier than the one before
+  it, and a tier starts only after every asset of the tiers above it has been returned.
+
+The deep flood is 333 datasets for `axolotl lagoon` in nine tiers of uneven size: an exact name,
+an exact value of each of the three alternative-name properties, a name prefix, a business name
+prefix, every word in the name, every word in the business name, and one word. Some tiers end
+inside a page and some on a page edge. It is walked to its end at 10 results a page, which is
+34 pages, and again at 20 a page, and every one of the 333 must come back. The `grooming` flood
+is walked for six pages of 10 across its first three tiers.
+
+The profile does not walk to the deepest page a search can reach. A keyword search pages with
+`from` and `size`, and the engine rejects a page that ends past `index.max_result_window`, which
+DataHub leaves at the engine's default of 10,000: page 1,000 at 10 results a page and page 500 at
+20. A walk that deep needs a flood of 10,000 assets.
 
 `name-order` runs the long-tail queries of the core pack under the same template. Each probe lists
 checks that hold for any query, read from the names its results matched on: an exact match comes

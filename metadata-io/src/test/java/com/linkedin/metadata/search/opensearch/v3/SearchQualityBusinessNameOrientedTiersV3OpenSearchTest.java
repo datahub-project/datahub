@@ -54,6 +54,12 @@ public class SearchQualityBusinessNameOrientedTiersV3OpenSearchTest
 
   @Test
   @Override
+  public void testTiersHoldAcrossPages() throws Exception {
+    super.testTiersHoldAcrossPages();
+  }
+
+  @Test
+  @Override
   public void testNameOrderProbes() throws Exception {
     super.testNameOrderProbes();
   }

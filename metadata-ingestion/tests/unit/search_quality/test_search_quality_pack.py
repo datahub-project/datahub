@@ -420,3 +420,18 @@ def test_business_name_oriented_tiers_profile_matches_the_generator() -> None:
     profile = json.loads((directory / f"judgments.{TIER_PROFILE}.json").read_text())
     assert profile["groups"] == list(TIER_GROUPS)
     assert profile["judgments"] == judgments
+
+
+def test_deep_flood_walk_spans_thirty_pages_with_uneven_tiers() -> None:
+    _, _, judgments = business_name_oriented_tiers_profile()
+    walks = {judgment["id"]: judgment for judgment in judgments if "tiers" in judgment}
+    walk = walks["tier-paging-deep-flood-pages-of-10"]
+    sizes = [len(tier["urns"]) for tier in walk["tiers"]]
+    urns = [urn for tier in walk["tiers"] for urn in tier["urns"]]
+    assert len(urns) == len(set(urns))
+    assert walk["wholeFlood"] and walk["pageSize"] == 10
+    assert 30 <= walk["pages"] <= sum(sizes) // 10
+    boundaries = [sum(sizes[: i + 1]) % 10 for i in range(len(sizes) - 1)]
+    # Some tiers end on a page edge and some inside a page.
+    assert 0 in boundaries and any(boundaries)
+    assert walks["tier-paging-deep-flood-pages-of-20"]["tiers"] == walk["tiers"]
