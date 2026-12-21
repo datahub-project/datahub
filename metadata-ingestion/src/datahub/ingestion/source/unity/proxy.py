@@ -99,6 +99,13 @@ from datahub.utilities.file_backed_collections import FileBackedDict
 logger: logging.Logger = logging.getLogger(__name__)
 
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+# Spark reads may name globs; the Files API takes paths literally.
+_GLOB_CHARS = ("*", "?", "[")
+_PATH_KIND_UNKNOWN_TITLE = "Could not tell a volume lineage path's kind"
+_PATH_KIND_UNKNOWN_MESSAGE = (
+    "The Files API did not say whether a volume path read by a table is a file "
+    "or a folder, so its path spec decided; the upstream may be missing"
+)
 
 # It is enough to keep the cache size to 1, since we only process one catalog at a time
 # We need to change this if we want to support parallel processing of multiple catalogs
@@ -755,17 +762,37 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         )
 
     def volume_path_is_directory(self, path: str) -> Optional[bool]:
-        """Whether `path` is a directory: False for a file or a path that does
-        not exist, None when the Files API cannot tell (no access, transient
-        error)."""
+        """True for a folder, False for a file, None when the Files API cannot
+        say: a glob, a path gone since the read, or a failed call."""
+        if any(char in path for char in _GLOB_CHARS):
+            return None
         try:
             self._files_api.get_directory_metadata(directory_path=path)
+            return True
         except NotFound:
-            return False
-        except Exception:
-            logger.debug(f"Could not tell whether {path} is a directory", exc_info=True)
+            pass
+        except Exception as e:
+            self._report_path_kind_unknown(path, e)
             return None
-        return True
+        # The directory lookup answers 404 for a file and for a missing path
+        # alike; only the file lookup tells them apart.
+        try:
+            self._files_api.get_metadata(file_path=path)
+            return False
+        except NotFound:
+            return None
+        except Exception as e:
+            self._report_path_kind_unknown(path, e)
+            return None
+
+    def _report_path_kind_unknown(self, path: str, error: Exception) -> None:
+        self.report.warning(
+            title=_PATH_KIND_UNKNOWN_TITLE,
+            message=_PATH_KIND_UNKNOWN_MESSAGE,
+            context=path,
+            exc=error,
+            log=False,
+        )
 
     def download_volume_file(self, path: str, max_bytes: int) -> Optional[bytes]:
         """The file's bytes, or None when it holds more than max_bytes. Errors

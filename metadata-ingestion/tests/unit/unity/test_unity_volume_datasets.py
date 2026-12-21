@@ -573,12 +573,6 @@ _RECURSIVE_SPEC = {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": 
             None,
             f"{ROOT}/raw/orders",
         ),
-        (
-            {"include": f"{ROOT}/raw/{{table}}/*"},
-            f"{ROOT}/raw/orders/README",
-            None,
-            None,
-        ),
     ],
 )
 def test_lineage_path_kind(
@@ -602,6 +596,43 @@ def test_lineage_path_kind_is_looked_up_once() -> None:
     for _ in range(2):
         source._resolve_volume_lineage_path(f"{ROOT}/raw/orders/2025")
     assert lookup.call_count == 1
+
+
+def test_guessed_lineage_path_is_counted_once() -> None:
+    source = _source(
+        volume_path_specs=[
+            _RECURSIVE_SPEC,
+            {"include": f"{ROOT}/{{table}}/**", "allow_double_stars": True},
+        ]
+    )
+    source.unity_catalog_api_proxy.volume_path_is_directory = MagicMock(  # type: ignore[method-assign]
+        return_value=None
+    )
+    for _ in range(2):
+        source._resolve_volume_lineage_path(f"{ROOT}/raw/orders/2025/x.txt")
+    assert source.report.num_external_upstreams_volume_kind_guessed == 1
+
+
+@pytest.mark.parametrize(
+    "spec, path",
+    [
+        # A folder at the file level of a fixed-depth include holds nothing
+        # the spec ingests.
+        ({"include": f"{ROOT}/raw/{{table}}/*.parquet"}, f"{ROOT}/raw/orders/sub"),
+        ({"include": f"{ROOT}/raw/{{table}}/*.parquet"}, f"{ROOT}/raw/orders/x.csv"),
+        ({"include": f"{ROOT}/raw/{{table}}/*"}, f"{ROOT}/raw/orders/README"),
+        # Outside the include altogether.
+        (_RECURSIVE_SPEC, f"{ROOT}/other/orders/2025"),
+    ],
+)
+def test_lineage_path_the_spec_cannot_hold_is_not_looked_up(
+    spec: dict, path: str
+) -> None:
+    source = _source(volume_path_specs=[spec])
+    lookup = MagicMock(return_value=True)
+    source.unity_catalog_api_proxy.volume_path_is_directory = lookup  # type: ignore[method-assign]
+    assert source._resolve_volume_lineage_path(path) is None
+    lookup.assert_not_called()
 
 
 @pytest.mark.parametrize(

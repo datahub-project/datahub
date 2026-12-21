@@ -1824,22 +1824,34 @@ signature:
         )
 
     @pytest.mark.parametrize(
-        "side_effect, expected",
+        "directory_error, file_error, expected, warned",
         [
-            (None, True),
-            (NotFound("not a directory"), False),
-            (RuntimeError("boom"), None),
+            (None, None, True, False),
+            (NotFound("no directory"), None, False, False),
+            # Gone since the read: neither lookup finds it.
+            (NotFound("no directory"), NotFound("no file"), None, False),
+            (RuntimeError("boom"), None, None, True),
+            (NotFound("no directory"), RuntimeError("boom"), None, True),
         ],
     )
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_volume_path_is_directory(
-        self, mock_workspace_client, side_effect, expected
+        self, mock_workspace_client, directory_error, file_error, expected, warned
     ):
         proxy = self._files_proxy(mock_workspace_client, {})
         proxy._files_api.get_directory_metadata = MagicMock(  # type: ignore[assignment]
-            side_effect=side_effect
+            side_effect=directory_error
         )
+        proxy._files_api.get_metadata = MagicMock(side_effect=file_error)  # type: ignore[assignment]
         assert proxy.volume_path_is_directory("/Volumes/c/s/landing/x") is expected
+        assert bool(proxy.report.warnings) is warned
+
+    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
+    def test_volume_glob_path_is_not_looked_up(self, mock_workspace_client):
+        proxy = self._files_proxy(mock_workspace_client, {})
+        proxy._files_api.get_directory_metadata = MagicMock()  # type: ignore[assignment]
+        assert proxy.volume_path_is_directory("/Volumes/c/s/landing/raw/*") is None
+        proxy._files_api.get_directory_metadata.assert_not_called()
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_download_volume_file_error_propagates(self, mock_workspace_client):

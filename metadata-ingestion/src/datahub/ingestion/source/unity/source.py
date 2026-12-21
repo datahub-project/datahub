@@ -1886,17 +1886,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 table_path: Optional[str] = spec.extract_table_name_and_path(
                     normalized
                 )[1]
-            elif self._volume_lineage_path_is_file(spec, normalized):
-                # A file the spec does not ingest (its extension or an exclude
-                # rejects it): its folder may hold no dataset, so no lineage
-                # rather than a dangling urn.
-                continue
-            elif spec_skips_folder(spec, normalized):
-                # Every file under this folder is excluded or hidden, so the
-                # read is of data no dataset holds.
+            elif not spec_may_hold(spec, normalized) or spec_skips_folder(
+                spec, normalized
+            ):
+                # Not a file the spec ingests, nor a folder it ingests files
+                # under: no dataset holds what was read.
                 continue
             else:
                 table_path = spec.fold_dir_to_table(normalized).table_path
+                if table_path is not None and self._volume_lineage_path_is_file(
+                    spec, normalized
+                ):
+                    # A file the spec does not ingest; its folder may hold no
+                    # dataset, so no lineage rather than a dangling urn.
+                    continue
             if table_path is None:
                 continue
             urn = self.gen_volume_dataset_urn(table_path)
@@ -1908,12 +1911,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         both, and a name cannot tell them apart (Spark writes folders named
         `orders.parquet`), so the Files API is asked, once per path."""
         if path not in self._volume_path_is_directory:
-            self._volume_path_is_directory[path] = (
-                self.unity_catalog_api_proxy.volume_path_is_directory(path)
-            )
+            is_directory = self.unity_catalog_api_proxy.volume_path_is_directory(path)
+            self._volume_path_is_directory[path] = is_directory
+            if is_directory is None:
+                self.report.num_external_upstreams_volume_kind_guessed += 1
         is_directory = self._volume_path_is_directory[path]
         if is_directory is None:
-            self.report.num_external_upstreams_volume_kind_guessed += 1
             return lineage_path_is_file(spec, path)
         return not is_directory
 
