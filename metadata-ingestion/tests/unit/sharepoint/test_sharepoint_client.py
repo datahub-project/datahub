@@ -675,6 +675,9 @@ def test_page_without_canvas_detected_from_listing() -> None:
     ).has_canvas
     assert not SharePointPage.from_graph({**base, "pageLayout": "newsLink"}).has_canvas
     assert not SharePointPage.from_graph(
+        {**base, "pageLayout": "unknownFutureValue"}
+    ).has_canvas
+    assert not SharePointPage.from_graph(
         {**base, "@odata.type": "#microsoft.graph.someOtherPage"}
     ).has_canvas
 
@@ -742,3 +745,8 @@ def test_chain_matching_ignores_password_for_unencrypted_key(tmp_path: Path) -> 
 
     credential = app.call_args.kwargs["client_credential"]
     assert credential["public_certificate"].strip() == leaf.decode().strip()
+
+
+def test_session_opts_in_to_evolvable_enum_members(client: SharePointClient) -> None:
+    # Without it Graph v1.0 reports newsLink pages as unknownFutureValue.
+    assert client._session.headers["Prefer"] == "include-unknown-enum-members"

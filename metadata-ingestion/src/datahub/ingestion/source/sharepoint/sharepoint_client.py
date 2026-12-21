@@ -34,8 +34,13 @@ _MIN_BACKOFF_SECONDS = 1.0
 # the URL is no longer valid, so the item's content endpoint is used instead.
 _EXPIRED_DOWNLOAD_STATUS_CODES = frozenset([401, 403, 404])
 _SITE_PAGE_ODATA_TYPE = "#microsoft.graph.sitePage"
-# Page layouts that link elsewhere and have no canvas to read.
-_NO_CANVAS_PAGE_LAYOUTS = frozenset(["newsLink", "videoNewsLink"])
+# Page layouts that link elsewhere and have no canvas to read. newsLink and
+# videoNewsLink are evolvable enum members: Graph v1.0 returns them as
+# unknownFutureValue unless the request opts in with this Prefer header. With it
+# sent, unknownFutureValue means a layout newer than this client, which is ingested
+# with its title rather than failing every run on a canvas it may not have.
+_PREFER_HEADER = "include-unknown-enum-members"
+_NO_CANVAS_PAGE_LAYOUTS = frozenset(["newsLink", "videoNewsLink", "unknownFutureValue"])
 _PEM_CERTIFICATE_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )
@@ -272,7 +277,9 @@ class SharePointClient:
         self._auth = auth
         self._hostname = hostname
         self._session = requests.Session()
-        self._session.headers.update({"Accept": "application/json"})
+        self._session.headers.update(
+            {"Accept": "application/json", "Prefer": _PREFER_HEADER}
+        )
         self._msal_app: Optional[msal.ConfidentialClientApplication] = None
 
     def _build_msal_app(self) -> msal.ConfidentialClientApplication:
