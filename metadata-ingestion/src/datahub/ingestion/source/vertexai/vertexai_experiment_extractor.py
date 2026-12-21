@@ -789,6 +789,7 @@ class VertexAIExperimentExtractor:
             execution_urn,
             set(links.input_dataset_urns),
             set(links.output_dataset_urns),
+            write_empty=True,
         )
 
     def _hold_execution(

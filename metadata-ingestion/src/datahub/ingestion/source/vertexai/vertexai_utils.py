@@ -326,16 +326,20 @@ def output_edges_workunit(urn: str, destinations: Set[str]) -> MetadataWorkUnit:
 
 
 def gen_edge_aspects(
-    run_urn: str, input_urns: Set[str], output_urns: Set[str]
+    run_urn: str, input_urns: Set[str], output_urns: Set[str], write_empty: bool
 ) -> Iterable[MetadataWorkUnit]:
-    yield MetadataChangeProposalWrapper(
-        entityUrn=run_urn,
-        aspect=DataProcessInstanceInputClass(
-            inputs=[],
-            inputEdges=[EdgeClass(destinationUrn=urn) for urn in sorted(input_urns)],
-        ),
-    ).as_workunit()
-    yield output_edges_workunit(run_urn, output_urns)
+    if input_urns or write_empty:
+        yield MetadataChangeProposalWrapper(
+            entityUrn=run_urn,
+            aspect=DataProcessInstanceInputClass(
+                inputs=[],
+                inputEdges=[
+                    EdgeClass(destinationUrn=urn) for urn in sorted(input_urns)
+                ],
+            ),
+        ).as_workunit()
+    if output_urns or write_empty:
+        yield output_edges_workunit(run_urn, output_urns)
 
 
 def merge_links(stored: Optional[Sequence[str]], new: Sequence[str]) -> List[str]:
