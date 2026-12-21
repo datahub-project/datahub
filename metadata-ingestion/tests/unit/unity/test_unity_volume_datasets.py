@@ -622,6 +622,10 @@ def test_guessed_lineage_path_kind_follows_its_name(
 
 
 _PARTITIONED_SPEC = {"include": f"{ROOT}/raw/{{table}}/year=*/*.parquet"}
+_RECURSIVE_SPEC_FILES = {
+    "include": f"{ROOT}/raw/{{table}}/**/*.parquet",
+    "allow_double_stars": True,
+}
 
 
 @pytest.mark.parametrize(
@@ -635,9 +639,24 @@ _PARTITIONED_SPEC = {"include": f"{ROOT}/raw/{{table}}/year=*/*.parquet"}
             f"{ROOT}/raw/orders/year=*/*.parquet",
             f"{ROOT}/raw/orders",
         ),
+        (
+            _RECURSIVE_SPEC,
+            f"{ROOT}/raw/orders/year={{2025,2026}}",
+            f"{ROOT}/raw/orders",
+        ),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.*", f"{ROOT}/raw/orders"),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.[pP]arquet", f"{ROOT}/raw/orders"),
         # Names files the spec does not ingest.
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.txt", None),
         (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/year=*/*.csv", None),
+        (_RECURSIVE_SPEC_FILES, f"{ROOT}/raw/orders/*/*.parquet", f"{ROOT}/raw/orders"),
+        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*/*.parquet", f"{ROOT}/raw/orders"),
+        # The glob's own later segments still count.
+        (
+            {**_RECURSIVE_SPEC, "exclude": [f"{ROOT}/raw/*/*/tmp/**"]},
+            f"{ROOT}/raw/orders/*/tmp",
+            None,
+        ),
         # At or above the table folder.
         (_RECURSIVE_SPEC, f"{ROOT}/raw/*", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/*/2025", None),

@@ -46,6 +46,7 @@ _EXCLUDE_PROBE = "\x00"
 # One concrete name each glob token matches, to judge a glob read by.
 _GLOB_CLASS = re.compile(r"\[[^\]]*\]")
 _GLOB_WILDCARD = re.compile(r"[*?]")
+_GLOB_BRACES = re.compile(r"\{([^,}]*)[^}]*\}")
 
 
 def is_glob_path(path: str) -> bool:
@@ -171,24 +172,40 @@ def _newer(candidate: VolumeFile, current: Optional[VolumeFile]) -> bool:
     )
 
 
+def _glob_sample(spec: PathSpec, parts: List[str]) -> str:
+    """One concrete path a glob matches. A globbed folder takes the name the
+    include expects there (`year=*` gives `year=xx`); a globbed file keeps its
+    own extension, which still decides. Wildcards fill with two characters, as
+    PathSpec reads `**` as more than one."""
+    include = re.sub(r"\{[^}]+\}", "x", spec.include).split("/")
+    sample = []
+    for i, part in enumerate(parts):
+        names_files = i == len(parts) - 1 and lineage_path_is_file(part)
+        if is_glob_path(part) and not names_files and i < len(include):
+            expected = include[i]
+            part = "xx" if "**" in expected else expected
+        part = _GLOB_BRACES.sub(r"\1", part)
+        sample.append(_GLOB_WILDCARD.sub("xx", _GLOB_CLASS.sub("x", part)))
+    return "/".join(sample)
+
+
 def glob_table_path(spec: PathSpec, path: str) -> Optional[str]:
     """The table folder a glob read covers. A glob naming files (`*.csv`) is
-    judged on one file it matches; any other covers the folder above its first
-    glob segment. None when the glob sits at or above the table folder, names
-    files the spec does not ingest, or uses brace alternation."""
-    if "{" in path:
-        return None
+    judged on one file it matches, any other on one folder. None when the glob sits at or above the table folder, or
+    names files the spec does not ingest."""
     parts = path.split("/")
-    first_glob = next(i for i, part in enumerate(parts) if is_glob_path(part))
-    sample = _GLOB_WILDCARD.sub("x", _GLOB_CLASS.sub("x", path))
+    first_glob = next(
+        (i for i, part in enumerate(parts) if is_glob_path(part)), len(parts)
+    )
+    sample = _glob_sample(spec, parts)
     table_path: Optional[str] = None
     if lineage_path_is_file(sample):
-        if spec.allowed(sample):
+        # A globbed extension (`*.*`) matches any file type.
+        extension = parts[-1].rpartition(".")[2]
+        if spec.allowed(sample, ignore_ext=is_glob_path(extension)):
             table_path = spec.extract_table_name_and_path(sample)[1]
-    else:
-        folder = "/".join(parts[:first_glob])
-        if spec_may_hold(spec, folder) and not spec_skips_folder(spec, folder):
-            table_path = spec.fold_dir_to_table(folder).table_path
+    elif spec_may_hold(spec, sample) and not spec_skips_folder(spec, sample):
+        table_path = spec.fold_dir_to_table(sample).table_path
     if table_path is None or len(table_path.split("/")) > first_glob:
         return None
     return table_path
