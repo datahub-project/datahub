@@ -23,31 +23,34 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# Decided once per graph, so a run builds every resolver on one version and warns once.
+@functools.lru_cache(maxsize=None)
 def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
-    """The version resolvers for `graph` run: the configured one, unless v2 needs the
-    aliases backfill on `graph` and it has not succeeded.
+    """The configured version, or v1 while the aliases backfill on `graph` has not succeeded.
 
-    Without a graph nothing is searched, so the backfill does not matter: v2 decides
-    on the run's own tables. With v2 on, an unreadable marker raises, so a run never
-    silently switches version; in shadow, where v1 answers either way, it runs v1.
-    """
+    Without a graph nothing is searched, so the backfill does not apply. An unreadable
+    marker raises under v2 and runs v1 under shadow."""
     configured_version = get_configured_lookup_version()
     if configured_version == "v1" or graph is None:
         return configured_version
     try:
         backfilled = dataset_aliases_backfilled(graph)
-    except _GMS_LOOKUP_ERRORS as e:
+    except Exception as e:
         if configured_version == "shadow":
             logger.warning(
                 "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is shadow, but the dataset aliases "
                 f"backfill marker could not be read from DataHub ({e}). Running v1 "
-                "alone: this resolver has no v2 comparison.",
+                "alone: this run has no v2 comparison.",
                 exc_info=True,
             )
             return "v1"
+        if not isinstance(e, _GMS_LOOKUP_ERRORS):
+            raise
         raise GraphError(
             "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset aliases backfill "
-            f"marker could not be read from DataHub: {e}"
+            f"marker could not be read from DataHub: {e}. Check that DataHub is "
+            "reachable and the token can read urn:li:dataHubUpgrade:dataset-aliases-v1, "
+            "or unset DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 to run v1."
         ) from e
     if not backfilled:
         logger.warning(
@@ -69,11 +72,9 @@ def make_schema_resolver(
     attach_graph: bool = True,
     resolver_cls: Type[SchemaResolver] = SchemaResolver,
 ) -> SchemaResolver:
-    """A SchemaResolver running the version decided for `graph`.
+    """A SchemaResolver on the version `lookup_version_for(graph)` decides.
 
-    `attach_graph=False` builds a resolver that never calls DataHub but still follows
-    the run's version: pass the pipeline's graph for the decision.
-    """
+    With `attach_graph=False` it never calls DataHub but still follows that version."""
     return resolver_cls(
         platform=platform,
         platform_instance=platform_instance,
