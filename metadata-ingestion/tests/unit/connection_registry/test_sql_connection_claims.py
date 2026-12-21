@@ -178,7 +178,7 @@ def test_source_run_without_datahub_connection_skips_claims() -> None:
     assert source.report.platform_instance_claims.claims_skipped is not None
 
 
-def test_a_run_through_localhost_warns_that_nothing_was_claimed() -> None:
+def test_a_run_through_localhost_notes_that_nothing_was_claimed() -> None:
     graph = _FakeGraph()
     source = MySQLSource(
         MySQLConfig(host_port="localhost:3306"),
@@ -191,7 +191,9 @@ def test_a_run_through_localhost_warns_that_nothing_was_claimed() -> None:
     # Nothing is claimed; the run still reports, so the pipeline's old claims are
     # released.
     assert graph.runs[0].claims == []
-    assert len(source.report.warnings) == 1
+    # Expected for a local server, so the run is not marked with a warning.
+    assert len(source.report.warnings) == 0
+    assert len(source.report.infos) == 1
 
 
 def test_dry_run_neither_claims_nor_retires() -> None:

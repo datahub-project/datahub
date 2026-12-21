@@ -317,6 +317,35 @@ def test_a_failed_claim_build_reports_an_incomplete_run() -> None:
     assert "Platform instance claim failed" in report.warnings
 
 
+@pytest.mark.parametrize(
+    "notice, warning",
+    [
+        ("CONFLICTED", False),
+        ("OUTRANKED", False),
+        ("ENV_CONFLICT", False),
+        ("SHARED_INSTANCE", True),
+        ("REJECTED", True),
+    ],
+)
+def test_only_a_claim_that_needs_fixing_warns(notice: str, warning: bool) -> None:
+    graph = _FakeGraph(
+        {"claims": [_outcome("snowflake://xy12345", "SKIPPED", "NOTHING", **{notice: "why"})]}
+    )
+
+    report = _claim_from_source(graph, lambda: [_claim("prod_a")])
+
+    assert bool(report.warnings) is warning
+    assert bool(report.infos) is not warning
+
+
+def test_a_deleted_claim_is_not_a_warning() -> None:
+    graph = _FakeGraph({"claims": [_outcome("snowflake://xy12345", "DELETED")]})
+
+    report = _claim_from_source(graph, lambda: [_claim("prod_a")])
+
+    assert report.warnings == []
+
+
 def test_a_server_without_the_endpoint_skips_claiming() -> None:
     graph = _FakeGraph(missing=True)
 

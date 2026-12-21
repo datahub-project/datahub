@@ -431,7 +431,9 @@ class _Notice:
     message: LiteralString
 
 
-# In the order the run reports them.
+# In the order the run reports them. Only a claim someone has to fix warns: a failed or
+# refused claim, a recipe a higher claim rejects, and two servers sharing one instance, whose
+# tables overwrite each other. The rest are expected outcomes and stay informational.
 _NOTICES: Tuple[_Notice, ...] = (
     _Notice(
         "claims_failed",
@@ -481,7 +483,7 @@ _NOTICES: Tuple[_Notice, ...] = (
     ),
     _Notice(
         "claims_conflicted",
-        warning=True,
+        warning=False,
         title="Platform instance differs between recipes",
         message=(
             "Recipes ingest this server with different platform instances (no "
@@ -505,7 +507,7 @@ _NOTICES: Tuple[_Notice, ...] = (
     ),
     _Notice(
         "claims_outranked",
-        warning=True,
+        warning=False,
         title="Platform instance claim left as made by hand",
         message=(
             "This connection is claimed for the same platform instance by hand "
@@ -516,7 +518,7 @@ _NOTICES: Tuple[_Notice, ...] = (
     ),
     _Notice(
         "claims_env_conflicts",
-        warning=True,
+        warning=False,
         title="Platform instance claim env differs",
         message=(
             "This connection is claimed for the same platform instance by "
@@ -539,7 +541,7 @@ _NOTICES: Tuple[_Notice, ...] = (
     ),
     _Notice(
         "claims_deleted",
-        warning=True,
+        warning=False,
         title="Platform instance claim deleted",
         message=(
             "This connection's claim was soft-deleted, so consumers no longer "
@@ -549,7 +551,7 @@ _NOTICES: Tuple[_Notice, ...] = (
     ),
     _Notice(
         "addresses_not_claimed",
-        warning=True,
+        warning=False,
         title="Platform instance claim skipped for an address",
         message=(
             "This connection was not claimed, so consumers do not resolve its "
