@@ -1404,8 +1404,8 @@ def test_held_peak_is_the_largest_scope_not_the_total(tmp_path: Path) -> None:
     # Both regions hold as many runs, so the world alone cannot tell the largest
     # scope from the last one.
     report = VertexAISourceReport()
-    report.report_model_links_task_runs_held_peak(3)
-    report.report_model_links_task_runs_held_peak(2)
+    report.report_model_links_task_run_held(False, 3)
+    report.report_model_links_task_run_held(False, 2)
     assert report.model_links_task_runs_held_peak == 3
 
 
@@ -2235,6 +2235,7 @@ def test_run_using_a_model_lost_for_good_and_one_kept_for_now_keeps_stored_aspec
     assert written == {}
     assert source.report.model_refs_not_written_this_run == 2
     assert source.report.model_refs_version_list_lost == 0
+    assert source.report.external_dataset_refs_not_written_this_run == 1
 
 
 _REFUSAL = PermissionDenied(_REFUSED)
@@ -3200,32 +3201,40 @@ def test_execution_output_links_only_a_pinned_version_this_ingestion_wrote(
 
 
 @pytest.mark.parametrize(
-    ("ref", "created", "linked"),
+    ("uri", "created", "linked"),
     [
         pytest.param(
-            "@1",
+            f"{REST}/{MODELS}@1",
             MOCK_CREATE_TIME - timedelta(days=1),
             [_version_urn("1")],
             id="pinned_version",
         ),
         pytest.param(
-            "@champion",
+            f"{REST}/{MODELS}@champion",
             MOCK_EXECUTION_CREATE_TIME,
             [_version_urn("2")],
             id="alias_held_by_a_version_created_before",
         ),
         pytest.param(
-            "@champion", MOCK_CREATE_TIME, [], id="alias_held_by_a_version_created_at"
+            f"{REST}/{MODELS}@champion",
+            MOCK_CREATE_TIME,
+            [],
+            id="alias_held_by_a_version_created_at",
+        ),
+        # Experiments are read in the first region only.
+        pytest.param(
+            f"{OTHER_REGION_MODELS}@2",
+            MOCK_EXECUTION_CREATE_TIME,
+            [],
+            id="other_region",
         ),
     ],
 )
 def test_execution_input_links_as_a_task_run_input_does(
-    ref: str, created: datetime, linked: List[str]
+    uri: str, created: datetime, linked: List[str]
 ) -> None:
     joined = _join_execution(
-        gen_mock_experiment_execution(
-            "reads-model", inputs=[f"{REST}/{MODELS}{ref}"], created=created
-        )
+        gen_mock_experiment_execution("reads-model", inputs=[uri], created=created)
     )
 
     assert joined.edges("inputEdges") == linked
@@ -3402,6 +3411,74 @@ def test_execution_the_join_skips_keeps_its_stored_links(
     report = joined.source.report
     assert getattr(report, counter) == 1
     assert report.external_dataset_refs_not_written_this_run == 2
+
+
+@pytest.mark.parametrize("ref", ["@champion", "@2"], ids=["alias", "pinned_version"])
+def test_execution_output_of_a_model_whose_version_list_is_lost_counts_as_lost(
+    ref: str,
+) -> None:
+    model = _links_model(["1", "2"])
+    model.versioning_registry.client.list_model_versions.side_effect = PermissionDenied(
+        _REFUSED
+    )
+
+    joined = _join_execution(
+        gen_mock_experiment_execution("logs-model", outputs=[f"{REST}/{MODELS}{ref}"]),
+        model,
+    )
+
+    assert joined.edges("outputEdges") == []
+    assert joined.source.report.model_refs_version_list_lost == joined.outcomes() == 1
+
+
+def test_execution_edges_are_written_once_each_and_sorted() -> None:
+    # The written list itself, not the helper's sorted view: an artifact listed twice
+    # gives one edge.
+    joined = _join_execution(
+        gen_mock_experiment_execution(
+            "reads-model",
+            inputs=[
+                f"{REST}/{MODELS}@2",
+                "gs://my-bucket/data/prepared",
+                "gs://my-bucket/model/v2",
+                f"{REST}/{MODELS}@2",
+            ],
+        )
+    )
+
+    (record,) = [
+        r for r in joined.edge_records() if isinstance(r, DataProcessInstanceInputClass)
+    ]
+    assert [edge.destinationUrn for edge in record.inputEdges or []] == sorted(
+        [GCS_MODEL, GCS_PREPARED, _version_urn("2")]
+    )
+
+
+def test_an_execution_and_a_task_run_held_in_one_scope_both_link() -> None:
+    source = _links_source()
+    step = _held("model-upload", f"{MODELS}@1", window=WORLD_WINDOW)
+    source.model_usage_tracker.hold_task_run(step)
+    stream = list(
+        source.experiment_extractor._gen_run_execution(
+            gen_mock_experiment_execution("logs-model", outputs=[f"{REST}/{MODELS}@1"]),
+            gen_mock_experiment_run(),
+            gen_mock_experiment(),
+        )
+    )
+    execution = stream[0].get_urn()
+    stream += _write_models(source, [_links_model(["1"])])
+    stream += source.pipeline_extractor.gen_held_task_run_aspects(
+        source.model_usage_tracker.scope, write=True, datasets_lost_for_now=False
+    )
+
+    outputs: Dict[str, List[str]] = {}
+    for wu in stream:
+        aspect = getattr(wu.metadata, "aspect", None)
+        if isinstance(aspect, DataProcessInstanceOutputClass):
+            outputs[wu.get_urn()] = [e.destinationUrn for e in aspect.outputEdges or []]
+    assert source.model_usage_tracker.scope.held.count == 2
+    assert outputs[step.run_urn] == outputs[execution] == [_version_urn("1")]
+    assert _properties(stream)[_version_urn("1")].trainingJobs == [step.run_urn]
 
 
 @pytest.mark.parametrize(

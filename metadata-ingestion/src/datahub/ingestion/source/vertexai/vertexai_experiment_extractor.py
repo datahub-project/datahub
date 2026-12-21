@@ -64,7 +64,6 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     RunTimestamps,
     TaskRunRef,
     YieldCommonAspectsProtocol,
-    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_result_type_utils import (
@@ -762,16 +761,24 @@ class VertexAIExperimentExtractor:
                 ),
             ).as_workunit()
 
+        experiment_run_urn = self.urn_builder.make_experiment_run_urn(exp, run)
         yield MetadataChangeProposalWrapper(
             entityUrn=execution_urn,
             aspect=DataProcessInstanceRelationshipsClass(
-                upstreamInstances=[self.urn_builder.make_experiment_run_urn(exp, run)],
-                parentInstance=self.urn_builder.make_experiment_run_urn(exp, run),
+                upstreamInstances=[experiment_run_urn],
+                parentInstance=experiment_run_urn,
             ),
         ).as_workunit()
 
         if links.refs:
-            self._hold_execution(execution, execution_urn, exp, run, links, properties)
+            self._hold_execution(
+                execution,
+                execution_urn,
+                experiment_run_urn,
+                datetime_to_ts_millis(create_time) if create_time else None,
+                links,
+                properties,
+            )
             return
 
         # A lost read keeps the stored edges.
@@ -788,38 +795,29 @@ class VertexAIExperimentExtractor:
         self,
         execution: MetadataExecution,
         execution_urn: str,
-        exp: Experiment,
-        run: ExperimentRun,
+        experiment_run_urn: str,
+        start_millis: Optional[int],
         links: PipelineTaskArtifacts,
         properties: DataProcessInstancePropertiesClass,
     ) -> None:
         """Its edges name model versions or Vertex AI datasets, so the join writes them
         once the model step has written those."""
         tracker = self.model_usage_tracker
-        # Artifacts name the project by its number, which a model or dataset reference
-        # needs to be in scope even when no model is listed.
-        tracker.learn_project_number(
-            project_number_from_resource_name(execution.resource_name)
-        )
-        create_time = execution.create_time
-        tracker.scope.execution_properties[execution_urn] = properties
-        is_new = tracker.hold_task_run(
+        tracker.scope.held.put_properties(execution_urn, properties)
+        is_new = tracker.hold(
             HeldTaskRun(
                 run_urn=execution_urn,
-                pipeline_run_urn=self.urn_builder.make_experiment_run_urn(exp, run),
-                start_millis=datetime_to_ts_millis(create_time)
-                if create_time
-                else None,
+                pipeline_run_urn=experiment_run_urn,
+                start_millis=start_millis,
                 end_millis=None,
                 input_dataset_urns=tuple(links.input_dataset_urns),
                 output_dataset_urns=tuple(links.output_dataset_urns),
                 refs=tuple(links.refs),
                 execution=True,
-            )
+            ),
+            execution.resource_name,
         )
-        if is_new:
-            self.report.report_model_links_task_runs_held()
-        self.report.report_model_links_task_runs_held_peak(tracker.scope.held.count)
+        self.report.report_model_links_task_run_held(is_new, tracker.scope.held.count)
 
     def _read_run(
         self, experiment: Experiment, run: ExperimentRun

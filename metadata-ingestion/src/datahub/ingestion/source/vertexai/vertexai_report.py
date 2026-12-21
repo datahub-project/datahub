@@ -101,10 +101,12 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         or was filtered out. It also counts every dataset reference of a task run or
         experiment execution that kept its stored links this run, for the reasons
         under model_refs_not_written_this_run.
-    artifact_refs_not_a_model: references to a Vertex AI resource that is neither a
-        model nor a dataset, such as an endpoint.
-    artifact_refs_unparseable: references that are neither a Vertex AI resource name
-        nor an external dataset path.
+    artifact_refs_not_a_model: task run references to a Vertex AI resource that is
+        neither a model nor a dataset, such as an endpoint. An experiment
+        execution's are not counted.
+    artifact_refs_unparseable: task run references that are neither a Vertex AI
+        resource name nor an external dataset path. An experiment execution's are
+        not counted.
     model_versions_without_producer: with include_pipelines on, written versions with
         no training job, no producer label and no task run that could have
         produced them.
@@ -300,12 +302,11 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         with _COUNTER_LOCK:
             self.model_versions_without_producer += 1
 
-    def report_model_links_task_runs_held(self) -> None:
+    def report_model_links_task_run_held(self, is_new: bool, held: int) -> None:
+        """One held task run or experiment execution, and the number its scope holds."""
         with _COUNTER_LOCK:
-            self.model_links_task_runs_held += 1
-
-    def report_model_links_task_runs_held_peak(self, held: int) -> None:
-        with _COUNTER_LOCK:
+            if is_new:
+                self.model_links_task_runs_held += 1
             self.model_links_task_runs_held_peak = max(
                 self.model_links_task_runs_held_peak, held
             )

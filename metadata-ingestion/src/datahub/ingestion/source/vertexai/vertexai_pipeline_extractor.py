@@ -80,7 +80,6 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     StepKind,
     TaskRunRef,
     YieldCommonAspectsProtocol,
-    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_tree import (
     PipelineStep,
@@ -744,14 +743,10 @@ class VertexAIPipelineExtractor:
             ref.ref.kind in (ArtifactRefKind.MODEL, ArtifactRefKind.VERTEX_DATASET)
             for ref in task_run.artifacts.refs
         ):
-            # Artifacts name Vertex resources by project number, so a held run's
-            # scope needs it even when no model or dataset was read to learn it.
-            self.model_usage_tracker.learn_project_number(
-                project_number_from_resource_name(pipeline.resource_name)
-            )
             # Its edges name model versions and Vertex datasets, so they are written
             # once the model step has written those.
-            if self.model_usage_tracker.hold_task_run(
+            tracker = self.model_usage_tracker
+            is_new = tracker.hold(
                 HeldTaskRun(
                     run_urn=dpi_urn,
                     pipeline_run_urn=self._pipeline_run_urn(pipeline.name),
@@ -760,11 +755,11 @@ class VertexAIPipelineExtractor:
                     input_dataset_urns=tuple(task_run.artifacts.input_dataset_urns),
                     output_dataset_urns=tuple(task_run.artifacts.output_dataset_urns),
                     refs=tuple(task_run.artifacts.refs),
-                )
-            ):
-                self.report.report_model_links_task_runs_held()
-            self.report.report_model_links_task_runs_held_peak(
-                self.model_usage_tracker.scope.held.count
+                ),
+                pipeline.resource_name,
+            )
+            self.report.report_model_links_task_run_held(
+                is_new, tracker.scope.held.count
             )
             return
 
@@ -843,7 +838,7 @@ class VertexAIPipelineExtractor:
                 # Written even when empty, so a stored edge to a version this run no
                 # longer links is replaced.
                 yield from gen_edge_aspects(run.run_urn, input_urns, output_urns)
-                record = scope.execution_properties.get(run.run_urn)
+                record = scope.held.properties_of(run.run_urn)
                 if facts and record is not None:
                     yield self._execution_facts_workunit(run.run_urn, record, facts)
             scope.joined_runs += 1

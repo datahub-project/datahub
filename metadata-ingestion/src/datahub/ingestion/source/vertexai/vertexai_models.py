@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ from typing import (
 from google.cloud.aiplatform import Endpoint, Experiment, ExperimentRun, Model
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform.models import VersionInfo
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SkipValidation
 
 from datahub.emitter.mcp_builder import ProjectIdKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -49,9 +50,6 @@ from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
-
-# Pipeline task runs and experiment executions are held from two phase-1 threads.
-_HOLD_LOCK = threading.Lock()
 
 
 class ArtifactRefKind(StrEnum):
@@ -167,6 +165,9 @@ class _HeldRunTables:
     # (sequence, model id, run URN) for each model a run names as an output.
     outputs: FileBackedDict[Tuple[int, str, str]]
     counted: FileBackedDict[bool]
+    # The record phase 1 wrote for each held experiment execution; the join adds
+    # its version facts to a copy of it.
+    properties: FileBackedDict[DataProcessInstancePropertiesClass]
 
     @classmethod
     def open(cls) -> "_HeldRunTables":
@@ -194,6 +195,14 @@ class _HeldRunTables:
                 },
             ),
             counted=FileBackedDict(shared_connection=db, tablename="counted_runs"),
+            properties=FileBackedDict(
+                shared_connection=db,
+                tablename="execution_properties",
+                serializer=lambda value: json.dumps(value.to_obj()),
+                deserializer=lambda value: DataProcessInstancePropertiesClass.from_obj(
+                    json.loads(value)
+                ),
+            ),
         )
 
 
@@ -294,6 +303,20 @@ class HeldRuns:
             counted[run_urn] = True
             return True
 
+    def put_properties(
+        self, run_urn: str, properties: DataProcessInstancePropertiesClass
+    ) -> None:
+        with self._lock:
+            self._open().properties[run_urn] = properties
+
+    def properties_of(
+        self, run_urn: str
+    ) -> Optional[DataProcessInstancePropertiesClass]:
+        with self._lock:
+            if self._tables is None:
+                return None
+            return self._tables.properties.get(run_urn)
+
     def close(self) -> None:
         with self._lock:
             if self._tables is not None:
@@ -327,11 +350,6 @@ class ScopeLinks:
     # Kept models whose version list is lost to a lasting error of Google's, as a stop skipped it or not.
     lost_model_ids: Set[str] = field(default_factory=set)
     kept_dataset_ids: Set[str] = field(default_factory=set)
-    # The record phase 1 wrote for each held experiment execution; the join adds
-    # its version facts to a copy of it.
-    execution_properties: Dict[str, DataProcessInstancePropertiesClass] = field(
-        default_factory=dict
-    )
     # Held runs the join has finished, written or kept as stored.
     joined_runs: int = 0
 
@@ -763,6 +781,8 @@ class ModelUsageTracker(BaseModel):
     kept_jobs_by_version: Dict[str, Set[str]] = Field(default_factory=dict)
     # Without a started scope, held runs go to an empty one nobody joins.
     scope: ScopeLinks = Field(default_factory=ScopeLinks)
+    # Phase 1 holds pipeline task runs and experiment executions from two threads.
+    _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def start_scope(self, project_id: str, region: str) -> None:
         self.scope.held.close()
@@ -771,25 +791,36 @@ class ModelUsageTracker(BaseModel):
     def hold_task_run(self, run: HeldTaskRun) -> bool:
         """Holds the run; False when it replaced one held under the same URN. A paged
         listing can return a run twice, and two copies of one step would tie as producers."""
-        with _HOLD_LOCK:
+        with self._lock:
             return self.scope.held.put(run)
 
+    def hold(self, run: HeldTaskRun, resource_name: str) -> bool:
+        """Holds a run read in phase 1. Its artifacts may name Vertex resources by the
+        project number, so the scope learns it from the run's own resource name even
+        when no model or dataset was read to learn it."""
+        self.learn_project_number(project_number_from_resource_name(resource_name))
+        return self.hold_task_run(run)
+
     def record_pipeline_run(self, record: PipelineRunRecord) -> None:
-        self.scope.pipeline_runs[record.billing_id] = record
+        with self._lock:
+            self.scope.pipeline_runs[record.billing_id] = record
 
     def learn_project_number(self, number: Optional[str]) -> None:
         if number is not None:
-            self.scope.project_number = number
+            with self._lock:
+                self.scope.project_number = number
 
     def record_written_version(self, version: WrittenVersion) -> None:
-        self.scope.written_versions[(version.model_id, version.version_id)] = version
-        self.scope.written_model_ids.add(version.model_id)
-        # A listing that wrote the model's versions settles a lost listing of it, in either order.
-        if version.model_id in self.scope.lost_model_ids:
-            self.scope.lost_model_ids.discard(version.model_id)
-            self.scope.kept_model_ids.discard(version.model_id)
-        for alias in version.aliases:
-            self.scope.versions_by_alias[(version.model_id, alias)] = version
+        with self._lock:
+            scope = self.scope
+            scope.written_versions[(version.model_id, version.version_id)] = version
+            scope.written_model_ids.add(version.model_id)
+            # A listing that wrote the model's versions settles a lost listing of it, in either order.
+            if version.model_id in scope.lost_model_ids:
+                scope.lost_model_ids.discard(version.model_id)
+                scope.kept_model_ids.discard(version.model_id)
+            for alias in version.aliases:
+                scope.versions_by_alias[(version.model_id, alias)] = version
 
     def in_scope(self, ref: Union[ModelRef, VertexDatasetRef]) -> bool:
         return ref.region == self.scope.region and ref.project in (

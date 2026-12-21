@@ -84,7 +84,7 @@ class VertexAIConfig(
     # Feature flags to control ingestion scope
     include_models: bool = Field(
         default=True,
-        description="Ingest models and model versions from the registry. Pipeline task runs link to model versions only when this and `include_pipelines` are both on.",
+        description="Ingest models and model versions from the registry. Pipeline task runs and experiment executions link to model versions only when this is on, with `include_pipelines` or `include_experiments` respectively.",
     )
     include_training_jobs: bool = Field(
         default=True,
@@ -92,7 +92,7 @@ class VertexAIConfig(
     )
     include_experiments: bool = Field(
         default=True,
-        description="Ingest experiments and experiment runs.",
+        description="Ingest experiments and experiment runs. Their executions link to model versions only when `include_models` is on too, and to Vertex AI datasets only when `include_training_jobs` is on.",
     )
     include_pipelines: bool = Field(
         default=True,
