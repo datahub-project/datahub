@@ -50,6 +50,8 @@ import lombok.extern.slf4j.Slf4j;
 public class PlatformInstanceClaimService {
 
   static final int MAX_ATTEMPTS = 3;
+  private static final String CLAIMS_METRIC = "datahub.platform_instance.claims";
+  private static final String RELEASES_METRIC = "datahub.platform_instance.releases";
 
   @Nonnull private final OperationContext systemContext;
   @Nonnull private final EntityService<?> entityService;
@@ -235,6 +237,7 @@ public class PlatformInstanceClaimService {
                   release(caller, authorizer, urn, pipeline, Set.of(platform), releases, released));
       releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
     }
+    count(outcomes, releases);
     return new RunResult(
         outcomes,
         releases.released(),
@@ -354,6 +357,34 @@ public class PlatformInstanceClaimService {
           }
           return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
         });
+  }
+
+  /**
+   * Counts each claim by status and each release by result, so an operator sees from GMS alone how
+   * many runs are refused, fail or retire claims, without reading every run report.
+   */
+  private void count(@Nonnull List<ClaimOutcome> outcomes, @Nonnull Releases releases) {
+    systemContext
+        .getMetricUtils()
+        .ifPresent(
+            metrics -> {
+              outcomes.forEach(
+                  outcome ->
+                      metrics.incrementMicrometer(
+                          CLAIMS_METRIC, 1, "status", outcome.status().name()));
+              Map.of(
+                      "RELEASED", releases.released(),
+                      "RETIRED", releases.retired(),
+                      "FAILED", releases.failed(),
+                      "UNAUTHORIZED", releases.unauthorized())
+                  .forEach(
+                      (status, released) -> {
+                        if (!released.isEmpty()) {
+                          metrics.incrementMicrometer(
+                              RELEASES_METRIC, released.size(), "status", status);
+                        }
+                      });
+            });
   }
 
   @FunctionalInterface

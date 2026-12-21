@@ -39,6 +39,8 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -586,6 +588,28 @@ public class PlatformInstanceClaimServiceTest {
 
     assertTrue(newerClient.contains("upgrade DataHub"));
     assertTrue(olderClient.contains("upgrade the client"));
+  }
+
+  @Test
+  public void testARunCountsItsClaimsAndReleasesByStatus() {
+    MeterRegistry registry = SYSTEM.getMetricUtils().orElseThrow().getRegistry();
+    double written = count(registry, "datahub.platform_instance.claims", "WRITTEN");
+    double rejected = count(registry, "datahub.platform_instance.claims", "REJECTED_KEY");
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    refreshCache();
+    double released = count(registry, "datahub.platform_instance.releases", "RETIRED");
+
+    run("sf-prod", true, intent("snowflake://UPPER", "prod_a"));
+    run("sf-prod", true);
+
+    assertEquals(count(registry, "datahub.platform_instance.claims", "WRITTEN"), written + 1);
+    assertEquals(count(registry, "datahub.platform_instance.claims", "REJECTED_KEY"), rejected + 1);
+    assertEquals(count(registry, "datahub.platform_instance.releases", "RETIRED"), released + 1);
+  }
+
+  private static double count(MeterRegistry registry, String name, String status) {
+    Counter counter = registry.find(name).tag("status", status).counter();
+    return counter == null ? 0 : counter.count();
   }
 
   @Test
