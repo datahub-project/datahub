@@ -17,6 +17,9 @@ from datahub.ingestion.agent.verdicts import Verdict, VerdictContext, pattern_ve
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationSourceConfigMixin,
 )
@@ -79,6 +82,7 @@ class RedshiftConfig(
     StatefulLineageConfigMixin,
     StatefulProfilingConfigMixin,
     ClassificationSourceConfigMixin,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     database: Annotated[str, Qualifier(authoritative=True)] = Field(
         default="dev", description="database"

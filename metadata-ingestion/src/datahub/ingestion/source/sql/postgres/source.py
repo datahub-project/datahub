@@ -55,6 +55,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.aws.aws_common import (
     RDSIAMTokenManager,
 )
@@ -283,7 +286,11 @@ class PostgresAuthMode(StrEnum):
     AWS_IAM = "AWS_IAM"
 
 
-class BasePostgresConfig(RDSIAMConnectionMixin, BasicSQLAlchemyConfig):
+class BasePostgresConfig(
+    RDSIAMConnectionMixin,
+    BasicSQLAlchemyConfig,
+    PlatformInstanceRegistryProducerConfigMixin,
+):
     scheme: str = Field(default="postgresql+psycopg2", description="database scheme")
     schema_pattern: Annotated[
         AllowDenyPattern, Filters(DatasetContainerSubTypes.SCHEMA)

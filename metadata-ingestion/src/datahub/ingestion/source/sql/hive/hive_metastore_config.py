@@ -15,7 +15,6 @@ from pydantic import Field, model_validator
 
 from datahub.configuration.common import AllowDenyPattern, Filters, HiddenFromDocs
 from datahub.ingestion.agent.verdicts import ancestors_in
-from datahub.ingestion.connection_registry.config import NoConnectionClaimsConfigMixin
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
@@ -113,8 +112,6 @@ class HiveMetastoreConnectionType(StrEnum):
 
 
 class HiveMetastore(
-    # host_port is the metastore's backing database, not a Hive server.
-    NoConnectionClaimsConfigMixin,
     BasicSQLAlchemyConfig,
     HiveStorageLineageConfigMixin,
     StatefulIngestionConfigBase,

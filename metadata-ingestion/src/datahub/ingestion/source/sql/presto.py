@@ -19,6 +19,9 @@ from datahub.ingestion.api.decorators import (
     platform_name,
     support_status,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.sql.presto_dialect import PrestoDialect
 from datahub.ingestion.source.sql.trino import (
     TrinoConfig,
@@ -151,7 +154,7 @@ registry.register("presto", __name__, "PrestoSourceDialect")
 registry.register("presto.prestodb", __name__, "PrestoSourceDialect")
 
 
-class PrestoConfig(TrinoConfig):
+class PrestoConfig(TrinoConfig, PlatformInstanceRegistryProducerConfigMixin):
     # defaults
     scheme: HiddenFromDocs[str] = Field(default="presto")
 

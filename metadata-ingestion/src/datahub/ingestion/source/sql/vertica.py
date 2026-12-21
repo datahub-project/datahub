@@ -24,6 +24,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.data_reader import DataReader
 from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
@@ -86,7 +89,7 @@ class VerticaSourceReport(SQLSourceReport):
 
 
 # Extended BasicSQLAlchemyConfig to config for projections,models  metadata.
-class VerticaConfig(BasicSQLAlchemyConfig):
+class VerticaConfig(BasicSQLAlchemyConfig, PlatformInstanceRegistryProducerConfigMixin):
     models_pattern: AllowDenyPattern = pydantic.Field(
         default=AllowDenyPattern.allow_all(),
         description="Regex patterns for ml models to filter in ingestion. ",
