@@ -680,6 +680,29 @@ public class IncidentsSummaryHookTest {
   }
 
   @Test
+  public void testSummaryAtTheHistoryLimitIsWrittenWithNoRun() throws Exception {
+    // An earlier write may have dropped another writer's incident to stay within the limit. The
+    // summary now lists only the run's incidents, but the dropped one still points at the entity.
+    IncidentInfo info = mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
+    IncidentService service =
+        mockIncidentService(
+            summaryWithActiveIncidents(TEST_EXISTING_INCIDENT_URN), "load-run", info);
+    Mockito.when(service.getIncidentInfoRunIds(any(OperationContext.class), any()))
+        .thenReturn(Map.of(TEST_EXISTING_INCIDENT_URN, "load-run"));
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 2).init(opContext);
+    MetadataChangeLog event =
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, ChangeType.UPSERT, info);
+    event.setSystemMetadata(new SystemMetadata().setRunId("load-run"));
+
+    hook.invoke(opContext, event);
+
+    Mockito.verify(service)
+        .updateIncidentsSummary(
+            any(OperationContext.class), eq(TEST_DATASET_URN), any(), Mockito.isNull());
+  }
+
+  @Test
   public void testFailedRunReadWritesTheSummaryWithNoRun() throws Exception {
     IncidentInfo info = mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
     IncidentService service =

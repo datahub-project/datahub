@@ -235,9 +235,6 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
     final IncidentService.IncidentsSummaryWithRun current =
         incidentService.getIncidentsSummaryWithRun(operationContext, entityUrn);
     final IncidentsSummary summary = current == null ? emptySummary() : current.summary();
-    // Taken before the add, which can drop the oldest incidents to stay within the history limit:
-    // a dropped incident still points at the entity, so it still decides who owns the summary.
-    final Set<Urn> listedIncidents = listedIncidents(summary);
     IncidentStatus status = info.getStatus();
     IncidentSummaryDetails details = buildIncidentSummaryDetails(incidentUrn, info);
 
@@ -263,29 +260,35 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
     final String runId =
         isRestate
             ? (current == null ? null : current.runId())
-            : summaryRunId(operationContext, incidentUrn, listedIncidents, summary, eventRunId);
+            : summaryRunId(operationContext, incidentUrn, summary, eventRunId);
     updateIncidentSummary(operationContext, entityUrn, summary, runId);
   }
 
   /**
    * The run to write a summary under after an incident from {@code eventRunId} changed it. The
-   * summary belongs to that run only while every other incident it lists, or listed before this
-   * change, was last written by the same run. A summary that also lists a user's or another run's
-   * incident is written with no run, so rolling the run back keeps the entity those incidents point
-   * at. A failed read also falls back to no run, which keeps the entity.
+   * summary belongs to that run only while every other incident it lists was last written by the
+   * same run, and while neither list is at the history limit. A summary that also lists a user's or
+   * another run's incident is written with no run, so rolling the run back keeps the entity those
+   * incidents point at. A failed read also falls back to no run, which keeps the entity.
    */
   @Nullable
   private String summaryRunId(
       @Nonnull OperationContext operationContext,
       @Nonnull final Urn incidentUrn,
-      @Nonnull final Set<Urn> listedBefore,
       @Nonnull final IncidentsSummary summary,
       @Nullable final String eventRunId) {
     if (eventRunId == null) {
       return null;
     }
+    // A list at the history limit may have dropped its oldest incidents, now or on an earlier
+    // write, and a dropped incident still points at the entity without being listed. Its writer
+    // cannot be known, so such a summary is never owned by a run.
+    if (summary.getActiveIncidentDetails().size() >= maxIncidentHistory
+        || summary.getResolvedIncidentDetails().size() >= maxIncidentHistory) {
+      return null;
+    }
     final Set<Urn> otherIncidents =
-        Stream.concat(listedBefore.stream(), listedIncidents(summary).stream())
+        listedIncidents(summary).stream()
             .filter(urn -> !incidentUrn.equals(urn))
             .collect(Collectors.toSet());
     if (otherIncidents.isEmpty()) {
