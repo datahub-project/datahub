@@ -8,6 +8,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.template.DataTemplateUtil;
@@ -38,6 +39,21 @@ public class UnknownFieldMergerTest {
                   + "[{\"name\":\"x\",\"type\":\"string\"}]},"
                   + "{\"type\":\"record\",\"name\":\"Second\",\"fields\":"
                   + "[{\"name\":\"y\",\"type\":\"string\"}]}]}]}");
+
+  // Maps, arrays of plain values, arrays of unions and arrays of maps, all over records.
+  private static final RecordDataSchema COLLECTIONS =
+      (RecordDataSchema)
+          DataTemplateUtil.parseSchema(
+              "{\"type\":\"record\",\"name\":\"Collections\",\"namespace\":\"test\",\"fields\":["
+                  + "{\"name\":\"byKey\",\"type\":{\"type\":\"map\",\"values\":"
+                  + "{\"type\":\"record\",\"name\":\"First\",\"fields\":"
+                  + "[{\"name\":\"x\",\"type\":\"string\"}]}}},"
+                  + "{\"name\":\"tags\",\"type\":{\"type\":\"array\",\"items\":\"string\"}},"
+                  + "{\"name\":\"members\",\"type\":{\"type\":\"array\",\"items\":[\"First\","
+                  + "{\"type\":\"record\",\"name\":\"Second\",\"fields\":"
+                  + "[{\"name\":\"y\",\"type\":\"string\"}]}]}},"
+                  + "{\"name\":\"maps\",\"type\":{\"type\":\"array\",\"items\":"
+                  + "{\"type\":\"map\",\"values\":\"First\"}}}]}");
 
   @Test
   public void testTopLevelUnknownFieldKept() {
@@ -157,6 +173,67 @@ public class UnknownFieldMergerTest {
     assertEquals(request.data().size(), 1);
   }
 
+  @Test
+  public void testMapValueKeepsUnknownFieldsOnlyUnderItsKey() {
+    RecordTemplate stored =
+        collections(
+            map("kept", first("a", "n"), "removed", first("b", "n")), list(), list(), list());
+    DataMap keptValue = first("a2", null);
+    DataMap addedValue = first("c", null);
+    RecordTemplate request =
+        collections(map("kept", keptValue, "added", addedValue), list(), list(), list());
+
+    int kept = UnknownFieldMerger.merge(request, stored);
+
+    assertEquals(kept, 1);
+    assertEquals(keptValue.get("fromN"), "n");
+    assertEquals(keptValue.get("x"), "a2");
+    assertNull(addedValue.get("fromN"));
+    assertNull(((DataMap) request.data().get("byKey")).get("removed"));
+  }
+
+  @Test
+  public void testArraysOfUnionsAndMapsMatchedByKnownContent() {
+    RecordTemplate stored =
+        collections(
+            map(),
+            list("t"),
+            list(union("test.First", first("a", "n"))),
+            list(map("k", first("a", "n"))));
+    DataMap unionMember = first("a", null);
+    DataMap mapValue = first("a", null);
+    RecordTemplate request =
+        collections(
+            map(),
+            list("t", "t2"),
+            list(
+                union("test.Second", new DataMap(java.util.Map.of("y", "b"))),
+                union("test.First", unionMember)),
+            list(map("k", mapValue)));
+
+    int kept = UnknownFieldMerger.merge(request, stored);
+
+    assertEquals(kept, 2);
+    assertEquals(unionMember.get("fromN"), "n");
+    assertEquals(mapValue.get("fromN"), "n");
+    assertEquals(request.data().get("tags"), list("t", "t2"));
+  }
+
+  @Test
+  public void testStoredWithoutUnknownFieldsLeavesRequestAsIs() throws Exception {
+    RecordTemplate stored =
+        collections(
+            map("k", first("a", null)),
+            list("t"),
+            list(union("test.First", first("a", null))),
+            list(map("k", first("a", null))));
+    RecordTemplate request = collections(map("k", first("b", null)), list(), list(), list());
+    DataMap before = request.data().copy();
+
+    assertEquals(UnknownFieldMerger.merge(request, stored), 0);
+    assertEquals(request.data(), before);
+  }
+
   private static StructuredPropertyDefinition definition() {
     return new StructuredPropertyDefinition()
         .setQualifiedName("test")
@@ -180,5 +257,47 @@ public class UnknownFieldMergerTest {
     DataMap data = new DataMap();
     data.put("u", union);
     return new RecordTemplate(data, UNION_HOLDER) {};
+  }
+
+  private static RecordTemplate collections(
+      DataMap byKey, DataList tags, DataList members, DataList maps) {
+    DataMap data = new DataMap();
+    data.put("byKey", byKey);
+    data.put("tags", tags);
+    data.put("members", members);
+    data.put("maps", maps);
+    return new RecordTemplate(data, COLLECTIONS) {};
+  }
+
+  /** A {@code First} record; {@code fromN}, if not null, is a field this schema doesn't define. */
+  private static DataMap first(String x, String fromN) {
+    DataMap record = new DataMap();
+    record.put("x", x);
+    if (fromN != null) {
+      record.put("fromN", fromN);
+    }
+    return record;
+  }
+
+  private static DataMap union(String member, DataMap value) {
+    DataMap union = new DataMap();
+    union.put(member, value);
+    return union;
+  }
+
+  private static DataMap map(Object... keysAndValues) {
+    DataMap map = new DataMap();
+    for (int i = 0; i < keysAndValues.length; i += 2) {
+      map.put((String) keysAndValues[i], keysAndValues[i + 1]);
+    }
+    return map;
+  }
+
+  private static DataList list(Object... values) {
+    DataList list = new DataList();
+    for (Object value : values) {
+      list.add(value);
+    }
+    return list;
   }
 }
