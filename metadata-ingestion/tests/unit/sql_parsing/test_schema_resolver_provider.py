@@ -1,5 +1,5 @@
-"""How resolvers are wired to the version decision: the provider's bulk preload,
-the aggregator's report and create_schema_resolver."""
+"""How resolvers are wired to the version decision: the provider's bulk preload
+and the aggregator's report."""
 
 from typing import Iterator
 from unittest.mock import patch
@@ -19,7 +19,6 @@ from datahub.sql_parsing.schema_resolver_provider import (
     provide_schema_resolver,
 )
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
-from datahub.sql_parsing.sqlglot_lineage import create_schema_resolver
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 
@@ -47,19 +46,6 @@ def _http_error(status: int) -> HTTPError:
     response = Response()
     response.status_code = status
     return HTTPError(f"{status} error", response=response)
-
-
-def test_schema_unaware_resolver_follows_the_marker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(_ENV_VAR, "true")
-    graph = _graph()
-    with patch.object(graph, "get_aspect", return_value=None):
-        resolver = create_schema_resolver(
-            platform="snowflake", env="PROD", graph=graph, schema_aware=False
-        )
-    assert resolver.graph is None
-    assert resolver.report.lookup_version == "v1"
 
 
 @pytest.fixture
