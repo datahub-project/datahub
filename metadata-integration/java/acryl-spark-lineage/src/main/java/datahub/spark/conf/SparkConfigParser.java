@@ -174,7 +174,10 @@ public class SparkConfigParser {
     DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder builder =
         DatahubOpenlineageConfig.builder();
     builder.platformInstanceRegistry(platformInstanceRegistry);
-    builder.envExplicit(sparkConfig.hasPath(DATASET_ENV_KEY));
+    // An env that falls back to PROD is a default, not the user's choice.
+    builder.envExplicit(
+        sparkConfig.hasPath(DATASET_ENV_KEY)
+            && FabricTypeNames.canonical(sparkConfig.getString(DATASET_ENV_KEY)).isPresent());
     builder.isSpark(true);
     builder.filePartitionRegexpPattern(
         SparkConfigParser.getFilePartitionRegexpPattern(sparkConfig));
