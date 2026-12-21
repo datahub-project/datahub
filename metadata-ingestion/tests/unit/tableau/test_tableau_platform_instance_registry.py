@@ -436,9 +436,11 @@ def test_unreadable_initial_sql_server_keeps_the_configured_lineage(
     assert [u.dataset for u in result.upstreams] == [
         "urn:li:dataset:(urn:li:dataPlatform:postgres,catalog.public.orders,PROD)"
     ]
+    # The upstream keeps the recipe's instance, which is not a problem with the run.
     assert any(
-        w.title == "Unreadable database server address" for w in source.report.warnings
+        i.title == "Unreadable database server address" for i in source.report.infos
     )
+    assert not source.report.warnings
 
 
 def _server_with_an_unreadable_address(**kwargs: Any) -> Iterator[Dict[str, Any]]:
@@ -457,9 +459,11 @@ def test_unreadable_server_address_does_not_stop_the_server_read(
         source._populate_database_server_hostname_map_for_registry()
 
     assert source.database_server_address_map == {"pg-reporting": "db.example.com:5440"}
+    # The upstream keeps the recipe's instance, which is not a problem with the run.
     assert any(
-        w.title == "Unreadable database server address" for w in source.report.warnings
+        i.title == "Unreadable database server address" for i in source.report.infos
     )
+    assert not source.report.warnings
 
 
 def test_unreadable_server_address_without_the_registry_is_not_reported(
@@ -760,17 +764,17 @@ def test_unreadable_address_with_credentials_stays_out_of_the_report(
     with mock.patch.object(source, "get_connection_objects", side_effect=servers):
         source._populate_database_server_hostname_map_for_registry()
 
-    # The report merges the two warnings under one title, one context each.
-    [warning] = [
-        w
-        for w in source.report.warnings
-        if w.title == "Unreadable database server address"
+    # The report merges the two notes under one title, one context each.
+    [note] = [
+        i
+        for i in source.report.infos
+        if i.title == "Unreadable database server address"
     ]
-    assert list(warning.context) == [
+    assert list(note.context) == [
         "datasource=urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
         "database_server_id=pg-broken",
     ]
-    reported = repr(list(source.report.warnings))
+    reported = repr(list(source.report.infos) + list(source.report.warnings))
     assert "hunter2" not in reported
     assert "svc_user" not in reported
 

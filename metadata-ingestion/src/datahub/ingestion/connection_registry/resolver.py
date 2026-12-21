@@ -10,7 +10,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
+    AbstractSet,
     Dict,
+    FrozenSet,
     Optional,
     Sequence,
     Set,
@@ -43,6 +45,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _Env = TypeVar("_Env", str, Optional[str])
+
+
+# Claims consumers (Tableau, LookML) never look up: they resolve the database servers
+# their dashboards and views read. Dropped so a registry holding only these does not
+# make a consumer run the queries resolution needs.
+_NOT_DATABASE_SERVERS: FrozenSet[str] = frozenset(
+    {"kafka", "glue", "s3", "gcs", "abs", "hdfs"}
+)
 
 
 @dataclass(frozen=True)
@@ -212,7 +222,16 @@ class PlatformInstanceResolver:
             registry_overrides_config=config.registry_overrides_config,
             source_report=source_report,
         )
+        resolver._drop_platforms(_NOT_DATABASE_SERVERS)
         return resolver if resolver.has_claims else None
+
+    def _drop_platforms(self, platforms: AbstractSet[str]) -> None:
+        self._entries = {
+            k: v for k, v in self._entries.items() if k[0] not in platforms
+        }
+        self._conflicted = {
+            k: v for k, v in self._conflicted.items() if k[0] not in platforms
+        }
 
     @classmethod
     def from_snapshot(
