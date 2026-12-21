@@ -39,11 +39,13 @@ def build_kafka_connection_claims(
     altered = _seed_resolution_settings(settings)
     if altered:
         # The client may connect to another name for a seed, or skip one it can't
-        # resolve, so only the brokers the cluster advertises are claimed.
-        report.claims_incomplete = (
-            f"The consumer sets {altered}, so it may not connect to the bootstrap "
-            "entries as written: they were not claimed and no claim was released."
-        )
+        # resolve, so only the brokers the cluster advertises are claimed. The setting
+        # holds on every run, so the run is still complete: marking it incomplete would
+        # stop this recipe from ever releasing a broker that left the cluster.
+        for entry in seeds:
+            entry = entry.strip(" ")
+            if entry:
+                report.addresses_not_claimed.append(f"kafka://{entry}")
         seeds = []
     for entry in seeds:
         # librdkafka skips spaces between entries and empty entries.

@@ -3,6 +3,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from snowflake.connector.errors import ProgrammingError
+
 from datahub.ingestion.connection_registry.claim_report import (
     ConnectionClaimReport,
 )
@@ -15,7 +17,10 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
 )
 from datahub.ingestion.source.snowflake.snowflake_config import SnowflakeV2Config
-from datahub.ingestion.source.snowflake.snowflake_connection import SnowflakeConnection
+from datahub.ingestion.source.snowflake.snowflake_connection import (
+    SnowflakeConnection,
+    SnowflakePermissionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +48,20 @@ class _AccountIdentity:
     hosts: List[str] = field(default_factory=list)
 
 
+def _fails_every_run(error: Exception) -> bool:
+    """A missing privilege or a function the account does not have fails the same way
+    on every run. Such a run is still complete: marking it incomplete would stop the
+    recipe from ever releasing an alias it no longer connects with. Anything else, such
+    as a dropped connection, may succeed next time."""
+    return isinstance(error, (SnowflakePermissionError, ProgrammingError))
+
+
 def _read_account_identity(
     connection: SnowflakeConnection, report: ConnectionClaimReport
 ) -> _AccountIdentity:
-    """A read that fails leaves the claim set short of some account identifiers, so
-    the run is marked incomplete and retires nothing it did not present."""
+    """A read that fails leaves the claim set short of some account identifiers. Unless
+    it fails the same way every run, the run is marked incomplete and retires nothing
+    it did not present."""
     identity = _AccountIdentity()
     problems: List[str] = []
     try:
@@ -60,10 +74,11 @@ def _read_account_identity(
         # Older accounts and some roles cannot call the organization functions. The
         # claim still goes ahead for the account id the recipe connects with.
         logger.info(f"Could not read the Snowflake account identity: {e}")
-        problems.append(
-            "Could not read the account identity (CURRENT_ORGANIZATION_NAME, "
-            f"CURRENT_ACCOUNT_NAME): {e}"
-        )
+        if not _fails_every_run(e):
+            problems.append(
+                "Could not read the account identity (CURRENT_ORGANIZATION_NAME, "
+                f"CURRENT_ACCOUNT_NAME): {e}"
+            )
     try:
         for row in connection.query(_ALLOWLIST_QUERY):
             entries: List[Dict[str, object]] = json.loads(row["ALLOWLIST"])
@@ -74,7 +89,8 @@ def _read_account_identity(
             ]
     except Exception as e:
         logger.info(f"Could not read the Snowflake account hosts: {e}")
-        problems.append(f"Could not read SYSTEM$ALLOWLIST: {e}")
+        if not _fails_every_run(e):
+            problems.append(f"Could not read SYSTEM$ALLOWLIST: {e}")
     if problems:
         report.claims_incomplete = " ".join(problems)
     return identity

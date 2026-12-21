@@ -470,7 +470,10 @@ def test_kafka_claims_no_seed_when_the_client_resolves_seeds_differently(
     claims = build_kafka_connection_claims(config, metadata, report)
 
     assert [c.key.namespace for c in claims] == ["kafka://b1.internal:9092"]
-    assert report.claims_incomplete is not None
+    # The setting holds on every run, so the run is complete: marking it incomplete
+    # would stop this recipe from ever releasing a broker that left the cluster.
+    assert report.claims_incomplete is None
+    assert list(report.addresses_not_claimed) == ["kafka://seed.internal:9092"]
 
 
 def test_kafka_claims_seeds_with_the_default_resolution_settings() -> None:
