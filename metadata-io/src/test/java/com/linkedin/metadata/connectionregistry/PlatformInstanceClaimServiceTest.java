@@ -27,6 +27,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
@@ -948,6 +949,58 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
     assertTrue(result.released().isEmpty());
     assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-prod", "sf-usage"));
+  }
+
+  @Test
+  public void testReleasingTheLastHolderHandsTheClaimToTheRecipesThatDisagreed() {
+    // A wrong recipe claimed first and was deleted; the right ones were listed as disagreeing.
+    ClaimIntent wrong = intent(ClaimFixtures.NAMESPACE, "wrong");
+    ClaimIntent right = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("deleted", true, wrong);
+    run("sf-prod", true, right);
+    run("sf-usage", true, right);
+    List<Urn> connection = List.of(right.connectionUrn());
+
+    RunResult planned = service.releasePipeline(CALLER, ANYONE, "deleted", connection, true);
+    RunResult result = service.releasePipeline(CALLER, ANYONE, "deleted", connection, false);
+
+    DataPlatformConnectionInfo claim = stored.get(right.connectionUrn());
+    assertEquals(claim.getInstance(), right.instance());
+    assertEquals(claim.getState(), DataPlatformConnectionClaimState.ACTIVE);
+    assertEquals(holders(claim), List.of("sf-prod", "sf-usage"));
+    assertTrue(claim.isEstablished());
+    assertEquals(namespaces(result.released()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(namespaces(planned.released()), namespaces(result.released()));
+  }
+
+  @Test
+  public void testARunThatStopsPresentingAServerLeavesTheClaimRetired() {
+    // Unlike an operator's release, a run may miss a server for one day: consumers keep the
+    // instance they resolve until the recipe that disagrees runs again.
+    run("first", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    run("second", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
+    refreshCache();
+
+    run("first", true);
+
+    DataPlatformConnectionInfo claim =
+        stored.get(intent(ClaimFixtures.NAMESPACE, "prod_a").connectionUrn());
+    assertEquals(claim.getState(), DataPlatformConnectionClaimState.RETIRED);
+    assertEquals(claim.getInstance(), intent(ClaimFixtures.NAMESPACE, "prod_a").instance());
+  }
+
+  @Test
+  public void testReleasingTheLastHolderPicksNoWinnerAmongRecipesThatDisagree() {
+    ClaimIntent wrong = intent(ClaimFixtures.NAMESPACE, "wrong");
+    run("deleted", true, wrong);
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    run("sf-usage", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
+
+    RunResult result =
+        service.releasePipeline(CALLER, ANYONE, "deleted", List.of(wrong.connectionUrn()), false);
+
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(stored.get(wrong.connectionUrn()).getInstance(), wrong.instance());
   }
 
   @Test
