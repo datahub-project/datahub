@@ -99,8 +99,6 @@ from datahub.utilities.file_backed_collections import FileBackedDict
 logger: logging.Logger = logging.getLogger(__name__)
 
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
-# Spark reads may name globs; the Files API takes paths literally.
-_GLOB_CHARS = ("*", "?", "[")
 _PATH_KIND_UNKNOWN_TITLE = "Could not tell a volume lineage path's kind"
 _PATH_KIND_UNKNOWN_MESSAGE = (
     "The Files API did not say whether a volume path read by a table is a file "
@@ -763,9 +761,7 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
 
     def volume_path_is_directory(self, path: str) -> Optional[bool]:
         """True for a folder, False for a file, None when the Files API cannot
-        say: a glob, a path gone since the read, or a failed call."""
-        if any(char in path for char in _GLOB_CHARS):
-            return None
+        say: a path gone since the read, or a failed call."""
         try:
             self._files_api.get_directory_metadata(directory_path=path)
             return True

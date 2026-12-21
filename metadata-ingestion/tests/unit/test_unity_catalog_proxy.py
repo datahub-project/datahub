@@ -1847,13 +1847,6 @@ signature:
         assert bool(proxy.report.warnings) is warned
 
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
-    def test_volume_glob_path_is_not_looked_up(self, mock_workspace_client):
-        proxy = self._files_proxy(mock_workspace_client, {})
-        proxy._files_api.get_directory_metadata = MagicMock()  # type: ignore[assignment]
-        assert proxy.volume_path_is_directory("/Volumes/c/s/landing/raw/*") is None
-        proxy._files_api.get_directory_metadata.assert_not_called()
-
-    @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_download_volume_file_error_propagates(self, mock_workspace_client):
         proxy = self._files_proxy(mock_workspace_client, {})
         proxy._files_api.download = MagicMock(  # type: ignore[assignment]

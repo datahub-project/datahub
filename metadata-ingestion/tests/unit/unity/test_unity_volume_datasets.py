@@ -598,6 +598,49 @@ def test_lineage_path_kind_is_looked_up_once() -> None:
     assert lookup.call_count == 1
 
 
+_FIXED_SPEC = {"include": f"{ROOT}/raw/{{table}}/*/*.parquet"}
+
+
+@pytest.mark.parametrize(
+    "spec, path, expected_table",
+    [
+        # A file above a fixed-depth include's file level.
+        (_FIXED_SPEC, f"{ROOT}/raw/orders.parquet", None),
+        (_FIXED_SPEC, f"{ROOT}/raw/orders/2025", f"{ROOT}/raw/orders"),
+        (_FIXED_SPEC, f"{ROOT}/raw/orders/2025.01", f"{ROOT}/raw/orders"),
+    ],
+)
+def test_guessed_lineage_path_kind_follows_its_name(
+    spec: dict, path: str, expected_table: Optional[str]
+) -> None:
+    source = _source(volume_path_specs=[spec])
+    source.unity_catalog_api_proxy.volume_path_is_directory = MagicMock(  # type: ignore[method-assign]
+        return_value=None
+    )
+    expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
+    assert source._resolve_volume_lineage_path(path) == expected
+
+
+@pytest.mark.parametrize(
+    "path, expected_table",
+    [
+        (f"{ROOT}/raw/orders/*", f"{ROOT}/raw/orders"),
+        (f"{ROOT}/raw/orders/2025/*.json", f"{ROOT}/raw/orders"),
+        (f"{ROOT}/raw/*", None),
+        (f"{ROOT}/raw/*/2025", None),
+    ],
+)
+def test_glob_lineage_path_folds_only_below_the_table(
+    path: str, expected_table: Optional[str]
+) -> None:
+    source = _source(volume_path_specs=[_RECURSIVE_SPEC])
+    lookup = MagicMock(return_value=None)
+    source.unity_catalog_api_proxy.volume_path_is_directory = lookup  # type: ignore[method-assign]
+    expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
+    assert source._resolve_volume_lineage_path(path) == expected
+    lookup.assert_not_called()
+
+
 def test_guessed_lineage_path_is_counted_once() -> None:
     source = _source(
         volume_path_specs=[

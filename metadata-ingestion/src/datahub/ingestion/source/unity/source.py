@@ -161,6 +161,7 @@ from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.ingestion.source.unity.volume_datasets import (
     VolumeDataset,
     VolumeFileFormat,
+    has_glob,
     infer_volume_file_schema,
     lineage_path_is_file,
     spec_may_hold,
@@ -1894,19 +1895,23 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 continue
             else:
                 table_path = spec.fold_dir_to_table(normalized).table_path
-                if table_path is not None and self._volume_lineage_path_is_file(
-                    spec, normalized
+                if (
+                    table_path is not None
+                    and not has_glob(normalized)
+                    and self._volume_lineage_path_is_file(normalized)
                 ):
                     # A file the spec does not ingest; its folder may hold no
                     # dataset, so no lineage rather than a dangling urn.
                     continue
-            if table_path is None:
+            if table_path is None or has_glob(table_path):
+                # A glob at or above the table segment names no one dataset;
+                # below it, the read is of that table's files.
                 continue
             urn = self.gen_volume_dataset_urn(table_path)
             return urn if urn_encoded_length(urn) <= MAX_URN_BYTES else None
         return None
 
-    def _volume_lineage_path_is_file(self, spec: PathSpec, path: str) -> bool:
+    def _volume_lineage_path_is_file(self, path: str) -> bool:
         """Whether a lineage path names a file. Databricks reports reads of
         both, and a name cannot tell them apart (Spark writes folders named
         `orders.parquet`), so the Files API is asked, once per path."""
@@ -1917,7 +1922,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.num_external_upstreams_volume_kind_guessed += 1
         is_directory = self._volume_path_is_directory[path]
         if is_directory is None:
-            return lineage_path_is_file(spec, path)
+            return lineage_path_is_file(path)
         return not is_directory
 
     def _get_domain_aspect(self, dataset_name: str) -> Optional[DomainsClass]:

@@ -42,21 +42,22 @@ def spec_may_hold(spec: PathSpec, directory: str) -> bool:
 # matches whatever file sits there.
 _EXCLUDE_PROBE = "\x00"
 
+_GLOB_CHARS = ("*", "?", "[")
 
-def lineage_path_is_file(spec: PathSpec, path: str) -> bool:
+
+def has_glob(path: str) -> bool:
+    """Spark reads may name globs, which the Files API takes literally."""
+    return any(char in path for char in _GLOB_CHARS)
+
+
+def lineage_path_is_file(path: str) -> bool:
     """Best guess at whether a lineage path names a file, for when the Files
     API cannot say. Errs towards a file, which drops the upstream, over a
-    folder, which could point it at a dataset that was never emitted.
-
-    An include of fixed depth places files at its last segment, so depth
-    decides. Under an open-ended include (`**`, or ending in `{table}`) a last
-    segment with a non-numeric extension is taken as a file; `2025.01` stays a
-    folder."""
-    include = "/".join(filter(None, spec.include.split("/")))
-    parts = list(filter(None, path.split("/")))
-    if "**" not in include and not include.endswith("{table}"):
-        return len(parts) >= len(include.split("/"))
-    stem, dot, extension = parts[-1].rpartition(".")
+    folder, which could point it at a dataset that was never emitted: a last
+    segment with a non-numeric extension is a file, so `2025.01` stays a
+    folder. Depth adds nothing: spec_may_hold already rejects paths at a
+    fixed-depth include's file level."""
+    stem, dot, extension = path.rstrip("/").rsplit("/", 1)[-1].rpartition(".")
     return bool(dot and stem) and not extension.isdigit()
 
 
