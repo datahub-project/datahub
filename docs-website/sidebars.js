@@ -190,6 +190,12 @@ module.exports = {
               id: "docs/features/feature-guides/search-access-controls",
               className: "saasOnly",
             },
+            {
+              label: "Search Configuration",
+              type: "doc",
+              id: "docs/features/feature-guides/search-configuration",
+              className: "saasOnly",
+            },
           ],
         },
         {
@@ -1885,7 +1891,11 @@ module.exports = {
       ],
     },
     {
-      "Release History": ["releases", "docs/how/breaking-changes"],
+      "Release History": [
+        // generateDocsDir.ts does not emit releases.md when DOCS_SKIP_RELEASES is set.
+        ...(process.env.DOCS_SKIP_RELEASES === "true" ? [] : ["releases"]),
+        "docs/how/breaking-changes",
+      ],
     },
     {
       type: "doc",

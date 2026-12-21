@@ -3614,6 +3614,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             compatibility=self.config.schema_assertion_compatibility,
             classification_terms=self.config.classification_glossary_term_mapping,
             column_paths=column_paths,
+            tag_prefix=self.config.tag_prefix,
         )
         if schema_assertion_urn is not None:
             self.report.schema_assertions_emitted += 1

@@ -58,6 +58,9 @@ class DatasetSubTypes(StrEnum):
     CONNECTION = "Connection"
     SEMANTIC_MODEL = "Semantic Model"
     SEMANTIC_MODEL_DATASET = "Semantic Model Dataset"
+    # A load-enabled query of a Power BI Dataflow Gen2; the dataflow itself is
+    # a container with BIContainerSubTypes.POWERBI_DATAFLOW.
+    POWERBI_DATAFLOW_ENTITY = "Dataflow Entity"
     SNOWFLAKE_STAGE_DATA = "Snowflake Stage Data"
     SAP_HANA_CALCULATION_VIEW = "Calculation View"
     SAP_ANALYTICAL_MODEL = "Analytic Model"
@@ -67,6 +70,8 @@ class DatasetSubTypes(StrEnum):
     METRIC_VIEW = "Metric View"
     DATABRICKS_VOLUME_DATA = "Volume Data"
     CUBE = "Cube"
+    # Analysis Services table populated by a DAX expression, not an upstream load.
+    CALCULATED_TABLE = "Calculated Table"
     # Langfuse
     LANGFUSE_PROMPT = "Langfuse Prompt"
 
@@ -126,6 +131,8 @@ class DatasetContainerSubTypes(StrEnum):
     PINECONE_NAMESPACE = "Pinecone Namespace"
     # Cube
     CUBE_DEPLOYMENT = "Cube Deployment"
+    # Azure Analysis Services
+    ANALYSIS_SERVICES_SERVER = "Analysis Services Server"
 
 
 class BIContainerSubTypes(StrEnum):
@@ -140,6 +147,7 @@ class BIContainerSubTypes(StrEnum):
     POWERBI_WORKSPACE = "Workspace"
     POWERBI_DATASET = "Semantic Model"
     POWERBI_DATASET_TABLE = "Table"
+    POWERBI_DATAFLOW = "Dataflow"
     QLIK_SPACE = "Qlik Space"
     QLIK_APP = "Qlik App"
     SIGMA_WORKSPACE = "Sigma Workspace"
@@ -195,6 +203,7 @@ class BIAssetSubTypes(StrEnum):
     # PowerBI
     POWERBI_TILE = "PowerBI Tile"
     POWERBI_PAGE = "PowerBI Page"
+    POWERBI_VISUAL = "PowerBI Visual"
     POWERBI_APP = "App"
     # Qlik Sense, in Qlik's own terms: an app as a lineage node (its container
     # is the "Qlik App"), and a sheet of an app.

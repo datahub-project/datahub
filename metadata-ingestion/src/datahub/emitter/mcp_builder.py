@@ -151,26 +151,6 @@ class ExperimentKey(ContainerKey):
     id: str
 
 
-class MetastoreKey(ContainerKey):
-    metastore: str
-
-
-class CatalogKeyWithMetastore(MetastoreKey):
-    catalog: str
-
-
-class UnitySchemaKeyWithMetastore(CatalogKeyWithMetastore):
-    unity_schema: str
-
-
-class UnityVolumeKeyWithMetastore(UnitySchemaKeyWithMetastore):
-    volume: str
-
-
-class UnityVolumeFolderKeyWithMetastore(UnityVolumeKeyWithMetastore):
-    folder_path: str
-
-
 class CatalogKey(ContainerKey):
     catalog: str
 

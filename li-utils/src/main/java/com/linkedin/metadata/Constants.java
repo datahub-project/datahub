@@ -4,7 +4,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
 /** Static class containing commonly-used constants across DataHub services. */
 public class Constants {
@@ -174,6 +173,7 @@ public class Constants {
   public static final Urn DEFAULT_OWNERSHIP_TYPE_URN =
       UrnUtils.getUrn("urn:li:ownershipType:__system__none");
   public static final String STRUCTURED_PROPERTY_ENTITY_NAME = "structuredProperty";
+  public static final String RELATIONSHIP_TYPE_ENTITY_NAME = "relationshipType";
   public static final String CUSTOM_FABRIC_TYPE_ENTITY_NAME = "customFabricType";
   public static final String DATA_TYPE_ENTITY_NAME = "dataType";
   public static final String ENTITY_TYPE_ENTITY_NAME = "entityType";
@@ -486,6 +486,10 @@ public class Constants {
   public static final String STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME =
       "structuredPropertySettings";
 
+  // Relationship Type
+  public static final String RELATIONSHIP_TYPE_KEY_ASPECT_NAME = "relationshipTypeKey";
+  public static final String RELATIONSHIP_TYPE_INFO_ASPECT_NAME = "relationshipTypeInfo";
+
   // Form
   public static final String FORM_INFO_ASPECT_NAME = "formInfo";
   public static final String FORM_KEY_ASPECT_NAME = "formKey";
@@ -612,22 +616,6 @@ public class Constants {
       "urn:li:searchTemplate:structuredExact";
   public static final String SEARCH_TEMPLATE_IDENTITY_URN = "urn:li:searchTemplate:identity";
   public static final String SEARCH_TEMPLATE_SEARCH_URN = "urn:li:searchTemplate:search";
-  public static final String SEARCH_TEMPLATE_AUTOCOMPLETE_URN =
-      "urn:li:searchTemplate:autocomplete";
-  public static final Set<String> SEARCH_TEMPLATE_SYSTEM_IDS =
-      Set.of(
-          "fulltext",
-          "light",
-          "list",
-          "listUrn",
-          "structured",
-          "exact",
-          "structuredExact",
-          "identity",
-          "search",
-          "searchLight",
-          "autocomplete",
-          "semantic");
 
   // Module
   public static final String DATAHUB_PAGE_MODULE_ENTITY_NAME = "dataHubPageModule";

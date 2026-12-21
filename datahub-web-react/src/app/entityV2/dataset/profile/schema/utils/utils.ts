@@ -64,6 +64,22 @@ export function getParentPath(fieldPath: string): string | null {
     return null;
 }
 
+// Counts for the schema the table shows by default: the value schema, or the key schema when there
+// is no value schema. `topLevel` is the table's top-level rows (nested struct/array members are rows
+// under their parent); `total` also counts every nested member.
+export function countSchemaFields(fields: Array<SchemaField>): { topLevel: number; total: number } {
+    const hasValueSchema = fields.some((f) => f.fieldPath.indexOf(KEY_SCHEMA_PREFIX) === -1);
+    const shownFields = fields.filter((f) => filterKeyFieldPath(!hasValueSchema, f));
+    return {
+        topLevel: groupByFieldPath(shownFields, { showKeySchema: undefined }).length,
+        total: shownFields.length,
+    };
+}
+
+export function countTopLevelFields(fields: Array<SchemaField>): number {
+    return countSchemaFields(fields).topLevel;
+}
+
 // group schema fields by fieldPath and grouping for hierarchy in schema table
 export function groupByFieldPath(
     schemaRows?: Array<SchemaField>,

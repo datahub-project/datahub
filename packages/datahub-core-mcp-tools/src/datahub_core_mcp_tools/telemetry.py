@@ -310,6 +310,12 @@ class BackgroundDispatcher:
 _background = BackgroundDispatcher()
 
 
+def run_in_background(task: Callable[[], None]) -> None:
+    """Queue ``task`` on the telemetry thread, which runs it before any event
+    queued after it. Dropped, like an event, when the queue is full."""
+    _background(task)
+
+
 def flush_telemetry(timeout_seconds: float = 2.0) -> None:
     """Send the product telemetry still queued, for a process about to exit."""
     _background.close(timeout_seconds)
@@ -373,6 +379,19 @@ def _server_properties(
         }
 
 
+def _server_id_property(
+    server_id: Optional[Callable[[], Optional[str]]],
+) -> Properties:
+    if server_id is None:
+        return {}
+    try:
+        value = server_id()
+    except Exception:
+        logger.opt(exception=True).debug("Could not read the GMS telemetry id")
+        return {}
+    return {"server_id": value} if value else {}
+
+
 def tool_call_properties(call: ToolCall) -> dict[str, Any]:
     """The legacy server's event properties, minus the error message."""
     properties: dict[str, Any] = {
@@ -404,6 +423,10 @@ class TelemetryPing:
             its request (e.g. how the caller authenticated). Must be quick.
         server_info: The connected GMS, read on the background thread for the
             ``server_*`` properties.
+        server_id: GMS's anonymous telemetry id, read on the background thread
+            for ``server_id``. Without it, or while it returns None, the event
+            keeps the SDK's own ``server_id``: that of the client the SDK was
+            set up with (``DataHubClient.from_env``), else "n/a".
         ping: Sends one event; the SDK's telemetry by default.
         dispatch: Runs a send off the request path; a bounded background queue
             by default.
@@ -415,12 +438,14 @@ class TelemetryPing:
         deployment: str,
         request_properties: Optional[Callable[[], Properties]] = None,
         server_info: Optional[Callable[[], GmsServerInfo]] = None,
+        server_id: Optional[Callable[[], Optional[str]]] = None,
         ping: Ping = sdk_ping,
         dispatch: Dispatch = _background,
     ) -> None:
         self._deployment = deployment
         self._request_properties = request_properties
         self._server_info = server_info
+        self._server_id = server_id
         self._ping = ping
         self._dispatch = dispatch
         self._enabled = _enabled_check(ping)
@@ -439,10 +464,17 @@ class TelemetryPing:
             **extra,
             "deployment": self._deployment,
         }
-        ping, server_info = self._ping, self._server_info
+        ping, server_info, server_id = self._ping, self._server_info, self._server_id
 
         def send() -> None:
-            ping(TOOL_CALL_EVENT, {**_server_properties(server_info), **properties})
+            ping(
+                TOOL_CALL_EVENT,
+                {
+                    **_server_properties(server_info),
+                    **_server_id_property(server_id),
+                    **properties,
+                },
+            )
 
         self._dispatch(send)
 
@@ -456,6 +488,7 @@ class TelemetryMiddleware(ToolCallRecorder):
         deployment: str,
         request_properties: Optional[Callable[[], Properties]] = None,
         server_info: Optional[Callable[[], GmsServerInfo]] = None,
+        server_id: Optional[Callable[[], Optional[str]]] = None,
         ping: Ping = sdk_ping,
         dispatch: Dispatch = _background,
     ) -> None:
@@ -465,6 +498,7 @@ class TelemetryMiddleware(ToolCallRecorder):
                     deployment=deployment,
                     request_properties=request_properties,
                     server_info=server_info,
+                    server_id=server_id,
                     ping=ping,
                     dispatch=dispatch,
                 )

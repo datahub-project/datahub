@@ -637,6 +637,23 @@
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
     "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:databricks"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-volumes-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-volumes-test-pipeline"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,/Volumes/quickstart_catalog/quickstart_schema/landing/raw/orders,PROD)",
+    "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {
         "json": {

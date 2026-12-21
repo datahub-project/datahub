@@ -5,6 +5,7 @@ import { useLocation } from 'react-router';
 import { useUserContext } from '@app/context/useUserContext';
 import { useSelectedSortOption } from '@app/search/context/SearchContext';
 import useSortInput from '@app/searchV2/sorting/useSortInput';
+import useSearchTemplateOverride from '@app/searchV2/useSearchTemplateOverride';
 import { ENTITY_FILTER_NAME, UnionType } from '@app/searchV2/utils/constants';
 import { generateOrFilters } from '@app/searchV2/utils/generateOrFilters';
 import useFilters from '@app/searchV2/utils/useFilters';
@@ -14,6 +15,7 @@ import { EntityType, FacetFilterInput } from '@types';
 export default function useGetSearchQueryInputs(excludedFilterFields?: Array<string>) {
     const userContext = useUserContext();
     const location = useLocation();
+    const { searchTemplate, searchTemplateReady } = useSearchTemplateOverride();
 
     const params = useMemo(() => QueryString.parse(location.search, { arrayFormat: 'comma' }), [location.search]);
     const query: string = decodeURIComponent(params.query ? (params.query as string) : '');
@@ -38,5 +40,16 @@ export default function useGetSearchQueryInputs(excludedFilterFields?: Array<str
         [filters, excludedFilterFields, unionType],
     );
 
-    return { entityFilters, query, unionType, filters, orFilters, viewUrn, page, sortInput };
+    return {
+        entityFilters,
+        query,
+        unionType,
+        filters,
+        orFilters,
+        viewUrn,
+        page,
+        sortInput,
+        searchTemplate,
+        searchTemplateReady,
+    };
 }

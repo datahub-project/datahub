@@ -33,16 +33,13 @@ SCHEMA = Schema(
         id=HIVE_METASTORE,
         name=HIVE_METASTORE,
         comment=None,
-        metastore=None,
         owner=None,
         type=CustomCatalogType.HIVE_METASTORE_CATALOG,
     ),
     comment=None,
     owner=None,
 )
-ORDERS_REF = TableReference(
-    metastore=None, catalog=HIVE_METASTORE, schema="sales", table="orders"
-)
+ORDERS_REF = TableReference(catalog=HIVE_METASTORE, schema="sales", table="orders")
 
 SHOW_VIEWS = "SHOW VIEWS FROM `sales`"
 SHOW_TABLES = "SHOW TABLES FROM `sales`"
@@ -332,9 +329,7 @@ def test_table_profile_without_statistics_or_column_stats(
     hive_proxy: HiveProxyBuilder, view_describe: Rows
 ) -> None:
     proxy, executed = hive_proxy({DESCRIBE_VIEW: view_describe})
-    ref = TableReference(
-        metastore=None, catalog=HIVE_METASTORE, schema="sales", table="v_orders"
-    )
+    ref = TableReference(catalog=HIVE_METASTORE, schema="sales", table="v_orders")
 
     profile = proxy.get_table_profile(ref, include_column_stats=False)
 

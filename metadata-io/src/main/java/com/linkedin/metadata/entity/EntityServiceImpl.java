@@ -63,6 +63,7 @@ import com.linkedin.metadata.dao.throttle.ThrottleControl;
 import com.linkedin.metadata.dao.throttle.ThrottleEvent;
 import com.linkedin.metadata.dao.throttle.ThrottleType;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
+import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.EbeanSystemAspect;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
@@ -3161,16 +3162,25 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       long timeSqlQueryMs = System.currentTimeMillis() - startTime;
 
                       try {
+                        List<EbeanAspectV2> rawBatch = batch.collect(Collectors.toList());
                         List<SystemAspect> systemAspects =
                             EntityUtils.toSystemAspectFromEbeanAspects(
-                                opContext,
-                                opContext.getRetrieverContext(),
-                                batch.collect(Collectors.toList()));
+                                opContext, opContext.getRetrieverContext(), rawBatch);
 
                         RestoreIndicesResult result =
                             restoreIndices(
                                 opContext, systemAspects, logger, args.createDefaultAspects());
                         result.timeSqlQueryMs = timeSqlQueryMs;
+                        int skippedRows = rawBatch.size() - systemAspects.size();
+                        if (skippedRows > 0) {
+                          result.ignored += skippedRows;
+                        }
+                        if (!rawBatch.isEmpty()) {
+                          EbeanAspectV2 lastRaw = rawBatch.get(rawBatch.size() - 1);
+                          result.lastUrn = lastRaw.getUrn();
+                          result.lastAspect = lastRaw.getAspect();
+                          result.lastCreatedOn = lastRaw.getCreatedOn();
+                        }
 
                         logger.accept("Batch completed.");
                         try {
@@ -3183,10 +3193,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                         return result;
                       } catch (Exception e) {
                         log.error("Error processing aspect for restore indices.", e);
-                        return null;
+                        RestoreIndicesResult failure = new RestoreIndicesResult();
+                        failure.failed = true;
+                        return failure;
                       }
                     })
-                .filter(Objects::nonNull)
                 .collect(Collectors.toList()));
   }
 
