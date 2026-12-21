@@ -3226,21 +3226,61 @@ def test_snowflake_copy_into_from_bare_stage_select() -> None:
     )
 
 
+# The crash only shows with the compiled sqlglot[c] build, which enforces
+# parse_identifier's Identifier return type. Under pure-Python sqlglot
+# (DATAHUB_SQLGLOT_DISABLE_C=1) these cases pass even without the fix.
 @pytest.mark.parametrize(
-    ("sql", "expected_out"),
+    ("sql", "expected_type", "expected_in", "expected_out"),
     [
-        ("INSERT INTO t SELECT $1 FROM @stg", "db.schema.t"),
-        ("COPY INTO IDENTIFIER('db.s.t') FROM (SELECT $1 FROM @stg)", "db.s.t"),
-        ('COPY INTO t FROM (SELECT $1 FROM @"my stg")', "db.schema.t"),
+        ("INSERT INTO t SELECT $1 FROM @stg", QueryType.INSERT, [], "db.schema.t"),
+        (
+            "COPY INTO IDENTIFIER('db.s.t') FROM (SELECT $1 FROM @stg)",
+            QueryType.INSERT,
+            [],
+            "db.s.t",
+        ),
+        (
+            'COPY INTO t FROM (SELECT $1 FROM @"my stg")',
+            QueryType.INSERT,
+            [],
+            "db.schema.t",
+        ),
         (
             "WITH x AS (SELECT $1 FROM @stg) INSERT INTO t SELECT * FROM x",
+            QueryType.INSERT,
+            [],
+            "db.schema.t",
+        ),
+        (
+            "CREATE TABLE t AS SELECT $1 FROM @stg",
+            QueryType.CREATE_TABLE_AS_SELECT,
+            [],
+            "db.schema.t",
+        ),
+        (
+            "INSERT INTO t SELECT $1, b.c FROM @stg JOIN src b ON $2 = b.id",
+            QueryType.INSERT,
+            ["db.schema.src"],
+            "db.schema.t",
+        ),
+        (
+            "INSERT INTO t SELECT $1 FROM @stg UNION ALL SELECT c FROM src",
+            QueryType.INSERT,
+            ["db.schema.src"],
             "db.schema.t",
         ),
         # Control: a stage with a path never hit the crash.
-        ("COPY INTO t FROM (SELECT $1 FROM @stg/p)", "db.schema.t"),
+        (
+            "COPY INTO t FROM (SELECT $1 FROM @stg/p)",
+            QueryType.INSERT,
+            [],
+            "db.schema.t",
+        ),
     ],
 )
-def test_snowflake_bare_stage_source_is_a_write(sql: str, expected_out: str) -> None:
+def test_snowflake_bare_stage_source_is_a_write(
+    sql: str, expected_type: QueryType, expected_in: List[str], expected_out: str
+) -> None:
     result = create_lineage_sql_parsed_result(
         query=sql,
         platform="snowflake",
@@ -3251,8 +3291,10 @@ def test_snowflake_bare_stage_source_is_a_write(sql: str, expected_out: str) -> 
     )
 
     assert result.debug_info.error is None
-    assert result.query_type == QueryType.INSERT
-    assert result.in_tables == []
+    assert result.query_type == expected_type
+    assert result.in_tables == [
+        DatasetUrn("snowflake", name, "PROD").urn() for name in expected_in
+    ]
     assert result.out_tables == [DatasetUrn("snowflake", expected_out, "PROD").urn()]
 
 
