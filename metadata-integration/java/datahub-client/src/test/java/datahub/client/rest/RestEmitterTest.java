@@ -69,9 +69,9 @@ public class RestEmitterTest {
     RestEmitter emitter =
         RestEmitter.create(b -> b.server("http://localhost:" + port + "/").token("secret"));
 
-    RestEmitter.ConditionalGetResponse first = emitter.conditionalGet("/things", null, 5_000);
+    RestEmitter.ConditionalGetResponse first = emitter.conditionalGet("/things", null, 5_000, 4096);
     RestEmitter.ConditionalGetResponse second =
-        emitter.conditionalGet("/things", first.etag(), 5_000);
+        emitter.conditionalGet("/things", first.etag(), 5_000, 4096);
 
     Assert.assertEquals(200, first.status());
     Assert.assertEquals("{\"a\":1}", first.body());
@@ -112,7 +112,8 @@ public class RestEmitterTest {
         .respond(HttpResponse.response().withStatusCode(403).withBody("{\"error\":\"denied\"}"));
     RestEmitter emitter = RestEmitter.create(b -> b.server("http://localhost:" + port));
 
-    RestEmitter.ConditionalGetResponse response = emitter.conditionalGet("/things", null, 5_000);
+    RestEmitter.ConditionalGetResponse response =
+        emitter.conditionalGet("/things", null, 5_000, 4096);
 
     Assert.assertEquals(403, response.status());
     Assert.assertEquals("{\"error\":\"denied\"}", response.body());

@@ -1538,12 +1538,7 @@
           "instance": "sql_a",
           "env": "PROD",
           "state": "ACTIVE",
-          "conflicts": [
-            {
-              "pipeline": "recipe_b",
-              "instance": "sql_b"
-            }
-          ]
+          "dispute": "recipe_b uses sql_b"
         },
         {
           "namespace": "arn:aws:glue:us-east-1:123456789012",
@@ -1561,16 +1556,7 @@
         {
           "namespace": "kafka://broker.internal:9092",
           "platform": "kafka",
-          "instance": "kafka_a",
-          "claimedBy": [
-            "recipe_a"
-          ],
-          "conflicts": [
-            {
-              "pipeline": "recipe_b",
-              "instance": null
-            }
-          ]
+          "dispute": "recipe_a uses kafka_a; recipe_b uses no instance"
         }
       ]
     },

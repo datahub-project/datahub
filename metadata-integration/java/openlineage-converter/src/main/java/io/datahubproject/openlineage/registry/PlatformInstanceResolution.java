@@ -140,13 +140,9 @@ public final class PlatformInstanceResolution {
   private static void reportConflict(
       PlatformInstanceRegistry registry, String conflict, String keyId, String label) {
     if (firstReport(registry, "conflict|" + keyId + "|" + conflict)) {
-      log.warn(
-          "Platform instance not resolved for {}: {}. See"
-              + " https://docs.datahub.com/docs/platform-instances/",
-          label,
-          conflict);
+      log.warn("Platform instance for {} {}", label, conflict);
     } else {
-      log.debug("Platform instance not resolved for {}: {}", label, conflict);
+      log.debug("Platform instance for {} {}", label, conflict);
     }
   }
 
@@ -161,10 +157,7 @@ public final class PlatformInstanceResolution {
       return;
     }
     if (firstReport(registry, "disputed|" + keyId + "|" + disputed)) {
-      log.info(
-          "Platform instance for {} {}. See https://docs.datahub.com/docs/platform-instances/",
-          label,
-          disputed);
+      log.info("Platform instance for {} {}", label, disputed);
     } else {
       log.debug("Platform instance for {} {}", label, disputed);
     }

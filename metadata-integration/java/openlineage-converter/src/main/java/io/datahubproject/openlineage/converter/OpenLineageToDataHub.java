@@ -418,24 +418,6 @@ public class OpenLineageToDataHub {
   }
 
   /**
-   * Converts an OpenLineage dataset namespace to the connection-instance map key, dispatching on
-   * the namespace's protocol. Not platform-specific:
-   *
-   * <ul>
-   *   <li>Glue arrives as an ARN ({@code arn:aws:glue:{region}:{account}}, or the pre-0.17.1 {@code
-   *       aws:glue:...} form) rather than a {@code scheme://authority} URI — normalized to the
-   *       canonical ARN authority (account + region). An Athena ARN ({@code
-   *       arn:aws:athena:{region}:{account}:...}) is normalized the same way.
-   *   <li>URI namespaces ({@code snowflake://...}, {@code postgres://host:port}, {@code
-   *       kafka://...}, …) carry the connection authority directly and are used verbatim.
-   *   <li>A bare platform name (e.g. {@code hive}, or the symlink-flattened {@code glue}) has no
-   *       connection authority.
-   * </ul>
-   *
-   * Returns null when no connection key applies. This is the single place that decides, per
-   * protocol, how a namespace maps to a key — extend it here for new protocols.
-   */
-  /**
    * Whether a TABLE symlink names a Glue table. Every AWS partition's ARN does, but before the
    * registry only the commercial partition's was read that way, and a Glue table in another
    * partition was named under the Hive alias. Such a table keeps that URN until a claim the sender
@@ -470,6 +452,24 @@ public class OpenLineageToDataHub {
     return null;
   }
 
+  /**
+   * Converts an OpenLineage dataset namespace to the connection-instance map key, dispatching on
+   * the namespace's protocol. Not platform-specific:
+   *
+   * <ul>
+   *   <li>Glue arrives as an ARN ({@code arn:aws:glue:{region}:{account}}, or the pre-0.17.1 {@code
+   *       aws:glue:...} form) rather than a {@code scheme://authority} URI — normalized to the
+   *       canonical ARN authority (account + region). An Athena ARN ({@code
+   *       arn:aws:athena:{region}:{account}:...}) is normalized the same way.
+   *   <li>URI namespaces ({@code snowflake://...}, {@code postgres://host:port}, {@code
+   *       kafka://...}, …) carry the connection authority directly and are used verbatim.
+   *   <li>A bare platform name (e.g. {@code hive}, or the symlink-flattened {@code glue}) has no
+   *       connection authority.
+   * </ul>
+   *
+   * Returns null when no connection key applies. This is the single place that decides, per
+   * protocol, how a namespace maps to a key — extend it here for new protocols.
+   */
   public static String toConnectionKey(String olNamespace) {
     if (olNamespace == null) {
       return null;

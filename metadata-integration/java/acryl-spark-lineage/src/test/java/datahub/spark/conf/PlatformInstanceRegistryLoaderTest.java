@@ -53,8 +53,7 @@ class PlatformInstanceRegistryLoaderTest {
                 + "\",\"instance\":\"pg_core\",\"env\":\"PROD\"}],"
                 + "\"conflicted\":[{\"platform\":\"postgres\",\"key\":\""
                 + splitKey
-                + "\",\"instance\":\"pg_a\",\"claimedBy\":[\"recipe_a\"],"
-                + "\"conflicts\":[{\"pipeline\":\"recipe_b\",\"instance\":\"pg_b\"}]}]}")
+                + "\",\"dispute\":\"recipe_a uses pg_a; recipe_b uses pg_b\"}]}")
             .getBytes(StandardCharsets.UTF_8);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
