@@ -106,12 +106,11 @@ Record = Union[MetadataChangeEventClass, MetadataChangeProposalWrapper]
 
 
 def _quiet_mce(aspects: List[Any]) -> MetadataChangeEventClass:
-    # Built without its own warning so each test sees only the warning of the API it calls.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DataHubDeprecationWarning)
-        return MetadataChangeEventClass(
-            proposedSnapshot=DatasetSnapshotClass(urn=URN, aspects=aspects)
-        )
+    # Built without __init__, so it neither warns nor fills the once-only cache: each test then
+    # sees only the warning of the API it calls, and still sees a class warning if one fires.
+    mce = MetadataChangeEventClass._construct_with_defaults()
+    mce.proposedSnapshot = DatasetSnapshotClass(urn=URN, aspects=aspects)
+    return mce
 
 
 def _mce() -> MetadataChangeEventClass:
