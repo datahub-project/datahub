@@ -2,11 +2,14 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Callable, Dict, Generator, Iterable, List, Optional
 from urllib.parse import urlparse
 
 import msal
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from pydantic import BaseModel, field_validator
 
 from datahub.ingestion.source.sharepoint.sharepoint_config import SharePointAuthConfig
@@ -22,7 +25,14 @@ _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 # Graph throttles with 429 and sheds load with 503/504; both carry Retry-After.
 _RETRYABLE_STATUS_CODES = frozenset([429, 502, 503, 504])
 _MAX_ATTEMPTS = 5
-_MAX_BACKOFF_SECONDS = 60.0
+# Graph asks for waits of a few minutes under heavy throttling; honour them up to
+# this bound rather than retry early and be throttled again.
+_MAX_BACKOFF_SECONDS = 300.0
+_MIN_BACKOFF_SECONDS = 1.0
+# Pre-authorised download URLs expire after about an hour; these statuses mean
+# the URL is no longer valid, so the item's content endpoint is used instead.
+_EXPIRED_DOWNLOAD_STATUS_CODES = frozenset([401, 403, 404])
+_NO_CANVAS_STATUS_CODES = frozenset([400, 404])
 _PEM_CERTIFICATE_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )
@@ -195,10 +205,47 @@ class SharePointFileTooLargeError(SharePointClientError):
 
 
 def _retry_delay(response: requests.Response, attempt: int) -> float:
-    retry_after = response.headers.get("Retry-After", "")
-    if retry_after.isdigit():
-        return min(float(retry_after), _MAX_BACKOFF_SECONDS)
-    return min(2.0**attempt, _MAX_BACKOFF_SECONDS)
+    # Retry-After is either delta-seconds or an HTTP date (RFC 9110).
+    retry_after = (response.headers.get("Retry-After") or "").strip()
+    delay = float(2**attempt)
+    if retry_after:
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError):
+                pass
+    return min(max(delay, _MIN_BACKOFF_SECONDS), _MAX_BACKOFF_SECONDS)
+
+
+def _certificate_for_key(pem: bytes, password: Optional[str]) -> str:
+    """Return the PEM certificate in ``pem`` that matches its private key.
+
+    MSAL identifies the key to Entra ID by this certificate's thumbprint, so a
+    chain file must not yield the CA certificate. Falls back to the first
+    certificate when the key cannot be loaded here (MSAL then reports why).
+    """
+    certificates = _PEM_CERTIFICATE_RE.findall(pem.decode("utf-8-sig"))
+    if not certificates:
+        raise SharePointClientError(
+            401,
+            "The PEM file at certificate_path has no certificate block; it must "
+            "hold both the private key and its certificate.",
+        )
+    try:
+        key = load_pem_private_key(
+            pem, password=password.encode() if password else None
+        )
+    except (ValueError, TypeError):
+        return certificates[0]
+    key_public = key.public_key()
+    for certificate in certificates:
+        cert_public = x509.load_pem_x509_certificate(certificate.encode()).public_key()
+        if cert_public == key_public:
+            return certificate
+    return certificates[0]
 
 
 class SharePointClient:
@@ -225,7 +272,18 @@ class SharePointClient:
                 authority=authority,
             )
 
-        # Certificate-based auth
+        try:
+            return self._build_certificate_msal_app(authority)
+        except (OSError, ValueError, TypeError) as exc:
+            # A missing file, a wrong passphrase or a corrupt key: report it as an
+            # auth failure rather than crash the run.
+            raise SharePointClientError(
+                401, f"Could not load the certificate at certificate_path: {exc}"
+            ) from exc
+
+    def _build_certificate_msal_app(
+        self, authority: str
+    ) -> msal.ConfidentialClientApplication:
         assert self._auth.certificate_path is not None
         password = (
             self._auth.certificate_password.get_secret_value()
@@ -239,23 +297,22 @@ class SharePointClient:
         # certificate by its thumbprint, which it computes from the PEM
         # certificate (msal>=1.35) or reads from the PFX.
         credential: Dict[str, str]
-        if cert_data.lstrip().startswith(b"-----"):
-            pem = cert_data.decode()
-            certificate = _PEM_CERTIFICATE_RE.search(pem)
-            if certificate is None:
-                raise SharePointClientError(
-                    401,
-                    "The PEM file at certificate_path has no certificate block; "
-                    "it must hold both the private key and its certificate.",
-                )
+        # Sniffed by marker, not prefix: `openssl pkcs12 -nodes` writes "Bag
+        # Attributes" lines before each block, and editors may add a BOM.
+        if b"-----BEGIN" in cert_data:
+            pem = cert_data.decode("utf-8-sig")
             credential = {
                 "private_key": pem,
-                "public_certificate": certificate.group(0),
+                "public_certificate": _certificate_for_key(cert_data, password),
             }
+            # MSAL loads the key with the passphrase whenever one is given, which
+            # fails for an unencrypted key.
+            if password and "ENCRYPTED" in pem:
+                credential["passphrase"] = password
         else:
             credential = {"private_key_pfx_path": self._auth.certificate_path}
-        if password:
-            credential["passphrase"] = password
+            if password:
+                credential["passphrase"] = password
 
         return msal.ConfidentialClientApplication(
             client_id=self._auth.client_id,
@@ -296,7 +353,8 @@ class SharePointClient:
     ) -> requests.Response:
         """Send with one token refresh on 401 and backoff on throttling."""
         refreshed = False
-        for attempt in range(_MAX_ATTEMPTS):
+        attempt = 0
+        while True:
             try:
                 response = send()
             except requests.RequestException as exc:
@@ -304,21 +362,24 @@ class SharePointClient:
                 # incomplete read also cover network errors.
                 raise SharePointClientError(0, f"Request failed: {exc}") from exc
             if response.status_code == 401 and refresh_on_401 and not refreshed:
+                # Does not use up a throttling attempt.
+                response.close()
                 self._refresh_session_token()
                 refreshed = True
                 continue
+            attempt += 1
             if (
                 response.status_code in _RETRYABLE_STATUS_CODES
-                and attempt < _MAX_ATTEMPTS - 1
+                and attempt < _MAX_ATTEMPTS
             ):
-                delay = _retry_delay(response, attempt)
+                delay = _retry_delay(response, attempt - 1)
+                response.close()
                 logger.debug(
                     f"Graph returned {response.status_code}; retrying in {delay}s."
                 )
                 time.sleep(delay)
                 continue
             return response
-        return response
 
     def _send(self, url: str, params: Optional[Dict[str, str]] = None) -> Dict:
         response = self._request(
@@ -343,13 +404,17 @@ class SharePointClient:
         return self._send(f"{GRAPH_API_BASE}{path}", params or None)
 
     def _get_download(
-        self, send: Callable[[], requests.Response], max_bytes: int
+        self,
+        send: Callable[[], requests.Response],
+        max_bytes: int,
+        refresh_on_401: bool = True,
     ) -> bytes:
-        response = self._request(send)
+        response = self._request(send, refresh_on_401=refresh_on_401)
         try:
             if not response.ok:
                 raise SharePointClientError(
-                    response.status_code, f"Download failed: {response.reason}"
+                    response.status_code,
+                    f"Download failed: {self._error_message(response)}",
                 )
             # Streamed with a cap: item.size can be stale, and a whole large file
             # in memory can exhaust the ingestion worker.
@@ -466,12 +531,23 @@ class SharePointClient:
         """
         if item.download_url:
             url = item.download_url
-            return self._get_download(
-                lambda: requests.get(
-                    url, stream=True, timeout=_DOWNLOAD_TIMEOUT_SECONDS
-                ),
-                max_bytes,
-            )
+            try:
+                # The URL carries its own short-lived token; the session token
+                # does not apply, so a 401 is not retried with a refresh.
+                return self._get_download(
+                    lambda: requests.get(
+                        url, stream=True, timeout=_DOWNLOAD_TIMEOUT_SECONDS
+                    ),
+                    max_bytes,
+                    refresh_on_401=False,
+                )
+            except SharePointClientError as exc:
+                if exc.status_code not in _EXPIRED_DOWNLOAD_STATUS_CODES:
+                    raise
+                logger.debug(
+                    f"Download URL for item {item.id} rejected ({exc}); "
+                    "using the content endpoint."
+                )
         self._refresh_session_token()
         content_url = f"{GRAPH_API_BASE}/drives/{drive_id}/items/{item.id}/content"
         return self._get_download(
@@ -492,13 +568,20 @@ class SharePointClient:
     def get_page_html(self, site_id: str, page_id: str) -> str:
         """Return the HTML of a SharePoint page's canvas web parts.
 
-        Raises SharePointClientError when the page cannot be read: returning ""
-        would overwrite the page's stored text with its title.
+        Returns "" for a page that has no canvas (news links and other page types
+        that are not a sitePage answer 400 or 404), and raises SharePointClientError
+        for any other error: returning "" then would overwrite the page's stored
+        text with its title.
         """
-        data = self._get(
-            f"/sites/{site_id}/pages/{page_id}/microsoft.graph.sitePage",
-            **{"$expand": "canvasLayout"},
-        )
+        try:
+            data = self._get(
+                f"/sites/{site_id}/pages/{page_id}/microsoft.graph.sitePage",
+                **{"$expand": "canvasLayout"},
+            )
+        except SharePointClientError as exc:
+            if exc.status_code in _NO_CANVAS_STATUS_CODES:
+                return ""
+            raise
 
         html_parts: List[str] = []
         canvas = data.get("canvasLayout", {})

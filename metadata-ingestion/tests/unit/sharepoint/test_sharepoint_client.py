@@ -1,10 +1,15 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointClient,
@@ -549,3 +554,110 @@ def test_pfx_certificate_passes_path(tmp_path: Path) -> None:
     assert app.call_args.kwargs["client_credential"] == {
         "private_key_pfx_path": str(pfx)
     }
+
+
+def _key_and_cert(common_name: str) -> Tuple[bytes, bytes]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(datetime(2024, 1, 1, tzinfo=timezone.utc))
+        .not_valid_after(datetime(2034, 1, 1, tzinfo=timezone.utc))
+        .sign(key, hashes.SHA256())
+    )
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return key_pem, cert.public_bytes(serialization.Encoding.PEM)
+
+
+def test_pem_chain_uses_certificate_matching_key(tmp_path: Path) -> None:
+    key_pem, leaf = _key_and_cert("app")
+    _, ca = _key_and_cert("ca")
+    pem = tmp_path / "chain.pem"
+    # `openssl pkcs12 -nodes` output: Bag Attributes lines, CA before the leaf.
+    pem.write_bytes(b"Bag Attributes\n    friendlyName: app\n" + key_pem + ca + leaf)
+    with patch("msal.ConfidentialClientApplication") as app:
+        _cert_client(str(pem))._build_msal_app()
+
+    credential = app.call_args.kwargs["client_credential"]
+    assert credential["public_certificate"].strip() == leaf.decode().strip()
+
+
+def test_unencrypted_pem_ignores_password(tmp_path: Path) -> None:
+    key_pem, cert = _key_and_cert("app")
+    pem = tmp_path / "app.pem"
+    pem.write_bytes(key_pem + cert)
+    auth = SharePointAuthConfig.model_validate(
+        {
+            "tenant_id": "t",
+            "client_id": "c",
+            "certificate_path": str(pem),
+            "certificate_password": "unused",
+        }
+    )
+    with patch("msal.ConfidentialClientApplication") as app:
+        SharePointClient(auth=auth, hostname="h")._build_msal_app()
+
+    assert "passphrase" not in app.call_args.kwargs["client_credential"]
+
+
+def test_unreadable_certificate_raises_client_error(tmp_path: Path) -> None:
+    with pytest.raises(SharePointClientError):
+        _cert_client(str(tmp_path / "missing.pfx"))._build_msal_app()
+
+
+def test_401_refresh_does_not_use_up_retries(client: SharePointClient) -> None:
+    responses = [_response(429)] * 4 + [_response(401), _response(200)]
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(client._session, "get", side_effect=responses),
+        patch(f"{_CLIENT_MODULE}.time.sleep"),
+    ):
+        assert client._get("/sites/x") == {"value": []}
+
+
+def test_retry_after_http_date_is_honoured(client: SharePointClient) -> None:
+    retry_at = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=30))
+    responses = [_response(503, headers={"Retry-After": retry_at}), _response(200)]
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(client._session, "get", side_effect=responses),
+        patch(f"{_CLIENT_MODULE}.time.sleep") as sleep,
+    ):
+        client._get("/sites/x")
+
+    assert 20 < sleep.call_args.args[0] <= 30
+
+
+def test_expired_download_url_falls_back_to_content_endpoint(
+    client: SharePointClient,
+) -> None:
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch(f"{_CLIENT_MODULE}.requests.get", return_value=_response(401)),
+        patch.object(
+            client._session, "get", return_value=_response(200, b"data")
+        ) as session_get,
+    ):
+        data = client.download_file_bytes(
+            "drive-1", _item("https://dl.example.com/f"), 1024
+        )
+
+    assert data == b"data"
+    assert session_get.call_args.args[0].endswith("/items/item-1/content")
+
+
+def test_get_page_html_returns_empty_for_page_without_canvas(
+    client: SharePointClient,
+) -> None:
+    with patch.object(
+        client, "_get", side_effect=SharePointClientError(404, "Not a sitePage")
+    ):
+        assert client.get_page_html("site-1", "page-1") == ""

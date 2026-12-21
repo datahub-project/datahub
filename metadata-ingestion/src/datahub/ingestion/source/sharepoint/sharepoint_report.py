@@ -150,17 +150,35 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
             exc=exc,
         )
 
-    def report_file_too_large(self, path: str, document: bool) -> None:
+    def report_file_too_large(self, path: str) -> None:
+        # A data_lake file over the cap is still a Dataset, only without a schema.
         self.files_too_large += 1
-        if document:
-            # A configured size cap, like document_file_types: a policy skip, so a
-            # warning rather than a failure.
-            self.doc_files_skipped += 1
-            self.warning(
-                title="SharePoint document file over max_file_size_mb",
-                message="Skipped a file larger than max_file_size_mb.",
-                context=path,
-            )
+        self.info(
+            title="SharePoint file over max_file_size_mb",
+            message="Ingested a file without a schema: it is larger than max_file_size_mb.",
+            context=path,
+            log=False,
+        )
+
+    def report_doc_file_too_large(self, path: str) -> None:
+        self.files_too_large += 1
+        self.doc_files_skipped += 1
+        self.warning(
+            title="SharePoint document file over max_file_size_mb",
+            message=(
+                "Skipped a file larger than max_file_size_mb; a Document ingested "
+                "from it before is kept."
+            ),
+            context=path,
+        )
+
+    def report_schema_inference_failed(self, path: str, exc: BaseException) -> None:
+        self.warning(
+            title="SharePoint file schema could not be inferred",
+            message="Ingested a file without a schema: it could not be downloaded or read.",
+            context=path,
+            exc=exc,
+        )
 
     def report_limit_reached(self, limit_name: str, limit: int) -> None:
         # A capped run did not see everything, so it must not soft-delete what

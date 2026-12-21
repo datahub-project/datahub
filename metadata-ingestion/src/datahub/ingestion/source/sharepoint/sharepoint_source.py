@@ -423,9 +423,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             )
         )
 
-        if item.size > self.config.max_file_size_bytes:
-            self.report.report_file_too_large(item.full_path(drive.name), False)
-        elif item.size > 0 and item.extension.lower() in SCHEMA_INFERRABLE_EXTENSIONS:
+        if item.size > 0 and item.extension.lower() in SCHEMA_INFERRABLE_EXTENSIONS:
             schema = self._try_infer_schema(drive, item)
             if schema is not None:
                 data_platform_urn = make_data_platform_urn(self.platform)
@@ -465,18 +463,21 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
     def _try_infer_schema(
         self, drive: SharePointDrive, item: SharePointItem
     ) -> Optional[list]:
+        path = item.full_path(drive.name)
+        if item.size > self.config.max_file_size_bytes:
+            self.report.report_file_too_large(path)
+            return None
         try:
             file_bytes = self.client.download_file_bytes(
                 drive.id, item, self.config.max_file_size_bytes
             )
             return infer_schema(item, file_bytes, self.config.max_rows)
         except SharePointFileTooLargeError:
-            self.report.report_file_too_large(item.full_path(drive.name), False)
+            self.report.report_file_too_large(path)
             return None
         except Exception as exc:
-            logger.warning(
-                f"Schema inference failed for '{item.name}': {exc}", exc_info=True
-            )
+            # The Dataset is still emitted, so this is not a partial read.
+            self.report.report_schema_inference_failed(path, exc)
             return None
 
     def _build_dataset_path(
@@ -676,7 +677,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.report_doc_file_skipped()
                     continue
                 if item.size > self.config.max_file_size_bytes:
-                    self.report.report_file_too_large(item.full_path(drive.name), True)
+                    self._skip_oversized_doc_file(drive, item)
                     continue
 
                 self._check_document_limit()
@@ -687,7 +688,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 except (_LimitReached, ServerEmbeddingRunError):
                     raise
                 except SharePointFileTooLargeError:
-                    self.report.report_file_too_large(item.full_path(drive.name), True)
+                    self._skip_oversized_doc_file(drive, item)
                 except (ImportError, UnsupportedFileFormatError) as exc:
                     self.report.report_doc_file_unparseable(
                         item.full_path(drive.name), exc
@@ -696,6 +697,24 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.report_doc_file_failed(item.full_path(drive.name), exc)
                     if not self.config.advanced.continue_on_failure:
                         raise
+
+    def _doc_file_id(self, item: SharePointItem) -> str:
+        # Keyed on the stable Graph item id, so renames keep the entity and the
+        # entity and its embeddings share one URN.
+        instance_id = self.config.platform_instance or self.config.site.hostname
+        return f"sharepoint-{instance_id}-file-{item.id}"
+
+    def _skip_oversized_doc_file(
+        self, drive: SharePointDrive, item: SharePointItem
+    ) -> None:
+        path = item.full_path(drive.name)
+        self.report.report_doc_file_too_large(path)
+        # Its Document may come from a run before the file grew or the cap was
+        # lowered; skipping it must not soft-delete that Document.
+        document_urn = f"urn:li:document:{self._doc_file_id(item)}"
+        self.report.keep_from_stale_removal(
+            scope=path, matches=lambda urn: urn == document_urn
+        )
 
     def _ingest_doc_file(
         self,
@@ -722,8 +741,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
 
         # Same id scheme as pages, keyed on the stable Graph item id, so the entity
         # and its embeddings share one URN and renames keep the entity.
-        instance_id = self.config.platform_instance or self.config.site.hostname
-        doc_id = f"sharepoint-{instance_id}-file-{item.id}"
+        doc_id = self._doc_file_id(item)
         document_urn = f"urn:li:document:{doc_id}"
         title = self.document_builder.title_extractor.extract_title(
             element_dicts, item.name
@@ -819,8 +837,13 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     client.get_site(path)
                 sites_found = f"Read all {len(site_paths)} configured site(s)."
             else:
+                # One page only: listing every site in a large tenant can outlast
+                # the test-connection timeout.
+                first_site = next(iter(client.list_sites()), None)
                 sites_found = (
-                    f"Found {len(list(client.list_sites()))} site(s) matching hostname."
+                    f"Listed sites; first match: {first_site.path}."
+                    if first_site
+                    else "Listed sites; none match the hostname."
                 )
             capability_report["Site Discovery"] = CapabilityReport(
                 capable=True,
