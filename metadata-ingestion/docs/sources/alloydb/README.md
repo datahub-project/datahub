@@ -6,7 +6,7 @@ Datasets are emitted on the `alloydb` platform, so they show as AlloyDB in DataH
 
 If you ingested AlloyDB with `type: postgres` before, switching the recipe to `type: alloydb` creates new entities on the `alloydb` platform: datasets, database and schema containers, stored procedures and queries. The old `postgres` entities are not removed, because stateful ingestion keeps a separate state per platform, and tags, terms, owners and documentation added to them do not carry over. Once the `alloydb` run has finished, remove the old entities with [`datahub delete`](https://docs.datahub.com/docs/how/delete-metadata), filtered to that server only: `--platform postgres` on its own also removes every other Postgres server's datasets.
 
-Lineage from other tools to AlloyDB lands on these datasets only when that tool's source maps its AlloyDB connection to the `alloydb` platform. Hex does this for its AlloyDB connection type. Tools that reach AlloyDB through a plain Postgres connection report lineage against `postgres` URNs; check that source's platform mapping options.
+Lineage from other tools to AlloyDB lands on these datasets only when that tool's source maps its AlloyDB connection to the `alloydb` platform. Hex does this for its AlloyDB connection type. Tools that reach AlloyDB through a plain Postgres connection report lineage against `postgres` URNs; see **Lineage from other tools** below for the option to set in each source.
 
 ## Concept Mapping
 
