@@ -1,7 +1,6 @@
 import pytest
 
-from datahub.ingestion.source.powerbi.config import DATAHUB_PLATFORM_TO_POWERBI_TYPES
-from datahub.ingestion.source.powerbi.m_query.odbc import (
+from datahub.ingestion.source.common.m_query.odbc import (
     ODBC_ONLY_MODELED_PLATFORMS,
     extract_driver,
     extract_dsn,
@@ -10,7 +9,7 @@ from datahub.ingestion.source.powerbi.m_query.odbc import (
     normalize_platform_name,
     platform_patterns,
 )
-from datahub.ingestion.source.powerbi.m_query.pattern_handler import (
+from datahub.ingestion.source.common.m_query.pattern_handler import (
     ATHENA_PLATFORM,
     DATABRICKS_PLATFORM,
     DB2_PLATFORM,
@@ -20,6 +19,7 @@ from datahub.ingestion.source.powerbi.m_query.pattern_handler import (
     ODBC_TWO_TIER_PLATFORMS,
     ORACLE_PLATFORM,
 )
+from datahub.ingestion.source.powerbi.config import DATAHUB_PLATFORM_TO_POWERBI_TYPES
 from datahub.sql_parsing.sqlglot_utils import get_dialect
 
 test_connection_strings = [

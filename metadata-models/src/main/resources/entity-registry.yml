@@ -729,6 +729,7 @@ entities:
       - upstreamLineage
       - ownership
       - domains
+      - dataProducts
       - globalTags
       - glossaryTerms
       - institutionalMemory
@@ -750,6 +751,7 @@ entities:
       - metricUpstreams
       - ownership
       - domains
+      - dataProducts
       - globalTags
       - glossaryTerms
       - institutionalMemory
@@ -840,6 +842,17 @@ entities:
     aspects:
       - propertyDefinition
       - structuredPropertySettings
+      - institutionalMemory
+      - status
+  - name: relationshipType
+    doc: >-
+      A relationship type (predicate): the canonical definition of a relationship between entities,
+      including its direction, transitivity and RDF IRI. Structured properties flagged as
+      relationships point here, and edges materialized from their assignments are keyed by its URN.
+    category: core
+    keyAspect: relationshipTypeKey
+    aspects:
+      - relationshipTypeInfo
       - institutionalMemory
       - status
   - name: form

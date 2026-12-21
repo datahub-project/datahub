@@ -7,8 +7,10 @@ import static com.linkedin.metadata.Constants.CORP_USER_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROFILE_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOCUMENT_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.INVITE_TOKEN_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_SUBJECTS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.SECRETS_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
@@ -1062,6 +1064,147 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
               MockMvcResultMatchers.jsonPath("$.entities[0].urn")
                   .value(allowedQueryUrn.toString()));
     }
+  }
+
+  /**
+   * The type-level search gate reads {@code AuthUtil}'s private flag directly, so a static mock of
+   * the getter does not turn it on; the field itself has to be set.
+   */
+  private static final class RestApiAuthorization implements AutoCloseable {
+    private final java.lang.reflect.Field field;
+    private final Object previous;
+
+    private RestApiAuthorization(java.lang.reflect.Field field, Object previous) {
+      this.field = field;
+      this.previous = previous;
+    }
+
+    static RestApiAuthorization enable() throws Exception {
+      java.lang.reflect.Field field =
+          AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+      field.setAccessible(true);
+      RestApiAuthorization restore = new RestApiAuthorization(field, field.get(null));
+      field.set(null, true);
+      return restore;
+    }
+
+    @Override
+    public void close() throws Exception {
+      field.set(null, previous);
+    }
+  }
+
+  /** Read privileges of entity types a default non-admin can't read (secrets, invite tokens). */
+  private static final Set<String> RESTRICTED_READ_PRIVILEGES =
+      Set.of("MANAGE_SECRETS", "MANAGE_USER_CREDENTIALS");
+
+  /** Allows everything except the given privileges, as for a user who lacks them. */
+  private void stubAuthorizationDenying(Set<String> deniedPrivileges) {
+    reset(authorizerChain);
+    org.mockito.stubbing.Answer<AuthorizationResult> answer =
+        invocation -> {
+          AuthorizationRequest authRequest = invocation.getArgument(0);
+          return new AuthorizationResult(
+              authRequest,
+              deniedPrivileges.contains(authRequest.getPrivilege())
+                  ? AuthorizationResult.Type.DENY
+                  : AuthorizationResult.Type.ALLOW,
+              "restricted entity type scroll test");
+        };
+    when(authorizerChain.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+    when(authorizerChain.authorize(
+            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+        .thenAnswer(answer);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Collection<String> scrollWithoutEntityTypes(Set<String> deniedPrivileges)
+      throws Exception {
+    Urn datasetUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,untyped-scroll,PROD)");
+    when(mockSearchService.scrollAcrossEntities(
+            any(OperationContext.class),
+            any(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt()))
+        .thenReturn(
+            new ScrollResult()
+                .setNumEntities(1)
+                .setEntities(
+                    new SearchEntityArray(List.of(new SearchEntity().setEntity(datasetUrn))))
+                .setMetadata(new SearchResultMetadata()));
+
+    try (RestApiAuthorization ignored = RestApiAuthorization.enable()) {
+      stubAuthorizationDenying(deniedPrivileges);
+
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post("/openapi/v3/entity/scroll")
+                  .content("{}")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().is2xxSuccessful());
+    }
+
+    ArgumentCaptor<Collection<String>> entities = ArgumentCaptor.forClass(Collection.class);
+    verify(mockSearchService)
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            entities.capture(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt());
+    return entities.getValue();
+  }
+
+  @Test
+  public void testScrollWithoutEntityTypesSkipsTypesTheCallerCannotRead() throws Exception {
+    Collection<String> searched = scrollWithoutEntityTypes(RESTRICTED_READ_PRIVILEGES);
+
+    assertTrue(searched.contains(DATASET_ENTITY_NAME));
+    assertFalse(searched.contains(SECRETS_ENTITY_NAME));
+    assertFalse(searched.contains(INVITE_TOKEN_ENTITY_NAME));
+  }
+
+  @Test
+  public void testScrollWithoutEntityTypesSearchesEveryTypeForAdmin() throws Exception {
+    Collection<String> searched = scrollWithoutEntityTypes(Set.of());
+
+    assertTrue(searched.contains(DATASET_ENTITY_NAME));
+    assertTrue(searched.contains(SECRETS_ENTITY_NAME));
+    assertTrue(searched.contains(INVITE_TOKEN_ENTITY_NAME));
+  }
+
+  @Test
+  public void testScrollNamingRestrictedEntityTypeIsDenied() throws Exception {
+    try (RestApiAuthorization ignored = RestApiAuthorization.enable()) {
+      stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post("/openapi/v3/entity/scroll")
+                  .content(String.format("{\"entities\": [\"%s\"]}", SECRETS_ENTITY_NAME))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isForbidden());
+    }
+    verify(mockSearchService, never())
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            any(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt());
   }
 
   @Test

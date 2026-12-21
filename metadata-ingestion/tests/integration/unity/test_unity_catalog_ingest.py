@@ -14,7 +14,6 @@ import pytest
 import time_machine
 from databricks.sdk.service.catalog import (
     CatalogInfo,
-    GetMetastoreSummaryResponse,
     SchemaInfo,
 )
 from databricks.sdk.service.iam import ServicePrincipal
@@ -25,6 +24,10 @@ from datahub.ingestion.source.unity.hive_metastore_proxy import HiveMetastorePro
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
 from datahub.ingestion.source.unity.proxy_types import Query
 from datahub.testing import mce_helpers
+from tests.test_helpers.platform_instance_helpers import (
+    assert_platform_instance_honoured,
+    load_proposals,
+)
 
 FROZEN_TIME = "2021-12-07 07:00:00"
 SERVICE_PRINCIPAL_ID_1 = str(uuid.uuid4())
@@ -169,27 +172,6 @@ def register_mock_api(request_mock):
 
 
 def register_mock_data(workspace_client, include_federation=False):
-    workspace_client.metastores.summary.return_value = GetMetastoreSummaryResponse.from_dict(
-        {
-            "name": "acryl metastore",
-            "storage_root": "s3://db-9063-5b7e3b6d3736-s3-root-bucket/metastore/2c983545-d403-4f87-9063-5b7e3b6d3736",
-            "default_data_access_config_id": "9a9bacc4-cd82-409f-b55c-8ad1b2bde8da",
-            "storage_root_credential_id": "9a9bacc4-cd82-409f-b55c-8ad1b2bde8da",
-            "storage_root_credential_name": "2c983545-d403-4f87-9063-5b7e3b6d3736-data-access-config-1666185153576",
-            "delta_sharing_scope": "INTERNAL",
-            "owner": "abc@acryl.io",
-            "privilege_model_version": "1.0",
-            "region": "us-west-1",
-            "metastore_id": "2c983545-d403-4f87-9063-5b7e3b6d3736",
-            "created_at": 1666185153375,
-            "created_by": "abc@acryl.io",
-            "updated_at": 1666185154797,
-            "updated_by": "abc@acryl.io",
-            "cloud": "aws",
-            "global_metastore_id": "aws:us-west-1:2c983545-d403-4f87-9063-5b7e3b6d3736",
-        }
-    )
-
     workspace_client.catalogs.list.return_value = [
         CatalogInfo.from_dict(d)
         for d in [
@@ -637,7 +619,20 @@ def mock_hive_sql(query):
 @time_machine.travel(
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
-def test_ingestion(pytestconfig, tmp_path, requests_mock):
+@pytest.mark.parametrize(
+    "platform_instance, mce_golden_file",
+    [
+        pytest.param(None, "unity_catalog_mces_golden.json", id="default"),
+        pytest.param(
+            "my_instance",
+            "unity_catalog_platform_instance_mces_golden.json",
+            id="platform_instance",
+        ),
+    ],
+)
+def test_ingestion(
+    pytestconfig, tmp_path, requests_mock, platform_instance, mce_golden_file
+):
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
 
     register_mock_api(request_mock=requests_mock)
@@ -669,6 +664,7 @@ def test_ingestion(pytestconfig, tmp_path, requests_mock):
                 "config": {
                     "workspace_url": "https://dummy.cloud.databricks.com",
                     "token": "fake",
+                    "platform_instance": platform_instance,
                     "include_ownership": True,
                     "include_hive_metastore": True,
                     "include_usage_statistics": False,
@@ -696,13 +692,18 @@ def test_ingestion(pytestconfig, tmp_path, requests_mock):
         pipeline.run()
         pipeline.raise_from_status()
 
-        mce_golden_file: str = "unity_catalog_mces_golden.json"
-
         mce_helpers.check_golden_file(
             pytestconfig,
             output_path=f"/{tmp_path}/{output_file_name}",
             golden_path=f"{test_resources_dir}/{mce_golden_file}",
         )
+        if platform_instance:
+            assert_platform_instance_honoured(
+                load_proposals(f"/{tmp_path}/{output_file_name}"),
+                platform="databricks",
+                instance=platform_instance,
+                entity_types={"container", "dataset"},
+            )
 
 
 class _ResultsRow:
@@ -718,7 +719,10 @@ class _ResultsRow:
 @time_machine.travel(
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
-def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
+@pytest.mark.parametrize("platform_instance", [None, "my_instance"])
+def test_data_quality_ingestion(
+    pytestconfig, tmp_path, requests_mock, platform_instance
+):
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
     register_mock_api(request_mock=requests_mock)
 
@@ -796,6 +800,7 @@ def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
                         ]
                     },
                     "data_quality": {"enabled": True, "max_window_days": 1},
+                    "platform_instance": platform_instance,
                 },
             },
             "sink": {
@@ -816,29 +821,53 @@ def test_data_quality_ingestion(pytestconfig, tmp_path, requests_mock):
     frozen = datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc)
     assert list(params) == [frozen - timedelta(days=1), frozen]
 
-    mce_helpers.check_golden_file(
-        pytestconfig,
-        output_path=f"{tmp_path}/{output_file_name}",
-        golden_path=f"{test_resources_dir}/unity_catalog_data_quality_mces_golden.json",
-    )
+    if platform_instance is None:
+        mce_helpers.check_golden_file(
+            pytestconfig,
+            output_path=f"{tmp_path}/{output_file_name}",
+            golden_path=f"{test_resources_dir}/unity_catalog_data_quality_mces_golden.json",
+        )
+    else:
+        assert_platform_instance_honoured(
+            load_proposals(f"{tmp_path}/{output_file_name}"),
+            platform="databricks",
+            instance=platform_instance,
+            entity_types={"container", "dataset", "assertion"},
+            without_browse_path={"assertion"},
+        )
 
 
 @time_machine.travel(
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
-def test_pipeline_expectations_ingestion(pytestconfig, tmp_path, requests_mock):
+@pytest.mark.parametrize("platform_instance", [None, "my_instance"])
+def test_pipeline_expectations_ingestion(
+    pytestconfig, tmp_path, requests_mock, platform_instance
+):
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
     output_file_name = "unity_catalog_pipeline_expectations_mcps.json"
 
     _run_expectations_pipeline(
-        tmp_path / output_file_name, requests_mock, _EXPECTATION_EVENTS
+        tmp_path / output_file_name,
+        requests_mock,
+        _EXPECTATION_EVENTS,
+        platform_instance=platform_instance,
     )
 
-    mce_helpers.check_golden_file(
-        pytestconfig,
-        output_path=f"{tmp_path}/{output_file_name}",
-        golden_path=f"{test_resources_dir}/unity_catalog_pipeline_expectations_mces_golden.json",
-    )
+    if platform_instance is None:
+        mce_helpers.check_golden_file(
+            pytestconfig,
+            output_path=f"{tmp_path}/{output_file_name}",
+            golden_path=f"{test_resources_dir}/unity_catalog_pipeline_expectations_mces_golden.json",
+        )
+    else:
+        assert_platform_instance_honoured(
+            load_proposals(tmp_path / output_file_name),
+            platform="databricks",
+            instance=platform_instance,
+            entity_types={"container", "dataset", "assertion"},
+            without_browse_path={"assertion"},
+        )
 
 
 @time_machine.travel(
@@ -1027,7 +1056,10 @@ def test_federation_ingestion(pytestconfig, tmp_path, requests_mock):
 @time_machine.travel(
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
-def test_ml_model_with_signature_and_run_details(pytestconfig, tmp_path, requests_mock):
+@pytest.mark.parametrize("platform_instance", [None, "my_instance"])
+def test_ml_model_with_signature_and_run_details(
+    pytestconfig, tmp_path, requests_mock, platform_instance
+):
     """Test that ML model ingestion correctly captures signature and run details from MLflow."""
     test_resources_dir = pytestconfig.rootpath / "tests/integration/unity"
 
@@ -1087,6 +1119,7 @@ def test_ml_model_with_signature_and_run_details(pytestconfig, tmp_path, request
                         "include_usage_statistics": False,
                         "warehouse_id": "test",
                         "include_ml_model_aliases": True,
+                        "platform_instance": platform_instance,
                     },
                 },
                 "sink": {
@@ -1100,13 +1133,21 @@ def test_ml_model_with_signature_and_run_details(pytestconfig, tmp_path, request
             pipeline.run()
             pipeline.raise_from_status()
 
-            mce_golden_file: str = "unity_catalog_ml_model_mces_golden.json"
-
-            mce_helpers.check_golden_file(
-                pytestconfig,
-                output_path=f"/{tmp_path}/{output_file_name}",
-                golden_path=f"{test_resources_dir}/{mce_golden_file}",
-            )
+            if platform_instance is None:
+                mce_helpers.check_golden_file(
+                    pytestconfig,
+                    output_path=f"/{tmp_path}/{output_file_name}",
+                    golden_path=f"{test_resources_dir}/unity_catalog_ml_model_mces_golden.json",
+                )
+            else:
+                assert_platform_instance_honoured(
+                    load_proposals(f"/{tmp_path}/{output_file_name}"),
+                    platform="databricks",
+                    instance=platform_instance,
+                    entity_types={"container", "dataset", "mlModelGroup", "mlModel"},
+                    # Deliberately left out of ML URNs; see gen_ml_model_urn.
+                    urn_without_instance={"mlModelGroup", "mlModel"},
+                )
 
 
 def register_metric_view_mock_data(
@@ -1114,18 +1155,6 @@ def register_metric_view_mock_data(
 ) -> None:
     """Distinct metastore/catalog so this mock can be used without colliding with register_mock_data."""
     metric_view_metastore_id = "11111111-1111-1111-1111-111111111111"
-    workspace_client.metastores.summary.return_value = (
-        GetMetastoreSummaryResponse.from_dict(
-            {
-                "name": "metric_view_metastore",
-                "metastore_id": metric_view_metastore_id,
-                "global_metastore_id": (f"aws:us-east-1:{metric_view_metastore_id}"),
-                "region": "us-east-1",
-                "cloud": "aws",
-                "owner": "abc@acryl.io",
-            }
-        )
-    )
 
     catalog_dict = {
         "name": "metric_catalog",
@@ -2080,7 +2109,10 @@ def test_include_tables_false_skips_tables(pytestconfig, tmp_path, requests_mock
 @time_machine.travel(
     datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
 )
-def test_metric_view_ingestion_semantic_model(pytestconfig, tmp_path, requests_mock):
+@pytest.mark.parametrize("platform_instance", [None, "my_instance"])
+def test_metric_view_ingestion_semantic_model(
+    pytestconfig, tmp_path, requests_mock, platform_instance
+):
     from databricks.sdk.service.catalog import TableType
 
     if not hasattr(TableType, "METRIC_VIEW"):
@@ -2115,6 +2147,7 @@ def test_metric_view_ingestion_semantic_model(pytestconfig, tmp_path, requests_m
                     "include_tags": False,
                     "include_table_lineage": False,
                     "include_column_lineage": True,
+                    "platform_instance": platform_instance,
                 },
             },
             "sink": {
@@ -2128,11 +2161,19 @@ def test_metric_view_ingestion_semantic_model(pytestconfig, tmp_path, requests_m
         pipeline.run()
         pipeline.raise_from_status()
 
-        mce_helpers.check_golden_file(
-            pytestconfig,
-            output_path=f"/{tmp_path}/{output_file_name}",
-            golden_path=f"{test_resources_dir}/metric_view_semantic_model_mces_golden.json",
-        )
+        if platform_instance is None:
+            mce_helpers.check_golden_file(
+                pytestconfig,
+                output_path=f"/{tmp_path}/{output_file_name}",
+                golden_path=f"{test_resources_dir}/metric_view_semantic_model_mces_golden.json",
+            )
+        else:
+            assert_platform_instance_honoured(
+                load_proposals(f"/{tmp_path}/{output_file_name}"),
+                platform="databricks",
+                instance=platform_instance,
+                entity_types={"container", "dataset", "semanticModel", "metric"},
+            )
 
 
 def register_metric_view_payload_mock_data(
@@ -2140,18 +2181,6 @@ def register_metric_view_payload_mock_data(
 ) -> None:
     """Serve one metric view exactly as the tables API returns it."""
     metastore_id = "22222222-2222-2222-2222-222222222222"
-    workspace_client.metastores.summary.return_value = (
-        GetMetastoreSummaryResponse.from_dict(
-            {
-                "name": "payload_metastore",
-                "metastore_id": metastore_id,
-                "global_metastore_id": f"aws:us-east-1:{metastore_id}",
-                "region": "us-east-1",
-                "cloud": "aws",
-                "owner": "test-user@example.com",
-            }
-        )
-    )
     catalog_dict = {
         "name": payload["catalog_name"],
         "owner": "test-user@example.com",

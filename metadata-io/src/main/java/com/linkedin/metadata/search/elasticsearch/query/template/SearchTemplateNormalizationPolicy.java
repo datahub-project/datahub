@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
+import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchClauseBudget;
 import com.linkedin.search.template.SearchTemplateNormalization;
 import java.util.Arrays;
@@ -49,12 +50,14 @@ public final class SearchTemplateNormalizationPolicy {
         && !section.hasMediumFuzzyTokenThreshold()
         && !section.hasBroadQueryTokenCap()
         && !section.hasShortFuzzyEdits()
-        && !section.hasMediumFuzzyEdits();
+        && !section.hasMediumFuzzyEdits()
+        && !section.hasSynonymLists();
   }
 
   /**
    * A child replaces only the fields it sets. An explicitly empty section drops the inherited
-   * settings.
+   * settings. {@code synonymLists} merges as {@code routes} does: an empty list drops the inherited
+   * names, and a non-empty list replaces them.
    */
   @Nullable
   public static SearchTemplateNormalization merge(
@@ -86,6 +89,13 @@ public final class SearchTemplateNormalizationPolicy {
     }
     if (overlay.hasMediumFuzzyEdits()) {
       merged.setMediumFuzzyEdits(overlay.getMediumFuzzyEdits());
+    }
+    if (overlay.hasSynonymLists()) {
+      if (overlay.getSynonymLists() == null || overlay.getSynonymLists().isEmpty()) {
+        merged.removeSynonymLists();
+      } else {
+        merged.setSynonymLists(new StringArray(overlay.getSynonymLists()));
+      }
     }
     return empty(merged) ? null : merged;
   }
