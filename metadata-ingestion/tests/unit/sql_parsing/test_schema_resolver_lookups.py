@@ -22,8 +22,6 @@ from datahub.sql_parsing.schema_resolver import (
 )
 from datahub.utilities.urns.urn import lowercased_urn
 
-_ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
-
 
 def _urn(name: str, platform: str = "snowflake") -> str:
     return f"urn:li:dataset:(urn:li:dataPlatform:{platform},{name},PROD)"
@@ -143,11 +141,6 @@ def _v2_resolver(
         else:
             resolver.register_urn(urn)
     return resolver
-
-
-@pytest.fixture(autouse=True)
-def _flag_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(_ENV_VAR, raising=False)
 
 
 # Examples: SQL says db.s.Orders on Snowflake.
