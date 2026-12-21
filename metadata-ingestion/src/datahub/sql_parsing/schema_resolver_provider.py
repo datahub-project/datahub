@@ -1,5 +1,6 @@
 import functools
 import logging
+import weakref
 from typing import TYPE_CHECKING, List, Optional, Type
 
 from datahub.configuration.common import GraphError
@@ -24,14 +25,27 @@ logger = logging.getLogger(__name__)
 
 
 # Decided once per graph, so a run builds every resolver on one version and warns once.
-@functools.lru_cache(maxsize=None)
+# Weak keys, so a closed graph is not kept alive.
+_lookup_versions: "weakref.WeakKeyDictionary[DataHubGraph, LookupVersion]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
     """The configured version, or v1 while the aliases backfill on `graph` has not succeeded.
 
     Without a graph nothing is searched, so the backfill does not apply. An unreadable
     marker raises under v2 and runs v1 under shadow."""
+    if graph is None:
+        return get_configured_lookup_version()
+    if graph not in _lookup_versions:
+        _lookup_versions[graph] = _decide_lookup_version(graph)
+    return _lookup_versions[graph]
+
+
+def _decide_lookup_version(graph: "DataHubGraph") -> LookupVersion:
     configured_version = get_configured_lookup_version()
-    if configured_version == "v1" or graph is None:
+    if configured_version == "v1":
         return configured_version
     try:
         backfilled = dataset_aliases_backfilled(graph)
