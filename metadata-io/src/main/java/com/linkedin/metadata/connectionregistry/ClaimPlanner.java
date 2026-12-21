@@ -125,63 +125,73 @@ public final class ClaimPlanner {
       return planWithoutInstance(intent, existing, pipeline);
     }
     if (existing == null) {
-      DataPlatformConnectionInfo created =
-          claimFor(
-              intent,
-              instance,
-              null,
-              withParticipant(
-                  null, pipeline, instance, intent.env(), intent.fingerprints(), intent.reporter()),
-              CONNECTOR,
-              null,
-              List.of(),
-              DataPlatformConnectionClaimState.ACTIVE);
-      return plan(ClaimTransition.CREATE, null, created, null, null, null);
+      return plan(
+          ClaimTransition.CREATE,
+          null,
+          connectorClaim(intent, instance, null, pipeline),
+          null,
+          null,
+          null);
     }
     boolean sameInstance = Objects.equals(instanceOf(existing), instance);
     if (!sameInstance && !mayReplace(existing, pipeline, CONNECTOR)) {
-      if (precedence(existing.getOrigin()) == precedence(CONNECTOR)) {
-        // Another recipe claims this server for another instance. This pipeline is listed as
-        // disagreeing and warned. An established claim keeps resolving, since consumers already
-        // use its instance; one that never resolved stays off until the recipes agree.
-        DataPlatformConnectionInfo listed = listedAs(existing, pipeline, instance, intent);
-        return plan(ClaimTransition.CONFLICT, existing, listed, null, null, null);
-      }
-      // This pipeline no longer presents the stored instance, so it stops holding it: when the
-      // recipes sharing a server all change instance, the last one still listed is the only
-      // claimant and moves the claim.
-      return new ClaimPlan(
-          ClaimTransition.REJECTED,
-          null,
-          false,
-          String.format(
-              "%s: already claimed for %s (%s); this recipe claims %s",
-              intent.namespace(),
-              describe(instanceOf(existing)),
-              existing.getOrigin(),
-              describe(instance)),
-          null,
-          null,
-          null,
-          null,
-          ClaimParticipants.claimants(existing).contains(pipeline));
+      return planDisagreement(intent, existing, pipeline, instance);
     }
-    DataPlatformConnectionInfo desired =
-        claimFor(
-            intent,
-            instance,
-            existing,
-            withParticipant(
-                existing,
-                pipeline,
-                instance,
-                intent.env(),
-                intent.fingerprints(),
-                intent.reporter()),
-            CONNECTOR,
-            null,
-            List.of(),
-            DataPlatformConnectionClaimState.ACTIVE);
+    return planJoinOrMove(intent, existing, pipeline, instance, sameInstance);
+  }
+
+  /** The connector claim this pipeline would write, joined to {@code existing} if there is one. */
+  private static DataPlatformConnectionInfo connectorClaim(
+      @Nonnull ClaimIntent intent,
+      @Nonnull Urn instance,
+      @Nullable DataPlatformConnectionInfo existing,
+      @Nonnull String pipeline) {
+    return claimFor(
+        intent,
+        instance,
+        existing,
+        withParticipant(
+            existing, pipeline, instance, intent.env(), intent.fingerprints(), intent.reporter()),
+        CONNECTOR,
+        null,
+        List.of(),
+        DataPlatformConnectionClaimState.ACTIVE);
+  }
+
+  /** This pipeline presents another instance than a claim it may not replace. */
+  private static ClaimPlan planDisagreement(
+      @Nonnull ClaimIntent intent,
+      @Nonnull DataPlatformConnectionInfo existing,
+      @Nonnull String pipeline,
+      @Nonnull Urn instance) {
+    if (precedence(existing.getOrigin()) == precedence(CONNECTOR)) {
+      // Another recipe claims this server for another instance. This pipeline is listed as
+      // disagreeing and warned. An established claim keeps resolving, since consumers already
+      // use its instance; one that never resolved stays off until the recipes agree.
+      DataPlatformConnectionInfo listed = listedAs(existing, pipeline, instance, intent);
+      return plan(ClaimTransition.CONFLICT, existing, listed, null, null, null);
+    }
+    // This pipeline no longer presents the stored instance, so it stops holding it: when the
+    // recipes sharing a server all change instance, the last one still listed is the only
+    // claimant and moves the claim.
+    return ClaimPlan.rejected(
+        String.format(
+            "%s: already claimed for %s (%s); this recipe claims %s",
+            intent.namespace(),
+            describe(instanceOf(existing)),
+            existing.getOrigin(),
+            describe(instance)),
+        ClaimParticipants.claimants(existing).contains(pipeline));
+  }
+
+  /** This pipeline joins the claim on its instance, or moves a claim it alone holds. */
+  private static ClaimPlan planJoinOrMove(
+      @Nonnull ClaimIntent intent,
+      @Nonnull DataPlatformConnectionInfo existing,
+      @Nonnull String pipeline,
+      @Nonnull Urn instance,
+      boolean sameInstance) {
+    DataPlatformConnectionInfo desired = connectorClaim(intent, instance, existing, pipeline);
     // Resolving is unchanged by a second server: consumers get the instance both recipes emit.
     // The recipes' own tables already collide under it, which only they can fix.
     String sharedInstance = anotherServerOnTheInstance(intent, desired, pipeline);
@@ -332,16 +342,7 @@ public final class ClaimPlanner {
     boolean retiring =
         released.getState() == DataPlatformConnectionClaimState.RETIRED
             && existing.getState() != DataPlatformConnectionClaimState.RETIRED;
-    return new ClaimPlan(
-        retiring ? ClaimTransition.RETIRE : ClaimTransition.RELEASE,
-        released,
-        false,
-        null,
-        null,
-        null,
-        null,
-        null,
-        false);
+    return ClaimPlan.writing(retiring ? ClaimTransition.RETIRE : ClaimTransition.RELEASE, released);
   }
 
   /** The claim once {@code pipeline} stops presenting it; null if it is not listed. */
@@ -373,8 +374,7 @@ public final class ClaimPlanner {
   }
 
   private static ClaimPlan rejected(@Nonnull String reason) {
-    return new ClaimPlan(
-        ClaimTransition.REJECTED, null, false, reason, null, null, null, null, false);
+    return ClaimPlan.rejected(reason, false);
   }
 
   /**
@@ -412,16 +412,7 @@ public final class ClaimPlanner {
       return plan(ClaimTransition.AGREE, existing, agreed, null, null, null);
     }
     if (precedence(existing.getOrigin()) > precedence(CONNECTOR)) {
-      return new ClaimPlan(
-          ClaimTransition.DROP_OUT,
-          null,
-          false,
-          null,
-          null,
-          null,
-          null,
-          null,
-          ClaimParticipants.claimants(existing).contains(pipeline));
+      return ClaimPlan.droppingOut(ClaimParticipants.claimants(existing).contains(pipeline));
     }
     if (isOnlyClaimant(existing, pipeline)) {
       // Pipelines already listed as using no instance agree with the withdrawn claim, so they

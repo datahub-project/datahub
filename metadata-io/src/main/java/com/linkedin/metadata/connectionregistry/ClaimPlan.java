@@ -31,4 +31,22 @@ public record ClaimPlan(
   static ClaimPlan of(@Nonnull ClaimTransition transition) {
     return new ClaimPlan(transition, null, false, null, null, null, null, null, false);
   }
+
+  /** A claim refused outright; {@code releaseAfter} when this pipeline held what it now loses. */
+  static ClaimPlan rejected(@Nonnull String reason, boolean releaseAfter) {
+    return new ClaimPlan(
+        ClaimTransition.REJECTED, null, false, reason, null, null, null, null, releaseAfter);
+  }
+
+  /** Nothing written now; the pipeline is taken off the claim after the run if it held it. */
+  static ClaimPlan droppingOut(boolean releaseAfter) {
+    return new ClaimPlan(
+        ClaimTransition.DROP_OUT, null, false, null, null, null, null, null, releaseAfter);
+  }
+
+  /** Writes {@code write} with no report entry, as releases and retirements do. */
+  static ClaimPlan writing(
+      @Nonnull ClaimTransition transition, @Nonnull DataPlatformConnectionInfo write) {
+    return new ClaimPlan(transition, write, false, null, null, null, null, null, false);
+  }
 }
