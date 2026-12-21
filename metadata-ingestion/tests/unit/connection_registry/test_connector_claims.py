@@ -16,9 +16,9 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
 from datahub.ingestion.source.snowflake.snowflake_v2 import SnowflakeV2Source
+from datahub.ingestion.connection_registry.claim_report import ConnectionClaimReport
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
     claim_platform_instance_connections,
 )
 from datahub.ingestion.source.aws.glue import GlueSource, GlueSourceConfig

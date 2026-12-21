@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 
-from datahub.ingestion.connection_registry.claims import (
+from datahub.ingestion.connection_registry.claim_report import (
     ConnectionClaimsReportMixin,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (

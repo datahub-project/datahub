@@ -75,9 +75,11 @@ from datahub.ingestion.api.incremental_properties_helper import (
 )
 from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claim_report import (
+    ConnectionClaimsReportMixin,
+)
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimsReportMixin,
     claim_platform_instance_connections,
 )
 from datahub.ingestion.connection_registry.config import (

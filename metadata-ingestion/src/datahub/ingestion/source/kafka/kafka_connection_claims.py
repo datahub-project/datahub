@@ -8,9 +8,9 @@ from datahub.configuration.kafka import (
     KAFKA_DEFAULT_PORT,
     parse_kafka_bootstrap_entry,
 )
+from datahub.ingestion.connection_registry.claim_report import ConnectionClaimReport
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
     drop_local_addresses,
     make_fingerprint,
 )
