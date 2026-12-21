@@ -94,6 +94,7 @@ from datahub.pgqueue.consumer import DatahubPgQueueConsumer, poll_mce_messages
 from datahub.testing import mce_helpers
 from datahub.utilities.dedup_list import deduplicate_list
 from datahub.utilities.deprecation import (
+    _in_datahub_file,
     deprecation_message,
     log_deprecation_once,
     warn_deprecated_once,
@@ -918,6 +919,31 @@ def test_warning_from_custom_models_package_points_at_the_caller(
     caught = _deprecations(lambda p: namespace["build"](), tmp_path)
 
     assert [w.filename for w in caught] == [__file__]
+
+
+def test_building_an_mce_works_when_the_working_directory_is_gone(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    _in_datahub_file.cache_clear()
+    # Code compiled from a string has a relative file name, which abspath resolves via getcwd().
+    code = "MetadataChangeEventClass(proposedSnapshot=DatasetSnapshotClass(urn=URN, aspects=[]))"
+    scope = {
+        "MetadataChangeEventClass": MetadataChangeEventClass,
+        "DatasetSnapshotClass": DatasetSnapshotClass,
+        "URN": URN,
+    }
+
+    caught = _deprecations(
+        lambda p: exec(compile(code, "<string>", "exec"), scope), tmp_path
+    )
+
+    assert [str(w.message) for w in caught] == [
+        deprecation_message(MetadataChangeEventClass)
+    ]
 
 
 def test_pgqueue_mce_route_warns_before_locking_rows() -> None:

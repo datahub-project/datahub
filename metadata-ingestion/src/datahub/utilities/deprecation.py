@@ -20,7 +20,12 @@ _PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.
 # Cached: it runs for every MCE built, over a handful of file names.
 @functools.lru_cache(maxsize=None)
 def _in_datahub_file(filename: str) -> bool:
-    return os.path.abspath(filename).startswith(_PACKAGE_DIR)
+    try:
+        path = os.path.abspath(filename)
+    except OSError:
+        # A relative name such as "<string>" needs the working directory, which may be deleted.
+        return False
+    return path.startswith(_PACKAGE_DIR)
 
 
 def _in_datahub(frame: FrameType) -> bool:
