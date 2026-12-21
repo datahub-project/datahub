@@ -76,3 +76,13 @@ def test_numeric_data_sync_account_ids_are_accepted() -> None:
         }
     )
     assert list(config.data_sync_accounts) == ["12345"]
+
+
+def test_data_sync_account_env_is_normalised_like_the_source_env() -> None:
+    config = HubSpotSourceConfig.model_validate(
+        {
+            "access_token": "token",
+            "data_sync_accounts": {"12345": {"platform": "salesforce", "env": "prod"}},
+        }
+    )
+    assert config.data_sync_accounts["12345"].env == "PROD"

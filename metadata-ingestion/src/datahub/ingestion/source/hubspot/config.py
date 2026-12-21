@@ -12,6 +12,7 @@ from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformDetail,
     PlatformInstanceConfigMixin,
+    validate_env,
 )
 from datahub.ingestion.source.hubspot.constants import (
     DEFAULT_API_VERSION,
@@ -72,6 +73,12 @@ class HubSpotDataSyncAccountConfig(PlatformDetail):
         default=None,
         description="Environment of the app's datasets. Defaults to this source's `env`.",
     )
+
+    @field_validator("env", mode="after")
+    @classmethod
+    def _normalise_env(cls, value: Optional[str]) -> Optional[str]:
+        # Normalised like every source's env, so the URN matches the app's own source.
+        return validate_env(value) if value is not None else None
 
 
 class HubSpotSourceConfig(
