@@ -5,9 +5,7 @@ import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -43,14 +41,13 @@ public final class PlatformInstanceResolution {
   public record Result(
       @Nullable String platformInstance, @Nonnull String env, @Nonnull Outcome outcome) {}
 
-  // What each registry has already warned about, so one connection is reported once however many
+  // What each registry has warned about, so one connection is reported once an hour however many
   // datasets reach it. Kept per registry, so one job's registry does not silence another's in the
   // same JVM, and dropped with it. Keyed by what was said, so a claim that changes is reported
-  // again.
-  private static final Map<PlatformInstanceRegistry, Set<String>> REPORTED =
+  // again; the hour lets a long-running GMS repeat what is still true.
+  private static final Map<PlatformInstanceRegistry, ReportThrottle> REPORTED =
       Collections.synchronizedMap(new WeakHashMap<>());
-  // Bounded so a long-running GMS does not grow it without limit; past the bound it is only logged
-  // at debug.
+  private static final long REPORT_AGAIN_AFTER_MILLIS = 3_600_000L;
   private static final int MAX_REPORTED = 3000;
 
   private PlatformInstanceResolution() {}
@@ -115,10 +112,19 @@ public final class PlatformInstanceResolution {
     } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds an instance; failing to read it must not fail the dataset. A
       // LinkageError too: a broken agent jar must cost lookups, not every dataset URN.
-      log.warn(
-          "Platform instance registry lookup failed for {}: {}",
-          label,
-          e.getClass().getSimpleName());
+      // Once per failure kind: while GMS's claim cache backs off, every dataset would fail alike.
+      if (firstReport(registry, "lookup-failed|" + e.getClass().getName())) {
+        log.warn(
+            "Platform instance registry lookup failed for {}: {}; datasets are built without it"
+                + " until it recovers",
+            label,
+            e.getClass().getSimpleName());
+      } else {
+        log.debug(
+            "Platform instance registry lookup failed for {}: {}",
+            label,
+            e.getClass().getSimpleName());
+      }
       return Optional.empty();
     }
   }
@@ -185,8 +191,12 @@ public final class PlatformInstanceResolution {
   }
 
   private static boolean firstReport(PlatformInstanceRegistry registry, String what) {
-    Set<String> reported =
-        REPORTED.computeIfAbsent(registry.reportingScope(), r -> ConcurrentHashMap.newKeySet());
-    return reported.size() < MAX_REPORTED && reported.add(what);
+    return REPORTED
+        .computeIfAbsent(
+            registry.reportingScope(),
+            r ->
+                new ReportThrottle(
+                    REPORT_AGAIN_AFTER_MILLIS, MAX_REPORTED, System::currentTimeMillis))
+        .shouldReport(what);
   }
 }
