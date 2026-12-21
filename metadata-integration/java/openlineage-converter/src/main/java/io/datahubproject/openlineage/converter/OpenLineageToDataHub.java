@@ -206,7 +206,7 @@ public class OpenLineageToDataHub {
         if ("TABLE".equals(symlink.getType())) {
           // Before OpenLineage 0.17.1 the namespace started with "aws:glue:" and after that it was
           // changed to :arn:aws:glue:"
-          if (GLUE_ARN_PATTERN.matcher(symlink.getNamespace()).lookingAt()) {
+          if (isGlueSymlink(symlink.getNamespace(), mappingConfig)) {
             namespace = "glue";
           } else {
             namespace = mappingConfig.getHivePlatformAlias();
@@ -435,6 +435,19 @@ public class OpenLineageToDataHub {
    * Returns null when no connection key applies. This is the single place that decides, per
    * protocol, how a namespace maps to a key — extend it here for new protocols.
    */
+  /**
+   * Whether a TABLE symlink names a Glue table. Every AWS partition's ARN does, but before the
+   * registry only the commercial partition's was read that way, and a Glue table in another
+   * partition was named under the Hive alias. A job without the registry keeps those URNs.
+   */
+  private static boolean isGlueSymlink(
+      String symlinkNamespace, DatahubOpenlineageConfig mappingConfig) {
+    if (mappingConfig.getPlatformInstanceRegistry() != null) {
+      return GLUE_ARN_PATTERN.matcher(symlinkNamespace).lookingAt();
+    }
+    return symlinkNamespace.startsWith("aws:glue:") || symlinkNamespace.startsWith("arn:aws:glue:");
+  }
+
   /** The DataHub platform an ARN namespace names, or null when it is not a Glue or Athena ARN. */
   @Nullable
   private static String arnPlatform(String namespace) {
