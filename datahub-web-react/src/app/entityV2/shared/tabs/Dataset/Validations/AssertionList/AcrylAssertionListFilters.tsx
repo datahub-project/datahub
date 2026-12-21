@@ -106,6 +106,18 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
         [appliedRecommendedFilters],
     );
 
+    // List a custom type under Category only once it is applied (e.g. from a Summary card), like the chips.
+    const selectedCategories = selectedFilters.filterCriteria?.category || [];
+    const filterGroupOptions = filterOptions?.filterGroupOptions
+        ? {
+              ...filterOptions.filterGroupOptions,
+              category: filterOptions.filterGroupOptions.category.filter((option) =>
+                  selectedCategories.includes(option.name),
+              ),
+          }
+        : {};
+    const excludedFilterCategories = filterGroupOptions.category?.length ? undefined : ['category'];
+
     // set the filter if there is any url filter object presents
     useSetFilterFromURLParams(selectedFilters, setSelectedFilters);
 
@@ -126,8 +138,9 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
                 <FiltersContainer>
                     <StyledFilterContainer>
                         <FilterSelect
-                            filterOptions={filterOptions?.filterGroupOptions || []}
+                            filterOptions={filterGroupOptions}
                             onFilterChange={handleFilterOptionChange}
+                            excludedCategories={excludedFilterCategories}
                             initialSelectedOptions={initialSelectedOptions}
                         />
                     </StyledFilterContainer>

@@ -8,6 +8,7 @@ test.use({ featureName: 'quality' });
 
 const DATASET_URN = 'urn:li:dataset:(urn:li:dataPlatform:hive,playwright_quality_assertion_list,PROD)';
 const PLATFORM_URN = 'urn:li:dataPlatform:hive';
+const CUSTOM_ASSERTION_TYPE = 'Headless Check';
 
 type AssertionSearchResponse = {
   searchAcrossEntities: {
@@ -59,7 +60,7 @@ test(
       {
         input: {
           entityUrn: DATASET_URN,
-          type: 'Headless Check',
+          type: CUSTOM_ASSERTION_TYPE,
           description,
           platform: {
             urn: PLATFORM_URN,
@@ -141,6 +142,7 @@ test(
       const assertionList = new AssertionListPage(page, logger, logDir);
       await assertionList.navigateToDatasetAssertions(DATASET_URN);
       await assertionList.expectAssertionVisible(description);
+      await assertionList.expectAssertionTypeLabels(description, ['Custom', CUSTOM_ASSERTION_TYPE]);
 
       await assertionList.search(description);
       await assertionList.expectAssertionVisible(description);
