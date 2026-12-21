@@ -395,16 +395,16 @@ def test_one_search_per_key_whatever_the_sql_casing() -> None:
     assert resolver.report.num_v2_searches == 1
 
 
-def test_fetch_by_urn_does_not_add_a_casing() -> None:
-    # The fetch by URN returns soft-deleted datasets; the search does not.
+def test_fetch_by_urn_adds_a_casing() -> None:
+    # The search can't return ORDERS (soft-deleted here); the fetch alone makes it a casing.
     gms = _FakeGms({_urn("db.s.ORDERS"): "a"}, soft_deleted={_urn("db.s.ORDERS")})
     resolver = _v2_resolver("lazy", gms)
 
     assert resolver.resolve_urn(_urn("db.s.ORDERS"))[1] == {"a": "INT"}
     urn, schema_info = resolver.resolve_table(_table("db.s.Orders"))
 
-    assert (urn, schema_info) == (_urn("db.s.orders"), None)
-    assert resolver.report.v2_rule_counts == {"no_casing_chosen": 1}
+    assert (urn, schema_info) == (_urn("db.s.ORDERS"), {"a": "INT"})
+    assert resolver.report.v2_rule_counts == {"only_casing": 1}
 
 
 def test_v1_batch_fetch_in_shadow_does_not_add_a_casing() -> None:

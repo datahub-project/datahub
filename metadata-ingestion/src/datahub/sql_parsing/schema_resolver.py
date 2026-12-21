@@ -408,6 +408,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                 )
                 if schema_info:
                     self._save_to_cache(urn, schema_info, original_paths)
+                    self.register_urn(urn)
                     return schema_info
 
         self._save_to_cache(urn, None)
@@ -425,8 +426,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self, urn: str, schema_metadata: Optional[SchemaMetadataClass]
     ) -> None:
         # Always stores a result (including None) to prevent repeated API calls
-        # for schemas not found in DataHub. Not a registration: a fetch by URN
-        # also returns soft-deleted datasets.
+        # for schemas not found in DataHub. Not a registration: this is v1's own
+        # lookup, and in shadow v2 must decide without what v1 fetched.
         if schema_metadata is not None:
             self._save_to_cache(
                 urn, *_schema_info_and_original_paths(schema_metadata.fields, urn)
