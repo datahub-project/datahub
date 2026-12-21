@@ -13,21 +13,17 @@ from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.gcs_connection_config import GCSConnectionConfig
 from datahub.ingestion.source.common.http_connection_config import HTTPConnectionConfig
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
+from datahub.utilities.glob_characters import has_glob_characters
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-_GLOB_CHARACTERS = frozenset("*?[]")
 _HTTP_URI_PATTERN = re.compile("^https?://")
 _HTTP_URI_AUTHORITY = re.compile(r"^https?://(?P<authority>[^/?#]*)")
 DEFAULT_HTTP_TIMEOUT_SECONDS = 30
 _STREAM_CHUNK_BYTES = 1024 * 1024
-
-
-def has_glob_characters(path: str) -> bool:
-    return any(c in path for c in _GLOB_CHARACTERS)
 
 
 def is_http_uri(uri: str) -> bool:

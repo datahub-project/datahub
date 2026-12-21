@@ -41,7 +41,6 @@ from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.object_store_files import (
     FileSizeExceededError,
     expand_object_store_glob,
-    has_glob_characters,
     is_http_uri,
     read_file_as_bytes,
 )
@@ -184,6 +183,7 @@ from datahub.metadata.urns import (
 )
 from datahub.specific.aspect_helpers.documentation import HasDocumentationPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
+from datahub.utilities.glob_characters import has_glob_characters
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urn_encoder import MAX_URN_BYTES, urn_encoded_length
 from datahub.utilities.urns.error import InvalidUrnError

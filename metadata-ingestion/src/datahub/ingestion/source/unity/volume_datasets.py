@@ -6,7 +6,6 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict
 
-from datahub.ingestion.source.common.object_store_files import has_glob_characters
 from datahub.ingestion.source.data_lake_common.path_spec import (
     SUPPORTED_COMPRESSIONS,
     PathSpec,
@@ -14,6 +13,7 @@ from datahub.ingestion.source.data_lake_common.path_spec import (
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.unity.proxy_types import VolumeFile
 from datahub.metadata.schema_classes import SchemaFieldClass
+from datahub.utilities.glob_characters import has_glob_characters
 from datahub.utilities.str_enum import StrEnum
 
 _COMPRESSION_SUFFIXES = (".gz", ".bz2", ".zst", ".snappy", ".lz4", ".zip")
