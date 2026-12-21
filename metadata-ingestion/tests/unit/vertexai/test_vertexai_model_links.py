@@ -2313,6 +2313,28 @@ def test_external_dataset_artifact_is_an_input(
     assert _inputs(world, _task_run("external")) == [table]
 
 
+def test_a_task_run_that_is_not_held_gets_sorted_edges_once_each(
+    tmp_path: Path,
+) -> None:
+    # It names no model or Vertex AI dataset, so it is written at read time; it has
+    # no output, so no output aspect is written.
+    files = ["zeta.csv", "alpha.csv", "zeta.csv"]
+    world = _run_links_world(
+        tmp_path,
+        edit_run=lambda run: _leaf(
+            run, "files-reader", inputs=[f"gs://my-bucket/data/{f}" for f in files]
+        ),
+    )
+
+    run = _task_run("files-reader")
+    assert _inputs(world, run) == [
+        f"urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/{f},PROD)"
+        for f in ("alpha.csv", "zeta.csv")
+    ]
+    assert len(_indexes(world, run, INPUT_ASPECT)) == 1
+    assert not _indexes(world, run, OUTPUT_ASPECT)
+
+
 @pytest.mark.parametrize("name", [None, 123], ids=["no_name", "resource_name_not_text"])
 def test_artifact_without_a_usable_name_links_and_counts_nothing(
     base: LinksWorld, tmp_path: Path, name: Optional[int]
