@@ -552,4 +552,53 @@ public class PlatformInstanceRegistryTest {
 
     assertTrue(registry.lookup("kafka://b1.internal:9092,b2.internal:9092", "kafka").isEmpty());
   }
+
+  @Test
+  public void theGoldenSnapshotParsesAsThePythonClientParsesIt() throws Exception {
+    // The same block pins PlatformInstanceResolver.from_snapshot in the Python client.
+    JSONObject vectors =
+        new JSONObject(
+                Files.readString(
+                    Path.of(
+                        "../../../metadata-ingestion/tests/unit/connection_registry/"
+                            + "namespace_test_vectors.json")))
+            .getJSONObject("snapshotParsing");
+    JSONObject snapshot = vectors.getJSONObject("snapshot");
+    for (String list : List.of("entries", "conflicted")) {
+      JSONArray raws = snapshot.getJSONArray(list);
+      for (int i = 0; i < raws.length(); i++) {
+        JSONObject raw = raws.getJSONObject(i);
+        if (raw.has("namespace")) {
+          raw.put("key", ConnectionKeys.connectionKey((String) raw.remove("namespace"), null).id());
+        }
+      }
+    }
+    SnapshotPlatformInstanceRegistry registry =
+        SnapshotPlatformInstanceRegistry.fromJson(snapshot.toString());
+
+    JSONArray cases = vectors.getJSONArray("expect");
+    for (int i = 0; i < cases.length(); i++) {
+      JSONObject expected = cases.getJSONObject(i);
+      String namespace = expected.getString("namespace");
+      Optional<Claim> found = registry.lookup(namespace, null);
+      assertEquals(found.isPresent(), expected.getBoolean("resolves"), namespace);
+      if (found.isPresent()) {
+        assertEquals(
+            found.get().instance(),
+            expected.isNull("instance") ? null : expected.getString("instance"),
+            namespace);
+        assertEquals(
+            found.get().env(),
+            expected.isNull("env") ? null : expected.getString("env"),
+            namespace);
+        assertEquals(found.get().disputed() != null, expected.getBoolean("disputed"), namespace);
+      } else {
+        ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, null);
+        assertEquals(
+            registry.conflict(key.platform(), key.id()) != null,
+            expected.getBoolean("conflicted"),
+            namespace);
+      }
+    }
+  }
 }
