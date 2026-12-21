@@ -10,6 +10,9 @@ import { AssertionListFilter } from '@app/entityV2/shared/tabs/Dataset/Validatio
 import { extractFilterOptionsFromFacets } from '@app/entityV2/shared/tabs/Dataset/Validations/AssertionList/utils';
 import { Assertion, FacetMetadata } from '@src/types.generated';
 
+// Custom types are filtered from the Summary cards, not from this menu.
+const MENU_EXCLUDED_CATEGORIES = ['category'];
+
 interface FilterItem {
     name: string;
     category: string;
@@ -135,7 +138,7 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
                         <FilterSelect
                             filterOptions={filterOptions.filterGroupOptions}
                             onFilterChange={handleMenuFilterChange}
-                            excludedCategories={['category']}
+                            excludedCategories={MENU_EXCLUDED_CATEGORIES}
                             initialSelectedOptions={menuSelectedOptions}
                         />
                     </StyledFilterContainer>
