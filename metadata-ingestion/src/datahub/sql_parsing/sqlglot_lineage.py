@@ -83,7 +83,6 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
     SchemaResolverInterface,
 )
-from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.split_statements import split_statements
 from datahub.sql_parsing.sql_parsing_common import (
     DIALECTS_WITH_CASE_INSENSITIVE_COLS,
@@ -3032,12 +3031,11 @@ def create_schema_resolver(
             env=env,
         )
 
-    return make_schema_resolver(
+    return SchemaResolver(
         platform=platform,
         platform_instance=platform_instance,
         env=env,
-        graph=graph,
-        attach_graph=False,
+        graph=None,
     )
 
 

@@ -767,8 +767,6 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         self._sql_aggregators: Dict[
             Tuple[str, str, Optional[str]], SqlParsingAggregator
         ] = {}
-        # The detached schema resolvers those aggregators use; closed with them.
-        self._sql_aggregator_resolvers: List[SchemaResolver] = []
         # Per-platform schema resolvers for DM customSQL parsing, same key.
         # Backed by the DataHub graph when the pipeline has one, so SELECT *
         # and unqualified columns resolve against the warehouse's ingested schemas.
@@ -1942,20 +1940,11 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         """
         cache_key = (platform, env, platform_instance)
         if cache_key not in self._sql_aggregators:
-            # Never calls DataHub, but follows the run's resolver version.
-            resolver = make_schema_resolver(
-                platform=platform,
-                platform_instance=platform_instance,
-                env=env,
-                graph=self.ctx.graph,
-                attach_graph=False,
-            )
-            self._sql_aggregator_resolvers.append(resolver)
             self._sql_aggregators[cache_key] = SqlParsingAggregator(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=env,
-                schema_resolver=resolver,
+                schema_resolver=None,
                 graph=None,
                 generate_lineage=True,
                 generate_queries=False,
@@ -6577,9 +6566,6 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         for resolver in self._customsql_schema_resolvers.values():
             resolver.close()
         self._customsql_schema_resolvers.clear()
-        for resolver in self._sql_aggregator_resolvers:
-            resolver.close()
-        self._sql_aggregator_resolvers.clear()
 
     def close(self) -> None:
         # Also covers a run that fails before get_workunits_internal ends.
