@@ -11,7 +11,6 @@ import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipantArray;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import javax.annotation.Nonnull;
@@ -144,14 +143,13 @@ final class ClaimFixtures {
     return info;
   }
 
+  /** A block of the planner's own rule vectors, which only the server applies. */
   @Nonnull
   static JsonNode vectors(@Nonnull String block) throws IOException {
-    return new ObjectMapper()
-        .readTree(
-            Path.of(
-                    "../metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
-                .toFile())
-        .get(block);
+    try (var in =
+        ClaimFixtures.class.getResourceAsStream("/connectionregistry/claim_rule_vectors.json")) {
+      return new ObjectMapper().readTree(in).get(block);
+    }
   }
 
   /** A claim from an establishedRule vector. */
