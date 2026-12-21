@@ -5,7 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.claim_report import (
+    ConnectionClaimReport,
+)
 from datahub.ingestion.source.snowflake.snowflake_connection_claims import (
     build_snowflake_connection_claims,
 )

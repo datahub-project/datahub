@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Dict, List, MutableSet, Optional
 
 from datahub.ingestion.api.report import Report
-from datahub.ingestion.connection_registry.claims import (
+from datahub.ingestion.connection_registry.claim_report import (
     ConnectionClaimsReportMixin,
 )
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin

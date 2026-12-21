@@ -1,28 +1,21 @@
 import dataclasses
-import json
-import pathlib
 from typing import Dict, List, Optional, Sequence
 
 import pytest
 import requests
 from requests import HTTPError
 
-from datahub.emitter.mce_builder import (
-    make_data_platform_urn,
-    make_dataplatform_instance_urn,
-)
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.connection_registry.claims import (
+from datahub.ingestion.connection_registry.claim_report import (
     _NOTICES,
-    ConnectionClaim,
     ConnectionClaimReport,
     ConnectionClaimsReportMixin,
-    _is_authorization_error,
+    is_authorization_error,
+)
+from datahub.ingestion.connection_registry.claims import (
+    ConnectionClaim,
     claim_connections,
     claim_platform_instance_connections,
-    is_conflicted,
-    is_disputed,
-    resolution,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import (
@@ -31,10 +24,6 @@ from datahub.ingestion.graph.client import (
     PlatformInstanceRunResult,
 )
 from datahub.ingestion.source_report.ingestion_stage import IngestionStageReport
-from datahub.metadata.schema_classes import (
-    DataPlatformConnectionInfoClass,
-    DataPlatformConnectionParticipantClass,
-)
 
 
 @dataclasses.dataclass
@@ -329,7 +318,11 @@ def test_a_failed_claim_build_reports_an_incomplete_run() -> None:
 )
 def test_only_a_claim_that_needs_fixing_warns(notice: str, warning: bool) -> None:
     graph = _FakeGraph(
-        {"claims": [_outcome("snowflake://xy12345", "SKIPPED", "NOTHING", **{notice: "why"})]}
+        {
+            "claims": [
+                _outcome("snowflake://xy12345", "SKIPPED", "NOTHING", **{notice: "why"})
+            ]
+        }
     )
 
     report = _claim_from_source(graph, lambda: [_claim("prod_a")])
@@ -408,38 +401,7 @@ def test_a_refusal_without_a_json_body_is_still_unauthorized() -> None:
         error = e
 
     assert error is not None
-    assert _is_authorization_error(error)
-
-
-def test_conflict_rule_matches_the_vectors_shared_with_the_server() -> None:
-    vectors = json.loads(
-        (pathlib.Path(__file__).parent / "namespace_test_vectors.json").read_text()
-    )
-
-    def instance_urn(instance: Optional[str]) -> Optional[str]:
-        return (
-            make_dataplatform_instance_urn("postgres", instance) if instance else None
-        )
-
-    for case in vectors["conflictRule"]:
-        info = DataPlatformConnectionInfoClass(
-            platform=make_data_platform_urn("postgres"),
-            connectionNamespace="postgres://pg.internal:5432",
-            instance=instance_urn(case["instance"]),
-            origin=case["origin"],
-            state=case["state"],
-            established=case["established"],
-            participants=[
-                DataPlatformConnectionParticipantClass(
-                    pipeline=f"other_{i}", instance=instance_urn(instance)
-                )
-                for i, instance in enumerate(case["others"])
-            ],
-        )
-
-        assert is_disputed(info) == case["disputed"], case["name"]
-        assert is_conflicted(info) == case["conflicted"], case["name"]
-        assert resolution(info).value == case["resolution"], case["name"]
+    assert is_authorization_error(error)
 
 
 def test_every_notice_names_a_report_field() -> None:

@@ -12,7 +12,9 @@ from datahub.ingestion.connection_registry.address_grammar import (
     UnreadableAddress,
     read_authority,
 )
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.claim_report import (
+    ConnectionClaimReport,
+)
 from datahub.ingestion.connection_registry.namespace import normalize_namespace
 from datahub.ingestion.source.sql.mysql import MySQLConfig
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig

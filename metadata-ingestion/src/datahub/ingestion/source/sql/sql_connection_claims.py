@@ -11,9 +11,11 @@ from datahub.ingestion.connection_registry.address_grammar import (
     host_of_authority,
     read_authority,
 )
+from datahub.ingestion.connection_registry.claim_report import (
+    ConnectionClaimReport,
+)
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
     drop_local_addresses,
     make_fingerprint,
 )

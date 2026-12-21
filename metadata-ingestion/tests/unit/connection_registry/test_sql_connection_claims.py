@@ -2,7 +2,9 @@ import pytest
 from sqlalchemy.engine.url import make_url
 
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
+from datahub.ingestion.connection_registry.claim_report import (
+    ConnectionClaimReport,
+)
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig

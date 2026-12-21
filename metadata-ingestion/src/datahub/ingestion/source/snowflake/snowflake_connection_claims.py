@@ -3,9 +3,11 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from datahub.ingestion.connection_registry.claim_report import (
+    ConnectionClaimReport,
+)
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
 )
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
