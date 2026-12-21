@@ -60,9 +60,17 @@ public final class ConnectionReadAccess {
     Predicate<Collection<Urn>> canRead =
         urns ->
             EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, ApiOperation.READ, urns);
+    return new Readable(readableBy(claims, canRead), false);
+  }
+
+  /** The claims {@code canRead} allows, or {@code claims} itself when it allows them all. */
+  @VisibleForTesting
+  @Nonnull
+  static List<ConnectionClaim> readableBy(
+      @Nonnull List<ConnectionClaim> claims, @Nonnull Predicate<Collection<Urn>> canRead) {
     List<ConnectionClaim> readable =
         claims.stream().filter(c -> canRead.test(c.requiredReads())).toList();
-    return new Readable(readable.size() == claims.size() ? claims : readable, false);
+    return readable.size() == claims.size() ? claims : readable;
   }
 
   /**
