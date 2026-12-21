@@ -104,9 +104,7 @@ def test_a_conflicted_connection_is_raised_once_as_a_warning() -> None:
                 {
                     "platform": "postgres",
                     "key": key.id,
-                    "instance": "pg_c",
-                    "claimedBy": ["analytics"],
-                    "conflicts": [{"pipeline": "reporting", "instance": None}],
+                    "dispute": "analytics uses pg_c; reporting uses no instance",
                 }
             ],
         },
@@ -140,7 +138,7 @@ def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves(
                     "key": key.id,
                     "instance": "billing_prod",
                     "state": "ACTIVE",
-                    "conflicts": [{"pipeline": "finance", "instance": "finance_prod"}],
+                    "dispute": "finance uses finance_prod",
                 }
             ],
         },
@@ -533,9 +531,7 @@ def test_a_broker_list_with_a_conflicted_broker_does_not_resolve(
                 {
                     "platform": "kafka",
                     "key": conflicted_key.id,
-                    "instance": "kafka_core",
-                    "claimedBy": ["events"],
-                    "conflicts": [{"pipeline": "audit", "instance": "kafka_audit"}],
+                    "dispute": "events uses kafka_core; audit uses kafka_audit",
                 }
             ],
         },
