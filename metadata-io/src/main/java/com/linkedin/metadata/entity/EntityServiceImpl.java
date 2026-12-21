@@ -210,6 +210,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   @Nullable @Getter private SearchIndicesService updateIndicesService;
   private final PreProcessHooks preProcessHooks;
   protected static final int MAX_KEYS_PER_QUERY = 500;
+
+  /** Versions of one aspect's history read per round when a rollback checks who wrote it. */
+  @VisibleForTesting static final int HISTORY_PAGE_SIZE = 100;
+
   protected static final int MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE = 500;
 
   private final Integer ebeanMaxTransactionRetry;
@@ -1553,9 +1557,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     } catch (RuntimeException e) {
       log.warn(
           "Rollback of run {} could not check which side effect writes target aspects the run wrote"
-              + " all of; applying all of them. Targets: {}",
+              + " all of; applying all of them. {} target entities, for example: {}",
           runId,
-          targets,
+          targets.size(),
+          targets.keySet().stream().limit(5).collect(Collectors.toList()),
           e);
       return sideEffects;
     }
@@ -1586,10 +1591,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
   /**
    * The target aspects whose latest row and every history version were written by {@code runId}.
-   * History is checked as the rollback walks it: every version above the range's minimum, a missing
-   * version being a gap and skipped. One batched latest-row read covers all targets; only targets
-   * whose latest row the run wrote get a version-range read, and their history is read in batched
-   * reads of at most {@code MAX_KEYS_PER_QUERY} keys. Runs only during a run rollback.
+   * History is checked as the rollback walks it: down from the newest version to just above the
+   * range's minimum, a missing version being a gap and skipped, and stopping at the first version
+   * another writer wrote. One batched latest-row read covers all targets; only targets whose latest
+   * row the run wrote get a version-range read. Their history is read in rounds of at most {@code
+   * HISTORY_PAGE_SIZE} versions per target, each round in batched reads of at most {@code
+   * MAX_KEYS_PER_QUERY} keys, and a target leaves the walk once another writer's version is found.
+   * Runs only during a hard run rollback.
    */
   private Map<String, Set<String>> aspectsOnlyWrittenByRun(
       @Nonnull OperationContext primaryReadContext,
@@ -1597,7 +1605,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull String runId) {
     final Map<String, Map<String, SystemAspect>> latest =
         aspectDao.getLatestAspects(primaryReadContext, targets, false);
-    final Map<Pair<String, String>, List<EntityAspectIdentifier>> historyByTarget = new HashMap<>();
+    // Per run-owned target: the next version to read (walking down) and the range's minimum.
+    final Map<Pair<String, String>, long[]> walks = new HashMap<>();
     targets.forEach(
         (urn, aspectNames) ->
             aspectNames.forEach(
@@ -1619,41 +1628,52 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       || range.getSecond() < 0) {
                     return;
                   }
-                  final List<EntityAspectIdentifier> history = new ArrayList<>();
-                  for (long version = range.getSecond(); version > range.getFirst(); version--) {
-                    history.add(new EntityAspectIdentifier(urn, aspectName, version));
-                  }
-                  historyByTarget.put(Pair.of(urn, aspectName), history);
+                  walks.put(
+                      Pair.of(urn, aspectName), new long[] {range.getSecond(), range.getFirst()});
                 }));
-    if (historyByTarget.isEmpty()) {
-      return Map.of();
-    }
-    final Set<EntityAspectIdentifier> historyKeys =
-        historyByTarget.values().stream().flatMap(List::stream).collect(Collectors.toSet());
-    final Map<EntityAspectIdentifier, EntityAspect> history = new HashMap<>();
-    Iterators.partition(historyKeys.iterator(), MAX_KEYS_PER_QUERY)
-        .forEachRemaining(
-            chunk ->
-                history.putAll(
-                    aspectDao.batchGet(primaryReadContext, ImmutableSet.copyOf(chunk), false)));
     final Map<String, Set<String>> removed = new HashMap<>();
-    historyByTarget.forEach(
-        (target, keys) -> {
-          final boolean onlyRun =
-              keys.stream()
-                  .map(history::get)
-                  .filter(Objects::nonNull)
-                  .allMatch(
-                      version ->
-                          runId.equals(
-                              SystemMetadataUtils.parseSystemMetadata(version.getSystemMetadata())
-                                  .getRunId(GetMode.NULL)));
-          if (onlyRun) {
-            removed
-                .computeIfAbsent(target.getFirst(), u -> new HashSet<>())
-                .add(target.getSecond());
-          }
-        });
+    while (!walks.isEmpty()) {
+      final Map<Pair<String, String>, List<EntityAspectIdentifier>> page = new HashMap<>();
+      walks.forEach(
+          (target, walk) -> {
+            final List<EntityAspectIdentifier> keys = new ArrayList<>();
+            for (long version = walk[0];
+                version > walk[1] && keys.size() < HISTORY_PAGE_SIZE;
+                version--) {
+              keys.add(new EntityAspectIdentifier(target.getFirst(), target.getSecond(), version));
+            }
+            page.put(target, keys);
+          });
+      final Map<EntityAspectIdentifier, EntityAspect> history = new HashMap<>();
+      Iterators.partition(
+              page.values().stream().flatMap(List::stream).iterator(), MAX_KEYS_PER_QUERY)
+          .forEachRemaining(
+              chunk ->
+                  history.putAll(
+                      aspectDao.batchGet(primaryReadContext, ImmutableSet.copyOf(chunk), false)));
+      page.forEach(
+          (target, keys) -> {
+            final boolean foreignFound =
+                keys.stream()
+                    .map(history::get)
+                    .filter(Objects::nonNull)
+                    .anyMatch(
+                        version ->
+                            !runId.equals(
+                                SystemMetadataUtils.parseSystemMetadata(version.getSystemMetadata())
+                                    .getRunId(GetMode.NULL)));
+            final long[] walk = walks.get(target);
+            walk[0] -= keys.size();
+            if (foreignFound) {
+              walks.remove(target);
+            } else if (walk[0] <= walk[1]) {
+              walks.remove(target);
+              removed
+                  .computeIfAbsent(target.getFirst(), u -> new HashSet<>())
+                  .add(target.getSecond());
+            }
+          });
+    }
     return removed;
   }
 
@@ -5109,15 +5129,19 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 dataProductPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
-      // Only a rollback that deletes the row filters its side effects. One that restores an
-      // earlier version runs them as any other write does: the restored value can still reference
-      // what the cleanup removes.
+      // Only a hard run rollback that deletes the row filters its side effects. One that restores
+      // an earlier version runs them as any other write does: the restored value can still
+      // reference what the cleanup removes. A soft rollback lists only rows of entities that are
+      // not soft-deleted, so it may never reach a target the filter would count on it removing.
+      // The filter checks the run id alone, so a rollback with other conditions is not filtered.
+      final boolean filterSideEffects =
+          deletePurpose == DeletePurpose.ROLLBACK
+              && hardDelete
+              && result.getChangeType() == ChangeType.DELETE
+              && conditions.size() == 1
+              && conditions.get("runId") != null;
       processPostCommitMCLSideEffects(
-          opContext,
-          mclsForSideEffects,
-          deletePurpose == DeletePurpose.ROLLBACK && result.getChangeType() == ChangeType.DELETE
-              ? conditions.get("runId")
-              : null);
+          opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):

@@ -88,6 +88,7 @@ import java.net.URISyntaxException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -1252,6 +1253,80 @@ public class EbeanEntityServiceTest
     assertTrue(historyReadSizes.size() > 1);
     assertTrue(
         historyReadSizes.stream().allMatch(size -> size <= EntityServiceImpl.MAX_KEYS_PER_QUERY));
+  }
+
+  @Test
+  public void testSoftRollbackKeepsSideEffectWritesToRunOwnedAspects() {
+    // A soft rollback lists only rows of entities that are not soft-deleted, so it may never
+    // remove the target; the cleanup write must still be sent.
+    String run = "rb_side_effects_soft-r1";
+    Urn rolledBack =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sesoft_rolled_back,PROD)");
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sesoft_target,PROD)");
+    ingestOwnership(rolledBack, run, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice");
+    reset(_mockProducer);
+
+    try (MockedStatic<AspectsBatch> sideEffects = sideEffectsWritingTo(target)) {
+      RollbackRunResult result =
+          _entityServiceImpl.rollbackRun(
+              opContext, List.of(ownershipRow(rolledBack, run)), run, false);
+
+      assertEquals(result.getRowsRolledBack().size(), 1);
+      verify(_mockProducer, atLeastOnce())
+          .produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
+    }
+  }
+
+  @Test
+  public void testRollbackSideEffectsStopReadingHistoryAtAnotherWritersVersion() {
+    // As the rollback's walk, the history check stops at the newest version by another writer:
+    // only the first page is read, though the range reaches much further down.
+    String run = "rb_side_effects_stop-r1";
+    String other = "rb_side_effects_stop-other";
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_sestop_target,PROD)");
+    ingestOwnership(target, other, "urn:li:corpuser:alice");
+    ingestOwnership(target, run, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    long maxVersion = 10L * EntityServiceImpl.HISTORY_PAGE_SIZE;
+    EntityAspectIdentifier foreignKey =
+        new EntityAspectIdentifier(target.toString(), "ownership", maxVersion - 1);
+    EntityAspectIdentifier realForeign =
+        new EntityAspectIdentifier(target.toString(), "ownership", 1L);
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doReturn(Pair.of(0L, maxVersion))
+        .when(aspectDao)
+        .getVersionRange(any(), eq(target.toString()), eq("ownership"));
+    List<EntityAspectIdentifier> historyKeysRead = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              Set<EntityAspectIdentifier> keys = invocation.getArgument(1);
+              @SuppressWarnings("unchecked")
+              Map<EntityAspectIdentifier, EntityAspect> found =
+                  new HashMap<>(
+                      (Map<EntityAspectIdentifier, EntityAspect>) invocation.callRealMethod());
+              if (keys.contains(foreignKey)) {
+                historyKeysRead.addAll(keys);
+                found.putAll(
+                    _aspectDao.batchGet(opContext, Set.of(realForeign), false).entrySet().stream()
+                        .collect(Collectors.toMap(e -> foreignKey, Map.Entry::getValue)));
+              } else if (keys.stream().anyMatch(key -> key.getVersion() > 0)) {
+                historyKeysRead.addAll(keys);
+              }
+              return found;
+            })
+        .when(aspectDao)
+        .batchGet(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = entityServiceOn(aspectDao);
+
+    List<Urn> kept =
+        entityService
+            .withoutWritesToRunOwnedAspects(opContext, List.of(clearOwnershipWrite(target)), run)
+            .stream()
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toList());
+
+    assertEquals(kept, List.of(target));
+    assertEquals(historyKeysRead.size(), EntityServiceImpl.HISTORY_PAGE_SIZE);
   }
 
   /** Every post-commit side effect run yields one write to {@code target}'s ownership. */
