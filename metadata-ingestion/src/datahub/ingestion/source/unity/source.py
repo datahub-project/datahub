@@ -159,13 +159,14 @@ from datahub.ingestion.source.unity.tag_entities import (
 )
 from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.ingestion.source.unity.volume_datasets import (
-    MAX_URN_BYTES,
     VolumeDataset,
     VolumeFileFormat,
     infer_volume_file_schema,
     spec_may_hold,
-    urn_encoded_length,
     volume_schema_inferrer,
+)
+from datahub.ingestion.workunit_processors.auto_lowercase_urns import (
+    recipe_convert_urns_to_lowercase,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.common import (
     GlobalTags,
@@ -223,6 +224,7 @@ from datahub.utilities.hive_schema_to_avro import (
     get_schema_fields_for_hive_column,
 )
 from datahub.utilities.registries.domain_registry import DomainRegistry
+from datahub.utilities.urn_encoder import MAX_URN_BYTES, urn_encoded_length
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import guess_entity_type
 
@@ -1164,13 +1166,19 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
             return
 
-        # Keyed by urn: with lowercased urns, folders differing only by case
-        # are one dataset.
+        # Keyed by urn as it is finally emitted: with lowercased urns, folders
+        # differing only by case are one dataset.
+        ignore_case = self._volume_urns_lowercased()
         datasets: Dict[str, VolumeDataset] = {}
         failed_dirs: Set[str] = set()
         for volume_file in self.unity_catalog_api_proxy.volume_files(
             volume,
-            dir_allowed=lambda path: any(spec_may_hold(spec, path) for spec in specs),
+            # folder_allowed prunes hidden and excluded folders: each listing
+            # costs a Files API call, and one that fails blocks stale removal.
+            dir_allowed=lambda path: any(
+                spec_may_hold(spec, path) and spec.folder_allowed(path)
+                for spec in specs
+            ),
             failed_dirs=failed_dirs,
         ):
             spec = next((s for s in specs if s.allowed(volume_file.path)), None)
@@ -1178,13 +1186,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 continue
             name, path = spec.extract_table_name_and_path(volume_file.path)
             urn = self.gen_volume_dataset_urn(path)
+            if ignore_case:
+                urn = urn.lower()
             dataset = datasets.get(urn)
             if dataset is None:
                 dataset = datasets[urn] = VolumeDataset(name=name, path=path)
             dataset.add(volume_file)
 
-        # With lowercased urns, folders differing only by case are one dataset.
-        ignore_case = mce_builder.DATASET_URN_TO_LOWER
         if ignore_case:
             failed_dirs = {failed.lower() for failed in failed_dirs}
         emitted_folders: Set[str] = set()
@@ -1922,10 +1930,18 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     ) -> UnityVolumeFolderKey:
         # Folder ids follow dataset urn casing, so a folder whose case changes
         # between runs stays one container when urns are lowercased.
-        if mce_builder.DATASET_URN_TO_LOWER:
+        if self._volume_urns_lowercased():
             folder_path = folder_path.lower()
         return UnityVolumeFolderKey(
             **self.gen_volume_key(volume).model_dump(), folder_path=folder_path
+        )
+
+    def _volume_urns_lowercased(self) -> bool:
+        # The recipe flag lowercases urns only after they are emitted
+        # (AutoLowercaseUrnsProcessor), so volume datasets and folders must fold
+        # by the same rule the processor applies, not just the global setting.
+        return mce_builder.DATASET_URN_TO_LOWER or bool(
+            recipe_convert_urns_to_lowercase(self.ctx)
         )
 
     def gen_volume_dataset_urn(self, path: str) -> str:

@@ -104,7 +104,6 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     unplaced_sla_entries,
     unresolved_term_references,
     unstorable_authoritative_definition_urls,
-    urn_encoded_length,
 )
 from datahub.ingestion.source.odcs.odcs_models import (
     KNOWN_UNMAPPED_AUTHDEF_FIELDS,
@@ -186,6 +185,7 @@ from datahub.metadata.urns import (
 from datahub.specific.aspect_helpers.documentation import HasDocumentationPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.lossy_collections import LossyList
+from datahub.utilities.urn_encoder import MAX_URN_BYTES, urn_encoded_length
 from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import guess_entity_type
@@ -572,8 +572,6 @@ _CREATED_DOMAIN_DESCRIPTION = (
 # Urns per GMS read in the end-of-run deprecation and retired-contract checks.
 GMS_READ_BATCH_SIZE = 100
 
-# GMS rejects urns longer than this (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
-MAX_URN_BYTES = 512
 # Kept well under the default Kafka message size, since every schema entry of
 # a file stores the whole file.
 MAX_RAW_CONTRACT_BYTES = 1_000_000

@@ -1,7 +1,6 @@
 import fnmatch
 import io
 import re
-import urllib.parse
 from datetime import datetime
 from typing import List, Optional
 
@@ -14,17 +13,6 @@ from datahub.metadata.schema_classes import SchemaFieldClass
 from datahub.utilities.str_enum import StrEnum
 
 _COMPRESSION_SUFFIXES = (".gz", ".bz2", ".zst", ".snappy", ".lz4", ".zip")
-
-# GMS rejects urns longer than this once URL-encoded
-# (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
-MAX_URN_BYTES = 512
-
-
-def urn_encoded_length(urn: str) -> int:
-    """The urn's length as GMS checks it: URL-encoded the way Java's URLEncoder
-    does it."""
-    # quote_plus never escapes `~`; URLEncoder writes it as %7E.
-    return len(urllib.parse.quote_plus(urn, safe="*")) + 2 * urn.count("~")
 
 
 def spec_may_hold(spec: PathSpec, directory: str) -> bool:
