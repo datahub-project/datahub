@@ -1273,9 +1273,11 @@ class GlueSource(StatefulIngestionSourceBase):
     ) -> Dict[str, str]:
         """Custom properties identifying the shared table a resource link points at.
 
-        The raw TargetTable identifiers are always written. The owner URN only when it resolves to
-        a dataset other than the link itself (see ``_resource_link_upstream_urn``) and its catalog
-        is resolvable, so the UI never links to a URN guessed from this source's own instance.
+        Each TargetTable identifier is written when Glue returns it. The owner URN only when it
+        resolves to a dataset other than the link itself (see ``_resource_link_upstream_urn``) and
+        the owning catalog is the link's own or is mapped in ``catalog_to_platform_instance``, so
+        the UI never links to a URN guessed from this source's own instance; an unmapped catalog
+        is reported instead.
         """
         target = _resource_link_target(table)
         if target is None:
