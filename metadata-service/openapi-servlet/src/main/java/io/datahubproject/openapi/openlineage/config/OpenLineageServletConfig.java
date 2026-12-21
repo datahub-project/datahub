@@ -44,10 +44,13 @@ public class OpenLineageServletConfig {
 
     // A FabricType value or a well-formed custom environment id, upper-cased.
     String env = FabricType.PROD.name(); // default
+    // An env that falls back to PROD is a default, not the operator's choice.
+    boolean envExplicit = false;
     if (envValue != null && !envValue.isEmpty()) {
       Optional<String> canonical = FabricTypeNames.canonical(envValue);
       if (canonical.isPresent()) {
         env = canonical.get();
+        envExplicit = true;
       } else {
         log.warn(
             "Invalid env value '{}'. Using default PROD. Expected one of {}, or a custom"
@@ -85,7 +88,7 @@ public class OpenLineageServletConfig {
             .captureColumnLevelLineage(properties.isCaptureColumnLevelLineage())
             .usePatch(properties.isUsePatch())
             .env(env)
-            .envExplicit(envValue != null && !envValue.isEmpty())
+            .envExplicit(envExplicit)
             .platformInstanceRegistry(
                 cache == null ? null : new CachedPlatformInstanceRegistry(cache))
             .orchestrator(properties.getOrchestrator())
