@@ -306,6 +306,34 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testGlueSymlinkInAnotherPartitionKeepsItsUrnWithoutTheRegistry() {
+    // Before the registry only the commercial partition's ARN was read as Glue; a job that does
+    // not use the registry keeps the URNs it already emits.
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    "arn:aws-us-gov:glue:us-gov-west-1:123456789012",
+                                    "table/sales/orders",
+                                    "TABLE"))))
+                    .build())
+            .build();
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
+                dataset, DatahubOpenlineageConfig.builder().build())
+            .get();
+
+    assertEquals(urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)");
+  }
+
+  @Test
   public void testSnapshotJsonKeepsInstanceFreeClaims() {
     String key = ConnectionKeys.connectionKey(PG, null).id();
     SnapshotPlatformInstanceRegistry parsed =

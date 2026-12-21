@@ -37,6 +37,11 @@ added next to the old ones, which stay until you remove them. Either way, the ol
 datasets are not deleted.
 A dataset whose OpenLineage namespace is a Glue or Athena ARN also changes platform: it gets `glue`
 or `athena` only while its claim resolves, and otherwise keeps the ARN as its platform, as before.
+A Glue table that resolves this way is named `<database>.<table>`, as the Glue source names it,
+instead of OpenLineage's `table/<database>/<table>`. A Glue table that a job reaches through a
+symlink in an AWS partition other than the commercial one (for example GovCloud or China) gets the
+`glue` platform instead of the Hive alias, as the commercial partition already did; with the
+registry turned off it keeps the Hive alias.
 That can go back. When the claim stops resolving (recipes on a different server disagree, the claim
 is withdrawn, or the OpenLineage endpoint's token can no longer read it), the next run writes the
 dataset under the ARN platform again and, by default, replaces the job's edges with edges to that
