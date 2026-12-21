@@ -242,6 +242,20 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void anErrorOutsideLinkageFailsOpenInsteadOfStoppingTheListener() {
+    // A StackOverflowError from a deeply nested snapshot, say: the job must keep emitting
+    // lineage.
+    PlatformInstanceRegistryLoader.emitterFactory =
+        config -> {
+          throw new StackOverflowError();
+        };
+
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+
+    assertTrue(registry.lookup(PG, "postgres").isEmpty());
+  }
+
+  @Test
   void aFailedFetchIsRetriedLater() throws InterruptedException {
     AtomicLong now = new AtomicLong(1_000);
     PlatformInstanceRegistryLoader.clock = now::get;

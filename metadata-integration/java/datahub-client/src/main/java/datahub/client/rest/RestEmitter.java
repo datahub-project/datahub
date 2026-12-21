@@ -17,7 +17,10 @@ import datahub.client.MetadataWriteResponse;
 import datahub.event.EventFormatter;
 import datahub.event.MetadataChangeProposalWrapper;
 import datahub.event.UpsertAspectRequest;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
@@ -38,6 +41,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
 import org.apache.hc.client5.http.async.methods.SimpleHttpResponse;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
+import org.apache.hc.client5.http.async.methods.SimpleRequestProducer;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
@@ -49,8 +53,12 @@ import org.apache.hc.client5.http.ssl.TrustAllStrategy;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpStatus;
+import org.apache.hc.core5.http.Message;
+import org.apache.hc.core5.http.nio.entity.AbstractBinAsyncEntityConsumer;
 import org.apache.hc.core5.http.nio.ssl.TlsStrategy;
+import org.apache.hc.core5.http.nio.support.BasicResponseConsumer;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.TimeValue;
@@ -343,6 +351,9 @@ public class RestEmitter implements Emitter {
    *     there is none, as on a 304
    * @param etag the {@code ETag} response header, to send as {@code If-None-Match} next time
    */
+  /** The most a {@link #conditionalGet} body may hold unless the caller sets its own limit. */
+  public static final long DEFAULT_MAX_BODY_BYTES = 64L * 1024 * 1024;
+
   public record ConditionalGetResponse(int status, @Nullable String body, @Nullable String etag) {}
 
   /**
@@ -355,6 +366,17 @@ public class RestEmitter implements Emitter {
    */
   public ConditionalGetResponse conditionalGet(
       String path, @Nullable String etag, long timeoutMillis)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    return conditionalGet(path, etag, timeoutMillis, DEFAULT_MAX_BODY_BYTES);
+  }
+
+  /**
+   * As {@link #conditionalGet(String, String, long)}, failing with an {@link ExecutionException}
+   * once the body passes {@code maxBodyBytes}, so a misbehaving server or proxy cannot make the
+   * caller hold an unbounded response in memory.
+   */
+  public ConditionalGetResponse conditionalGet(
+      String path, @Nullable String etag, long timeoutMillis, long maxBodyBytes)
       throws InterruptedException, ExecutionException, TimeoutException {
     String server = this.config.getServer();
     String url = (server.endsWith("/") ? server.substring(0, server.length() - 1) : server) + path;
@@ -369,19 +391,64 @@ public class RestEmitter implements Emitter {
     if (etag != null) {
       request.addHeader("If-None-Match", etag);
     }
-    Future<SimpleHttpResponse> pending = this.httpClient.execute(request.build(), null);
-    SimpleHttpResponse response;
+    Future<Message<HttpResponse, String>> pending =
+        this.httpClient.execute(
+            SimpleRequestProducer.create(request.build()),
+            new BasicResponseConsumer<>(new BoundedTextConsumer(maxBodyBytes)),
+            null);
+    Message<HttpResponse, String> response;
     try {
       response = pending.get(timeoutMillis, TimeUnit.MILLISECONDS);
     } catch (TimeoutException e) {
       pending.cancel(true);
       throw e;
     }
-    Header etagHeader = response.getFirstHeader("ETag");
+    Header etagHeader = response.getHead().getFirstHeader("ETag");
     return new ConditionalGetResponse(
-        response.getCode(),
-        response.getBodyText(),
+        response.getHead().getCode(),
+        response.getBody(),
         etagHeader == null ? null : etagHeader.getValue());
+  }
+
+  /** Reads a text body, refusing one larger than its limit before it is buffered. */
+  private static final class BoundedTextConsumer extends AbstractBinAsyncEntityConsumer<String> {
+    private final long maxBytes;
+    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+    private Charset charset = StandardCharsets.UTF_8;
+
+    BoundedTextConsumer(long maxBytes) {
+      this.maxBytes = maxBytes;
+    }
+
+    @Override
+    protected void streamStart(ContentType contentType) {
+      if (contentType != null && contentType.getCharset() != null) {
+        charset = contentType.getCharset();
+      }
+    }
+
+    @Override
+    protected int capacityIncrement() {
+      return 64 * 1024;
+    }
+
+    @Override
+    protected void data(ByteBuffer src, boolean endOfStream) throws IOException {
+      if (body.size() + (long) src.remaining() > maxBytes) {
+        throw new IOException("The response body is larger than " + maxBytes + " bytes");
+      }
+      byte[] chunk = new byte[src.remaining()];
+      src.get(chunk);
+      body.write(chunk);
+    }
+
+    @Override
+    protected String generateContent() {
+      return new String(body.toByteArray(), charset);
+    }
+
+    @Override
+    public void releaseResources() {}
   }
 
   @Override

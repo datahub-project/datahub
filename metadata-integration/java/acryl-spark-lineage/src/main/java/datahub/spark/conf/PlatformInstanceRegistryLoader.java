@@ -48,6 +48,9 @@ public final class PlatformInstanceRegistryLoader {
   static final long REFRESH_AFTER_MILLIS = 15 * 60_000L;
   // A failed fetch is retried sooner, but not on every lookup.
   static final long RETRY_AFTER_MILLIS = 60_000L;
+  // A snapshot entry is about 150 bytes, so this holds hundreds of thousands of claims while
+  // keeping a broken server or proxy from filling the driver's heap.
+  static final long MAX_SNAPSHOT_BYTES = 64L * 1024 * 1024;
 
   // A few credentials per JVM at most; a cluster that brings a new token with every job would
   // otherwise keep an entry and an HTTP client per token for the life of the JVM.
@@ -250,9 +253,9 @@ public final class PlatformInstanceRegistryLoader {
 
     /**
      * Fetches the snapshot. A timeout, server error or 404 keeps the last good snapshot, because a
-     * claim does not stop being true when GMS is briefly unreachable; a 401 or 403 drops it.
-     * LinkageError is caught with RuntimeException, so a missing or broken class on the job's
-     * classpath fails open instead of aborting the listener.
+     * claim does not stop being true when GMS is briefly unreachable; a 401 or 403 drops it. Every
+     * Error is caught too, so a missing class on the job's classpath or a snapshot too large or
+     * deep to read fails open instead of stopping the listener and the job's lineage with it.
      */
     private Fetched fetch() {
       RestEmitter.ConditionalGetResponse response;
@@ -260,11 +263,12 @@ public final class PlatformInstanceRegistryLoader {
         if (emitter == null) {
           emitter = emitterFactory.apply(config);
         }
-        response = emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS);
+        response =
+            emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS, MAX_SNAPSHOT_BYTES);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         return new Fetched(null, false);
-      } catch (ExecutionException | TimeoutException | RuntimeException | LinkageError e) {
+      } catch (ExecutionException | TimeoutException | RuntimeException | Error e) {
         log.warn(
             "Could not load the platform instance registry; continuing without it: {}", redact(e));
         return new Fetched(null, false);
@@ -278,7 +282,7 @@ public final class PlatformInstanceRegistryLoader {
             servedSnapshot = true;
             log.info("Loaded {} platform instance registry claims", loaded.size());
             return new Fetched(loaded, true);
-          } catch (RuntimeException | LinkageError e) {
+          } catch (RuntimeException | Error e) {
             log.warn(
                 "Could not read the platform instance registry; continuing without it: {}",
                 redact(e));
