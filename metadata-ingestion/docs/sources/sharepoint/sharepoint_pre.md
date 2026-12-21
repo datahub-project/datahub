@@ -18,7 +18,7 @@ Both modes authenticate using an Azure AD service principal (client secret or ce
 - **Schema Inference**: Automatically infers column types and schema from CSV, Parquet, JSON, Avro, and Excel files
 - **Container Hierarchy**: Emits a full Site → Library → Folder → Dataset container hierarchy for browse navigation
 - **Filtering**: Allow/deny patterns for sites and document libraries; skip personal OneDrive sites
-- **Stateful Ingestion**: Detects and soft-deletes stale Datasets, containers and Documents across runs, including Documents from files now over `max_file_size_mb`
+- **Stateful Ingestion**: Detects and soft-deletes stale Datasets, containers and Documents across runs, including Documents from files over `max_file_size_mb`
 
 ##### 2. Document Mode
 
