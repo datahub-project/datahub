@@ -7,7 +7,6 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
@@ -187,6 +186,23 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   }
 
   /**
+   * One connection's claim read from storage now, or null when it has none: for an operator asking
+   * about it, who would otherwise see what it was at the last refresh.
+   */
+  @Nullable
+  public Claim load(@Nonnull Urn connection) {
+    for (EnvelopedAspect aspect : latest(Set.of(connection)).getOrDefault(connection, List.of())) {
+      if (DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME.equals(aspect.getName())) {
+        Claim claim = toClaim(connection, new DataPlatformConnectionInfo(aspect.getValue().data()));
+        return entityService.exists(systemOperationContext, Set.of(connection), false).isEmpty()
+            ? claim.toBuilder().removed(true).build()
+            : claim;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Every stored claim, soft-deleted ones included and marked {@link Claim#isRemoved()}, read from
    * storage now: for operators listing claims, never for resolving.
    */
@@ -288,11 +304,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
         .platform(info.getPlatform().getId())
         .namespace(info.getConnectionNamespace())
         .origin(info.getOrigin().name())
-        // The server the claim names: what an operator stated, or what its holders read.
-        .server(
-            info.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL
-                ? List.copyOf(info.getFingerprints())
-                : ClaimParticipants.identity(info).stream().sorted().toList())
+        .server(ClaimParticipants.identity(info).stream().sorted().toList())
         .instance(instance)
         .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
@@ -307,7 +319,15 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
                             c.getPipeline(),
                             c.hasInstance() ? c.getInstance().getEntityKey().get(1) : null))
                 .toList())
+        .lastReported(
+            info.getParticipants().stream()
+                .collect(
+                    Collectors.toMap(
+                        DataPlatformConnectionParticipant::getPipeline,
+                        DataPlatformConnectionParticipant::getLastReportedAt,
+                        Math::max)))
         .resolution(resolution(info))
+        .dispute(ClaimParticipants.describeDispute(info))
         .normalizerVersion(info.getNormalizerVersion())
         .build();
   }
@@ -318,13 +338,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
    */
   @Nonnull
   static Resolution resolution(@Nonnull DataPlatformConnectionInfo info) {
-    if (isConflicted(info)) {
+    if (ClaimParticipants.isConflicted(info)) {
       return Resolution.CONFLICTED;
     }
     if (isWithdrawn(info)) {
       return Resolution.WITHDRAWN;
     }
-    return isDisputed(info) ? Resolution.RESOLVES_DISPUTED : Resolution.RESOLVES;
+    return ClaimParticipants.isDisputed(info) ? Resolution.RESOLVES_DISPUTED : Resolution.RESOLVES;
   }
 
   /**
@@ -352,29 +372,6 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     WITHDRAWN
   }
 
-  /**
-   * Whether pipelines reach this connection with another platform instance (or none) and the claim
-   * must not resolve because of it. An established ACTIVE claim keeps resolving: consumers already
-   * use its instance, and a newcomer must not turn their lineage into ghosts. One that never
-   * resolved stays off until the recipes agree. A manual claim resolves regardless, as it is how an
-   * operator pins such a server. Mirrored by is_conflicted in the Python claims module.
-   */
-  @VisibleForTesting
-  static boolean isConflicted(@Nonnull DataPlatformConnectionInfo info) {
-    return ClaimParticipants.isConflicted(info);
-  }
-
-  /**
-   * Whether pipelines reach this connector claim's connection with another platform instance (no
-   * instance counts as one). A disputed claim that is not conflicted still resolves; consumers say
-   * so, because the disagreeing recipe's tables then resolve to this claim's instance. A manual
-   * claim is never disputed. Mirrored by is_disputed in the Python claims module.
-   */
-  @VisibleForTesting
-  static boolean isDisputed(@Nonnull DataPlatformConnectionInfo info) {
-    return ClaimParticipants.isDisputed(info);
-  }
-
   @Override
   public void close() {
     if (refreshExecutor != null) {
@@ -394,7 +391,7 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** CONNECTOR or MANUAL. */
     @Builder.Default String origin = "CONNECTOR";
 
-    /** Fingerprints of the server the claim names. */
+    /** Fingerprints of the server the recipes holding the claim read. */
     @Builder.Default List<String> server = List.of();
 
     /** Soft-deleted; only set on claims read for an operator's listing. */
@@ -423,8 +420,14 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     /** What consumers do with this claim; every reader of the cache goes by it. */
     @Builder.Default Resolution resolution = Resolution.RESOLVES;
 
-    /** The key rules version the claim was built with, or null when it was written by hand. */
-    @Nullable Integer normalizerVersion;
+    /** Who disagrees and what that does to resolving, or null when no recipe disagrees. */
+    @Nullable String dispute;
+
+    /** The day (epoch millis) each pipeline on the claim last reported it. */
+    @Builder.Default Map<String, Long> lastReported = Map.of();
+
+    /** The key rules version the claim was built with. */
+    int normalizerVersion;
 
     /** The connection entity id: sha256 of platform | namespace. */
     public String getKey() {

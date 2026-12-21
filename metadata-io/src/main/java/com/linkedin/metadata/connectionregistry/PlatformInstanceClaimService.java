@@ -63,8 +63,9 @@ public class PlatformInstanceClaimService {
    */
   @Nonnull private final BiPredicate<Urn, String> isCanonical;
 
-  /** The outcome of one versioned write. */
-  private record Written(@Nonnull ClaimPlan plan, boolean written) {}
+  /** The outcome of one versioned write, and the claim as it stands after it. */
+  private record Written(
+      @Nonnull ClaimPlan plan, boolean written, @Nullable DataPlatformConnectionInfo claim) {}
 
   /** The caller may not write the claim as it now stands. */
   private static final class NotAllowed extends Exception {}
@@ -173,22 +174,8 @@ public class PlatformInstanceClaimService {
    *
    * @param platforms the platforms whose claims a complete run may release; null releases on the
    *     platforms the run presented, or on every platform when it presented nothing
-   */
-  @Nonnull
-  public RunResult reportRun(
-      @Nonnull OperationContext caller,
-      @Nonnull ClaimAuthorizer authorizer,
-      @Nonnull String pipeline,
-      @Nonnull List<ClaimIntent> claims,
-      boolean complete,
-      @Nullable Set<Urn> platforms) {
-    return reportRun(caller, authorizer, pipeline, claims, complete, platforms, null);
-  }
-
-  /**
-   * As {@link #reportRun(OperationContext, ClaimAuthorizer, String, List, boolean, Set)}, with the
-   * key rules version the client built its namespaces with, so a rejected namespace says which side
-   * to upgrade.
+   * @param clientNormalizerVersion the key rules the client built its namespaces with, so a
+   *     rejected namespace says which side to upgrade
    */
   @Nonnull
   public RunResult reportRun(
@@ -249,15 +236,18 @@ public class PlatformInstanceClaimService {
 
   /** Writes a manual claim, as {@link ClaimPlanner#planManualClaim} decides. */
   @Nonnull
-  public ClaimOutcome claimManually(
+  public ClaimChange claimManually(
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull ClaimIntent intent) {
     if (!isKeyed(intent)) {
-      return ClaimOutcome.refused(intent.namespace(), ClaimStatus.REJECTED_KEY, null);
+      return ClaimChange.refused(intent.namespace(), ClaimStatus.REJECTED_KEY, null);
     }
     Urn urn = intent.connectionUrn();
     return guarded(
+        caller,
+        authorizer,
+        urn,
         intent.namespace(),
         "claim manually",
         () -> {
@@ -266,47 +256,62 @@ public class PlatformInstanceClaimService {
           Prefetched reads = new Prefetched();
           if (!authorizer.mayManage(caller)
               || !authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
-            return ClaimOutcome.refused(intent.namespace(), ClaimStatus.UNAUTHORIZED, null);
+            throw new NotAllowed();
           }
           if (reads.isRemoved(urn)) {
-            return ClaimOutcome.refused(intent.namespace(), ClaimStatus.DELETED, null);
+            return ClaimChange.refused(intent.namespace(), ClaimStatus.DELETED, null);
           }
-          Written written =
+          return change(
+              intent.namespace(),
+              urn,
               write(
                   caller,
                   reads,
                   urn,
                   existing -> authorizer.mayUpdate(caller, urn, existing != null),
-                  existing -> ClaimPlanner.planManualClaim(intent, existing));
-          return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
+                  existing -> ClaimPlanner.planManualClaim(intent, existing)));
         });
   }
 
   /**
-   * Hands a manual claim back to the recipes on its instance, or withdraws it when none holds it,
-   * as {@link ClaimPlanner#planUnclaim} decides.
+   * Hands a manual claim back to the recipes that ingest the connection, or withdraws it when they
+   * agree on no instance, as {@link ClaimPlanner#planUnclaim} decides.
    */
   @Nonnull
-  public ClaimOutcome unclaim(
+  public ClaimChange unclaim(
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn connection) {
     return guarded(
+        caller,
+        authorizer,
+        connection,
         connection.getId(),
         "unclaim",
         () -> {
           if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
-            return ClaimOutcome.refused(connection.getId(), ClaimStatus.UNAUTHORIZED, null);
+            throw new NotAllowed();
           }
-          Written written =
+          return change(
+              connection.getId(),
+              connection,
               write(
                   caller,
                   new Prefetched(),
                   connection,
                   existing -> true,
-                  ClaimPlanner::planUnclaim);
-          return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
+                  ClaimPlanner::planUnclaim));
         });
+  }
+
+  @Nonnull
+  private static ClaimChange change(
+      @Nonnull String namespace, @Nonnull Urn urn, @Nonnull Written written) {
+    return new ClaimChange(
+        ClaimOutcome.of(namespace, written.plan(), written.written()),
+        written.claim() == null
+            ? null
+            : PlatformInstanceRegistryCache.toClaim(urn, written.claim()));
   }
 
   @Nonnull
@@ -323,40 +328,43 @@ public class PlatformInstanceClaimService {
       return ClaimOutcome.refused(
           claim.namespace(), ClaimStatus.REJECTED_KEY, rejectedKey(clientNormalizerVersion));
     }
+    ClaimReporter reporter = ClaimReporter.of(pipeline, caller.getAuditStamp());
     return guarded(
-        claim.namespace(),
-        "claim",
-        () -> {
-          // Authorized first: telling a caller who may not update it that the connection is
-          // soft-deleted would reveal that it exists.
-          if (!authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
-            return ClaimOutcome.refused(claim.namespace(), ClaimStatus.UNAUTHORIZED, null);
-          }
-          // A soft-deleted claim drops out of the registry, but writing the claim does not touch
-          // its
-          // status, so the write would look accepted while the connection no longer resolves.
-          if (reads.isRemoved(urn)) {
-            return ClaimOutcome.refused(claim.namespace(), ClaimStatus.DELETED, null);
-          }
-          Urn reporter = caller.getAuditStamp().getActor();
-          Written written =
-              write(
-                  caller,
-                  reads,
-                  urn,
-                  existing ->
-                      authorizer.mayUpdate(caller, urn, existing != null)
-                          && mayActFor(caller, authorizer, existing, pipeline),
-                  existing ->
-                      ClaimPlanner.planConnectorClaim(
-                          claim.reportedBy(reporter), existing, pipeline));
-          if (written.plan().releaseAfter()) {
-            // Released with the run's other releases, so a run that releases nothing leaves the
-            // recipe on the claim too.
-            releases.leftClaims().put(urn, claim.platform());
-          }
-          return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
-        });
+            caller,
+            authorizer,
+            urn,
+            claim.namespace(),
+            "claim",
+            () -> {
+              // Authorized first: telling a caller who may not update it that the connection is
+              // soft-deleted would reveal that it exists.
+              if (!authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
+                throw new NotAllowed();
+              }
+              // A soft-deleted claim drops out of the registry, but writing the claim does not
+              // touch
+              // its status, so the write would look accepted while the connection no longer
+              // resolves.
+              if (reads.isRemoved(urn)) {
+                return ClaimChange.refused(claim.namespace(), ClaimStatus.DELETED, null);
+              }
+              Written written =
+                  write(
+                      caller,
+                      reads,
+                      urn,
+                      existing ->
+                          authorizer.mayUpdate(caller, urn, existing != null)
+                              && mayActFor(caller, authorizer, existing, pipeline),
+                      existing -> ClaimPlanner.planConnectorClaim(claim, existing, reporter));
+              if (written.plan().releaseAfter()) {
+                // Released with the run's other releases, so a run that releases nothing leaves the
+                // recipe on the claim too.
+                releases.leftClaims().put(urn, claim.platform());
+              }
+              return change(claim.namespace(), urn, written);
+            })
+        .outcome();
   }
 
   /**
@@ -389,27 +397,38 @@ public class PlatformInstanceClaimService {
 
   @FunctionalInterface
   private interface ClaimWrite {
-    ClaimOutcome run() throws Exception;
+    ClaimChange run() throws Exception;
   }
 
   /**
    * Runs one claim write and turns its failure into an outcome: a refused authorization, a write
-   * that kept failing, or any other error, whose detail stays in the log.
+   * that kept failing, or any other error, whose detail stays in the log. What the claim says is
+   * left out for a caller who may write the connection but not read it.
    */
   @Nonnull
-  private static ClaimOutcome guarded(
-      @Nonnull String namespace, @Nonnull String action, @Nonnull ClaimWrite write) {
+  private static ClaimChange guarded(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn urn,
+      @Nonnull String namespace,
+      @Nonnull String action,
+      @Nonnull ClaimWrite write) {
+    ClaimChange change;
     try {
-      return write.run();
+      change = write.run();
     } catch (NotAllowed e) {
-      return ClaimOutcome.refused(namespace, ClaimStatus.UNAUTHORIZED, null);
+      return ClaimChange.refused(namespace, ClaimStatus.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to {} {}", action, namespace, e);
-      return ClaimOutcome.failed(namespace, e.plan, e.reason());
+      change = new ClaimChange(ClaimOutcome.failed(namespace, e.plan, e.reason()), null);
     } catch (Exception e) {
       log.warn("Failed to {} {}", action, namespace, e);
-      return ClaimOutcome.refused(namespace, ClaimStatus.FAILED, NOT_WRITTEN);
+      return ClaimChange.refused(namespace, ClaimStatus.FAILED, NOT_WRITTEN);
     }
+    boolean revealsNothing = change.claim() == null && change.outcome().notices().isEmpty();
+    return revealsNothing || authorizer.mayRead(caller, urn)
+        ? change
+        : new ClaimChange(change.outcome().withoutDetail(), null);
   }
 
   /**
@@ -511,7 +530,7 @@ public class PlatformInstanceClaimService {
       }
       ClaimPlan plan = decide.apply(existing);
       if (plan.write() == null) {
-        return new Written(plan, false);
+        return new Written(plan, false, existing);
       }
       MetadataChangeProposal proposal =
           new MetadataChangeProposal()
@@ -535,7 +554,7 @@ public class PlatformInstanceClaimService {
                 .failsOnRejection(true)
                 .build(systemContext),
             false);
-        return new Written(plan, true);
+        return new Written(plan, true, plan.write());
       } catch (ValidationException e) {
         if (attempt >= MAX_ATTEMPTS
             || !DataHubUpgradeResultConditionalPersist.isOptimisticLockConflict(e)) {
@@ -572,8 +591,7 @@ public class PlatformInstanceClaimService {
   /**
    * Whether {@code caller} may change what {@code pipeline} reported on {@code existing}. A
    * pipeline name is chosen by whoever runs the recipe, so another actor reusing it could otherwise
-   * move or release that recipe's claims; doing so needs the privilege to manage claims. A
-   * participant with no recorded reporter is adopted by the next run.
+   * move or release that recipe's claims; doing so needs the privilege to manage claims.
    */
   private static boolean mayActFor(
       @Nonnull OperationContext caller,
@@ -586,7 +604,6 @@ public class PlatformInstanceClaimService {
     Urn actor = caller.getAuditStamp().getActor();
     for (DataPlatformConnectionParticipant participant : existing.getParticipants()) {
       if (pipeline.equals(participant.getPipeline())
-          && participant.hasReportedBy()
           && !participant.getReportedBy().equals(actor)) {
         return authorizer.mayManage(caller);
       }

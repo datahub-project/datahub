@@ -22,7 +22,24 @@ final class ClaimFixtures {
   static final Urn PLATFORM = UrnUtils.getUrn("urn:li:dataPlatform:postgres");
   static final String NAMESPACE = "postgres://pg.internal:5432";
 
+  static final Urn ACTOR = UrnUtils.getUrn("urn:li:corpuser:ingestion");
+  static final long DAY = 20_000L * 86_400_000L;
+
   private ClaimFixtures() {}
+
+  static ClaimReporter reporter(String pipeline) {
+    return new ClaimReporter(pipeline, ACTOR, DAY);
+  }
+
+  /** The text of the plan's notice of {@code kind}, or null. */
+  @Nullable
+  static String notice(ClaimPlan plan, ClaimNotice.Kind kind) {
+    return plan.notices().stream()
+        .filter(n -> n.kind() == kind)
+        .map(ClaimNotice::text)
+        .findFirst()
+        .orElse(null);
+  }
 
   @Nullable
   static Urn instance(@Nullable String name) {
@@ -42,6 +59,8 @@ final class ClaimFixtures {
     DataPlatformConnectionParticipant participant =
         new DataPlatformConnectionParticipant()
             .setPipeline(pipeline)
+            .setReportedBy(ACTOR)
+            .setLastReportedAt(DAY)
             .setFingerprints(new StringArray(List.of(fingerprints)));
     if (instance != null) {
       participant.setInstance(instance(instance));
@@ -61,6 +80,7 @@ final class ClaimFixtures {
             .setPlatform(PLATFORM)
             .setConnectionNamespace(NAMESPACE)
             .setOrigin(origin)
+            .setNormalizerVersion(ConnectionKeys.NORMALIZER_VERSION)
             .setState(DataPlatformConnectionClaimState.ACTIVE)
             .setParticipants(new DataPlatformConnectionParticipantArray(List.of(participants)));
     if (instance != null) {
@@ -113,7 +133,7 @@ final class ClaimFixtures {
       ClaimPlan plan =
           apply(
               ClaimPlanner.planConnectorClaim(
-                  intent(instance, env, fingerprints), stored, pipeline));
+                  intent(instance, env, fingerprints), stored, reporter(pipeline)));
       if (plan.releaseAfter()) {
         release(pipeline);
       }
@@ -125,8 +145,8 @@ final class ClaimFixtures {
       return apply(ClaimPlanner.planRelease(stored, pipeline, null));
     }
 
-    ClaimPlan manual(@Nullable String instance, @Nullable String env, String... fingerprints) {
-      return apply(ClaimPlanner.planManualClaim(intent(instance, env, fingerprints), stored));
+    ClaimPlan manual(@Nullable String instance, @Nullable String env) {
+      return apply(ClaimPlanner.planManualClaim(intent(instance, env), stored));
     }
 
     ClaimPlan unclaim() {

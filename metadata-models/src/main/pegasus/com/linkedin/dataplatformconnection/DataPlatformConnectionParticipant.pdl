@@ -29,11 +29,18 @@ record DataPlatformConnectionParticipant {
    * could not read one keeps what the pipeline reported before; empty when it never could.
    */
   fingerprints: array[string] = []
+
   /**
    * The actor whose run last reported this pipeline. Anyone may report a new pipeline, but changing
    * or releasing one another actor reported takes the Manage Metadata Ingestion privilege, so a
-   * token cannot speak for a pipeline it does not run. Absent on entries written before it was
-   * recorded; the next run's actor is recorded then.
+   * token cannot speak for a pipeline it does not run.
    */
-  reportedBy: optional Urn
+  reportedBy: Urn
+
+  /**
+   * The day (UTC midnight, epoch millis) that pipeline last reported this connection, so an
+   * operator can tell a recipe that stopped running. Kept to the day, or every run would write
+   * the claim. Nothing expires by it: a paused recipe keeps its claims.
+   */
+  lastReportedAt: long
 }

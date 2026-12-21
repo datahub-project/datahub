@@ -44,20 +44,14 @@ public class ClaimPlannerSettleTest {
   }
 
   @Test
-  public void testAConnectorClaimTakesTheEnvItsHoldersAgreeOnAndStatesNoFingerprints() {
+  public void testAConnectorClaimTakesTheEnvItsHoldersAgreeOn() {
     DataPlatformConnectionInfo agreed =
         ClaimPlanner.settle(
             null,
             withEnv(
-                    claim(
-                        "a",
-                        CONNECTOR,
-                        participant("p1", "a", "DEV"),
-                        participant("p2", "a", "DEV")),
-                    "PROD")
-                .setFingerprints(new com.linkedin.data.template.StringArray(List.of("x"))));
+                claim("a", CONNECTOR, participant("p1", "a", "DEV"), participant("p2", "a", "DEV")),
+                "PROD"));
     assertEquals(ClaimPlanner.envOf(agreed), "DEV");
-    assertTrue(agreed.getFingerprints().isEmpty());
 
     DataPlatformConnectionInfo split =
         ClaimPlanner.settle(
@@ -67,15 +61,12 @@ public class ClaimPlannerSettleTest {
   }
 
   @Test
-  public void testAManualClaimKeepsTheEnvAndFingerprintsStatedWithIt() {
+  public void testAManualClaimKeepsTheEnvStatedWithIt() {
     DataPlatformConnectionInfo settled =
         ClaimPlanner.settle(
-            null,
-            withEnv(claim("a", MANUAL, participant("p1", "a", "DEV")), "PROD")
-                .setFingerprints(new com.linkedin.data.template.StringArray(List.of("server:x"))));
+            null, withEnv(claim("a", MANUAL, participant("p1", "a", "DEV")), "PROD"));
 
     assertEquals(ClaimPlanner.envOf(settled), "PROD");
-    assertEquals(settled.getFingerprints(), List.of("server:x"));
   }
 
   @Test

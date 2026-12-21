@@ -16,6 +16,8 @@ public record ClaimOutcome(
     @Nullable ClaimTransition transition,
     @Nonnull List<ClaimNotice> notices) {
 
+  private static final String NOT_READABLE = "the details need permission to read this connection";
+
   public ClaimOutcome {
     notices = List.copyOf(notices);
   }
@@ -26,14 +28,15 @@ public record ClaimOutcome(
         written
             ? ClaimStatus.WRITTEN
             : plan.unchanged() ? ClaimStatus.UNCHANGED : ClaimStatus.SKIPPED;
-    return new ClaimOutcome(namespace, status, plan.transition(), notices(plan, null));
+    return new ClaimOutcome(namespace, status, plan.transition(), plan.notices());
   }
 
   /** A planned write GMS did not store: the plan's notices are kept, nothing was written. */
   @Nonnull
   static ClaimOutcome failed(
       @Nonnull String namespace, @Nonnull ClaimPlan plan, @Nonnull String error) {
-    return new ClaimOutcome(namespace, ClaimStatus.FAILED, plan.transition(), notices(plan, error));
+    return new ClaimOutcome(
+        namespace, ClaimStatus.FAILED, plan.transition(), withError(plan.notices(), error));
   }
 
   @Nonnull
@@ -56,20 +59,29 @@ public record ClaimOutcome(
         .orElse(null);
   }
 
-  private static List<ClaimNotice> notices(@Nonnull ClaimPlan plan, @Nullable String error) {
-    List<ClaimNotice> notices = new ArrayList<>();
-    add(notices, ClaimNotice.Kind.REJECTED, plan.rejected());
-    add(notices, ClaimNotice.Kind.OUTRANKED, plan.outranked());
-    add(notices, ClaimNotice.Kind.ENV_CONFLICT, plan.envConflict());
-    add(notices, ClaimNotice.Kind.SHARED_INSTANCE, plan.sharedInstance());
-    add(notices, ClaimNotice.Kind.CONFLICTED, plan.conflicted());
-    add(notices, ClaimNotice.Kind.ERROR, error);
-    return notices;
+  /**
+   * The outcome without what the notices say about the claim, for a caller who may write the
+   * connection but not read it: they name its instance and the other recipes on it.
+   */
+  @Nonnull
+  ClaimOutcome withoutDetail() {
+    return new ClaimOutcome(
+        namespace,
+        status,
+        transition,
+        notices.stream()
+            .map(
+                notice ->
+                    notice.kind() == ClaimNotice.Kind.ERROR
+                        ? notice
+                        : new ClaimNotice(notice.kind(), namespace + ": " + NOT_READABLE))
+            .toList());
   }
 
-  private static void add(List<ClaimNotice> notices, ClaimNotice.Kind kind, @Nullable String text) {
-    if (text != null) {
-      notices.add(new ClaimNotice(kind, text));
-    }
+  private static List<ClaimNotice> withError(
+      @Nonnull List<ClaimNotice> notices, @Nonnull String error) {
+    List<ClaimNotice> all = new ArrayList<>(notices);
+    all.add(new ClaimNotice(ClaimNotice.Kind.ERROR, error));
+    return all;
   }
 }

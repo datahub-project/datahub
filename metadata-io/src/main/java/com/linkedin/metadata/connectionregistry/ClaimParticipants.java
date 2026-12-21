@@ -110,6 +110,44 @@ public final class ClaimParticipants {
                         && Collections.disjoint(p.getFingerprints(), identity));
   }
 
+  /**
+   * Why recipes disagree on a claim and what consumers do about it, or null when none does. The
+   * server words it once: run reports, the snapshot and the CLI show it as it is. Pipeline names
+   * and instances are safe to report; the address is not part of it.
+   */
+  @Nullable
+  public static String describeDispute(@Nonnull DataPlatformConnectionInfo info) {
+    if (!isDisputed(info)) {
+      return null;
+    }
+    String claimed = nameOf(info.getInstance());
+    String others =
+        disagreeing(info).stream()
+            .map(p -> p.getPipeline() + " uses " + nameOf(p.getInstance()))
+            .collect(Collectors.joining("; "));
+    if (!isConflicted(info)) {
+      return String.format(
+          "resolves to %s, which it resolved to before other recipes disagreed (%s); tables those"
+              + " recipes ingest may resolve to %s by mistake. See %s",
+          claimed, others, claimed, GUIDE);
+    }
+    String holders =
+        claimants(info).stream()
+            .map(pipeline -> pipeline + " uses " + claimed + "; ")
+            .collect(Collectors.joining());
+    return String.format(
+        "does not resolve: recipes disagree on its platform instance (%s%s). See %s",
+        holders, others, GUIDE);
+  }
+
+  private static final String GUIDE = "https://docs.datahub.com/docs/platform-instances/";
+
+  /** The instance id of a platform instance URN, as a recipe sets it. */
+  @Nonnull
+  private static String nameOf(@Nullable Urn instance) {
+    return instance == null ? "no instance" : instance.getEntityKey().get(1);
+  }
+
   /** The one instance every participant uses, or null when they differ or one uses none. */
   @Nullable
   public static Urn sharedInstance(@Nonnull DataPlatformConnectionInfo info) {

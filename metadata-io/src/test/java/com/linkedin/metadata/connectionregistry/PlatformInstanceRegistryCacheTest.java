@@ -72,6 +72,7 @@ public class PlatformInstanceRegistryCacheTest {
     return new DataPlatformConnectionInfo()
         .setPlatform(UrnUtils.getUrn("urn:li:dataPlatform:snowflake"))
         .setConnectionNamespace(namespace)
+        .setNormalizerVersion(1)
         .setOrigin(DataPlatformConnectionClaimOrigin.CONNECTOR);
   }
 
@@ -132,32 +133,12 @@ public class PlatformInstanceRegistryCacheTest {
     assertEquals(claim.getInstance(), "prod_a");
     assertEquals(claim.getEnv(), "PROD");
     assertEquals(claim.getClaimedBy(), List.of("snowflake-prod"));
-    assertEquals(claim.getNormalizerVersion(), Integer.valueOf(1));
+    assertEquals(claim.getNormalizerVersion(), 1);
+    assertEquals(claim.getLastReported(), Map.of("snowflake-prod", ClaimFixtures.DAY));
+    assertEquals(claim.getDispute(), null);
     assertEquals(claim.getNamespace(), "snowflake://myorg-acct1");
     assertEquals(claim.getOrigin(), "CONNECTOR");
     assertFalse(claim.isRemoved());
-  }
-
-  @Test
-  public void testAManualClaimNamesTheServerItWasStatedWith() {
-    Urn prodA =
-        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
-    DataPlatformConnectionInfo manual =
-        info()
-            .setOrigin(DataPlatformConnectionClaimOrigin.MANUAL)
-            .setInstance(prodA)
-            .setFingerprints(new com.linkedin.data.template.StringArray(List.of("stated")));
-    DataPlatformConnectionInfo connector =
-        info().setInstance(prodA).setParticipants(participants(participant("p", prodA)));
-    connector
-        .getParticipants()
-        .get(0)
-        .setFingerprints(new com.linkedin.data.template.StringArray(List.of("read")));
-
-    assertEquals(
-        PlatformInstanceRegistryCache.toClaim(LIVE, manual).getServer(), List.of("stated"));
-    assertEquals(
-        PlatformInstanceRegistryCache.toClaim(LIVE, connector).getServer(), List.of("read"));
   }
 
   @Test
@@ -176,6 +157,25 @@ public class PlatformInstanceRegistryCacheTest {
           List.of(LIVE + " false", REMOVED + " true"));
       // The registry itself still leaves it out.
       assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
+    }
+  }
+
+  @Test
+  public void testOneConnectionIsReadFromStorageAndSaysWhenItIsSoftDeleted() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = mock(EntityService.class);
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
+        .thenAnswer(
+            invocation ->
+                invocation.getArgument(1).equals(Set.of(REMOVED))
+                    ? Map.of(REMOVED, stored(info()))
+                    : Map.of());
+    when(entityService.exists(eq(opContext), eq(Set.of(REMOVED)), eq(false))).thenReturn(Set.of());
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 0, 0, Clock.systemUTC())) {
+      assertTrue(cache.load(REMOVED).isRemoved());
+      assertEquals(cache.load(LIVE), null);
     }
   }
 
@@ -233,6 +233,7 @@ public class PlatformInstanceRegistryCacheTest {
     assertFalse(claim.getResolution() == Resolution.CONFLICTED);
     assertEquals(
         claim.getConflicts(), List.of(new PlatformInstanceRegistryCache.Conflict("adhoc", null)));
+    assertTrue(claim.getDispute().contains("adhoc uses no instance"), claim.getDispute());
     // Once no pipeline holds it, the recipe still using no instance wins.
     DataPlatformConnectionInfo retired =
         info()
@@ -259,7 +260,6 @@ public class PlatformInstanceRegistryCacheTest {
 
     assertNull(claim.getInstance());
     assertNull(claim.getEnv());
-    assertNull(claim.getNormalizerVersion());
   }
 
   @Test
@@ -507,10 +507,8 @@ public class PlatformInstanceRegistryCacheTest {
         info.setInstance(instanceUrn(c.get("instance").asText()));
       }
 
-      assertEquals(
-          PlatformInstanceRegistryCache.isDisputed(info), c.get("disputed").asBoolean(), name);
-      assertEquals(
-          PlatformInstanceRegistryCache.isConflicted(info), c.get("conflicted").asBoolean(), name);
+      assertEquals(ClaimParticipants.isDisputed(info), c.get("disputed").asBoolean(), name);
+      assertEquals(ClaimParticipants.isConflicted(info), c.get("conflicted").asBoolean(), name);
       assertEquals(
           PlatformInstanceRegistryCache.resolution(info).name(),
           c.get("resolution").asText(),
@@ -521,7 +519,10 @@ public class PlatformInstanceRegistryCacheTest {
   private static DataPlatformConnectionParticipant participant(
       String pipeline, @Nullable Urn instance) {
     DataPlatformConnectionParticipant participant =
-        new DataPlatformConnectionParticipant().setPipeline(pipeline);
+        new DataPlatformConnectionParticipant()
+            .setPipeline(pipeline)
+            .setReportedBy(ClaimFixtures.ACTOR)
+            .setLastReportedAt(ClaimFixtures.DAY);
     return instance == null ? participant : participant.setInstance(instance);
   }
 

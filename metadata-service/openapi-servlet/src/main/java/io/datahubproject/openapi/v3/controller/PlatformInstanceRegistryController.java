@@ -13,10 +13,10 @@ import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
+import io.datahubproject.openapi.platforminstance.ClaimChangeResponse;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
-import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimListing;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
 import io.datahubproject.openapi.platforminstance.RunReport;
 import io.swagger.v3.oas.annotations.Operation;
@@ -107,16 +107,32 @@ public class PlatformInstanceRegistryController {
   @Operation(
       summary =
           "The claims the caller may read, each with what consumers do with it, for operators. "
-              + "Filters by pipeline (holding or disagreeing) and platform; includeRemoved also "
-              + "lists soft-deleted claims, read from storage at once.")
-  public ResponseEntity<ClaimListing> listClaims(
+              + "Filters by pipeline (holding or disagreeing) and platform, or names one connection, "
+              + "read from storage at once. includeRemoved also lists soft-deleted claims and needs "
+              + "the Manage Metadata Ingestion privilege.")
+  public ResponseEntity<?> listClaims(
       HttpServletRequest request,
       @RequestParam(value = "pipeline", required = false) String pipeline,
       @RequestParam(value = "platforms", required = false) String platforms,
+      @RequestParam(value = "connection", required = false) String connection,
       @RequestParam(value = "includeRemoved", defaultValue = "false") boolean includeRemoved) {
+    // It scans storage past the cache, so it is not for every caller who may read a claim.
+    if (includeRemoved
+        && !ClaimAuthorizer.POLICIES.mayManage(session(request, "listRemovedPlatformInstances"))) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
     Set<String> platformFilter = parsePlatforms(platforms);
-    List<Claim> stored =
-        includeRemoved ? registryCache.loadIncludingRemoved() : registryCache.getClaims();
+    List<Claim> stored;
+    if (connection != null) {
+      Urn urn = connectionUrn(new ConnectionRef(connection));
+      if (urn == null) {
+        return badRequest(NOT_A_CONNECTION);
+      }
+      Claim claim = registryCache.load(urn);
+      stored = claim == null || (claim.isRemoved() && !includeRemoved) ? List.of() : List.of(claim);
+    } else {
+      stored = includeRemoved ? registryCache.loadIncludingRemoved() : registryCache.getClaims();
+    }
     List<Claim> candidates = PlatformInstanceSnapshots.candidates(stored, pipeline, platformFilter);
     ConnectionReadAccess.Readable visible =
         readable(request, "listPlatformInstanceClaims", candidates);
@@ -179,7 +195,8 @@ public class PlatformInstanceRegistryController {
       return badRequest("A manual claim needs a platform and a namespace, within the size limits.");
     }
     return ResponseEntity.ok(
-        claimService.claimManually(caller, ClaimAuthorizer.POLICIES, toIntent(claim)));
+        ClaimChangeResponse.of(
+            claimService.claimManually(caller, ClaimAuthorizer.POLICIES, toIntent(claim))));
   }
 
   @PostMapping(
@@ -189,7 +206,7 @@ public class PlatformInstanceRegistryController {
   @Operation(
       summary =
           "Hand a manual claim back to the recipes that ingest the connection, or withdraw it "
-              + "when none does. Needs the Manage Metadata Ingestion privilege.")
+              + "when they agree on no instance. Needs the Manage Metadata Ingestion privilege.")
   public ResponseEntity<?> unclaim(
       HttpServletRequest request, @RequestBody ConnectionRef connection) {
     OperationContext caller = session(request, "unclaimPlatformInstance");
@@ -198,10 +215,14 @@ public class PlatformInstanceRegistryController {
     }
     Urn urn = connectionUrn(connection);
     if (urn == null) {
-      return badRequest("The connection must be a dataPlatformConnection URN.");
+      return badRequest(NOT_A_CONNECTION);
     }
-    return ResponseEntity.ok(claimService.unclaim(caller, ClaimAuthorizer.POLICIES, urn));
+    return ResponseEntity.ok(
+        ClaimChangeResponse.of(claimService.unclaim(caller, ClaimAuthorizer.POLICIES, urn)));
   }
+
+  private static final String NOT_A_CONNECTION =
+      "The connection must be a dataPlatformConnection URN.";
 
   /** The body of a 400, so a client can show what was wrong with its request. */
   public record BadRequest(@Nonnull String error) {}

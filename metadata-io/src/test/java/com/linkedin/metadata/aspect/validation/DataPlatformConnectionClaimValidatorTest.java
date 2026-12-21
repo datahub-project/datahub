@@ -93,6 +93,8 @@ public class DataPlatformConnectionClaimValidatorTest {
                     List.of(
                         new DataPlatformConnectionParticipant()
                             .setPipeline("other")
+                            .setReportedBy(UrnUtils.getUrn("urn:li:corpuser:ingestion"))
+                            .setLastReportedAt(0L)
                             .setInstance(
                                 UrnUtils.getUrn(
                                     "urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,pg)")))));
@@ -145,6 +147,7 @@ public class DataPlatformConnectionClaimValidatorTest {
     return new DataPlatformConnectionInfo()
         .setPlatform(UrnUtils.getUrn("urn:li:dataPlatform:snowflake"))
         .setConnectionNamespace(NAMESPACE)
+        .setNormalizerVersion(1)
         .setInstance(instance)
         .setEnv(FabricType.PROD)
         .setOrigin(DataPlatformConnectionClaimOrigin.CONNECTOR)

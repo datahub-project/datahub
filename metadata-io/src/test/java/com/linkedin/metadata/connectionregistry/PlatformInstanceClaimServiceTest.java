@@ -230,7 +230,7 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   private RunResult run(String pipeline, boolean complete, ClaimIntent... claims) {
-    return service.reportRun(CALLER, ANYONE, pipeline, List.of(claims), complete, null);
+    return service.reportRun(CALLER, ANYONE, pipeline, List.of(claims), complete, null, null);
   }
 
   private static List<String> namespaces(List<ClaimRelease> connections) {
@@ -337,6 +337,7 @@ public class PlatformInstanceClaimServiceTest {
             "sf-prod",
             List.of(allowed, refused),
             true,
+            null,
             null);
 
     assertEquals(result.claims().get(0).transition(), ClaimTransition.CREATE);
@@ -363,6 +364,7 @@ public class PlatformInstanceClaimServiceTest {
             "sf-prod",
             List.of(intent(ClaimFixtures.NAMESPACE, "prod_b"), refused),
             true,
+            null,
             null);
 
     assertNotNull(result.notReleased());
@@ -433,6 +435,7 @@ public class PlatformInstanceClaimServiceTest {
             "sf-prod",
             List.of(),
             true,
+            null,
             null);
 
     assertTrue(result.unauthorized().isEmpty());
@@ -452,9 +455,9 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
     service.claimManually(CALLER, ANYONE, claim);
 
-    ClaimOutcome outcome = service.unclaim(CALLER, ANYONE, claim.connectionUrn());
+    ClaimOutcome outcome = service.unclaim(CALLER, ANYONE, claim.connectionUrn()).outcome();
 
-    assertEquals(outcome.transition(), ClaimTransition.RETIRE);
+    assertEquals(outcome.transition(), ClaimTransition.WITHDRAW);
     assertEquals(outcome.status(), ClaimStatus.WRITTEN);
     assertFalse(stored.get(claim.connectionUrn()).hasInstance());
   }
@@ -463,7 +466,8 @@ public class PlatformInstanceClaimServiceTest {
   public void testAManualClaimTheCallerMayNotUpdateIsRefused() {
     ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
 
-    ClaimOutcome outcome = service.claimManually(CALLER, (c, urn, exists) -> false, claim);
+    ClaimOutcome outcome =
+        service.claimManually(CALLER, (c, urn, exists) -> false, claim).outcome();
 
     assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
     assertTrue(writes.isEmpty());
@@ -476,7 +480,7 @@ public class PlatformInstanceClaimServiceTest {
     int written = writes.size();
 
     ClaimOutcome outcome =
-        service.unclaim(CALLER, (c, urn, exists) -> false, claim.connectionUrn());
+        service.unclaim(CALLER, (c, urn, exists) -> false, claim.connectionUrn()).outcome();
 
     assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(writes.size(), written);
@@ -493,7 +497,7 @@ public class PlatformInstanceClaimServiceTest {
             List.of());
 
     RunResult result = run("sf-prod", true, mismatched);
-    ClaimOutcome manual = service.claimManually(CALLER, ANYONE, mismatched);
+    ClaimOutcome manual = service.claimManually(CALLER, ANYONE, mismatched).outcome();
 
     assertEquals(result.claims().get(0).status(), ClaimStatus.REJECTED_KEY);
     assertEquals(manual.status(), ClaimStatus.REJECTED_KEY);
@@ -505,7 +509,7 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
     removed.add(claim.connectionUrn());
 
-    ClaimOutcome outcome = service.claimManually(CALLER, ANYONE, claim);
+    ClaimOutcome outcome = service.claimManually(CALLER, ANYONE, claim).outcome();
 
     assertEquals(outcome.status(), ClaimStatus.DELETED);
     assertTrue(writes.isEmpty());
@@ -518,9 +522,15 @@ public class PlatformInstanceClaimServiceTest {
 
     RunResult result =
         service.reportRun(
-            CALLER, (caller, connection, exists) -> false, "sf-prod", List.of(claim), true, null);
+            CALLER,
+            (caller, connection, exists) -> false,
+            "sf-prod",
+            List.of(claim),
+            true,
+            null,
+            null);
     ClaimOutcome manual =
-        service.claimManually(CALLER, (caller, connection, exists) -> false, claim);
+        service.claimManually(CALLER, (caller, connection, exists) -> false, claim).outcome();
 
     assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(manual.status(), ClaimStatus.UNAUTHORIZED);
@@ -547,6 +557,7 @@ public class PlatformInstanceClaimServiceTest {
             "sf-prod",
             List.of(intent(ClaimFixtures.NAMESPACE, "attacker")),
             true,
+            null,
             null);
 
     assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
@@ -562,7 +573,7 @@ public class PlatformInstanceClaimServiceTest {
     refreshCache();
     int written = writes.size();
 
-    RunResult result = service.reportRun(OTHER, INGESTION, "sf-prod", List.of(), true, null);
+    RunResult result = service.reportRun(OTHER, INGESTION, "sf-prod", List.of(), true, null, null);
 
     assertEquals(writes.size(), written);
     assertEquals(result.released(), List.of());
@@ -580,6 +591,7 @@ public class PlatformInstanceClaimServiceTest {
             "sf-prod",
             List.of(intent(ClaimFixtures.NAMESPACE, "prod_b")),
             true,
+            null,
             null);
 
     assertEquals(result.claims().get(0).transition(), ClaimTransition.MOVE);
@@ -589,30 +601,63 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
-  public void testAPipelineWithNoRecordedReporterIsAdoptedByTheNextRun() {
+  public void testAWriterWhoMayNotReadIsNotToldWhatTheClaimSays() {
+    run("team-secret", true, intent(ClaimFixtures.NAMESPACE, "secret_instance"));
+    ClaimAuthorizer writeOnly =
+        new ClaimAuthorizer() {
+          @Override
+          public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+            return true;
+          }
+
+          @Override
+          public boolean mayRead(OperationContext caller, Urn connection) {
+            return false;
+          }
+        };
+
+    ClaimOutcome outcome =
+        service
+            .reportRun(
+                CALLER,
+                writeOnly,
+                "sf-prod",
+                List.of(intent(ClaimFixtures.NAMESPACE, "prod_a")),
+                true,
+                null,
+                null)
+            .claims()
+            .get(0);
+
+    // It still learns that recipes disagree, since its own instance does not resolve.
+    String text = outcome.notice(ClaimNotice.Kind.CONFLICTED);
+    assertNotNull(text);
+    assertFalse(text.contains("team-secret") || text.contains("secret_instance"), text);
+  }
+
+  @Test
+  public void testAnOperatorsWriteReturnsTheClaimAsItNowStands() {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
-    Urn urn = intent(ClaimFixtures.NAMESPACE, null).connectionUrn();
-    DataPlatformConnectionInfo legacy = ClaimPlanner.copy(stored.get(urn));
-    legacy.getParticipants().get(0).removeReportedBy();
-    store(urn, legacy);
+    ClaimIntent pin = intent(ClaimFixtures.NAMESPACE, "prod_b");
 
-    RunResult result =
-        service.reportRun(
-            OTHER,
-            INGESTION,
-            "sf-prod",
-            List.of(intent(ClaimFixtures.NAMESPACE, "prod_a")),
-            true,
-            null);
+    ClaimChange pinned = service.claimManually(CALLER, ANYONE, pin);
+    ClaimChange again = service.claimManually(CALLER, ANYONE, pin);
+    ClaimChange removed = service.unclaim(CALLER, ANYONE, pin.connectionUrn());
 
-    assertEquals(result.claims().get(0).transition(), ClaimTransition.JOIN);
-    assertEquals(stored.get(urn).getParticipants().get(0).getReportedBy(), OTHER_URN);
+    assertEquals(pinned.claim().getInstance(), "prod_b");
+    assertEquals(pinned.claim().getOrigin(), "MANUAL");
+    assertEquals(again.outcome().status(), ClaimStatus.UNCHANGED);
+    assertEquals(again.claim(), pinned.claim());
+    assertEquals(removed.claim().getInstance(), "prod_a");
+    assertEquals(removed.claim().getClaimedBy(), List.of("sf-prod"));
   }
 
   @Test
   public void testAManualClaimNeedsTheManagePrivilege() {
     ClaimOutcome outcome =
-        service.claimManually(CALLER, INGESTION, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+        service
+            .claimManually(CALLER, INGESTION, intent(ClaimFixtures.NAMESPACE, "prod_a"))
+            .outcome();
 
     assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
     assertTrue(stored.isEmpty());
@@ -723,6 +768,7 @@ public class PlatformInstanceClaimServiceTest {
             "sf-prod",
             List.of(),
             true,
+            null,
             null);
 
     // Not even a count of the others: any caller may name any pipeline, so a count would tell
@@ -779,7 +825,13 @@ public class PlatformInstanceClaimServiceTest {
 
     RunResult result =
         service.reportRun(
-            CALLER, (caller, connection, exists) -> !exists, "sf-prod", List.of(claim), true, null);
+            CALLER,
+            (caller, connection, exists) -> !exists,
+            "sf-prod",
+            List.of(claim),
+            true,
+            null,
+            null);
 
     assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("other"));

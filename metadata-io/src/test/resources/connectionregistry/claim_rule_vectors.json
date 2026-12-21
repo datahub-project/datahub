@@ -1,9 +1,5 @@
 {
-  "_comment": "How GMS decides a claim: which origin outranks which, and when a claim counts as established. Only the server's ClaimPlanner applies these, so they live beside its tests; rules every reader shares stay in metadata-ingestion's namespace_test_vectors.json.",
-  "claimPrecedence": {
-    "MANUAL": 3,
-    "CONNECTOR": 2
-  },
+  "_comment": "How GMS decides a claim: when it counts as established, and when recipes that disagree keep it from resolving. Only the server applies these rules; what clients also compute stays in metadata-ingestion's namespace_test_vectors.json.",
   "establishedRule": [
     {
       "name": "no recipe disagrees",

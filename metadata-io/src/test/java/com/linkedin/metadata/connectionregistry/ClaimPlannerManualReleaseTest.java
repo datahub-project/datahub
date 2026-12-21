@@ -4,6 +4,8 @@ import static com.linkedin.metadata.connectionregistry.ClaimFixtures.PLATFORM;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.disagreeing;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.holders;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.name;
+import static com.linkedin.metadata.connectionregistry.ClaimFixtures.notice;
+import static com.linkedin.metadata.connectionregistry.ClaimFixtures.reporter;
 import static com.linkedin.metadata.connectionregistry.ClaimParticipants.isConflicted;
 import static com.linkedin.metadata.connectionregistry.ClaimParticipants.isDisputed;
 import static org.testng.Assert.assertEquals;
@@ -41,7 +43,7 @@ public class ClaimPlannerManualReleaseTest {
     ClaimPlan plan = store.run("sf-prod", "prod_b");
 
     assertEquals(plan.transition(), ClaimTransition.REJECTED);
-    assertNotNull(plan.rejected());
+    assertNotNull(notice(plan, ClaimNotice.Kind.REJECTED));
     assertEquals(name(store.claim().getInstance()), "prod_a");
   }
 
@@ -218,35 +220,6 @@ public class ClaimPlannerManualReleaseTest {
   }
 
   @Test
-  public void testARetiredClaimOfHigherPrecedenceIsNotTakenOver() {
-    Store store = new Store();
-    store.manual("prod_a", "PROD");
-    store.claim().setState(RETIRED);
-
-    ClaimPlan plan = store.run("other", "prod_b");
-
-    assertEquals(plan.transition(), ClaimTransition.REJECTED);
-    assertEquals(name(store.claim().getInstance()), "prod_a");
-  }
-
-  @Test
-  public void testConnectorWithAnotherEnvDoesNotReactivateARetiredManualClaim() {
-    Store store = new Store();
-    store.manual("prod_a", "PROD");
-    store.claim().setState(RETIRED);
-    int writes = store.writes;
-
-    ClaimPlan plan = store.runIn("sf-prod", "prod_a", "DEV");
-
-    assertEquals(store.writes, writes);
-    assertEquals(ClaimPlanner.envOf(store.claim()), "PROD");
-    assertEquals(store.claim().getState(), RETIRED);
-    assertEquals(holders(store.claim()), List.of());
-    assertEquals(plan.transition(), ClaimTransition.OUTRANKED);
-    assertNotNull(plan.outranked());
-  }
-
-  @Test
   public void testConnectorWithAnotherEnvKeepsAnActiveManualClaimsEnv() {
     Store store = new Store();
     store.manual("prod_a", "PROD");
@@ -255,8 +228,8 @@ public class ClaimPlannerManualReleaseTest {
 
     assertEquals(ClaimPlanner.envOf(store.claim()), "PROD");
     assertEquals(store.claim().getState(), DataPlatformConnectionClaimState.ACTIVE);
-    assertNotNull(plan.outranked());
-    assertNull(plan.envConflict());
+    assertNotNull(notice(plan, ClaimNotice.Kind.OUTRANKED));
+    assertNull(notice(plan, ClaimNotice.Kind.ENV_CONFLICT));
   }
 
   @Test
@@ -269,8 +242,8 @@ public class ClaimPlannerManualReleaseTest {
 
     ClaimPlan plan = store.runIn("b", "prod_a", "DEV", "server:y");
 
-    assertNotNull(plan.outranked());
-    assertNotNull(plan.sharedInstance());
+    assertNotNull(notice(plan, ClaimNotice.Kind.OUTRANKED));
+    assertNotNull(notice(plan, ClaimNotice.Kind.SHARED_INSTANCE));
     assertEquals(store.writes, writes);
     assertEquals(ClaimPlanner.envOf(store.claim()), "PROD");
     assertFalse(holders(store.claim()).contains("b"));
@@ -298,8 +271,8 @@ public class ClaimPlannerManualReleaseTest {
 
     assertNull(ClaimPlanner.envOf(store.claim()));
     assertEquals(holders(store.claim()), List.of("sf-prod"));
-    assertNotNull(plan.outranked());
-    assertNull(plan.envConflict());
+    assertNotNull(notice(plan, ClaimNotice.Kind.OUTRANKED));
+    assertNull(notice(plan, ClaimNotice.Kind.ENV_CONFLICT));
   }
 
   @Test
@@ -389,16 +362,6 @@ public class ClaimPlannerManualReleaseTest {
   }
 
   @Test
-  public void testAManualClaimKeepsTheFingerprintsStatedWithIt() {
-    Store store = new Store();
-    store.manual("prod_a", "PROD", "server:x");
-
-    store.run("sf-prod", "prod_a", "server:y");
-
-    assertEquals(store.claim().getFingerprints(), List.of("server:x"));
-  }
-
-  @Test
   public void testUnclaimHandsTheClaimBackInPlace() {
     Store store = new Store();
     store.run("pipeline-a", "orders_prod");
@@ -412,7 +375,7 @@ public class ClaimPlannerManualReleaseTest {
     assertEquals(store.claim().getOrigin(), DataPlatformConnectionClaimOrigin.CONNECTOR);
     assertEquals(holders(store.claim()), List.of("pipeline-a"));
     assertEquals(disagreeing(store.claim()), List.of("pipeline-adhoc=orders_adhoc"));
-    assertNotNull(plan.conflicted());
+    assertNotNull(notice(plan, ClaimNotice.Kind.CONFLICTED));
   }
 
   @Test
@@ -472,12 +435,12 @@ public class ClaimPlannerManualReleaseTest {
     ClaimPlan plan = ClaimPlanner.planUnclaim(store.stored);
 
     assertEquals(plan.transition(), ClaimTransition.REJECTED);
-    assertNotNull(plan.rejected());
+    assertNotNull(notice(plan, ClaimNotice.Kind.REJECTED));
   }
 
   private static ClaimTransition plan(Store store, String instance) {
     return ClaimPlanner.planConnectorClaim(
-            ClaimFixtures.intent(instance, "PROD"), store.stored, "sf-prod")
+            ClaimFixtures.intent(instance, "PROD"), store.stored, reporter("sf-prod"))
         .transition();
   }
 }

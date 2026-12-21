@@ -28,10 +28,6 @@ record DataPlatformConnectionInfo {
    * The platform instance this connection resolves to. Absent means the connection is claimed
    * with no instance: consumers emit URNs without an instance, exactly as today.
    */
-  @Relationship = {
-    "name": "ResolvesTo",
-    "entityTypes": [ "dataPlatformInstance" ]
-  }
   instance: optional Urn
 
   /**
@@ -57,9 +53,9 @@ record DataPlatformConnectionInfo {
    * established ACTIVE connector claim keeps resolving when a participant disagrees, so a
    * newcomer cannot take away an instance consumers already use. A connector claim that is not
    * established does not resolve while any participant disagrees: consumers build URNs exactly as
-   * they would without a claim. A disagreeing participant that read a server none of the holders
-   * read leaves no connector claim established. A manual claim always resolves. Set by the writer
-   * on every write.
+   * they would without a claim. An established claim does not resolve either while a disagreeing
+   * participant's fingerprints name a server none of the holders read; that is read from the
+   * participants, so it ends when they do. A manual claim always resolves. Set on every write.
    */
   established: boolean = false
 
@@ -76,17 +72,9 @@ record DataPlatformConnectionInfo {
   state: DataPlatformConnectionClaimState = "ACTIVE"
 
   /**
-   * Server identities stated with a manual claim, e.g. "snowflake:account:org.account". Empty on
-   * a connector claim, whose server is what its holders read. A shared fingerprint never merges
-   * two connection keys: one metastore can serve many workspaces, so it only ever suggests a
-   * match for an operator to confirm.
-   */
-  fingerprints: array[string] = []
-
-  /**
    * The version of the connection key rules that built connectionNamespace. A consumer on other
    * rules can build a different key for the same server and miss the claim, so it reports claims
-   * built by another version instead of missing them silently. Absent on claims written by hand.
+   * built by another version instead of missing them silently.
    */
-  normalizerVersion: optional int
+  normalizerVersion: int
 }

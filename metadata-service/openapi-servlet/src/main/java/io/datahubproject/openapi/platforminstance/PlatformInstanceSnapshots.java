@@ -93,15 +93,14 @@ public class PlatformInstanceSnapshots {
                     .env(c.getEnv())
                     .state(c.getState())
                     .normalizerVersion(c.getNormalizerVersion())
-                    .conflicts(
-                        c.getResolution() == Resolution.RESOLVES_DISPUTED ? c.getConflicts() : null)
+                    .dispute(c.getDispute())
                     .build())
         .toList();
   }
 
   /**
-   * Claims left out of the entries because recipes disagree on their instance, with who uses what,
-   * so a consumer can report why a connection did not resolve instead of only that it did not.
+   * Claims left out of the entries because recipes disagree on their instance, with the reason, so
+   * a consumer can report why a connection did not resolve instead of only that it did not.
    */
   public static List<ConflictedEntry> toConflicted(
       @Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
@@ -113,9 +112,7 @@ public class PlatformInstanceSnapshots {
                 ConflictedEntry.builder()
                     .platform(c.getPlatform())
                     .key(c.getKey())
-                    .instance(c.getInstance())
-                    .claimedBy(c.getClaimedBy())
-                    .conflicts(c.getConflicts())
+                    .dispute(c.getDispute())
                     .build())
         .toList();
   }
@@ -133,32 +130,31 @@ public class PlatformInstanceSnapshots {
         claims.stream()
             .filter(c -> pipeline == null || c.isListing(pipeline))
             .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
-            .map(
-                c ->
-                    ListedClaim.builder()
-                        .urn(c.getUrn().toString())
-                        .platform(c.getPlatform())
-                        .namespace(c.getNamespace())
-                        .instance(c.getInstance())
-                        .env(c.getEnv())
-                        .state(c.getState())
-                        .origin(c.getOrigin())
-                        .resolution(c.getResolution().name())
-                        .claimedBy(c.getClaimedBy())
-                        .conflicts(c.getConflicts())
-                        .server(c.getServer())
-                        .normalizerVersion(c.getNormalizerVersion())
-                        .removed(c.isRemoved())
-                        .build())
+            .map(PlatformInstanceSnapshots::toListed)
             .sorted(Comparator.comparing(ListedClaim::getUrn))
             .toList(),
         NORMALIZER_VERSION,
         complete);
   }
 
-  /** A snapshot with no conflicted claims. */
-  public static Snapshot buildSnapshot(@Nonnull List<Entry> unsorted, boolean complete) {
-    return buildSnapshot(unsorted, List.of(), complete);
+  /** One claim as an operator sees it. */
+  public static ListedClaim toListed(@Nonnull Claim c) {
+    return ListedClaim.builder()
+        .urn(c.getUrn().toString())
+        .platform(c.getPlatform())
+        .namespace(c.getNamespace())
+        .instance(c.getInstance())
+        .env(c.getEnv())
+        .state(c.getState())
+        .origin(c.getOrigin())
+        .resolution(c.getResolution().name())
+        .claimedBy(c.getClaimedBy())
+        .conflicts(c.getConflicts())
+        .server(c.getServer())
+        .normalizerVersion(c.getNormalizerVersion())
+        .lastReported(c.getLastReported())
+        .removed(c.isRemoved())
+        .build();
   }
 
   public static Snapshot buildSnapshot(
@@ -258,10 +254,13 @@ public class PlatformInstanceSnapshots {
     /** Pipelines that reach the connection with another instance, or with none. */
     List<PlatformInstanceRegistryCache.Conflict> conflicts;
 
-    /** Fingerprints of the server the claim names. */
+    /** Fingerprints of the server the recipes holding the claim read. */
     List<String> server;
 
-    @Nullable Integer normalizerVersion;
+    int normalizerVersion;
+
+    /** The day (epoch millis) each pipeline on the claim last reported it. */
+    Map<String, Long> lastReported;
 
     /** Soft-deleted: the registry does not serve it. */
     boolean removed;
@@ -275,14 +274,8 @@ public class PlatformInstanceSnapshots {
     /** The connection entity id: sha256 of platform | namespace. */
     String key;
 
-    /** The claim's instance id, or null when it says no instance. */
-    @Nullable String instance;
-
-    /** Pipelines that use the claim's instance. */
-    List<String> claimedBy;
-
-    /** Pipelines that use another instance, or none. */
-    List<PlatformInstanceRegistryCache.Conflict> conflicts;
+    /** Who uses which instance, worded for the consumer's report. */
+    String dispute;
   }
 
   @Value
@@ -302,18 +295,18 @@ public class PlatformInstanceSnapshots {
     String state;
 
     /**
-     * The key rules version the claim was built with, or null when it was written by hand. A client
-     * on other rules reports these claims: it may build another key for their servers.
+     * The key rules version the claim was built with. A client on other rules reports these claims:
+     * it may build another key for their servers.
      */
-    @Nullable Integer normalizerVersion;
+    int normalizerVersion;
 
     /**
      * Set only when recipes disagree on this claim's instance and it still resolves, because it
-     * resolved before they disagreed: who uses what, so a consumer can say its lineage for this
-     * connection follows the first recipe. Absent otherwise.
+     * resolved before they disagreed: who uses what, worded for the consumer's report. Absent
+     * otherwise.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @Nullable
-    List<PlatformInstanceRegistryCache.Conflict> conflicts;
+    String dispute;
   }
 }

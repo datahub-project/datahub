@@ -31,12 +31,12 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
- * Generated sequences of recipe runs, releases and manual claims on one connection, checked against
- * what the claim must say after every step. A recipe runs with an instance (or none), an env, and
- * the server it read: one fingerprint, two overlapping ones, or none when it could not read its
- * server. After each step the claim must list every recipe it has seen exactly once, with the
- * instance and server that recipe last reported, and it must never resolve while a recipe that
- * disagrees reads a server none of its holders read.
+ * Generated sequences of recipe runs, releases, manual claims and their removal on one connection,
+ * checked against what the claim must say after every step. A recipe runs with an instance (or
+ * none), an env, and the server it read: one fingerprint, two overlapping ones, or none when it
+ * could not read its server. After each step the claim must list every recipe it has seen exactly
+ * once, with the instance and server that recipe last reported, and it must never resolve while a
+ * recipe that disagrees reads a server none of its holders read.
  */
 public class ClaimPlannerPropertyTest {
 
@@ -52,14 +52,16 @@ public class ClaimPlannerPropertyTest {
           "unreadable", List.of());
   private static final List<String> SERVER_NAMES = SERVERS.keySet().stream().sorted().toList();
 
-  private sealed interface Step permits Run, Release, Manual {}
+  private sealed interface Step permits Run, Release, Manual, Unclaim {}
 
   private record Run(String pipeline, @Nullable String instance, String server, String env)
       implements Step {}
 
   private record Release(String pipeline) implements Step {}
 
-  private record Manual(@Nullable String instance, String server) implements Step {}
+  private record Manual(@Nullable String instance) implements Step {}
+
+  private record Unclaim() implements Step {}
 
   /** What one recipe last reported: the claim must say the same. */
   private record Seen(@Nullable Urn instance, Set<String> servers, String env) {}
@@ -84,11 +86,6 @@ public class ClaimPlannerPropertyTest {
             new Run("p2", "sales", "y", "PROD"),
             new Run("p2", "marketing", "unreadable", "PROD"),
             new Run("p2", "sales", "unreadable", "PROD")));
-  }
-
-  @Test
-  public void testAConnectorConfirmingAManualClaimKeepsTheStatedFingerprints() {
-    check(List.of(new Manual("marketing", "x"), new Run("p1", "marketing", "y", "PROD")));
   }
 
   @Test
@@ -134,7 +131,7 @@ public class ClaimPlannerPropertyTest {
     List<Step> steps = new ArrayList<>();
     int size = 1 + random.nextInt(12);
     for (int i = 0; i < size; i++) {
-      switch (random.nextInt(3)) {
+      switch (random.nextInt(4)) {
         case 0 ->
             steps.add(
                 new Run(
@@ -143,7 +140,8 @@ public class ClaimPlannerPropertyTest {
                     pick(random, SERVER_NAMES),
                     random.nextBoolean() ? "PROD" : "DEV"));
         case 1 -> steps.add(new Release(pick(random, PIPELINES)));
-        default -> steps.add(new Manual(pick(random, INSTANCES), pick(random, SERVER_NAMES)));
+        case 2 -> steps.add(new Manual(pick(random, INSTANCES)));
+        default -> steps.add(new Unclaim());
       }
     }
     return steps;
@@ -160,8 +158,10 @@ public class ClaimPlannerPropertyTest {
     if (step instanceof Run run) {
       return store.runIn(run.pipeline(), run.instance(), run.env(), fingerprints(run.server()));
     }
-    Manual manual = (Manual) step;
-    return store.manual(manual.instance(), "PROD", fingerprints(manual.server()));
+    if (step instanceof Manual manual) {
+      return store.manual(manual.instance(), "PROD");
+    }
+    return store.unclaim();
   }
 
   private static String[] fingerprints(String server) {
@@ -171,7 +171,6 @@ public class ClaimPlannerPropertyTest {
   private static void check(List<Step> steps) {
     Store store = new Store();
     Map<String, Seen> seen = new HashMap<>();
-    List<String> stated = null;
     Urn lastClaimed = null;
     String lastEnv = null;
 
@@ -185,7 +184,7 @@ public class ClaimPlannerPropertyTest {
         // Nothing was claimed yet, and a release or a run with no instance creates nothing.
         assertNull(before, context);
         assertFalse(step instanceof Manual, context);
-        assertTrue(step instanceof Release || ((Run) step).instance() == null, context);
+        assertTrue(!(step instanceof Run run) || run.instance() == null, context);
         continue;
       }
 
@@ -193,17 +192,7 @@ public class ClaimPlannerPropertyTest {
       Urn claimed = ClaimPlanner.instanceOf(info);
       if (step instanceof Release release) {
         seen.remove(release.pipeline());
-      } else if (step instanceof Manual m) {
-        // One manual claim never replaces another for a different instance.
-        boolean refused =
-            before != null
-                && before.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL
-                && !Objects.equals(ClaimPlanner.instanceOf(before), instance(m.instance()));
-        if (!refused) {
-          stated = SERVERS.get(m.server()).stream().sorted().toList();
-        }
-      } else {
-        Run run = (Run) step;
+      } else if (step instanceof Run run) {
         if (manual && !Objects.equals(instance(run.instance()), claimed)) {
           // A manual claim outranks the recipe. One that held the claim is released; one already
           // listed as disagreeing keeps its entry until the claim is handed back.
@@ -255,16 +244,13 @@ public class ClaimPlannerPropertyTest {
         }
       }
 
-      // A connector claim's server is what its holders read; a manual claim keeps what the
-      // operator stated.
+      // The claim's server is what its holders read.
       Set<String> identity = new HashSet<>();
       holders.values().forEach(identity::addAll);
       if (manual) {
-        assertEquals(List.copyOf(info.getFingerprints()), stated, context);
         assertFalse(isConflicted(info), context);
         continue;
       }
-      assertTrue(info.getFingerprints().isEmpty(), context);
 
       // A connector claim's env is the one every holder reported, and none while they differ; a
       // withdrawn claim (no instance) carries none. A claim whose last holder left still resolves
@@ -299,15 +285,24 @@ public class ClaimPlannerPropertyTest {
       }
       assertEquals(isDisputed(info), !conflicts.isEmpty(), context);
 
-      // A dispute among recipes on the claim's own servers does not turn off a claim that was
-      // resolving: a newcomer cannot take away a working instance.
+      // A dispute among recipes on the claim's own servers does not turn off an established claim:
+      // a newcomer cannot take away a working instance, and one that was off because the address
+      // named two servers resolves again once it names one.
       if (before != null
           && before.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL
           && Objects.equals(ClaimPlanner.instanceOf(before), claimed)
           && info.getState() == DataPlatformConnectionClaimState.ACTIVE
-          && !isConflicted(before)
+          && Boolean.TRUE.equals(before.isEstablished())
+          && before.getState() == DataPlatformConnectionClaimState.ACTIVE
           && !onAnotherServer) {
         assertFalse(isConflicted(info), context);
+      }
+
+      // Removing a manual claim leaves it to the recipes that agree, or to nobody.
+      if (step instanceof Unclaim
+          && before != null
+          && before.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL) {
+        assertTrue(claimed == null || !claimedBy.isEmpty(), context);
       }
 
       // A holder is warned exactly when another holder reads a different server.
@@ -321,7 +316,10 @@ public class ClaimPlannerPropertyTest {
                             !e.getKey().equals(run.pipeline())
                                 && !e.getValue().isEmpty()
                                 && Collections.disjoint(own, e.getValue()));
-        assertEquals(plan.sharedInstance() != null, expected, context);
+        assertEquals(
+            ClaimFixtures.notice(plan, ClaimNotice.Kind.SHARED_INSTANCE) != null,
+            expected,
+            context);
       }
     }
     assertNotNull(steps);

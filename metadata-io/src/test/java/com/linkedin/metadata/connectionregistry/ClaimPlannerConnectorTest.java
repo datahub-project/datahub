@@ -4,7 +4,8 @@ import static com.linkedin.metadata.connectionregistry.ClaimFixtures.disagreeing
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.holders;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.intent;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.name;
-import static com.linkedin.metadata.connectionregistry.ClaimFixtures.vectors;
+import static com.linkedin.metadata.connectionregistry.ClaimFixtures.notice;
+import static com.linkedin.metadata.connectionregistry.ClaimFixtures.reporter;
 import static com.linkedin.metadata.connectionregistry.ClaimParticipants.isConflicted;
 import static com.linkedin.metadata.connectionregistry.ClaimParticipants.isDisputed;
 import static org.testng.Assert.assertEquals;
@@ -13,7 +14,6 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
@@ -75,8 +75,8 @@ public class ClaimPlannerConnectorTest {
     ClaimPlan again = store.runIn("sf-prod", "prod_a", "PROD");
 
     assertNull(ClaimPlanner.envOf(store.claim()));
-    assertNotNull(dev.envConflict());
-    assertNotNull(again.envConflict());
+    assertNotNull(notice(dev, ClaimNotice.Kind.ENV_CONFLICT));
+    assertNotNull(notice(again, ClaimNotice.Kind.ENV_CONFLICT));
     assertTrue(again.unchanged());
     assertEquals(store.writes, 2);
   }
@@ -102,7 +102,7 @@ public class ClaimPlannerConnectorTest {
 
     ClaimPlan taken = store.run("other", "prod_b");
 
-    assertNull(taken.rejected());
+    assertNull(notice(taken, ClaimNotice.Kind.REJECTED));
     DataPlatformConnectionInfo moved = store.claim();
     assertEquals(moved.getState(), DataPlatformConnectionClaimState.ACTIVE);
     // The withdrawn recipe still ingests this server without an instance, so the takeover keeps
@@ -125,7 +125,7 @@ public class ClaimPlannerConnectorTest {
     assertEquals(holders(stored), List.of("sf-prod-usage"));
     assertEquals(disagreeing(stored), List.of("sf-prod=null"));
     assertTrue(isDisputed(stored) && !isConflicted(stored));
-    assertNotNull(plan.conflicted());
+    assertNotNull(notice(plan, ClaimNotice.Kind.CONFLICTED));
   }
 
   @Test
@@ -140,8 +140,8 @@ public class ClaimPlannerConnectorTest {
     assertEquals(holders(stored), List.of("sf-prod"));
     // A one-off recipe cannot take away the instance consumers already resolve.
     assertTrue(isDisputed(stored) && !isConflicted(stored));
-    assertNotNull(first.conflicted());
-    assertNotNull(again.conflicted());
+    assertNotNull(notice(first, ClaimNotice.Kind.CONFLICTED));
+    assertNotNull(notice(again, ClaimNotice.Kind.CONFLICTED));
     assertEquals(store.writes, 2);
   }
 
@@ -153,7 +153,7 @@ public class ClaimPlannerConnectorTest {
     ClaimPlan plan = store.runIn("sf-prod", "prod_a", "DEV");
 
     assertEquals(ClaimPlanner.envOf(store.claim()), "DEV");
-    assertNull(plan.envConflict());
+    assertNull(notice(plan, ClaimNotice.Kind.ENV_CONFLICT));
   }
 
   @Test
@@ -171,10 +171,10 @@ public class ClaimPlannerConnectorTest {
     assertTrue(stored.isEstablished());
     assertTrue(isDisputed(stored) && !isConflicted(stored));
     assertEquals(other.transition(), ClaimTransition.CONFLICT);
-    assertNull(other.rejected());
+    assertNull(notice(other, ClaimNotice.Kind.REJECTED));
     // Both recipes are told, not only the one that ran second.
-    assertNotNull(other.conflicted());
-    assertNotNull(first.conflicted());
+    assertNotNull(notice(other, ClaimNotice.Kind.CONFLICTED));
+    assertNotNull(notice(first, ClaimNotice.Kind.CONFLICTED));
     assertTrue(first.unchanged());
   }
 
@@ -186,7 +186,7 @@ public class ClaimPlannerConnectorTest {
     ClaimPlan plan = store.run("sf-prod", "prod_b");
 
     assertEquals(plan.transition(), ClaimTransition.MOVE);
-    assertNull(plan.rejected());
+    assertNull(notice(plan, ClaimNotice.Kind.REJECTED));
     assertEquals(name(store.claim().getInstance()), "prod_b");
     assertEquals(holders(store.claim()), List.of("sf-prod"));
   }
@@ -204,7 +204,7 @@ public class ClaimPlannerConnectorTest {
     // It no longer presents prod_a, so it stops holding the claim there.
     assertEquals(holders(stored), List.of("sf-prod-usage"));
     assertEquals(disagreeing(stored), List.of("sf-prod=prod_b"));
-    assertNotNull(plan.conflicted());
+    assertNotNull(notice(plan, ClaimNotice.Kind.CONFLICTED));
   }
 
   @Test
@@ -217,8 +217,8 @@ public class ClaimPlannerConnectorTest {
     ClaimPlan moved = store.run("sf-prod-usage", "prod_b");
     ClaimPlan joined = store.run("sf-prod", "prod_b");
 
-    assertNull(moved.rejected());
-    assertNull(joined.rejected());
+    assertNull(notice(moved, ClaimNotice.Kind.REJECTED));
+    assertNull(notice(joined, ClaimNotice.Kind.REJECTED));
     assertEquals(name(store.claim().getInstance()), "prod_b");
     assertEquals(holders(store.claim()), List.of("sf-prod", "sf-prod-usage"));
   }
@@ -246,7 +246,7 @@ public class ClaimPlannerConnectorTest {
 
     assertEquals(holders(store.claim()), List.of("other", "sf-prod"));
     assertEquals(disagreeing(store.claim()), List.of());
-    assertNull(plan.conflicted());
+    assertNull(notice(plan, ClaimNotice.Kind.CONFLICTED));
   }
 
   @Test
@@ -359,12 +359,13 @@ public class ClaimPlannerConnectorTest {
 
     DataPlatformConnectionInfo stored = store.claim();
     ClaimPlan third = store.run("third", "prod_b", "server:one");
-    assertNotNull(third.sharedInstance());
+    assertNotNull(notice(third, ClaimNotice.Kind.SHARED_INSTANCE));
     assertEquals(name(stored.getInstance()), "prod_b");
 
     Store oneServer = new Store();
     oneServer.run("first", "prod_b", "server:one");
-    assertNull(oneServer.run("second", "prod_b", "server:one").sharedInstance());
+    assertNull(
+        notice(oneServer.run("second", "prod_b", "server:one"), ClaimNotice.Kind.SHARED_INSTANCE));
   }
 
   @Test
@@ -374,7 +375,8 @@ public class ClaimPlannerConnectorTest {
     ClaimPlan plan = store.run("second", "prod_b", "server:two");
 
     assertEquals(
-        plan.sharedInstance(), ClaimFixtures.NAMESPACE + ": " + store.claim().getInstance());
+        notice(plan, ClaimNotice.Kind.SHARED_INSTANCE),
+        ClaimFixtures.NAMESPACE + ": " + store.claim().getInstance());
     Map<String, List<String>> servers =
         store.claim().getParticipants().stream()
             .collect(
@@ -448,9 +450,9 @@ public class ClaimPlannerConnectorTest {
             .filter(
                 run -> {
                   String[] parts = run.split(":");
-                  return store
-                          .run(parts[0], "marketing", "aws:account:" + parts[1])
-                          .sharedInstance()
+                  return notice(
+                          store.run(parts[0], "marketing", "aws:account:" + parts[1]),
+                          ClaimNotice.Kind.SHARED_INSTANCE)
                       != null;
                 })
             .map(run -> run.split(":")[0])
@@ -466,7 +468,7 @@ public class ClaimPlannerConnectorTest {
 
     ClaimPlan plan = store.run("first", "prod_a", "server:two");
 
-    assertNull(plan.sharedInstance());
+    assertNull(notice(plan, ClaimNotice.Kind.SHARED_INSTANCE));
     assertEquals(ClaimParticipants.identity(store.claim()), java.util.Set.of("server:two"));
     assertFalse(isDisputed(store.claim()));
   }
@@ -493,7 +495,7 @@ public class ClaimPlannerConnectorTest {
     assertFalse(store.claim().hasInstance());
     assertEquals(disagreeing(store.claim()), List.of());
     assertEquals(plan.transition(), ClaimTransition.AGREE);
-    assertNull(plan.conflicted());
+    assertNull(notice(plan, ClaimNotice.Kind.CONFLICTED));
   }
 
   @Test
@@ -533,19 +535,28 @@ public class ClaimPlannerConnectorTest {
   }
 
   @Test
-  public void testPrecedenceMatchesTheSharedVectors() throws Exception {
-    JsonNode expected = vectors("claimPrecedence");
-    for (DataPlatformConnectionClaimOrigin origin : DataPlatformConnectionClaimOrigin.values()) {
-      if (origin == DataPlatformConnectionClaimOrigin.$UNKNOWN) {
-        continue;
-      }
-      assertTrue(expected.has(origin.name()), origin + " has no precedence in the vectors");
-      assertEquals(ClaimPlanner.precedence(origin), expected.get(origin.name()).asInt());
-    }
+  public void testARunOnALaterDayRecordsItAndASecondRunThatDayWritesNothing() {
+    Store store = new Store();
+    store.run("p1", "prod_a");
+    ClaimReporter tomorrow =
+        new ClaimReporter("p1", ClaimFixtures.ACTOR, ClaimFixtures.DAY + 86_400_000L);
+
+    ClaimPlan first =
+        store.apply(
+            ClaimPlanner.planConnectorClaim(intent("prod_a", "PROD"), store.stored, tomorrow));
+    ClaimPlan second =
+        store.apply(
+            ClaimPlanner.planConnectorClaim(intent("prod_a", "PROD"), store.stored, tomorrow));
+
+    assertNotNull(first.write());
+    assertEquals(
+        store.claim().getParticipants().get(0).getLastReportedAt().longValue(), tomorrow.day());
+    assertTrue(second.unchanged());
   }
 
   private static ClaimTransition plan(Store store, String pipeline, String instance) {
-    return ClaimPlanner.planConnectorClaim(intent(instance, "PROD"), store.stored, pipeline)
+    return ClaimPlanner.planConnectorClaim(
+            intent(instance, "PROD"), store.stored, reporter(pipeline))
         .transition();
   }
 
