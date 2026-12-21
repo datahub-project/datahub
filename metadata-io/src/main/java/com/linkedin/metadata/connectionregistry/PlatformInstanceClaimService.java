@@ -462,7 +462,8 @@ public class PlatformInstanceClaimService {
   /**
    * Takes {@code pipeline} off claims for good, as its own run would when it stops presenting them:
    * for a recipe that was deleted without a last run, which would otherwise hold its claims, or
-   * keep a dispute open, forever.
+   * keep a dispute open, forever. A claim it alone held goes to the recipes that disagreed with it,
+   * when they agree among themselves.
    *
    * @param connections the claims to take it off; null takes it off every claim that lists it
    * @param dryRun plan each release and report it without writing anything
@@ -493,7 +494,15 @@ public class PlatformInstanceClaimService {
         }
         continue;
       }
-      release(caller, authorizer, urn, pipeline, null, releases, reads, dryRun);
+      release(
+          caller,
+          authorizer,
+          urn,
+          pipeline,
+          existing -> ClaimPlanner.planOperatorRelease(existing, pipeline),
+          releases,
+          reads,
+          dryRun);
     }
     return new RunResult(
         List.of(),
@@ -553,7 +562,15 @@ public class PlatformInstanceClaimService {
         releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
         continue;
       }
-      release(caller, authorizer, urn, pipeline, platforms, releases, reads, false);
+      release(
+          caller,
+          authorizer,
+          urn,
+          pipeline,
+          existing -> ClaimPlanner.planRelease(existing, pipeline, platforms),
+          releases,
+          reads,
+          false);
     }
   }
 
@@ -562,15 +579,13 @@ public class PlatformInstanceClaimService {
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn urn,
       @Nonnull String pipeline,
-      @Nullable Set<Urn> platforms,
+      @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide,
       @Nonnull Releases releases,
       @Nonnull Prefetched reads,
       boolean dryRun) {
     try {
       Permission permission =
           existing -> requireMayActFor(caller, authorizer, existing, pipeline);
-      Function<DataPlatformConnectionInfo, ClaimPlan> decide =
-          existing -> ClaimPlanner.planRelease(existing, pipeline, platforms);
       Written written =
           dryRun ? plan(reads, urn, permission, decide) : write(caller, reads, urn, permission, decide);
       if (!written.written()) {
@@ -600,7 +615,8 @@ public class PlatformInstanceClaimService {
     DataPlatformConnectionInfo existing = claimOf(reads.take(urn));
     permission.check(existing);
     ClaimPlan plan = decide.apply(existing);
-    return new Written(plan, plan.write() != null);
+    boolean writes = plan.write() != null;
+    return new Written(plan, writes, writes ? plan.write() : existing);
   }
 
   /**

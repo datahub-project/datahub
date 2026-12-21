@@ -256,12 +256,9 @@ public final class ClaimPlanner {
               holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
     }
     if (!existing.hasInstance() || ClaimParticipants.claimants(existing).isEmpty()) {
-      Urn theirs = ClaimParticipants.sharedInstance(existing);
-      if (theirs != null) {
-        DataPlatformConnectionInfo handedOver = copy(existing);
-        handedOver.setInstance(theirs);
-        handedOver.setOrigin(CONNECTOR);
-        return plan(ClaimTransition.MOVE, existing, settle(existing, handedOver));
+      DataPlatformConnectionInfo handedOver = handedOver(existing);
+      if (handedOver != null) {
+        return plan(ClaimTransition.MOVE, existing, handedOver);
       }
       // It resolves like no claim and the next recipe's run takes it over. Writing that, rather
       // than deleting, keeps it a versioned write: a recipe that joins meanwhile forces a retry
@@ -300,6 +297,39 @@ public final class ClaimPlanner {
         released.getState() == DataPlatformConnectionClaimState.RETIRED
             && existing.getState() != DataPlatformConnectionClaimState.RETIRED;
     return ClaimPlan.writing(retiring ? ClaimTransition.RETIRE : ClaimTransition.RELEASE, released);
+  }
+
+  /**
+   * As {@link #planRelease}, for a pipeline an operator says is gone. When nobody holds the claim
+   * then and the recipes left all use one other instance, it becomes theirs: the operator has just
+   * settled who was wrong. A run's own release does not do this, since it may miss a server once.
+   */
+  @Nonnull
+  public static ClaimPlan planOperatorRelease(
+      @Nullable DataPlatformConnectionInfo existing, @Nonnull String pipeline) {
+    ClaimPlan release = planRelease(existing, pipeline, null);
+    if (release.transition() != ClaimTransition.RETIRE) {
+      return release;
+    }
+    DataPlatformConnectionInfo handedOver = handedOver(release.write());
+    return handedOver == null ? release : ClaimPlan.writing(ClaimTransition.MOVE, handedOver);
+  }
+
+  /**
+   * A claim nobody holds, given to the recipes on it when they all use one instance; null when they
+   * do not agree on one.
+   */
+  @Nullable
+  private static DataPlatformConnectionInfo handedOver(@Nonnull DataPlatformConnectionInfo unheld) {
+    Urn theirs = ClaimParticipants.sharedInstance(unheld);
+    if (theirs == null) {
+      return null;
+    }
+    DataPlatformConnectionInfo claim = copy(unheld);
+    claim.setInstance(theirs);
+    claim.setOrigin(CONNECTOR);
+    claim.setState(DataPlatformConnectionClaimState.ACTIVE);
+    return settle(unheld, claim);
   }
 
   /** The claim once {@code pipeline} stops presenting it; null if it is not listed. */
