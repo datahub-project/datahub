@@ -116,7 +116,7 @@ public final class PlatformInstanceRegistryLoader {
         log.debug("Could not schedule closing an evicted registry client: {}", redact(e));
       }
     }
-    entry.shortenRefresh(refreshAfterMillis);
+    entry.requestRefresh(refreshAfterMillis);
     entry.ensureLoaded();
     return entry.view;
   }
@@ -205,14 +205,25 @@ public final class PlatformInstanceRegistryLoader {
     private volatile PlatformInstanceRegistry registry;
     private volatile String etag;
     private volatile long expiresAt;
-    private volatile long refreshAfterMillis = REFRESH_AFTER_MILLIS;
+    // Zero until the first application asks for an interval.
+    private volatile long refreshAfterMillis;
 
     Entry(RestEmitterConfig config) {
       this.config = config;
     }
 
-    synchronized void shortenRefresh(long requested) {
-      refreshAfterMillis = Math.min(refreshAfterMillis, Math.max(RETRY_AFTER_MILLIS, requested));
+    /**
+     * Applications sharing this snapshot get the shortest interval any of them asked for. A shorter
+     * one also brings the pending refresh forward, rather than waiting out the longer interval.
+     */
+    synchronized void requestRefresh(long requested) {
+      long interval = Math.max(RETRY_AFTER_MILLIS, requested);
+      if (refreshAfterMillis == 0 || interval < refreshAfterMillis) {
+        refreshAfterMillis = interval;
+        if (registry != null) {
+          expiresAt = Math.min(expiresAt, clock.getAsLong() + interval);
+        }
+      }
     }
 
     // Applications starting together wait for one fetch rather than each making their own. Checked

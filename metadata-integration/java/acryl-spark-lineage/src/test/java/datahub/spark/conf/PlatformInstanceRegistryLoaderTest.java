@@ -135,6 +135,37 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void aLongerRefreshIntervalIsKept() throws Exception {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    long thirtyMinutes = 30 * 60_000L;
+    PlatformInstanceRegistry registry =
+        PlatformInstanceRegistryLoader.load(config(), thirtyMinutes);
+
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    assertEquals(1, requests.get());
+
+    now.addAndGet(thirtyMinutes - PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    registry.lookup(PG, "postgres");
+    awaitRequests(2);
+  }
+
+  @Test
+  void aShorterIntervalFromALaterApplicationMovesTheCurrentDeadline() throws Exception {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    long twoMinutes = 2 * 60_000L;
+    PlatformInstanceRegistry first = PlatformInstanceRegistryLoader.load(config(), 30 * 60_000L);
+    PlatformInstanceRegistryLoader.load(config(), twoMinutes);
+
+    now.addAndGet(twoMinutes);
+    first.lookup(PG, "postgres");
+    awaitRequests(2);
+  }
+
+  @Test
   void serverWithoutTheRegistryResolvesNothing() {
     status = 404;
 

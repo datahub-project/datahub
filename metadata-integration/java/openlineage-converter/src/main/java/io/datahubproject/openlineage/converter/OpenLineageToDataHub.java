@@ -438,14 +438,24 @@ public class OpenLineageToDataHub {
   /**
    * Whether a TABLE symlink names a Glue table. Every AWS partition's ARN does, but before the
    * registry only the commercial partition's was read that way, and a Glue table in another
-   * partition was named under the Hive alias. A job without the registry keeps those URNs.
+   * partition was named under the Hive alias. Such a table keeps that URN until a claim the sender
+   * may read resolves its catalog: only then does it meet what the Glue source ingested.
    */
   private static boolean isGlueSymlink(
       String symlinkNamespace, DatahubOpenlineageConfig mappingConfig) {
-    if (mappingConfig.getPlatformInstanceRegistry() != null) {
-      return GLUE_ARN_PATTERN.matcher(symlinkNamespace).lookingAt();
+    if (symlinkNamespace.startsWith("aws:glue:") || symlinkNamespace.startsWith("arn:aws:glue:")) {
+      return true;
     }
-    return symlinkNamespace.startsWith("aws:glue:") || symlinkNamespace.startsWith("arn:aws:glue:");
+    PlatformInstanceRegistry registry = mappingConfig.getPlatformInstanceRegistry();
+    if (registry == null || !GLUE_ARN_PATTERN.matcher(symlinkNamespace).lookingAt()) {
+      return false;
+    }
+    try {
+      return registry.lookup(symlinkNamespace, "glue").isPresent();
+    } catch (RuntimeException e) {
+      // The registry only ever adds to a URN; an unreadable one leaves it as it was.
+      return false;
+    }
   }
 
   /** The DataHub platform an ARN namespace names, or null when it is not a Glue or Athena ARN. */
