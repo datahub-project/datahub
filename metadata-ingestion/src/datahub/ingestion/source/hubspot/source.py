@@ -206,11 +206,11 @@ class HubSpotSource(StatefulIngestionSourceBase, TestableSource):
                     STAGE_FORMS, FormExtractor(run).workunits, FORMS_NOT_READ
                 )
             if config.include_data_sync:
-                run.data_sync_lineage_complete = yield from self._family(
-                    STAGE_DATA_SYNC,
-                    DataSyncExtractor(run).workunits,
-                    DATA_SYNC_NOT_READ,
+                data_sync = DataSyncExtractor(run)
+                read = yield from self._family(
+                    STAGE_DATA_SYNC, data_sync.workunits, DATA_SYNC_NOT_READ
                 )
+                run.data_sync_lineage_complete = read and data_sync.complete
 
             with self.report.new_stage(STAGE_EMIT_OBJECTS):
                 yield from objects.workunits()

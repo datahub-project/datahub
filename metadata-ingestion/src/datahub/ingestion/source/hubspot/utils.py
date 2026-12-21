@@ -5,11 +5,13 @@ from typing import Iterator, List, Optional, Set
 from pydantic import JsonValue
 
 from datahub.ingestion.source.hubspot.constants import (
+    ACCOUNT_KEY_SCHEME_SEPARATOR,
     FILTER_BRANCH_TYPE_KEY,
     FORMULA_IDENTIFIER_PATTERN,
     FORMULA_STRING_LITERAL_PATTERN,
     MILLIS_PER_SECOND,
     NAME_DELIMITER,
+    URL_PATH_SEPARATOR,
     JsonKey,
     WorkflowValueType,
 )
@@ -49,6 +51,13 @@ def field_lineage(
         downstreams=downstreams,
         transformOperation=transform_operation,
     )
+
+
+def data_sync_account_key(value: str) -> str:
+    # Account identifiers are org URLs or hosts; recipes write them with or without a
+    # scheme, trailing slash or capitals.
+    host = value.strip().lower().rpartition(ACCOUNT_KEY_SCHEME_SEPARATOR)[2]
+    return host.rstrip(URL_PATH_SEPARATOR)
 
 
 def formula_property_names(formula: str) -> Set[str]:

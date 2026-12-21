@@ -347,6 +347,36 @@ def test_hubspot_denied_data_sync_keeps_stored_object_lineage(tmp_path: Path) ->
     assert "urn:li:dataPlatform:salesforce" not in emitted
 
 
+def test_hubspot_unreadable_data_sync_connection_keeps_object_lineage(
+    tmp_path: Path,
+) -> None:
+    report = run_with_override(
+        tmp_path,
+        "/developers/data-sync/2027-03-beta/connections/1001/field-mappings",
+        404,
+        {
+            "object_pattern": {"allow": ["contacts", "deals"]},
+            "include_forms": False,
+            "include_lists": False,
+            "include_workflows": False,
+            "include_hubdb": False,
+            "include_data_sync": True,
+            "data_sync_accounts": {"12345": {"platform": "salesforce"}},
+        },
+    )
+    assert "Data Sync Connection Not Read" in titles(report.failures)
+    lineage_urns = {
+        record["entityUrn"]
+        for record in json.loads((tmp_path / "hubspot_override.json").read_text())
+        if record.get("aspectName") == "upstreamLineage"
+    }
+    # Object lineage would lose the unread connection's edges, so it is withheld; the
+    # other connection's additive patch onto the app's dataset is still emitted.
+    assert lineage_urns == {
+        "urn:li:dataset:(urn:li:dataPlatform:salesforce,Opportunity,PROD)"
+    }
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 def test_hubspot_listing_of_unexpected_shape_is_a_failure(tmp_path: Path) -> None:
     report = run_with_override(

@@ -18,14 +18,13 @@ HubSpot associations are many-to-many and have no foreign key column, so each as
 
 #### Data sync accounts
 
-HubSpot's data sync API does not say which app a connected account belongs to, so map each account to its DataHub platform in `data_sync_accounts`, keyed by the account id or the account identifier, such as the org URL. Use the platform instance and env that the app's own source plugin uses, so the lineage joins its datasets. Datasets are named after the app's object types as the data sync API reports them, for example `Contact` for Salesforce. Connections of accounts that are not mapped get no lineage, and the report warns about each such account.
+HubSpot's data sync API does not say which app a connected account belongs to, so map each account to its DataHub platform in `data_sync_accounts`, keyed by the account id or the account identifier, such as the org URL; identifiers match with or without a scheme or capitals. Use the platform instance and env that the app's own source plugin uses, so the lineage joins its datasets; env defaults to this source plugin's `env`. Datasets are named after the app's object types as the data sync API reports them, for example `Contact` for Salesforce. Connections of accounts that are not mapped get no lineage, and the report warns about each such account.
 
 ```yaml
 include_data_sync: true
 data_sync_accounts:
   my-org.my.salesforce.com:
     platform: salesforce
-    env: PROD
 ```
 
 #### Lineage from Airbyte and Fivetran

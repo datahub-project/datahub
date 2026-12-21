@@ -9,7 +9,10 @@ from datahub.ingestion.source.hubspot.models import (
     DataSyncHubSpotField,
     DataSyncRemoteField,
 )
-from datahub.ingestion.source.hubspot.utils import formula_property_names
+from datahub.ingestion.source.hubspot.utils import (
+    data_sync_account_key,
+    formula_property_names,
+)
 
 
 def mapping(
@@ -37,6 +40,7 @@ def test_formula_names_skip_string_literals_and_functions() -> None:
     "field, connection, expected",
     [
         (None, DataSyncDirection.INBOUND, DataSyncDirection.INBOUND),
+        ("inbound", DataSyncDirection.TWO_WAY, DataSyncDirection.INBOUND),
         ("TWO_WAY", DataSyncDirection.OUTBOUND, DataSyncDirection.OUTBOUND),
         ("INBOUND", DataSyncDirection.TWO_WAY, DataSyncDirection.INBOUND),
         ("INBOUND", DataSyncDirection.OUTBOUND, None),
@@ -58,3 +62,10 @@ def test_disabled_field_mapping_has_no_direction() -> None:
         )
         is None
     )
+
+
+def test_account_keys_match_with_or_without_scheme_and_case() -> None:
+    assert data_sync_account_key(
+        "https://Example.my.salesforce.com/"
+    ) == data_sync_account_key("example.my.salesforce.com")
+    assert data_sync_account_key("12345") == "12345"

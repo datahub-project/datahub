@@ -479,8 +479,9 @@ class DataSyncConnection(HubSpotModel):
     id: str
     account_id: str
     object_type_id: Optional[str] = None
-    remote_object_type: str
-    direction: str
+    # Optional so one malformed connection is skipped instead of failing the listing.
+    remote_object_type: Optional[str] = None
+    direction: Optional[str] = None
 
 
 class DataSyncHubSpotField(HubSpotModel):
@@ -493,8 +494,8 @@ class DataSyncRemoteField(HubSpotModel):
 
 
 class DataSyncFieldMapping(HubSpotModel):
-    hubspot_field: DataSyncHubSpotField
-    remote_field: DataSyncRemoteField
+    hubspot_field: DataSyncHubSpotField = Field(default_factory=DataSyncHubSpotField)
+    remote_field: DataSyncRemoteField = Field(default_factory=DataSyncRemoteField)
     direction: Optional[str] = None
     status: Optional[str] = None
 

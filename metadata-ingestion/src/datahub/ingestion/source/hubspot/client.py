@@ -1,6 +1,7 @@
 import logging
 import time
 from typing import Dict, Iterator, List, Optional, Set, Type, Union
+from urllib.parse import quote
 
 import requests
 from pydantic import ValidationError
@@ -70,6 +71,7 @@ from datahub.ingestion.source.hubspot.constants import (
     TEAMS_PATH,
     TOKEN_REFRESH_BUFFER_SECONDS,
     TOKEN_REFRESH_LIFETIME_FRACTION,
+    URL_SEGMENT_SAFE_CHARACTERS,
     USERS_PATH,
     WORKFLOW_BATCH_SIZE,
     WORKFLOWS_BATCH_READ_PATH,
@@ -500,6 +502,9 @@ class HubSpotClient:
         self, connection_id: str
     ) -> Iterator[DataSyncFieldMapping]:
         return self._paginate_models(
-            self._preview(DATA_SYNC_FIELD_MAPPINGS_PATH, connection_id=connection_id),
+            self._preview(
+                DATA_SYNC_FIELD_MAPPINGS_PATH,
+                connection_id=quote(connection_id, safe=URL_SEGMENT_SAFE_CHARACTERS),
+            ),
             DataSyncFieldMapping,
         )

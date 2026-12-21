@@ -65,3 +65,14 @@ def test_credentials_pasted_with_whitespace_are_stripped() -> None:
     assert oauth_config.oauth.client_id == "client"
     assert oauth_config.oauth.client_secret.get_secret_value() == "secret"
     assert oauth_config.oauth.refresh_token.get_secret_value() == "refresh"
+
+
+def test_numeric_data_sync_account_ids_are_accepted() -> None:
+    # YAML reads an unquoted account id as an int.
+    config = HubSpotSourceConfig.model_validate(
+        {
+            "access_token": "token",
+            "data_sync_accounts": {12345: {"platform": "salesforce"}},
+        }
+    )
+    assert list(config.data_sync_accounts) == ["12345"]

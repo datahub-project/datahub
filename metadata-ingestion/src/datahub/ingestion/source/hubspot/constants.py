@@ -392,6 +392,7 @@ CONTEXT_OBJECT_PROPERTY = "object={object}, property={property}, type={type}"
 CONTEXT_ASSOCIATION = "from={source}, to={target}"
 CONTEXT_OBJECT_SENSITIVITY = "object={object}, data_sensitivity={level}"
 CONTEXT_DATA_SYNC_ACCOUNT = "account_id={account_id}, account={account}"
+CONTEXT_DATA_SYNC_CONNECTION = "connection_id={connection_id}"
 
 
 class ReportEntry(BaseModel):
@@ -440,7 +441,18 @@ DATA_SYNC_NOT_READ = ReportEntry(
     title="Data Sync Not Read",
     message="Data sync connections could not be read, so lineage between HubSpot objects "
     "and the apps they sync with is missing, and the stored lineage of CRM objects is kept. "
-    "The data sync API is in beta: the account must opt in to it and grant data_sync.read.",
+    "The data sync API is in beta: the account must opt in to it and grant data_sync.read, "
+    "or set include_data_sync: false.",
+)
+DATA_SYNC_CONNECTION_NOT_READ = ReportEntry(
+    title="Data Sync Connection Not Read",
+    message="The field mappings of a data sync connection could not be read, so that "
+    "connection has no lineage and the stored lineage of CRM objects is kept.",
+)
+DATA_SYNC_DIRECTION_UNKNOWN = ReportEntry(
+    title="Data Sync Direction Unknown",
+    message="A data sync connection has a sync direction this source plugin does not "
+    "know, so it gets no lineage.",
 )
 DATA_SYNC_ACCOUNT_NOT_MAPPED = ReportEntry(
     title="Data Sync Account Not Mapped",
@@ -581,6 +593,8 @@ CALCULATED_BY_HUBSPOT = "Calculated by HubSpot."
 TRANSFORM_CALCULATION = "CALCULATION"
 TRANSFORM_DATA_SYNC = "DATA_SYNC"
 DATA_SYNC_MAPPING_ENABLED = "ENABLED"
+ACCOUNT_KEY_SCHEME_SEPARATOR = "://"
+URL_SEGMENT_SAFE_CHARACTERS = ""
 # Calculation formulas reference other properties of the same record by name. String
 # literals are removed first so quoted text is never read as a property, and names
 # followed by a parenthesis are functions such as is_present.

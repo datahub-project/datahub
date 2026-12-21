@@ -68,6 +68,10 @@ class HubSpotDataSyncAccountConfig(PlatformDetail):
         description="DataHub platform of the app the data sync account connects to, "
         "for example `salesforce`. Its datasets are named after the app's object types."
     )
+    env: Optional[str] = Field(  # type: ignore[assignment]
+        default=None,
+        description="Environment of the app's datasets. Defaults to this source's `env`.",
+    )
 
 
 class HubSpotSourceConfig(
@@ -94,8 +98,9 @@ class HubSpotSourceConfig(
     )
     preview_api_version: str = Field(
         default=DEFAULT_PREVIEW_API_VERSION,
-        description="HubSpot API version for forms, workflows and reporting, which HubSpot only "
-        "publishes in its 2027-03 release. Set to `2027-03` once that version is generally available.",
+        description="HubSpot API version for forms, workflows, reporting and data sync, which "
+        "HubSpot only publishes in its 2027-03 release. Set to `2027-03` once that version is "
+        "generally available.",
     )
     request_timeout_sec: int = Field(
         default=30, gt=0, description="Timeout in seconds for each HubSpot API request."
@@ -247,6 +252,14 @@ class HubSpotSourceConfig(
     _strip_access_token = field_validator("access_token", mode="before")(
         _strip_credential
     )
+
+    @field_validator("data_sync_accounts", mode="before")
+    @classmethod
+    def _stringify_account_keys(cls, value: object) -> object:
+        # YAML reads an unquoted numeric account id as an int.
+        if isinstance(value, dict):
+            return {str(key): account for key, account in value.items()}
+        return value
 
     @field_validator("base_url")
     @classmethod
