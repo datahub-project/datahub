@@ -39,11 +39,10 @@ public final class ClaimPlanner {
    *       with it.
    *   <li>A claim no recipe disagrees with is established. One that was established stays so while
    *       a pipeline that held it still does, which lets a holder move its own instance without a
-   *       newcomer's disagreement switching the server off. A recipe that disagrees from a
-   *       different server (no shared fingerprint) leaves no claim established.
+   *       newcomer's disagreement switching the server off.
    * </ul>
    *
-   * <p>Pinned against the establishedRule block of namespace_test_vectors.json.
+   * <p>Pinned against the establishedRule block of claim_rule_vectors.json.
    */
   @Nonnull
   public static DataPlatformConnectionInfo settle(
@@ -76,23 +75,9 @@ public final class ClaimPlanner {
                 || (previous.getState() == DataPlatformConnectionClaimState.ACTIVE
                     && !Collections.disjoint(
                         ClaimParticipants.claimants(previous), ClaimParticipants.claimants(info))));
-    List<DataPlatformConnectionParticipant> others = ClaimParticipants.disagreeing(info);
-    boolean established =
-        others.isEmpty()
-            || (continuing && previous != null && Boolean.TRUE.equals(previous.isEstablished()));
-    Set<String> identity = ClaimParticipants.identity(info);
-    if (!identity.isEmpty()
-        && others.stream()
-            .anyMatch(
-                p ->
-                    !p.getFingerprints().isEmpty()
-                        && Collections.disjoint(p.getFingerprints(), identity))) {
-      // A pipeline that disagrees reads a different server behind the same address (one Athena
-      // region endpoint for two AWS accounts, say), not the same server under another name: the
-      // claim's instance is wrong for its tables, so no recipe wins.
-      established = false;
-    }
-    info.setEstablished(established);
+    info.setEstablished(
+        ClaimParticipants.disagreeing(info).isEmpty()
+            || (continuing && previous != null && Boolean.TRUE.equals(previous.isEstablished())));
     return info;
   }
 
@@ -108,7 +93,7 @@ public final class ClaimPlanner {
 
   /**
    * Which origin wins: a higher precedence may replace what a lower one says. Pinned against the
-   * claimPrecedence block of namespace_test_vectors.json.
+   * claimPrecedence block of claim_rule_vectors.json.
    */
   public static int precedence(@Nonnull DataPlatformConnectionClaimOrigin origin) {
     return PRECEDENCE.getOrDefault(origin, 0);
@@ -286,10 +271,11 @@ public final class ClaimPlanner {
   }
 
   /**
-   * Removes a manual claim. With recipes on it, it is handed back in place: only the origin
+   * Removes a manual claim. With recipes holding it, it is handed back in place: only the origin
    * changes, so the recipes' claim, those that disagree and the server each read are kept, and
-   * {@code established} is settled as for any write. With no recipe holding it there is nobody to
-   * hand it back to, and a manual claim would block every recipe, so it is withdrawn (RETIRE).
+   * {@code established} is settled as for any write. When no recipe holds it but those on it all
+   * use one other instance, the claim becomes theirs. Otherwise there is nobody to hand it to, and
+   * a manual claim would block every recipe, so it is withdrawn.
    */
   @Nonnull
   public static ClaimPlan planUnclaim(@Nullable DataPlatformConnectionInfo existing) {
@@ -305,16 +291,23 @@ public final class ClaimPlanner {
               holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
     }
     if (ClaimParticipants.claimants(existing).isEmpty()) {
-      // No recipe holds the pinned instance, so nothing takes the claim back. It is withdrawn:
-      // it resolves like no claim and the next recipe's run takes it
-      // over. Writing that, rather than deleting, keeps it a versioned write: a recipe that joins
-      // meanwhile forces a retry instead of being lost. Recipes that disagree stay listed, so the
-      // recipe that takes it over meets their dispute.
+      Urn theirs = ClaimParticipants.sharedInstance(existing);
+      if (theirs != null) {
+        DataPlatformConnectionInfo handedOver = copy(existing);
+        handedOver.setInstance(theirs);
+        handedOver.setOrigin(CONNECTOR);
+        return plan(ClaimTransition.MOVE, existing, settle(existing, handedOver), null, null, null);
+      }
+      // It resolves like no claim and the next recipe's run takes it over. Writing that, rather
+      // than deleting, keeps it a versioned write: a recipe that joins meanwhile forces a retry
+      // instead of being lost. Recipes that disagree stay listed, so the recipe that takes it over
+      // meets their dispute.
       DataPlatformConnectionInfo withdrawn = copy(existing);
       withdrawn.removeInstance();
       withdrawn.setState(DataPlatformConnectionClaimState.WITHDRAWN);
       withdrawn.setOrigin(CONNECTOR);
-      return plan(ClaimTransition.RETIRE, existing, settle(existing, withdrawn), null, null, null);
+      return plan(
+          ClaimTransition.WITHDRAW, existing, settle(existing, withdrawn), null, null, null);
     }
     DataPlatformConnectionInfo handedBack = copy(existing);
     handedBack.setOrigin(CONNECTOR);

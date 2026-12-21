@@ -6,7 +6,6 @@ import static com.linkedin.metadata.connectionregistry.ClaimFixtures.vectorClaim
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.vectors;
 import static com.linkedin.metadata.connectionregistry.ClaimFixtures.withEnv;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
@@ -80,7 +79,7 @@ public class ClaimPlannerSettleTest {
   }
 
   @Test
-  public void testAClaimOnAnotherServerIsNotEstablished() {
+  public void testADisputeFromAnotherServerTurnsTheClaimOffWithoutForgettingItResolved() {
     DataPlatformConnectionInfo settled =
         ClaimPlanner.settle(
             claim("a", CONNECTOR, participant("p1", "a", null, "server:x")).setEstablished(true),
@@ -90,7 +89,8 @@ public class ClaimPlannerSettleTest {
                 participant("p1", "a", null, "server:x"),
                 participant("p2", "b", null, "server:y")));
 
-    assertFalse(settled.isEstablished());
+    assertTrue(settled.isEstablished());
+    assertTrue(ClaimParticipants.isConflicted(settled));
   }
 
   @Test

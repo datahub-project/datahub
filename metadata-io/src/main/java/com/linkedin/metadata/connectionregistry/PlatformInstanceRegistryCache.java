@@ -313,8 +313,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   }
 
   /**
-   * What consumers do with a claim. Mirrored by resolution in the Python claims module; both are
-   * checked against the conflictRule block of namespace_test_vectors.json.
+   * What consumers do with a claim. Checked against the conflictRule block of
+   * claim_rule_vectors.json.
    */
   @Nonnull
   static Resolution resolution(@Nonnull DataPlatformConnectionInfo info) {

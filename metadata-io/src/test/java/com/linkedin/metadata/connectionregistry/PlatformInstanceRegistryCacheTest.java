@@ -17,7 +17,6 @@ import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.FabricTypeNames;
@@ -39,7 +38,6 @@ import com.linkedin.metadata.query.ExtraInfo;
 import com.linkedin.metadata.query.ExtraInfoArray;
 import com.linkedin.metadata.query.ListResultMetadata;
 import io.datahubproject.metadata.context.OperationContext;
-import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -470,23 +468,32 @@ public class PlatformInstanceRegistryCacheTest {
     }
   }
 
+  private static DataPlatformConnectionParticipant reading(
+      DataPlatformConnectionParticipant participant, JsonNode server) {
+    return server.isTextual()
+        ? participant.setFingerprints(
+            new com.linkedin.data.template.StringArray(List.of(server.asText())))
+        : participant;
+  }
+
   @Test
   public void testConflictRuleMatchesTheSharedVectors() throws Exception {
-    JsonNode cases =
-        new ObjectMapper()
-            .readTree(
-                Path.of(
-                        "../metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
-                    .toFile())
-            .get("conflictRule");
+    JsonNode cases = ClaimFixtures.vectors("conflictRule");
     assertTrue(cases.size() > 0);
     for (JsonNode c : cases) {
       String name = c.get("name").asText();
       List<DataPlatformConnectionParticipant> others = new ArrayList<>();
       int i = 0;
       for (JsonNode other : c.get("others")) {
+        DataPlatformConnectionParticipant p =
+            participant("other_" + i, other.isNull() ? null : instanceUrn(other.asText()));
+        others.add(reading(p, c.path("otherServers").path(i++)));
+      }
+      if (c.hasNonNull("holderServer")) {
         others.add(
-            participant("other_" + i++, other.isNull() ? null : instanceUrn(other.asText())));
+            reading(
+                participant("holder", instanceUrn(c.get("instance").asText())),
+                c.get("holderServer")));
       }
       DataPlatformConnectionInfo info =
           info()

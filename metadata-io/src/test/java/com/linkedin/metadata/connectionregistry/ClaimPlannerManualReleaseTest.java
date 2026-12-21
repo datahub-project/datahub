@@ -117,10 +117,45 @@ public class ClaimPlannerManualReleaseTest {
     store.unclaim();
     store.run("next", "prod_c");
 
-    // "other" still ingests the server as prod_b: forgetting it would let prod_c resolve
-    // unopposed until its next run.
-    assertEquals(disagreeing(store.claim()), List.of("other=prod_b"));
-    assertTrue(isConflicted(store.claim()));
+    // "other" is the only recipe left, so the claim is its own again and a newcomer cannot take
+    // it over.
+    assertEquals(name(store.claim().getInstance()), "prod_b");
+    assertEquals(holders(store.claim()), List.of("other"));
+    assertEquals(disagreeing(store.claim()), List.of("next=prod_c"));
+    assertFalse(isConflicted(store.claim()));
+  }
+
+  @Test
+  public void testUnclaimHandsTheClaimToTheRecipesThatAllUseAnotherInstance() {
+    Store store = new Store();
+    store.runIn("one", "prod_b", "DEV", "server:x");
+    store.runIn("two", "prod_b", "DEV", "server:x");
+    store.manual("prod_a", "PROD");
+
+    ClaimPlan plan = store.unclaim();
+
+    assertEquals(plan.transition(), ClaimTransition.MOVE);
+    assertEquals(name(store.claim().getInstance()), "prod_b");
+    assertEquals(holders(store.claim()), List.of("one", "two"));
+    assertEquals(store.claim().getState(), DataPlatformConnectionClaimState.ACTIVE);
+    assertEquals(ClaimPlanner.envOf(store.claim()), "DEV");
+    assertFalse(isDisputed(store.claim()));
+  }
+
+  @Test
+  public void testUnclaimWithdrawsAClaimItsRecipesDoNotAgreeOn() {
+    for (String second : java.util.Arrays.asList("prod_c", null)) {
+      Store store = new Store();
+      store.run("one", "prod_b");
+      store.run("two", second);
+      store.manual("prod_a", "PROD");
+
+      store.unclaim();
+
+      assertEquals(store.claim().getState(), DataPlatformConnectionClaimState.WITHDRAWN);
+      assertFalse(store.claim().hasInstance());
+      assertEquals(store.claim().getParticipants().size(), 2);
+    }
   }
 
   @Test
@@ -416,7 +451,7 @@ public class ClaimPlannerManualReleaseTest {
 
     // A withdrawn claim resolves like no claim, and the next recipe's run takes it over. It is
     // a versioned write, so a recipe that joins meanwhile is not lost as with a delete.
-    assertEquals(plan.transition(), ClaimTransition.RETIRE);
+    assertEquals(plan.transition(), ClaimTransition.WITHDRAW);
     assertNotNull(plan.write());
     assertFalse(store.stored.hasInstance());
     assertEquals(store.stored.getState(), DataPlatformConnectionClaimState.WITHDRAWN);

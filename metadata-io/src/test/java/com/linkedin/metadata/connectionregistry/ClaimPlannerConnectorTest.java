@@ -338,6 +338,22 @@ public class ClaimPlannerConnectorTest {
   }
 
   @Test
+  public void testAClaimResolvesAgainOnceBothRecipesReadTheReplacementServer() {
+    Store store = new Store();
+    store.run("first", "prod_a", "server:one");
+    store.run("second", "prod_b", "server:one");
+    assertFalse(isConflicted(store.claim()));
+
+    // The server is replaced: until both recipes ran again, one reports the old identity.
+    store.run("second", "prod_b", "server:two");
+    assertTrue(isConflicted(store.claim()));
+    store.run("first", "prod_a", "server:two");
+
+    assertTrue(isDisputed(store.claim()));
+    assertFalse(isConflicted(store.claim()));
+  }
+
+  @Test
   public void testTwoServersThatEndUpOnOneInstanceAreWarnedAbout() {
     Store store = convergedOnTwoServers();
 

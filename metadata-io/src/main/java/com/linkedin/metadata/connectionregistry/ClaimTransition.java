@@ -21,7 +21,7 @@ public enum ClaimTransition {
   OUTRANKED,
   /** A run without an instance on a claim that has none: this pipeline is listed on it. */
   AGREE,
-  /** A run without an instance on the claim it alone holds: retired with no instance. */
+  /** Nobody holds an instance on it any more: it resolves like no claim. */
   WITHDRAW,
   /** A run without an instance on a manual claim: it stops holding it. */
   DROP_OUT,
