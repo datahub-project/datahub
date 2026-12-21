@@ -72,7 +72,22 @@ public class PlatformInstanceClaimService {
       super(cause.getMessage(), cause);
       this.plan = plan;
     }
+
+    /** What the client is told; the cause stays in the GMS log, since it can name storage. */
+    @Nonnull
+    String reason() {
+      return getCause() instanceof ValidationException
+              && DataHubUpgradeResultConditionalPersist.isOptimisticLockConflict(
+                  (ValidationException) getCause())
+          ? "The claim kept changing while it was written; the next run will try again."
+          : NOT_WRITTEN;
+    }
   }
+
+  private static final String NOT_WRITTEN =
+      "The server could not write the claim; its log has the cause.";
+  private static final String NOT_RELEASED =
+      "the claim could not be released; the server's log has the cause.";
 
   /** Collects what a run's releases did. */
   private record Releases(
@@ -189,10 +204,10 @@ public class PlatformInstanceClaimService {
       return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
-      return ClaimOutcome.failed(intent.namespace(), e.plan, e.getMessage());
+      return ClaimOutcome.failed(intent.namespace(), e.plan, e.reason());
     } catch (Exception e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
-      return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.FAILED, e.getMessage());
+      return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -213,10 +228,10 @@ public class PlatformInstanceClaimService {
       return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
     } catch (WriteFailed e) {
       log.warn("Failed to unclaim {}", connection, e);
-      return ClaimOutcome.failed(connection.getId(), e.plan, e.getMessage());
+      return ClaimOutcome.failed(connection.getId(), e.plan, e.reason());
     } catch (Exception e) {
       log.warn("Failed to unclaim {}", connection, e);
-      return ClaimOutcome.refused(connection.getId(), ClaimOutcome.FAILED, e.getMessage());
+      return ClaimOutcome.refused(connection.getId(), ClaimOutcome.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -265,10 +280,10 @@ public class PlatformInstanceClaimService {
       return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to claim {}", claim.namespace(), e);
-      return ClaimOutcome.failed(claim.namespace(), e.plan, e.getMessage());
+      return ClaimOutcome.failed(claim.namespace(), e.plan, e.reason());
     } catch (Exception e) {
       log.warn("Failed to claim {}", claim.namespace(), e);
-      return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.FAILED, e.getMessage());
+      return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -331,7 +346,7 @@ public class PlatformInstanceClaimService {
       releases.unauthorized().add(urn.toString());
     } catch (Exception e) {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
-      releases.failed().add(urn + ": " + e.getMessage());
+      releases.failed().add(urn + ": " + NOT_RELEASED);
     }
   }
 

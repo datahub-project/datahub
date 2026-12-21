@@ -490,6 +490,41 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testAnOversizedOrMalformedRunIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("oversized-run", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+    RunReport.ReportedClaim claim =
+        new RunReport.ReportedClaim(
+            "postgres", "postgres://pg.internal:5432", "pg_a", "PROD", null);
+    java.util.List<String> nullPlatform = new java.util.ArrayList<>();
+    nullPlatform.add(null);
+
+    for (RunReport report :
+        List.of(
+            new RunReport("p".repeat(2_000), true, null, List.of(claim)),
+            new RunReport("pg_recipe", true, nullPlatform, List.of(claim)),
+            new RunReport("pg_recipe", true, null, java.util.Collections.nCopies(20_000, claim)),
+            new RunReport(
+                "pg_recipe",
+                true,
+                null,
+                List.of(
+                    new RunReport.ReportedClaim(
+                        "postgres",
+                        "postgres://pg.internal:5432",
+                        "pg_a",
+                        "PROD",
+                        java.util.Collections.nCopies(1_000, "postgres:sysid:1")))))) {
+      assertEquals(
+          controller.reportRun(new MockHttpServletRequest(), report).getStatusCode(),
+          HttpStatus.BAD_REQUEST);
+    }
+    verify(service, never())
+        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+  }
+
+  @Test
   public void testAMalformedManualClaimIs400() {
     PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
     PlatformInstanceRegistryController controller = controller("malformed-manual", r -> true);

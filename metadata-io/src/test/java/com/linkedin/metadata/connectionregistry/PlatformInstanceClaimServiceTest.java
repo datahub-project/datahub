@@ -529,6 +529,22 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
+  public void testAFailedWriteDoesNotTellTheClientWhy() {
+    beforeNextWrite =
+        () -> {
+          throw new IllegalStateException("jdbc:mysql://db-internal:3306 refused the write");
+        };
+
+    RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+
+    ClaimOutcome outcome = result.claims().get(0);
+    assertEquals(outcome.outcome(), ClaimOutcome.FAILED);
+    assertNotNull(outcome.error());
+    assertFalse(outcome.error().contains("jdbc"));
+    assertTrue(result.failed().stream().noneMatch(failure -> failure.contains("jdbc")));
+  }
+
+  @Test
   public void testAReleaseNamesOnlyTheClaimsTheCallerMayRead() {
     ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
     ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");

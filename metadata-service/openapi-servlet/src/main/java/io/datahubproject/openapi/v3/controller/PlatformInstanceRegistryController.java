@@ -131,11 +131,7 @@ public class PlatformInstanceRegistryController {
               + "releases those a complete run no longer presents, and returns what it did.")
   public ResponseEntity<RunResult> reportRun(
       HttpServletRequest request, @RequestBody RunReport report) {
-    if (report.pipeline() == null
-        || report.pipeline().isBlank()
-        || !Stream.ofNullable(report.claims())
-            .flatMap(List::stream)
-            .allMatch(PlatformInstanceRegistryController::isWellFormed)) {
+    if (!isWellFormed(report)) {
       return ResponseEntity.badRequest().build();
     }
     List<ClaimIntent> intents =
@@ -214,14 +210,42 @@ public class PlatformInstanceRegistryController {
     }
   }
 
+  /*
+   * A run presents one entry per server it read, so real reports sit far below these limits; they
+   * bound how much one request can make GMS read and write.
+   */
+  private static final int MAX_CLAIMS = 1_000;
+  private static final int MAX_PLATFORMS = 100;
+  private static final int MAX_FINGERPRINTS = 32;
+  private static final int MAX_TEXT_LENGTH = 1_024;
+
+  private static boolean isWellFormed(@Nullable RunReport report) {
+    return report != null
+        && isText(report.pipeline())
+        && (report.platforms() == null
+            || (report.platforms().size() <= MAX_PLATFORMS
+                && report.platforms().stream()
+                    .allMatch(PlatformInstanceRegistryController::isText)))
+        && (report.claims() == null
+            || (report.claims().size() <= MAX_CLAIMS
+                && report.claims().stream()
+                    .allMatch(PlatformInstanceRegistryController::isWellFormed)));
+  }
+
   private static boolean isWellFormed(@Nullable RunReport.ReportedClaim claim) {
     return claim != null
-        && claim.platform() != null
-        && !claim.platform().isBlank()
-        && claim.namespace() != null
-        && !claim.namespace().isBlank()
+        && isText(claim.platform())
+        && isText(claim.namespace())
+        && (claim.instance() == null || claim.instance().length() <= MAX_TEXT_LENGTH)
+        && (claim.env() == null || claim.env().length() <= MAX_TEXT_LENGTH)
         && (claim.fingerprints() == null
-            || claim.fingerprints().stream().allMatch(fingerprint -> fingerprint != null));
+            || (claim.fingerprints().size() <= MAX_FINGERPRINTS
+                && claim.fingerprints().stream()
+                    .allMatch(PlatformInstanceRegistryController::isText)));
+  }
+
+  private static boolean isText(@Nullable String value) {
+    return value != null && !value.isBlank() && value.length() <= MAX_TEXT_LENGTH;
   }
 
   private static ClaimIntent toIntent(RunReport.ReportedClaim claim) {
