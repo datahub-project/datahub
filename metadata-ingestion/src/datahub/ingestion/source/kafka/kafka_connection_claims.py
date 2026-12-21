@@ -164,9 +164,20 @@ def _strict_bootstrap_address(entry: str, protocol: Optional[str]) -> Optional[s
         if protocol is None or scheme.lower() != protocol:
             return None
         entry = rest
-    if len(entry.encode()) > _MAX_ENTRY_BYTES:
+    address = _bootstrap_address(entry)
+    if (
+        address is None
+        or len(_as_the_client_renders(address).encode()) > _MAX_ENTRY_BYTES
+    ):
         return None
-    return _bootstrap_address(entry)
+    return address
+
+
+def _as_the_client_renders(address: str) -> str:
+    """host:port as librdkafka stores it, which its byte limit applies to. An address
+    with a colon already carries its port (an IPv6 host comes back bracketed with
+    one); any other gets the default port."""
+    return address if ":" in address else f"{address}:{KAFKA_DEFAULT_PORT}"
 
 
 def _bootstrap_address(entry: str) -> Optional[str]:
