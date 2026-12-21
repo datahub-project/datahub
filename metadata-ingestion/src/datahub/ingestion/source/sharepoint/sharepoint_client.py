@@ -280,30 +280,22 @@ class SharePointClient:
             next_link = data.get("@odata.nextLink")
 
     def list_sites(self) -> Iterable[SharePointSite]:
-        """Yield all SharePoint sites accessible to the service principal.
+        """Yield all SharePoint sites under the configured hostname.
 
-        Uses the Graph search endpoint to discover all sites under the configured
-        hostname, falling back to the root site if search is unavailable.
+        Raises SharePointClientError when the search fails, so the caller can
+        report the listing as incomplete rather than ingest a subset.
         """
-        try:
-            for raw in self._paginate(
-                "/sites",
-                **{
-                    "$search": "*",
-                    "$select": "id,name,displayName,webUrl,siteCollection,serverRelativeUrl",
-                },
-            ):
-                site = SharePointSite.from_graph(raw)
-                if self._hostname.lower() in site.web_url.lower():
-                    yield site
-        except SharePointClientError as exc:
-            logger.warning(
-                f"Site search via $search='*' failed ({exc}); "
-                "falling back to root site only."
-            )
-            root = self.get_root_site()
-            if root:
-                yield root
+        # The sites collection takes the non-OData ``search`` parameter, not
+        # ``$search``. serverRelativeUrl is not a site property; from_graph
+        # derives the path from webUrl.
+        for raw in self._paginate(
+            "/sites",
+            search="*",
+            **{"$select": "id,name,displayName,webUrl,siteCollection"},
+        ):
+            site = SharePointSite.from_graph(raw)
+            if urlparse(site.web_url).hostname == self._hostname.lower():
+                yield site
 
     def get_site(self, path: str) -> SharePointSite:
         """Return the site at ``path`` (e.g. '/sites/Engineering') under the hostname."""
@@ -380,19 +372,11 @@ class SharePointClient:
 
     def list_pages(self, site_id: str) -> Iterable[SharePointPage]:
         """Yield SharePoint modern pages for the given site."""
-        try:
-            for raw in self._paginate(
-                f"/sites/{site_id}/pages",
-                **{
-                    "$select": "id,title,name,webUrl,lastModifiedDateTime,createdDateTime"
-                },
-            ):
-                yield SharePointPage.from_graph(raw)
-        except SharePointClientError as exc:
-            logger.warning(
-                f"Failed to list pages for site {site_id}: {exc}. "
-                "The SharePoint Pages API may not be enabled for this tenant."
-            )
+        for raw in self._paginate(
+            f"/sites/{site_id}/pages",
+            **{"$select": "id,title,name,webUrl,lastModifiedDateTime,createdDateTime"},
+        ):
+            yield SharePointPage.from_graph(raw)
 
     def get_page_html(self, site_id: str, page_id: str) -> str:
         """Return best-effort HTML for a SharePoint page's canvas content."""

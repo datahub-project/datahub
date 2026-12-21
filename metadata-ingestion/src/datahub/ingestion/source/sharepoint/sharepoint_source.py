@@ -61,14 +61,12 @@ from datahub.metadata.com.linkedin.pegasus2avro.schema import SchemaMetadata
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
-    DataPlatformInfoClass,
     DataPlatformInstanceClass,
     DatasetPropertiesClass,
     DocumentStateClass,
     OperationClass,
     OperationTypeClass,
     OtherSchemaClass,
-    PlatformTypeClass,
     _Aspect,
 )
 from datahub.sdk.document import Document
@@ -76,18 +74,23 @@ from datahub.sdk.document import Document
 logger = logging.getLogger(__name__)
 
 
-# File extensions ingested as Document entities in document mode.
-_DOCUMENT_FILE_EXTENSIONS = frozenset(
-    ["docx", "doc", "pdf", "pptx", "ppt", "txt", "md"]
-)
-
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+_SITE_DISCOVERY_FAILED_TITLE = "SharePoint sites could not be listed"
+_SITE_DISCOVERY_FAILED_MESSAGE = (
+    "The Graph site search failed, so no site was read and nothing is removed as "
+    "stale. Check that the app has Sites.Read.All, or list the sites in site_paths."
+)
 
 _SITE_UNREADABLE_TITLE = "Configured SharePoint site could not be read"
 _SITE_UNREADABLE_MESSAGE = (
     "A site in site_paths could not be read. Check the path and that the app has "
     "access to it (with Sites.Selected, grant it on that site)."
 )
+
+
+class _LimitReached(Exception):
+    """Stops the run at max_files or max_documents after it has been reported."""
 
 
 def _strip_html(html: str) -> str:
@@ -234,7 +237,6 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         return cls(config, ctx)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        yield from self._emit_platform_info()
         if self.config.uses_data_lake():
             yield from self._get_data_lake_workunits()
         if self.config.uses_document():
@@ -253,19 +255,6 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             )
         return self.report
 
-    def _emit_platform_info(self) -> Iterable[MetadataWorkUnit]:
-        platform_urn = make_data_platform_urn(self.platform)
-        yield MetadataChangeProposalWrapper(
-            entityUrn=platform_urn,
-            aspect=DataPlatformInfoClass(
-                name=self.platform,
-                type=PlatformTypeClass.FILE_SYSTEM,
-                datasetNameDelimiter="/",
-                displayName="SharePoint",
-                logoUrl="https://upload.wikimedia.org/wikipedia/commons/e/e1/Microsoft_Office_SharePoint_%282019%E2%80%93present%29.svg",
-            ),
-        ).as_workunit()
-
     def _iter_configured_sites(self) -> Iterable[SharePointSite]:
         for path in self.config.site.site_paths:
             try:
@@ -280,10 +269,21 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     exc=exc,
                 )
 
+    def _iter_discovered_sites(self) -> Iterable[SharePointSite]:
+        try:
+            yield from self.client.list_sites()
+        except SharePointClientError as exc:
+            self.report.failure(
+                title=_SITE_DISCOVERY_FAILED_TITLE,
+                message=_SITE_DISCOVERY_FAILED_MESSAGE,
+                context=self.config.site.hostname,
+                exc=exc,
+            )
+
     def _iter_sites(self) -> Iterable[SharePointSite]:
         if self.config.site.site_paths:
             return self._iter_configured_sites()
-        return self.client.list_sites()
+        return self._iter_discovered_sites()
 
     def _iter_allowed_sites(self) -> Iterable[SharePointSite]:
         for site in self._iter_sites():
@@ -328,11 +328,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     site, allowed_extensions, wu_creator
                 )
                 self.report.report_site_processed()
+            except _LimitReached:
+                return
             except Exception as exc:
-                logger.error(
-                    f"Failed to process site '{site.path}': {exc}", exc_info=True
-                )
-                self.report.report_site_failed(site.path, str(exc))
+                self.report.report_site_failed(site.path, exc)
                 if not self.config.advanced.continue_on_failure:
                     raise
 
@@ -344,29 +343,20 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         for drive in self._iter_allowed_drives(site):
             for item in self.client.list_items_recursive(site.id, drive.id, drive.name):
-                if self.report.files_processed >= self.config.max_files:
-                    logger.info(
-                        f"Reached max_files limit ({self.config.max_files}); "
-                        "stopping data_lake ingestion."
-                    )
-                    return
-
                 if item.extension not in allowed_extensions:
-                    self.report.report_file_skipped(
-                        item.name, f"Extension '{item.extension}' not in file_types"
-                    )
+                    self.report.report_file_skipped()
                     continue
+
+                if self.report.files_processed >= self.config.max_files:
+                    self.report.report_limit_reached("max_files", self.config.max_files)
+                    raise _LimitReached()
 
                 self.report.report_file_scanned(item.size)
                 try:
                     yield from self._ingest_file(site, drive, item, wu_creator)
                     self.report.report_file_processed()
                 except Exception as exc:
-                    path = item.full_path(drive.name)
-                    logger.error(
-                        f"Failed to ingest file '{path}': {exc}", exc_info=True
-                    )
-                    self.report.report_file_failed(path, str(exc))
+                    self.report.report_file_failed(item.full_path(drive.name), exc)
                     if not self.config.advanced.continue_on_failure:
                         raise
             self.report.report_library_processed()
@@ -535,13 +525,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 if self.config.ingest_files:
                     yield from self._iter_site_doc_files(site)
                 self.report.report_site_processed()
-            except RuntimeError:
-                raise
+            except _LimitReached:
+                return
             except Exception as exc:
-                logger.error(
-                    f"Failed to process site '{site.path}': {exc}", exc_info=True
-                )
-                self.report.report_site_failed(site.path, str(exc))
+                self.report.report_site_failed(site.path, exc)
                 if not self.config.advanced.continue_on_failure:
                     raise
 
@@ -550,24 +537,26 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         docs_so_far = self.report.pages_processed + self.report.doc_files_processed
         if limit > 0 and docs_so_far >= limit:
             self.report.num_documents_limit_reached = True
-            raise RuntimeError(
-                f"Document limit of {limit} reached. "
-                "Increase max_documents or set it to -1 to disable."
-            )
+            self.report.report_limit_reached("max_documents", limit)
+            raise _LimitReached()
 
     def _iter_site_pages(self, site: SharePointSite) -> Iterable[MetadataWorkUnit]:
-        for page in self.client.list_pages(site.id):
+        try:
+            pages = list(self.client.list_pages(site.id))
+        except SharePointClientError as exc:
+            # Library files can still be read when the pages API is unavailable.
+            self.report.report_pages_unlisted(site.path, exc)
+            return
+        for page in pages:
             self._check_document_limit()
             self.report.report_page_scanned()
             try:
                 yield from self._ingest_page(site, page)
                 self.report.report_page_processed()
+            except _LimitReached:
+                raise
             except Exception as exc:
-                logger.error(
-                    f"Failed to ingest page '{page.id}' in site '{site.path}': {exc}",
-                    exc_info=True,
-                )
-                self.report.report_page_failed(page.id, site.path, str(exc))
+                self.report.report_page_failed(page.id, site.path, exc)
                 if not self.config.advanced.continue_on_failure:
                     raise
 
@@ -642,42 +631,33 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 document_urn=document_urn,
                 elements=elements,
             )
-        except RuntimeError as exc:
+        except Exception as exc:
             if self.chunking_source.report.num_documents_limit_reached:
                 self.report.num_documents_limit_reached = True
-                raise
-            logger.warning(
-                f"Embedding generation failed for '{document_urn}': {exc}. "
-                "Document will be ingested without embeddings.",
-                exc_info=True,
-            )
-        except Exception as exc:
-            logger.warning(
-                f"Embedding generation failed for '{document_urn}': {exc}. "
-                "Document will be ingested without embeddings.",
-                exc_info=True,
-            )
+                self.report.report_limit_reached(
+                    "max_documents", self.config.max_documents
+                )
+                raise _LimitReached() from exc
+            self.report.report_embedding_failed(document_urn, exc)
 
     def _iter_site_doc_files(self, site: SharePointSite) -> Iterable[MetadataWorkUnit]:
+        allowed_extensions = frozenset(self.config.document_file_types)
         for drive in self._iter_allowed_drives(site):
             for item in self.client.list_items_recursive(site.id, drive.id, drive.name):
-                self._check_document_limit()
-
-                if item.extension not in _DOCUMENT_FILE_EXTENSIONS:
+                if item.extension not in allowed_extensions:
                     continue
                 if not item.download_url:
                     continue
 
+                self._check_document_limit()
                 self.report.doc_files_scanned += 1
                 try:
-                    yield from self._ingest_doc_file(site, drive, item, partition)
+                    yield from self._ingest_doc_file(site, drive, item)
                     self.report.doc_files_processed += 1
+                except _LimitReached:
+                    raise
                 except Exception as exc:
-                    path = item.full_path(drive.name)
-                    logger.error(
-                        f"Failed to ingest doc file '{path}': {exc}", exc_info=True
-                    )
-                    self.report.doc_files_failed += 1
+                    self.report.report_doc_file_failed(item.full_path(drive.name), exc)
                     if not self.config.advanced.continue_on_failure:
                         raise
 
@@ -686,43 +666,45 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         site: SharePointSite,
         drive: SharePointDrive,
         item: SharePointItem,
-        partition_fn: object,
     ) -> Iterable[MetadataWorkUnit]:
         """Emit Document MCPs for a single Office file via unstructured."""
-        file_bytes = self.client.download_file_bytes(item.download_url)  # type: ignore[arg-type]
-        file_obj = io.BytesIO(file_bytes)
-
-        try:
-            elements = partition_fn(file=file_obj, content_type=item.mime_type)  # type: ignore[operator]
-        except Exception as exc:
-            logger.warning(
-                f"Unstructured partitioning failed for '{item.name}': {exc}",
-                exc_info=True,
-            )
-            return
-
+        assert item.download_url is not None
+        file_bytes = self.client.download_file_bytes(item.download_url)
+        # A partitioning error propagates: the caller reports it as a failure so
+        # the document is not removed as stale.
+        elements = partition(file=io.BytesIO(file_bytes), content_type=item.mime_type)
         element_dicts = [
             {"type": type(e).__name__, "text": str(e), "metadata": {}} for e in elements
         ]
 
+        # Same id scheme as pages, keyed on the stable Graph item id, so the entity
+        # and its embeddings share one URN and renames keep the entity.
         instance_id = self.config.platform_instance or self.config.site.hostname
         doc_id = f"sharepoint-{instance_id}-file-{item.id}"
         document_urn = f"urn:li:document:{doc_id}"
+        title = (
+            self.document_builder.title_extractor.extract_title(
+                element_dicts, item.name
+            )
+            or item.name
+        )
+        text = self.document_builder.content_mapper.extract_text_content(element_dicts)
 
-        doc = self.document_builder.build_document_entity(
-            elements=element_dicts,
-            metadata={
-                "url": item.web_url,
-                "record_locator": {"item_id": item.id},
-            },
+        doc = Document.create_external_document(
+            id=doc_id,
+            title=title,
+            platform=self.platform,
+            external_url=item.web_url,
+            external_id=item.id,
+            text=text,
+            status=DocumentStateClass.PUBLISHED,
             custom_properties={
                 "site": site.display_name or site.name,
+                "site_path": site.path,
                 "library": drive.name,
                 "file_name": item.name,
                 "content_type": "file",
             },
-            parent_urn=None,
-            related_assets=None,
             created_time=item.created,
             last_modified_time=item.last_modified,
         )
@@ -737,12 +719,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 )
             )
 
-        for wu in doc.as_workunits():
-            yield wu
+        yield from doc.as_workunits()
 
-        text = " ".join(str(e.get("text", "")) for e in element_dicts)
         self.report.report_text_extracted(len(text))
-        yield from self._emit_page_embeddings(document_urn, item.name, text)
+        yield from self._emit_page_embeddings(document_urn, title, text)
 
     @staticmethod
     def test_connection(config_dict: dict) -> TestConnectionReport:

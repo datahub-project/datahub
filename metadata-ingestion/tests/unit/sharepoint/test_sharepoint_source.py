@@ -19,6 +19,8 @@ from datahub.ingestion.source.sharepoint.sharepoint_source import (
     _strip_html,
 )
 
+_SOURCE_MODULE = "datahub.ingestion.source.sharepoint.sharepoint_source"
+
 
 def _config(**overrides: object) -> SharePointSourceConfig:
     base: Dict[str, object] = {
@@ -99,6 +101,17 @@ def _make_page(
         created=datetime(2024, 5, 1, tzinfo=timezone.utc),
         content_html="",
     )
+
+
+def _failure_titles(source: SharePointSource) -> List[str]:
+    return [f.title or "" for f in source.report.failures]
+
+
+def _source_with_client(cfg: SharePointSourceConfig, ctx: PipelineContext) -> tuple:
+    with patch(f"{_SOURCE_MODULE}.SharePointClient") as MockClient:
+        source = SharePointSource(cfg, ctx)
+    source.chunking_source = None  # type: ignore[assignment]
+    return source, MockClient.return_value
 
 
 def _collect_workunits(source: SharePointSource) -> List[MetadataWorkUnit]:
@@ -384,10 +397,14 @@ def test_document_mode_max_documents_enforced(ctx: PipelineContext) -> None:
         source.client = mock_client
         source.chunking_source = mock_chunking
 
-        with pytest.raises(RuntimeError, match="Document limit of 1 reached"):
-            list(source.get_workunits_internal())
+        workunits = list(source.get_workunits_internal())
 
     assert source.report.num_documents_limit_reached
+    assert source.report.pages_processed == 1
+    assert {wu.get_urn() for wu in workunits} == {
+        "urn:li:document:sharepoint-myorg.sharepoint.com-p0"
+    }
+    assert _failure_titles(source) == ["SharePoint ingestion limit reached"]
 
 
 def test_document_mode_page_failure_continues(ctx: PipelineContext) -> None:
@@ -652,3 +669,143 @@ def test_both_mode_calls_both_workunits(ctx: PipelineContext) -> None:
 
     mock_data_lake.assert_called_once()
     mock_document.assert_called_once()
+
+
+def test_site_discovery_failure_is_reported_as_failure(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(_config(mode="data_lake"), ctx)
+    client.list_sites.side_effect = SharePointClientError(403, "Access denied")
+
+    assert list(source.get_workunits_internal()) == []
+    assert _failure_titles(source) == ["SharePoint sites could not be listed"]
+
+
+def test_site_error_is_reported_as_failure(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(_config(mode="data_lake"), ctx)
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.side_effect = SharePointClientError(500, "Server error")
+
+    list(source.get_workunits_internal())
+
+    assert source.report.sites_failed == 1
+    assert _failure_titles(source) == ["SharePoint site could not be read"]
+
+
+def test_files_outside_file_types_are_counted_not_warned(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(mode="data_lake", file_types=["parquet"]), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(
+        [_make_item(item_id=f"i{i}", name=f"f{i}.docx") for i in range(3)]
+    )
+
+    list(source.get_workunits_internal())
+
+    assert source.report.files_skipped == 3
+    assert len(source.report.warnings) == 0
+    assert len(source.report.failures) == 0
+
+
+def test_max_files_reached_is_reported_as_failure(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="data_lake", file_types=["csv"], max_files=1), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(
+        [_make_item(item_id=f"i{i}", name=f"f{i}.csv", size=0) for i in range(2)]
+    )
+
+    list(source.get_workunits_internal())
+
+    assert source.report.files_processed == 1
+    assert _failure_titles(source) == ["SharePoint ingestion limit reached"]
+
+
+def test_pages_listing_failure_is_reported_and_files_still_read(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=True, ingest_files=True), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.side_effect = SharePointClientError(403, "Forbidden")
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter([])
+
+    list(source.get_workunits_internal())
+
+    client.list_drives.assert_called_once()
+    assert _failure_titles(source) == ["SharePoint pages could not be listed"]
+
+
+def _doc_items() -> List[SharePointItem]:
+    return [
+        _make_item(item_id="file-a", name="a.docx"),
+        _make_item(item_id="file-b", name="b.docx"),
+    ]
+
+
+def test_document_files_get_distinct_urns(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=False, ingest_files=True), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(_doc_items())
+    client.download_file_bytes.return_value = b"content"
+
+    with patch(f"{_SOURCE_MODULE}.partition", return_value=["Some text"]):
+        workunits = list(source.get_workunits_internal())
+
+    assert {wu.get_urn() for wu in workunits} == {
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-a",
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-b",
+    }
+    assert source.report.doc_files_processed == 2
+
+
+def test_document_file_types_limit_ingested_files(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(
+            mode="document",
+            ingest_pages=False,
+            ingest_files=True,
+            document_file_types=["pdf"],
+        ),
+        ctx,
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(_doc_items())
+
+    assert list(source.get_workunits_internal()) == []
+    assert source.report.doc_files_scanned == 0
+
+
+def test_document_partition_failure_is_reported_as_failure(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=False, ingest_files=True), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(_doc_items()[:1])
+    client.download_file_bytes.return_value = b"content"
+
+    with patch(f"{_SOURCE_MODULE}.partition", side_effect=ValueError("bad file")):
+        list(source.get_workunits_internal())
+
+    assert source.report.doc_files_failed == 1
+    assert _failure_titles(source) == ["SharePoint document file could not be ingested"]
+
+
+def test_no_platform_info_emitted(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(_config(mode="data_lake"), ctx)
+    client.list_sites.return_value = iter([])
+
+    assert list(source.get_workunits_internal()) == []

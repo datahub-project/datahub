@@ -259,25 +259,42 @@ def test_list_sites_filters_by_hostname(client: SharePointClient) -> None:
             "name": "Engineering",
             "displayName": "Engineering",
             "webUrl": "https://myorg.sharepoint.com/sites/Engineering",
-            "serverRelativeUrl": "/sites/Engineering",
         },
         {
             "id": "s2",
             "name": "HR",
             "displayName": "HR",
             "webUrl": "https://other.sharepoint.com/sites/HR",
-            "serverRelativeUrl": "/sites/HR",
         },
     ]
 
     with (
         patch("msal.ConfidentialClientApplication", return_value=mock_app),
-        patch.object(client, "_paginate", return_value=iter(sites_raw)),
+        patch.object(client, "_paginate", return_value=iter(sites_raw)) as paginate,
     ):
         sites = list(client.list_sites())
 
     assert len(sites) == 1
     assert sites[0].name == "Engineering"
+    assert sites[0].path == "/sites/Engineering"
+    # The sites collection takes ``search``; ``$search`` and serverRelativeUrl
+    # make Graph reject the request.
+    params = paginate.call_args.kwargs
+    assert params["search"] == "*"
+    assert "$search" not in params
+    assert "serverRelativeUrl" not in params["$select"]
+
+
+def test_list_sites_raises_when_search_fails(client: SharePointClient) -> None:
+    with (
+        patch.object(
+            client,
+            "_paginate",
+            side_effect=SharePointClientError(400, "Bad request"),
+        ),
+        pytest.raises(SharePointClientError),
+    ):
+        list(client.list_sites())
 
 
 def test_list_items_recursive_skips_folders(client: SharePointClient) -> None:

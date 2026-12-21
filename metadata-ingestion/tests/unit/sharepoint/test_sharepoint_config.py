@@ -149,9 +149,18 @@ def test_unsupported_file_type_raises_error() -> None:
     assert "Unsupported file_types" in str(exc_info.value)
 
 
-def test_document_id_pattern_default_override() -> None:
-    config = SharePointSourceConfig.model_validate(_BASE_CONFIG)
-    assert config.document_mapping.id_pattern == "{source_type}-{basename}"
+def test_document_file_types_accepts_office_types() -> None:
+    config = SharePointSourceConfig.model_validate(
+        {**_BASE_CONFIG, "mode": "document", "document_file_types": ["docx"]}
+    )
+    assert config.document_file_types == ["docx"]
+
+
+def test_document_file_types_rejects_unsupported() -> None:
+    with pytest.raises(ValidationError, match="Unsupported document_file_types"):
+        SharePointSourceConfig.model_validate(
+            {**_BASE_CONFIG, "mode": "document", "document_file_types": ["csv"]}
+        )
 
 
 def test_max_documents_disabled_with_minus_one() -> None:

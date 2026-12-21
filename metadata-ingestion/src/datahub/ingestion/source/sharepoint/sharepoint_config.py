@@ -35,6 +35,11 @@ SUPPORTED_FILE_TYPES = frozenset(
     ["csv", "tsv", "json", "jsonl", "parquet", "avro", "xlsx", "pdf"]
 )
 
+# File extensions document mode can turn into Documents through unstructured.
+SUPPORTED_DOCUMENT_FILE_TYPES = frozenset(
+    ["docx", "doc", "pdf", "pptx", "ppt", "txt", "md"]
+)
+
 
 class SharePointAuthConfig(ConfigModel):
     """Authentication configuration for SharePoint via Microsoft Graph API.
@@ -194,7 +199,8 @@ class SharePointSourceConfig(
     file_types: List[str] = Field(
         default=list(SUPPORTED_FILE_TYPES),
         description=(
-            "List of file extensions to include during data_lake ingestion. "
+            "File extensions to ingest as Datasets in data_lake mode; document "
+            "mode uses document_file_types. "
             f"Supported values: {sorted(SUPPORTED_FILE_TYPES)}."
         ),
     )
@@ -217,6 +223,14 @@ class SharePointSourceConfig(
         description=(
             "Whether to ingest Office files (Word, PDF, etc.) found in document "
             "libraries as Document entities. Requires the 'unstructured' extra."
+        ),
+    )
+    document_file_types: List[str] = Field(
+        default=sorted(SUPPORTED_DOCUMENT_FILE_TYPES),
+        description=(
+            "File extensions to ingest as Documents when ingest_files is enabled in "
+            "document mode. file_types applies to data_lake mode only. "
+            f"Supported values: {sorted(SUPPORTED_DOCUMENT_FILE_TYPES)}."
         ),
     )
     max_documents: int = Field(
@@ -280,6 +294,17 @@ class SharePointSourceConfig(
             )
         return v
 
+    @field_validator("document_file_types", mode="before")
+    @classmethod
+    def validate_document_file_types(cls, v: List[str]) -> List[str]:
+        unsupported = set(v) - SUPPORTED_DOCUMENT_FILE_TYPES
+        if unsupported:
+            raise ValueError(
+                f"Unsupported document_file_types: {sorted(unsupported)}. "
+                f"Supported types are: {sorted(SUPPORTED_DOCUMENT_FILE_TYPES)}."
+            )
+        return v
+
     def uses_data_lake(self) -> bool:
         return self.mode in ("data_lake", "both")
 
@@ -292,10 +317,4 @@ class SharePointSourceConfig(
             raise ValueError(
                 "file_types cannot be empty when mode is 'data_lake' or 'both'."
             )
-        return self
-
-    @model_validator(mode="after")
-    def set_document_id_pattern(self) -> "SharePointSourceConfig":
-        if self.document_mapping.id_pattern == "{source_type}-{directory}-{basename}":
-            self.document_mapping.id_pattern = "{source_type}-{basename}"
         return self

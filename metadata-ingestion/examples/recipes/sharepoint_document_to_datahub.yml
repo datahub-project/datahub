@@ -38,8 +38,8 @@ source:
     # mode: both       — run both in a single pipeline
     mode: document
 
-    # File types to ingest in document mode (default: docx, pdf)
-    # file_types:
+    # File types to ingest as Documents (default: doc, docx, md, pdf, ppt, pptx, txt)
+    # document_file_types:
     #   - docx
     #   - pdf
 

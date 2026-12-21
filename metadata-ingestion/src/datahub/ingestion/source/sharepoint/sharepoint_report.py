@@ -50,10 +50,17 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     def report_site_processed(self) -> None:
         self.sites_processed += 1
 
-    def report_site_failed(self, site_path: str, error: str) -> None:
+    def report_site_failed(self, site_path: str, exc: BaseException) -> None:
         self.sites_failed += 1
         self.failed_sites.append(site_path)
-        self.report_warning(site_path, f"Failed to process site: {error}")
+        # A failure, not a warning: only failures stop stale-entity removal from
+        # deleting what this site held because it could not be read this run.
+        self.failure(
+            title="SharePoint site could not be read",
+            message="Failed to process site; entities it holds are kept.",
+            context=site_path,
+            exc=exc,
+        )
 
     def report_library_scanned(self) -> None:
         self.libraries_scanned += 1
@@ -68,14 +75,20 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     def report_file_processed(self) -> None:
         self.files_processed += 1
 
-    def report_file_skipped(self, path: str, reason: str) -> None:
+    def report_file_skipped(self) -> None:
+        # Files outside file_types are expected in any library: a counter, not a
+        # warning per file.
         self.files_skipped += 1
-        self.report_warning(path, f"Skipped: {reason}")
 
-    def report_file_failed(self, path: str, error: str) -> None:
+    def report_file_failed(self, path: str, exc: BaseException) -> None:
         self.files_failed += 1
         self.failed_files.append(path)
-        self.report_failure(path, f"Failed to process file: {error}")
+        self.failure(
+            title="SharePoint file could not be ingested",
+            message="Failed to process file.",
+            context=path,
+            exc=exc,
+        )
 
     def report_page_scanned(self) -> None:
         self.pages_scanned += 1
@@ -83,10 +96,55 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     def report_page_processed(self) -> None:
         self.pages_processed += 1
 
-    def report_page_failed(self, page_id: str, site_path: str, error: str) -> None:
+    def report_page_failed(
+        self, page_id: str, site_path: str, exc: BaseException
+    ) -> None:
         self.pages_failed += 1
         self.failed_pages.append((site_path, page_id))
-        self.report_failure(page_id, f"Failed to process page: {error}")
+        self.failure(
+            title="SharePoint page could not be ingested",
+            message="Failed to process page.",
+            context=f"{site_path}: {page_id}",
+            exc=exc,
+        )
+
+    def report_pages_unlisted(self, site_path: str, exc: BaseException) -> None:
+        self.failure(
+            title="SharePoint pages could not be listed",
+            message=(
+                "Failed to list the pages of a site; its pages are kept. "
+                "Check that the app has the Graph permission to read pages."
+            ),
+            context=site_path,
+            exc=exc,
+        )
+
+    def report_doc_file_failed(self, path: str, exc: BaseException) -> None:
+        self.doc_files_failed += 1
+        self.failed_files.append(path)
+        self.failure(
+            title="SharePoint document file could not be ingested",
+            message="Failed to extract or emit a document file.",
+            context=path,
+            exc=exc,
+        )
+
+    def report_limit_reached(self, limit_name: str, limit: int) -> None:
+        # A capped run did not see everything, so it must not soft-delete what
+        # it did not reach.
+        self.failure(
+            title="SharePoint ingestion limit reached",
+            message="Stopped at a configured limit; entities beyond it are kept.",
+            context=f"{limit_name}={limit}",
+        )
+
+    def report_embedding_failed(self, document_urn: str, exc: BaseException) -> None:
+        self.warning(
+            title="SharePoint document embeddings failed",
+            message="Document was ingested without embeddings.",
+            context=document_urn,
+            exc=exc,
+        )
 
     def report_text_extracted(self, num_bytes: int) -> None:
         self.total_text_extracted_bytes += num_bytes

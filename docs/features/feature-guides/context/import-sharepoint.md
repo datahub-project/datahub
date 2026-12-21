@@ -28,7 +28,7 @@ The same `sharepoint` source can also ingest structured files (CSV, Parquet, JSO
 
 1. Open **Documents** → **Import** → **SharePoint**.
 2. Enter the tenant ID, client ID and client secret, and the SharePoint hostname.
-3. Optionally restrict the sites with `site_pattern` and the file types with `file_types`.
+3. Optionally restrict the sites with `site_pattern` and the file types with `document_file_types`.
 4. Save and run (or schedule) the source.
 
 The import sets `mode: document`. A SharePoint source created from **Data Sources** instead defaults to `data_lake`, which ingests Datasets rather than Documents; set `mode: document` there (or `both` for both in one run):

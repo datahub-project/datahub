@@ -133,7 +133,7 @@ def test_data_lake_mode_csv_pipeline() -> None:
         workunits = _collect_workunits(source)
 
     aspect_types = _get_aspect_types(workunits)
-    assert "DataPlatformInfoClass" in aspect_types
+    assert "DataPlatformInfoClass" not in aspect_types
     assert "DatasetPropertiesClass" in aspect_types
 
     container_wus = [wu for wu in workunits if "urn:li:container:" in wu.id]
@@ -344,7 +344,7 @@ def test_document_mode_page_pipeline() -> None:
         workunits = _collect_workunits(source)
 
     aspect_types = _get_aspect_types(workunits)
-    assert "DataPlatformInfoClass" in aspect_types
+    assert "DataPlatformInfoClass" not in aspect_types
 
     document_wus = [wu for wu in workunits if "urn:li:document:" in wu.id]
     assert len(document_wus) >= 1
@@ -484,7 +484,7 @@ def test_document_mode_page_html_stripped() -> None:
     assert "content" in combined
 
 
-def test_document_mode_no_pages_when_api_fails_gracefully() -> None:
+def test_document_mode_site_without_pages() -> None:
     config = _make_config(mode="document", ingest_pages=True, ingest_files=False)
     ctx = PipelineContext(run_id="integration-pages-api-fail")
 
@@ -516,6 +516,5 @@ def test_document_mode_no_pages_when_api_fails_gracefully() -> None:
         source.chunking_source = mock_chunking
         workunits = _collect_workunits(source)
 
-    aspect_types = _get_aspect_types(workunits)
-    assert "DataPlatformInfoClass" in aspect_types
+    assert workunits == []
     assert source.report.pages_processed == 0
