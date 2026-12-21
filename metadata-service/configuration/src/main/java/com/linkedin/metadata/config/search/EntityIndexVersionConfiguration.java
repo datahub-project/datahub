@@ -31,10 +31,11 @@ public class EntityIndexVersionConfiguration {
   private boolean cutoverAcknowledged;
 
   /**
-   * When true, the V3 mapping carries the two roots only a stored search template reads, {@code
-   * display_name} and {@code user_defined_1}, and the copies into them. False, the shipped value, is
-   * the mapping without them, so an upgrade does not change an existing index. Turning it on
-   * changes the mapping of every V3 entity index, and system-update rebuilds them.
+   * When true, the V3 mapping carries the three roots only a stored search template reads, {@code
+   * display_name}, {@code user_defined_1} and {@code path_segments}, and the copies into them.
+   * False, the shipped value, is the mapping without them, so an upgrade does not change an
+   * existing index. Turning it on, or off again, changes the mapping of every V3 entity index, and
+   * system-update reindexes them.
    */
   private boolean templateFieldsEnabled;
 

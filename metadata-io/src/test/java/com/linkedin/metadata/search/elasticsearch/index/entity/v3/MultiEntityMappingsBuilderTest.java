@@ -691,6 +691,7 @@ public class MultiEntityMappingsBuilderTest {
 
     assertFalse(getProperties(off).containsKey("display_name"));
     assertFalse(getProperties(off).containsKey("user_defined_1"));
+    assertFalse(off.toString().contains("path_segments"), "no path_segments and no copy into it");
     assertFalse(off.toString().contains("display_name"), "no copy into display_name");
     assertFalse(off.toString().contains("user_defined_1"), "no copy into user_defined_1");
     assertTrue(getProperties(on).containsKey("display_name"));
@@ -745,10 +746,35 @@ public class MultiEntityMappingsBuilderTest {
                     .get("copy_to"))
             .containsAll(List.of("name", "display_name")),
         "the edited name");
+    assertFalse(
+        ((Collection<?>) getAspectFieldMapping(properties, "datasetKey", "id").get("copy_to"))
+            .contains("display_name"),
+        "the key does not feed display_name");
+  }
+
+  /**
+   * path_segments holds the dataset key split into whole segments by the engine's built-in pattern
+   * analyzer, with a count of them, so a template matches a segment or the last one with no
+   * wildcard.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testPathSegmentsHoldsTheDatasetKeyAsWholeSegments() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(true);
+    Map<String, Object> properties =
+        getProperties(datasetMappings(TestOperationContexts.systemContextNoSearchAuthorization()));
+
+    Map<String, Object> segments = (Map<String, Object>) properties.get("path_segments");
+    assertEquals(segments.get("type"), "text");
+    assertEquals(segments.get("analyzer"), "pattern");
     assertEquals(
-        getAspectFieldMapping(properties, "datasetKey", "id").get("copy_to"),
-        List.of("name"),
-        "the key feeds name only");
+        ((Map<String, Object>) segments.get("fields")).get("length"),
+        Map.of("type", "token_count", "analyzer", "pattern"));
+    assertEquals(
+        Set.copyOf(
+            (Collection<?>) getAspectFieldMapping(properties, "datasetKey", "id").get("copy_to")),
+        Set.of("name", "path_segments"));
   }
 
   /**

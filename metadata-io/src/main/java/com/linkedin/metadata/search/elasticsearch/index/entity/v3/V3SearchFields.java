@@ -120,6 +120,13 @@ public final class V3SearchFields {
   public static final String USER_DEFINED_1 = "user_defined_1";
 
   /**
+   * A dataset's key, indexed as its whole segments. The key names it as its {@code
+   * entityFieldName}, so it is not in the default query. A search template reads it by name, to
+   * match a whole segment of the key without a wildcard.
+   */
+  public static final String PATH_SEGMENTS = "path_segments";
+
+  /**
    * Suffix of the aspect keyword that stores a field's parsed URN name. The field is {@code
    * _aspects.<aspect>.<field>__urn_name}.
    */
@@ -1266,7 +1273,11 @@ public final class V3SearchFields {
   /**
    * The roots only a stored search template reads. A setting decides whether a mapping has them.
    */
-  public static final Set<String> TEMPLATE_FIELDS = Set.of(DISPLAY_NAME, USER_DEFINED_1);
+  /** The engine's built-in analyzer of that name. No index setting defines it. */
+  private static final String PATTERN_ANALYZER = "pattern";
+
+  public static final Set<String> TEMPLATE_FIELDS =
+      Set.of(DISPLAY_NAME, USER_DEFINED_1, PATH_SEGMENTS);
 
   /**
    * A copy of {@code mappings} without the {@link #TEMPLATE_FIELDS} roots and without any {@code
@@ -1312,8 +1323,8 @@ public final class V3SearchFields {
   }
 
   /**
-   * The mapping of {@link #USER_DEFINED_1}: a keyword with {@code lowercase}, {@code text} and {@code
-   * stemmed}, so a template can match a copied value whole, by its start, or by its words.
+   * The mapping of {@link #USER_DEFINED_1}: a keyword with {@code lowercase}, {@code text} and
+   * {@code stemmed}, so a template can match a copied value whole, by its start, or by its words.
    */
   @Nonnull
   public static Map<String, Object> userDefinedMapping() {
@@ -1323,6 +1334,23 @@ public final class V3SearchFields {
     final Map<String, Object> subfields = new HashMap<>(analyzedSubfields());
     subfields.put(LOWERCASE, lowercaseKeywordField());
     mapping.put(FIELDS, subfields);
+    return mapping;
+  }
+
+  /**
+   * The mapping of {@link #PATH_SEGMENTS}: text split by the engine's built-in {@code pattern}
+   * analyzer, which cuts at every character that is not a letter, a digit or an underscore and
+   * lowercases, so each dotted segment of a key is one word. {@code length} counts the segments, so
+   * a template can tell the last one.
+   */
+  @Nonnull
+  public static Map<String, Object> pathSegmentsMapping() {
+    final Map<String, Object> mapping = new HashMap<>();
+    mapping.put(TYPE, TEXT_FIELD_TYPE);
+    mapping.put(ANALYZER, PATTERN_ANALYZER);
+    mapping.put(
+        FIELDS,
+        Map.of("length", Map.of(TYPE, ESUtils.TOKEN_COUNT_FIELD_TYPE, ANALYZER, PATTERN_ANALYZER)));
     return mapping;
   }
 

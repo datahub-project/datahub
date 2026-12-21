@@ -411,6 +411,7 @@ public class MultiEntityMappingsUtils {
     if (!entitySpecs.isEmpty()) {
       // Present before any property names it, so a property that names it is a mapping addition.
       searchProperties.put(V3SearchFields.USER_DEFINED_1, V3SearchFields.userDefinedMapping());
+      searchProperties.put(V3SearchFields.PATH_SEGMENTS, V3SearchFields.pathSegmentsMapping());
     }
     for (String destination : copyToDestinations) {
       searchProperties.putIfAbsent(

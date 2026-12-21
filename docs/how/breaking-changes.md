@@ -15,13 +15,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Search V3: two optional index fields for stored search templates
+### Search V3: three optional index fields for stored search templates ([#22409](https://github.com/datahub-project/datahub/pull/22409))
 
 **Before:** on a Search V3 entity index the shared field `name` was the only field that held an
 entity's names. It also holds the entity key, which for a dataset is its full path. That is by
-design. A stored search template that wants to rank a name match above a path match had no field
-for the names alone, and one that ranked several structured properties needed a set of clauses for
-each.
+design. A deployment that configures ranking with a stored search template had no field for the
+names alone, so its template had no way to rank a name match above a path match, and a template
+that ranked several structured properties needed a set of clauses for each.
 
 **Why:** with both in `name`, a search for `sales` matches every table under `sales_db` as if the
 table itself were named sales. That is what makes a dataset findable when it has no properties. A
@@ -29,22 +29,27 @@ template that ranks an asset named `big_dog` above an asset under a schema calle
 a field that holds only what the asset is called. No entity key is copied into `display_name` for
 that reason: with the key in it, the field would hold the same mix as `name`.
 
-**Now:** `ELASTICSEARCH_ENTITY_INDEX_V3_TEMPLATE_FIELDS_ENABLED` (default `false`) adds two root
+**Now:** `ELASTICSEARCH_ENTITY_INDEX_V3_TEMPLATE_FIELDS_ENABLED` (default `false`) adds three root
 fields. `display_name` holds an entity's names without its key: every aspect field that feeds
 `name` outside a key aspect also copies into it. `user_defined_1` is a general-purpose field with
 no meaning of its own, filled only by a structured property that lists it in
-`searchConfiguration.copyTo`. Default search and the shipped search templates read neither, so
-results and ranking are unchanged whether the setting is on or off.
+`searchConfiguration.copyTo`. `path_segments` holds a dataset's key split into its whole segments,
+so a template matches a schema or a table segment of the key, or the last one, with no pattern
+that begins with a wildcard. Default search and the shipped search templates read none of them,
+so results and ranking are unchanged whether the setting is on or off.
 
 The setting is for Search V3 only. A Search V2 index mapping is the same with it on or off, and
 ranking by the Java query builder (Search V2.5, `SEARCH_V3_TEMPLATES_ENABLED=false`) does not
-read either field.
+read any of them.
 
-**Action:** none on upgrade. With the setting off the Search V3 mapping is what it was, and
-writing a search template that reads either field is rejected. Turning the setting on changes
-the mapping of every Search V3 entity index, so the next system-update rebuilds each one (it
-clones the index and reindexes it inside the search engine); plan for that time on a large
-catalog. The rebuilt documents have `display_name`. An entity whose only name is its key, such as
+**Action:** none on upgrade. With the default (off) the Search V3 mapping is what it was, an
+upgrade reindexes nothing for this setting, and writing a search template that reads any of the
+three is rejected.
+
+Turning the setting on, or off again, requires a reindex of every Search V3 entity index: the
+change alters their mapping, and the next system update rebuilds each one (it clones the index
+and reindexes it inside the search engine). That takes longer the larger the catalog, so plan
+for it. The rebuilt documents have `display_name`. An entity whose only name is its key, such as
 a dataset with no name in its properties aspect, has none. A custom model that adds a field to the
 `name` label outside the key aspect should also set `"entityFieldName": "display_name"`, or a
 template that reads `display_name` does not find that name.

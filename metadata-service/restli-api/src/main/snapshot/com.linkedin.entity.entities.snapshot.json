@@ -4062,6 +4062,7 @@
                     "Searchable" : {
                       "boostScore" : 10.0,
                       "enableAutocomplete" : true,
+                      "entityFieldName" : "path_segments",
                       "fieldName" : "id",
                       "fieldType" : "WORD_GRAM",
                       "v3" : {

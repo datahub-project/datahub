@@ -261,8 +261,12 @@ public class V3SearchFieldsTest {
             continue;
           }
           String field = entitySpec.getName() + "." + aspectSpec.getName() + "." + spec.getPath();
-          assertEquals(
-              resolved.getEntityFieldName().orElse(null), key ? null : DISPLAY_NAME, field);
+          if (key) {
+            assertFalse(
+                resolved.getEntityFieldName().filter(DISPLAY_NAME::equals).isPresent(), field);
+          } else {
+            assertEquals(resolved.getEntityFieldName().orElse(null), DISPLAY_NAME, field);
+          }
           ownNames += key ? 0 : 1;
         }
       }
