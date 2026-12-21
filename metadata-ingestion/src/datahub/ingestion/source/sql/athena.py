@@ -715,7 +715,7 @@ class AthenaSource(SQLAlchemySource):
             self.ctx,
             self.report,
             build_claims,
-            "Athena",
+            "athena",
             enabled=self.config.claim_platform_instance_connections,
         )
 

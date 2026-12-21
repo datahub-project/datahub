@@ -697,7 +697,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.ctx,
             self.report,
             self._build_workspace_claims,
-            "Databricks workspace",
+            "databricks",
             enabled=self.config.claim_platform_instance_connections,
         )
 

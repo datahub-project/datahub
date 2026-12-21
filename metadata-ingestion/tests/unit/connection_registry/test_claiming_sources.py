@@ -1,3 +1,7 @@
+import ast
+from pathlib import Path
+
+import datahub.ingestion.source as sources
 from datahub.ingestion.connection_registry.config import (
     PlatformInstanceRegistryProducerConfigMixin,
 )
@@ -39,6 +43,35 @@ def test_only_sources_that_claim_offer_the_option() -> None:
             offered_but_not_claimed.append(source_type)
 
     assert offered_but_not_claimed == []
+
+
+def test_each_source_names_the_platform_its_claims_are_keyed_under() -> None:
+    """A source with claiming turned off builds no claims, so this argument alone tells GMS
+    which claims to release. A display name there matches none, and they stay forever."""
+    root = Path(next(iter(sources.__path__)))
+    named = {}
+    for path in root.rglob("*.py"):
+        text = path.read_text()
+        if "claim_platform_instance_connections(" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "claim_platform_instance_connections"
+            ):
+                named[path.name] = ast.unparse(node.args[3])
+
+    assert named == {
+        "athena.py": "'athena'",
+        "glue.py": "'glue'",
+        "kafka.py": "'kafka'",
+        "redshift.py": "'redshift'",
+        "snowflake_v2.py": "'snowflake'",
+        # Unity Catalog's datasets, and so its keys, are on databricks.
+        "source.py": "'databricks'",
+        "sql_common.py": "self.platform",
+    }
 
 
 def test_hive_metastore_does_not_claim_its_backing_database() -> None:
