@@ -138,7 +138,9 @@ with a cluster of the same name in the same region do not collide. Redshift also
 Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
 connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
 privacy control: host names are easy to guess, and the claim itself stores the namespace in plain
-text, readable by anyone who can read the entity.
+text, readable by anyone who can read the entity. READ on `dataPlatformConnection` therefore shows
+which servers DataHub ingests and their addresses, as reading the ingestion recipes would; grant it
+to the same people.
 
 Each claim is served only to a caller with READ on its `dataPlatformConnection` entity. A token whose
 READ names particular connections, or excludes some, gets the claims it may read, and the response
@@ -154,12 +156,15 @@ retire them; its run report says `Platform instance claims may not be readable`.
 | Snowflake                                                                  | The account, under its account URL, org-account name and locator |
 
 Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
-claim is written through the recipe's DataHub connection (the `datahub-rest` sink or
+run reports its claims through the recipe's DataHub connection (the `datahub-rest` sink or
 `datahub_api`), never through a Kafka or file sink, so a recipe that has neither claims nothing.
 A recipe must also set `pipeline_name`: a claim records the pipelines that present it, which is
 what lets it follow a recipe and be retired later. Ingestion sources created in the UI have one. A
 `--dry-run` or `--preview` run claims nothing. The run report lists the claims written, unchanged,
-conflicting and retired, and a claim that could not be written is a run warning.
+conflicting and retired. Only a claim someone has to fix is a run warning: one that could not be
+written or was refused, a recipe that a manual claim overrides, and two servers sharing one
+instance. The other outcomes, such as a disagreement the claim already settles or a local address
+left unclaimed, are infos.
 
 The server id is a fingerprint: an identity that survives a change of address. Reading it needs
 a grant on some platforms; without it the claim is still made, and the run report says why it has
@@ -191,6 +196,10 @@ Each claim records the version of the key rules that built it. When a consumer r
 rules differ from the producer's, the run report counts those claims under
 `claims_from_other_normalizer`, since the consumer may build another key for the same server. Run
 the producing and consuming pipelines with the same CLI version to clear it.
+
+A release that changes the key rules needs no migration. On its next run each producer claims its
+server under the new key; the claim under the old key is no longer presented, so it is released,
+retired, and stops resolving after the retired-claim TTL.
 
 ### When claims disagree, change or go away
 
@@ -278,6 +287,16 @@ is refused, so no client can store a claim that breaks these rules.
   type to the ingestion token.
 - A manual claim and `unclaim` also need **Manage Metadata Ingestion**: a manual claim overrides
   what every recipe says about a server.
+- A pipeline on a claim is tied to the user or token that last reported it. Changing or releasing
+  it with another one needs **Manage Metadata Ingestion**, so a token cannot take over a pipeline
+  name another team's token reports. Running a recipe with a new token therefore needs that
+  privilege once, or a release of the old pipeline first.
+- Deleting a claim, or soft-deleting or restoring it, needs **Manage Metadata Ingestion**.
+
+`GET /openapi/v3/platform-instances/claims` lists the claims the caller may read, with what
+consumers do with each (resolves, resolves while disputed, conflicted or withdrawn), the server
+each recipe read, and the recipes that disagree. Filter it with `pipeline` and `platforms`, and add
+`includeRemoved=true` to include soft-deleted claims. The `datahub platform-instance` CLI reads it.
 
 ### Known limitations
 
@@ -290,7 +309,7 @@ is refused, so no client can store a claim that breaks these rules.
   in the consumer's recipe.
 - **Local addresses are not claimed.** A source connecting through `localhost` or a loopback IP
   claims nothing for it, because that address means a different server on every machine. The run
-  report warns about it.
+  report notes it.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
   seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
   consumer on its next run.

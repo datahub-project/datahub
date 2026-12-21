@@ -14,8 +14,8 @@ import javax.annotation.Nullable;
 
 /**
  * Who is on a connection claim, read from its participants. A participant whose instance is the
- * claim's holds it; any other disagrees. Mirrors claimants, disagreeing and _connector_env in the
- * Python claims module.
+ * claim's holds it; any other disagrees. Only the server reads claims this way: clients get what it
+ * decided from the run result and the claims listing.
  */
 public final class ClaimParticipants {
 
