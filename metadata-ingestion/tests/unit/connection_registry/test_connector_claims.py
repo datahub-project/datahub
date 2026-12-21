@@ -14,8 +14,6 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
-from datahub.ingestion.source.snowflake.snowflake_v2 import SnowflakeV2Source
 from datahub.ingestion.connection_registry.claim_report import ConnectionClaimReport
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
@@ -28,6 +26,8 @@ from datahub.ingestion.source.kafka.kafka_connection_claims import (
 )
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.redshift.redshift import RedshiftSource
+from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
+from datahub.ingestion.source.snowflake.snowflake_v2 import SnowflakeV2Source
 from datahub.ingestion.source.sql.athena import AthenaConfig, AthenaSource
 from datahub.ingestion.source.sql.cockroachdb import (
     CockroachDBConfig,

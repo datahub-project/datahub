@@ -475,7 +475,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             self.ctx,
             self.report,
             self._build_connection_claims,
-            "Redshift",
+            "redshift",
             enabled=self.config.claim_platform_instance_connections,
         )
 

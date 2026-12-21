@@ -527,7 +527,7 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                 cluster_metadata,
                 self.report.platform_instance_claims,
             ),
-            "Kafka cluster",
+            "kafka",
             enabled=self.source_config.claim_platform_instance_connections,
         )
         topics = cluster_metadata.topics

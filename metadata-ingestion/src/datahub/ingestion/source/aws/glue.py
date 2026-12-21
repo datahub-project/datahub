@@ -2833,7 +2833,7 @@ class GlueSource(StatefulIngestionSourceBase):
             self.ctx,
             self.report,
             self._build_catalog_claims,
-            "Glue catalog",
+            "glue",
             enabled=self.source_config.claim_platform_instance_connections,
         )
         databases, tables = self.get_all_databases_and_tables()
