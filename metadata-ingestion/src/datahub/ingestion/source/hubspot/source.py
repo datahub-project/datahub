@@ -185,7 +185,7 @@ class HubSpotSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.data_hosting_location = (
                         run.account.data_hosting_location
                     )
-                yield from run.account_container().as_workunits()
+                yield from run.account_workunits()
 
             if config.include_ownership or config.include_users_and_teams:
                 with self.report.new_stage(STAGE_USERS_AND_TEAMS):

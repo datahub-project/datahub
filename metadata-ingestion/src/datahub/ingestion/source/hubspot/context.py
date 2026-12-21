@@ -4,6 +4,7 @@ import requests
 from pydantic import ValidationError
 
 from datahub.emitter.mce_builder import make_domain_urn, make_user_urn
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.subtypes import GenericContainerSubTypes
 from datahub.ingestion.source.hubspot.client import (
@@ -29,7 +30,11 @@ from datahub.ingestion.source.hubspot.models import (
 from datahub.ingestion.source.hubspot.report import HubSpotSourceReport
 from datahub.ingestion.source.hubspot.urns import HubSpotFolderKey, HubSpotUrns
 from datahub.ingestion.source.hubspot.utils import normalise_email
-from datahub.metadata.schema_classes import OwnerClass, OwnershipTypeClass
+from datahub.metadata.schema_classes import (
+    ContainerPropertiesClass,
+    OwnerClass,
+    OwnershipTypeClass,
+)
 from datahub.sdk.container import Container
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
@@ -97,11 +102,12 @@ class HubSpotRunContext:
             self.report_entry(entry, severity, e, context)
             return None
 
-    def account_container(self) -> Container:
-        # Emitted even when the account read failed, so the root of every browse path
-        # survives the run; only its name and properties fall back.
+    def account_workunits(self) -> Iterable[MetadataWorkUnit]:
+        # Emitted even when the account read failed, so stale-entity removal keeps the
+        # root of every browse path; its properties are left out then, so a transient
+        # failure does not replace the stored account name.
         account = self.account
-        return Container(
+        container = Container(
             self.urns.account_key(),
             display_name=(account.portal_name if account else None)
             or DEFAULT_ACCOUNT_NAME,
@@ -110,6 +116,12 @@ class HubSpotRunContext:
             else None,
             subtype=GenericContainerSubTypes.HUBSPOT_ACCOUNT,
         )
+        for workunit in container.as_workunits():
+            if account is None and workunit.get_aspect_of_type(
+                ContainerPropertiesClass
+            ):
+                continue
+            yield workunit
 
     def folder_container(self, folder: HubSpotFolder) -> Container:
         return Container(

@@ -16,6 +16,7 @@ from datahub.ingestion.api.source import SourceCapability
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.hubspot.report import HubSpotSourceReport
 from datahub.ingestion.source.hubspot.source import HubSpotSource
+from datahub.ingestion.source.hubspot.urns import HubSpotUrns
 from datahub.testing import mce_helpers
 from datahub.utilities.lossy_collections import LossyList
 from tests.test_helpers.state_helpers import (
@@ -451,9 +452,16 @@ def test_hubspot_account_container_survives_a_failed_account_read(
         403,
         {"object_pattern": {"allow": ["contacts"]}, "include_workflows": False},
     )
-    emitted = (tmp_path / "hubspot_override.json").read_text()
-    # Children keep their browse path root; only the name falls back.
-    assert '"name": "HubSpot account"' in emitted
+    account_urn = HubSpotUrns(env="PROD").account_key().as_urn()
+    aspects = {
+        record["aspectName"]
+        for record in json.loads((tmp_path / "hubspot_override.json").read_text())
+        if record.get("entityUrn") == account_urn
+    }
+    # The container stays in the run, so stale-entity removal keeps the root of
+    # every browse path, but its stored name and properties are not replaced.
+    assert "subTypes" in aspects
+    assert "containerProperties" not in aspects
 
 
 @pytest.mark.parametrize(
