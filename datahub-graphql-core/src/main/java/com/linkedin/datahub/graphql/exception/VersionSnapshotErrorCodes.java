@@ -6,6 +6,12 @@ import javax.annotation.Nonnull;
 /** The GraphQL error code and message for a refused version snapshot call. */
 public final class VersionSnapshotErrorCodes {
 
+  /** GraphQL error extension holding the {@link VersionSnapshotException.Code} name. */
+  public static final String CODE_EXTENSION = "versionSnapshotCode";
+
+  /** GraphQL error extension saying whether the same call may succeed when retried. */
+  public static final String RETRYABLE_EXTENSION = "retryable";
+
   private VersionSnapshotErrorCodes() {}
 
   /**

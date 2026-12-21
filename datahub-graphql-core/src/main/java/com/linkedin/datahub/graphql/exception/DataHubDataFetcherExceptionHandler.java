@@ -103,8 +103,19 @@ public class DataHubDataFetcherExceptionHandler implements DataFetcherExceptionH
       } else {
         log.warn("Failed to execute: {}", snapshotException.getMessage());
       }
-      return completedResult(
-          VersionSnapshotErrorCodes.messageOf(snapshotException), code, path, sourceLocation);
+      // The snapshot code and retryable flag tell 409s apart, as OpenAPI's error body does.
+      final DataHubGraphQLError error =
+          new DataHubGraphQLError(
+                  VersionSnapshotErrorCodes.messageOf(snapshotException),
+                  path,
+                  sourceLocation,
+                  code)
+              .withExtension(
+                  VersionSnapshotErrorCodes.CODE_EXTENSION, snapshotException.getCode().name())
+              .withExtension(
+                  VersionSnapshotErrorCodes.RETRYABLE_EXTENSION, snapshotException.isRetryable());
+      return CompletableFuture.completedFuture(
+          DataFetcherExceptionHandlerResult.newResult().error(error).build());
     }
 
     // Before the graphql-layer ValidationException branch: that branch would surface this

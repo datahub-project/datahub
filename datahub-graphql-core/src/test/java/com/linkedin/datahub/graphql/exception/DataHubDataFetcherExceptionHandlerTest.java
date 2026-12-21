@@ -943,4 +943,29 @@ public class DataHubDataFetcherExceptionHandlerTest {
       assertEquals(error.getMessage().endsWith("(retryable)"), c[1], error.getMessage());
     }
   }
+
+  @Test
+  public void testHandleVersionSnapshotExceptionPutsCodeAndRetryableInExtensions()
+      throws Exception {
+    Mockito.when(mockParameters.getException())
+        .thenReturn(
+            new VersionSnapshotException(VersionSnapshotException.Code.STALE_LATEST, "moved"));
+
+    final DataHubGraphQLError error =
+        (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+
+    assertEquals(error.getExtensions().get("code"), 409);
+    assertEquals(error.getExtensions().get("versionSnapshotCode"), "STALE_LATEST");
+    assertEquals(error.getExtensions().get("retryable"), true);
+
+    Mockito.when(mockParameters.getException())
+        .thenReturn(
+            new VersionSnapshotException(VersionSnapshotException.Code.LABEL_EXISTS, "taken"));
+
+    final DataHubGraphQLError labelError =
+        (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+
+    assertEquals(labelError.getExtensions().get("versionSnapshotCode"), "LABEL_EXISTS");
+    assertEquals(labelError.getExtensions().get("retryable"), false);
+  }
 }
