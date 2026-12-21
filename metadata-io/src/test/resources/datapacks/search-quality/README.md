@@ -132,8 +132,8 @@ is walked for six pages of 10 across its first three tiers.
 
 The profile does not walk to the deepest page a search can reach. A keyword search pages with
 `from` and `size`, and the engine rejects a page that ends past `index.max_result_window`, which
-DataHub leaves at the engine's default of 10,000: page 1,000 at 10 results a page and page 500 at
-20. A walk that deep needs a flood of 10,000 assets.
+DataHub leaves at the engine's default of 10,000: page 1,000 at 10 results a page, and page 500
+at 20 a page. A walk that deep needs a flood of 10,000 assets.
 
 `name-order` runs the long-tail queries of the core pack under the same template. Each probe lists
 checks that hold for any query, read from the names its results matched on: an exact match comes
