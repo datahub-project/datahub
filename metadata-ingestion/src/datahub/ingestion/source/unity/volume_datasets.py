@@ -167,54 +167,30 @@ def _newer(candidate: VolumeFile, current: Optional[VolumeFile]) -> bool:
     )
 
 
-def _glob_names_uningested_files(spec: PathSpec, name: str) -> bool:
-    """Whether a last segment such as `*.txt` or `*.{txt,log}` names only
-    files the spec skips, by its extension and the include's."""
-    if not lineage_path_is_file(name):
-        return False
-    extension = name.rpartition(".")[2].lower()
-    include_name = spec.include.rstrip("/").rsplit("/", 1)[-1]
-    include_extension = (
-        re.sub(r"\{[^}]+\}", "*", include_name.rpartition(".")[2])
-        if "." in include_name
-        else "*"
-    )
-    if not is_glob_path(extension):
-        file_type = spec.resolve_format_extension(name).lstrip(".")
-        return file_type not in spec.file_types or not fnmatch.fnmatchcase(
-            extension, include_extension
-        )
-    braces = re.fullmatch(r"\{([^{}]*)\}", extension)
-    alternatives = braces.group(1).split(",") if braces else [extension]
-    return not any(
-        fnmatch.fnmatchcase(file_type, alternative)
-        and fnmatch.fnmatchcase(file_type, include_extension)
-        for file_type in spec.file_types
-        for alternative in alternatives
-    )
-
-
 def glob_table_path(spec: PathSpec, path: str) -> Optional[str]:
-    """The table a glob read covers: that of the folder above its first glob
-    segment, which must sit at or below the table folder. A glob naming only
-    files the spec does not ingest (`*.txt`) covers none."""
+    """The table a glob read covers, never one that may not exist. A glob
+    naming files (`*.parquet`) counts when the spec would ingest a file of that
+    literal name, as a wildcard in a pattern matches one in the path; any other
+    glob covers the folder above its first glob segment. Either way the table
+    must sit above the glob."""
     parts = path.split("/")
     first_glob = next(
         (i for i, part in enumerate(parts) if is_glob_path(part)), len(parts)
     )
-    if _glob_names_uningested_files(spec, parts[-1]):
-        return None
-    folder = "/".join(parts[:first_glob])
-    # Written as read, the glob's own folders still meet excludes and the
-    # hidden-folder rule: a wildcard in a pattern matches one in the path.
-    globbed_folder = "/".join(parts[:-1] if lineage_path_is_file(parts[-1]) else parts)
-    if (
-        not spec_may_hold(spec, folder)
-        or spec_skips_folder(spec, folder)
-        or spec_skips_folder(spec, globbed_folder)
-    ):
-        return None
-    table_path = spec.fold_dir_to_table(folder).table_path
+    table_path: Optional[str] = None
+    if lineage_path_is_file(parts[-1]):
+        if spec.allowed(path):
+            table_path = spec.extract_table_name_and_path(path)[1]
+    else:
+        folder = "/".join(parts[:first_glob])
+        if (
+            spec_may_hold(spec, folder)
+            and not spec_skips_folder(spec, folder)
+            # Written as read, the glob's own folders still meet excludes and
+            # the hidden-folder rule.
+            and not spec_skips_folder(spec, path)
+        ):
+            table_path = spec.fold_dir_to_table(folder).table_path
     if table_path is None or len(table_path.split("/")) > first_glob:
         return None
     return table_path

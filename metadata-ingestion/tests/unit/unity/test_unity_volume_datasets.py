@@ -645,15 +645,22 @@ _RECURSIVE_SPEC_FILES = {
             f"{ROOT}/raw/orders",
         ),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.*", f"{ROOT}/raw/orders"),
-        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.[pP]arquet", f"{ROOT}/raw/orders"),
         # Names files the spec does not ingest.
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.tx?", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.{{txt,log}}", None),
         (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*/*.c[s]v", None),
         (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.txt", None),
         (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/year=*/*.csv", None),
-        (_RECURSIVE_SPEC_FILES, f"{ROOT}/raw/orders/*/*.parquet", f"{ROOT}/raw/orders"),
-        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*/*.parquet", f"{ROOT}/raw/orders"),
+        # PathSpec makes each file under `{table}/**/*.parquet` its own table,
+        # so a glob over them names no one dataset.
+        (_RECURSIVE_SPEC_FILES, f"{ROOT}/raw/orders/*/*.parquet", None),
+        # A file glob counts only as a file name the spec would ingest; a
+        # read it cannot place (wrong depth, a pattern the include does not
+        # spell out) gets no upstream rather than a guessed one.
+        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*/*.parquet", None),
+        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*.parquet", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.[pP]arquet", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/_*.parquet", None),
         (
             {**_RECURSIVE_SPEC, "exclude": [f"{ROOT}/raw/*/tmp_*/**"]},
             f"{ROOT}/raw/orders/tmp_*/x.parquet",
