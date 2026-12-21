@@ -82,6 +82,7 @@ import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
+import com.linkedin.metadata.entity.versioning.validation.SnapshotHeldPropertyDeleteValidator;
 import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
@@ -611,6 +612,28 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(ALL)
                             .aspectName(SNAPSHOT_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator snapshotHeldPropertyDeleteValidator(
+      @Value("${featureFlags.entitySnapshotting:false}") final boolean entitySnapshotting) {
+    return new SnapshotHeldPropertyDeleteValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(SnapshotHeldPropertyDeleteValidator.class.getName())
+                .enabled(entitySnapshotting)
+                .supportedOperations(List.of(DELETE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+                            .aspectName(STRUCTURED_PROPERTY_KEY_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+                            .aspectName(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)
                             .build()))
                 .build());
   }
