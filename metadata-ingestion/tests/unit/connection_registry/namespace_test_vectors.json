@@ -1509,5 +1509,110 @@
         "outcome": "miss"
       }
     }
-  ]
+  ],
+  "snapshotParsing": {
+    "_comment": "One GMS /platform-instances/snapshot body and what the Python and Java parsers must make of it. Each entry names its connection by namespace; the tests replace it with the connection id the server sends as key. Unknown fields are ignored; an entry without a platform is skipped.",
+    "snapshot": {
+      "normalizerVersion": 1,
+      "complete": true,
+      "entries": [
+        {
+          "namespace": "postgres://pg.internal:5432",
+          "platform": "postgres",
+          "instance": "pg_core",
+          "env": "DEV",
+          "state": "ACTIVE",
+          "normalizerVersion": null,
+          "futureField": 1
+        },
+        {
+          "namespace": "mysql://db.internal:3306",
+          "platform": "mysql",
+          "instance": null,
+          "env": null,
+          "state": "ACTIVE"
+        },
+        {
+          "namespace": "mssql://sql.internal:1433",
+          "platform": "mssql",
+          "instance": "sql_a",
+          "env": "PROD",
+          "state": "ACTIVE",
+          "conflicts": [
+            {
+              "pipeline": "recipe_b",
+              "instance": "sql_b"
+            }
+          ]
+        },
+        {
+          "namespace": "arn:aws:glue:us-east-1:123456789012",
+          "platform": "glue",
+          "instance": "glue_east",
+          "env": null,
+          "state": "ACTIVE"
+        },
+        {
+          "key": "missing-platform",
+          "instance": "ignored"
+        }
+      ],
+      "conflicted": [
+        {
+          "namespace": "kafka://broker.internal:9092",
+          "platform": "kafka",
+          "instance": "kafka_a",
+          "claimedBy": [
+            "recipe_a"
+          ],
+          "conflicts": [
+            {
+              "pipeline": "recipe_b",
+              "instance": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect": [
+      {
+        "namespace": "postgres://pg.internal:5432",
+        "resolves": true,
+        "instance": "pg_core",
+        "env": "DEV",
+        "disputed": false
+      },
+      {
+        "namespace": "mysql://db.internal:3306",
+        "resolves": true,
+        "instance": null,
+        "env": null,
+        "disputed": false
+      },
+      {
+        "namespace": "mssql://sql.internal:1433",
+        "resolves": true,
+        "instance": "sql_a",
+        "env": "PROD",
+        "disputed": true
+      },
+      {
+        "namespace": "arn:aws:glue:us-east-1:123456789012",
+        "resolves": true,
+        "instance": "glue_east",
+        "env": null,
+        "disputed": false
+      },
+      {
+        "namespace": "kafka://broker.internal:9092",
+        "resolves": false,
+        "conflicted": true
+      },
+      {
+        "namespace": "snowflake://my_account",
+        "resolves": false,
+        "conflicted": false
+      }
+    ]
+  }
 }
