@@ -592,7 +592,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
     def _ingest_page(
         self, site: SharePointSite, page: SharePointPage
     ) -> Iterable[MetadataWorkUnit]:
-        html = self.client.get_page_html(site.id, page.id)
+        html = self.client.get_page_html(site.id, page.id) if page.has_canvas else ""
         text = _strip_html(html) if html else page.title
         self.report.report_text_extracted(len(text))
 

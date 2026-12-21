@@ -3,7 +3,7 @@ import re
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Callable, Dict, Generator, Iterable, List, Optional
+from typing import Callable, Dict, Generator, Iterable, List, Optional, Set
 from urllib.parse import urlparse
 
 import msal
@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
 GRAPH_API_SCOPE = "https://graph.microsoft.com/.default"
 _PAGE_SIZE = 200
+_SITE_SELECT = "id,name,displayName,webUrl,siteCollection"
 _REQUEST_TIMEOUT_SECONDS = 60
 _DOWNLOAD_TIMEOUT_SECONDS = 120
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
@@ -32,7 +33,9 @@ _MIN_BACKOFF_SECONDS = 1.0
 # Pre-authorised download URLs expire after about an hour; these statuses mean
 # the URL is no longer valid, so the item's content endpoint is used instead.
 _EXPIRED_DOWNLOAD_STATUS_CODES = frozenset([401, 403, 404])
-_NO_CANVAS_STATUS_CODES = frozenset([400, 404])
+_SITE_PAGE_ODATA_TYPE = "#microsoft.graph.sitePage"
+# Page layouts that link elsewhere and have no canvas to read.
+_NO_CANVAS_PAGE_LAYOUTS = frozenset(["newsLink", "videoNewsLink"])
 _PEM_CERTIFICATE_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )
@@ -164,6 +167,7 @@ class SharePointPage(BaseModel):
     last_modified: datetime
     created: datetime
     content_html: str = ""
+    has_canvas: bool = True
 
     @field_validator("last_modified", "created", mode="before")
     @classmethod
@@ -175,6 +179,14 @@ class SharePointPage(BaseModel):
 
     @classmethod
     def from_graph(cls, data: Dict) -> "SharePointPage":
+        # The pages collection holds baseSitePage items; only a sitePage has a
+        # canvas. Graph annotates derived types with @odata.type, and a page
+        # without the annotation is the collection's default, a sitePage.
+        odata_type = data.get("@odata.type", _SITE_PAGE_ODATA_TYPE)
+        has_canvas = (
+            odata_type == _SITE_PAGE_ODATA_TYPE
+            and data.get("pageLayout") not in _NO_CANVAS_PAGE_LAYOUTS
+        )
         return cls.model_validate(
             {
                 "id": data["id"],
@@ -185,6 +197,7 @@ class SharePointPage(BaseModel):
                 ),
                 "created": data.get("createdDateTime", "1970-01-01T00:00:00Z"),
                 "content_html": "",
+                "has_canvas": has_canvas,
             }
         )
 
@@ -234,10 +247,10 @@ def _certificate_for_key(pem: bytes, password: Optional[str]) -> str:
             "The PEM file at certificate_path has no certificate block; it must "
             "hold both the private key and its certificate.",
         )
+    # cryptography rejects a password for an unencrypted key, as MSAL does.
+    key_password = password.encode() if password and b"ENCRYPTED" in pem else None
     try:
-        key = load_pem_private_key(
-            pem, password=password.encode() if password else None
-        )
+        key = load_pem_private_key(pem, password=key_password)
     except (ValueError, TypeError):
         return certificates[0]
     key_public = key.public_key()
@@ -452,13 +465,24 @@ class SharePointClient:
         # /sites?search= is ranked and not exhaustive, so sites it leaves out would
         # look deleted to stale-entity removal. serverRelativeUrl is not a site
         # property; from_graph derives the path from webUrl.
-        for raw in self._paginate(
-            "/sites/getAllSites",
-            **{"$select": "id,name,displayName,webUrl,siteCollection"},
-        ):
+        seen: Set[str] = set()
+        pending: List[SharePointSite] = []
+        for raw in self._paginate("/sites/getAllSites", **{"$select": _SITE_SELECT}):
             site = SharePointSite.from_graph(raw)
             if urlparse(site.web_url).hostname == self._hostname.lower():
-                yield site
+                pending.append(site)
+        # getAllSites may list only site collections; subsites are read from each
+        # site so stale-entity removal does not treat them as deleted.
+        while pending:
+            site = pending.pop()
+            if site.id in seen:
+                continue
+            seen.add(site.id)
+            yield site
+            for raw in self._paginate(
+                f"/sites/{site.id}/sites", **{"$select": _SITE_SELECT}
+            ):
+                pending.append(SharePointSite.from_graph(raw))
 
     def get_site(self, path: str) -> SharePointSite:
         """Return the site at ``path`` (e.g. '/sites/Engineering') under the hostname."""
@@ -561,27 +585,23 @@ class SharePointClient:
         """Yield SharePoint modern pages for the given site."""
         for raw in self._paginate(
             f"/sites/{site_id}/pages",
-            **{"$select": "id,title,name,webUrl,lastModifiedDateTime,createdDateTime"},
+            **{
+                "$select": "id,title,name,webUrl,pageLayout,lastModifiedDateTime,createdDateTime"
+            },
         ):
             yield SharePointPage.from_graph(raw)
 
     def get_page_html(self, site_id: str, page_id: str) -> str:
         """Return the HTML of a SharePoint page's canvas web parts.
 
-        Returns "" for a page that has no canvas (news links and other page types
-        that are not a sitePage answer 400 or 404), and raises SharePointClientError
-        for any other error: returning "" then would overwrite the page's stored
-        text with its title.
+        Call it only for a page whose ``has_canvas`` is true. Raises
+        SharePointClientError on any error: returning "" would overwrite the
+        page's stored text and embeddings with its title.
         """
-        try:
-            data = self._get(
-                f"/sites/{site_id}/pages/{page_id}/microsoft.graph.sitePage",
-                **{"$expand": "canvasLayout"},
-            )
-        except SharePointClientError as exc:
-            if exc.status_code in _NO_CANVAS_STATUS_CODES:
-                return ""
-            raise
+        data = self._get(
+            f"/sites/{site_id}/pages/{page_id}/microsoft.graph.sitePage",
+            **{"$expand": "canvasLayout"},
+        )
 
         html_parts: List[str] = []
         canvas = data.get("canvasLayout", {})

@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -288,8 +288,9 @@ def test_list_sites_filters_by_hostname(client: SharePointClient) -> None:
     assert sites[0].name == "Engineering"
     assert sites[0].path == "/sites/Engineering"
     # getAllSites enumerates every site; the ranked search endpoint omits some.
-    assert paginate.call_args.args[0] == "/sites/getAllSites"
-    assert "serverRelativeUrl" not in paginate.call_args.kwargs["$select"]
+    first_call = paginate.call_args_list[0]
+    assert first_call.args[0] == "/sites/getAllSites"
+    assert "serverRelativeUrl" not in first_call.kwargs["$select"]
 
 
 def test_list_sites_raises_when_search_fails(client: SharePointClient) -> None:
@@ -654,10 +655,90 @@ def test_expired_download_url_falls_back_to_content_endpoint(
     assert session_get.call_args.args[0].endswith("/items/item-1/content")
 
 
-def test_get_page_html_returns_empty_for_page_without_canvas(
+def test_get_page_html_raises_on_bad_request(client: SharePointClient) -> None:
+    # A 400 can come from a real site page whose canvas fails to expand; treating
+    # it as "no canvas" would replace the page's text with its title.
+    with (
+        patch.object(
+            client, "_get", side_effect=SharePointClientError(400, "Bad request")
+        ),
+        pytest.raises(SharePointClientError),
+    ):
+        client.get_page_html("site-1", "page-1")
+
+
+def test_page_without_canvas_detected_from_listing() -> None:
+    base = {"id": "p", "title": "T", "webUrl": "https://h/p"}
+    assert SharePointPage.from_graph(base).has_canvas
+    assert SharePointPage.from_graph(
+        {**base, "@odata.type": "#microsoft.graph.sitePage", "pageLayout": "article"}
+    ).has_canvas
+    assert not SharePointPage.from_graph({**base, "pageLayout": "newsLink"}).has_canvas
+    assert not SharePointPage.from_graph(
+        {**base, "@odata.type": "#microsoft.graph.someOtherPage"}
+    ).has_canvas
+
+
+def test_list_sites_includes_subsites(client: SharePointClient) -> None:
+    def site(site_id: str, path: str) -> Dict[str, str]:
+        return {
+            "id": site_id,
+            "name": site_id,
+            "webUrl": f"https://myorg.sharepoint.com{path}",
+        }
+
+    pages = {
+        "/sites/getAllSites": [
+            site("root", "/sites/Eng"),
+            {**site("other", "/sites/X"), "webUrl": "https://other.sharepoint.com/x"},
+        ],
+        "/sites/root/sites": [site("sub", "/sites/Eng/Team")],
+        "/sites/sub/sites": [site("root", "/sites/Eng")],
+    }
+    with patch.object(
+        client, "_paginate", side_effect=lambda path, **_: iter(pages.get(path, []))
+    ):
+        paths = sorted(s.path for s in client.list_sites())
+
+    assert paths == ["/sites/Eng", "/sites/Eng/Team"]
+
+
+def test_list_sites_raises_when_subsite_listing_fails(
     client: SharePointClient,
 ) -> None:
-    with patch.object(
-        client, "_get", side_effect=SharePointClientError(404, "Not a sitePage")
+    root = {
+        "id": "root",
+        "name": "Eng",
+        "webUrl": "https://myorg.sharepoint.com/sites/Eng",
+    }
+
+    def paginate(path: str, **_: str) -> Iterable[Dict[str, str]]:
+        if path == "/sites/getAllSites":
+            return iter([root])
+        raise SharePointClientError(403, "Forbidden")
+
+    with (
+        patch.object(client, "_paginate", side_effect=paginate),
+        pytest.raises(SharePointClientError),
     ):
-        assert client.get_page_html("site-1", "page-1") == ""
+        list(client.list_sites())
+
+
+def test_chain_matching_ignores_password_for_unencrypted_key(tmp_path: Path) -> None:
+    key_pem, leaf = _key_and_cert("app")
+    _, ca = _key_and_cert("ca")
+    pem = tmp_path / "chain.pem"
+    pem.write_bytes(key_pem + ca + leaf)
+    auth = SharePointAuthConfig.model_validate(
+        {
+            "tenant_id": "t",
+            "client_id": "c",
+            "certificate_path": str(pem),
+            "certificate_password": "unused",
+        }
+    )
+    with patch("msal.ConfidentialClientApplication") as app:
+        SharePointClient(auth=auth, hostname="h")._build_msal_app()
+
+    credential = app.call_args.kwargs["client_credential"]
+    assert credential["public_certificate"].strip() == leaf.decode().strip()

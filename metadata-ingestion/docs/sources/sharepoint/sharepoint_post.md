@@ -89,7 +89,7 @@ Module behavior is constrained by the Microsoft Graph API, SharePoint permission
 - **Large files**: Schema inference downloads files into memory. Very large files may cause memory pressure; consider setting `max_files` to limit scope.
 - **SharePoint Server (on-premises)**: Not supported. Only SharePoint Online (Microsoft 365) via the Graph API is supported.
 - **Graph API rate limits**: The connector retries HTTP 429, 502, 503 and 504 with backoff (honouring `Retry-After`) and refreshes the token once on 401, but sustained high-volume ingestion may hit tenant-level throttling.
-- **Canvas-only pages**: The `get_page_html` endpoint requires the SharePoint Pages API (available in most tenants). A page with no canvas (for example a news link page) is ingested with its title as its text; any other error reading a page is reported as a failure.
+- **Canvas-only pages**: The `get_page_html` endpoint requires the SharePoint Pages API (available in most tenants). A page with no canvas (a news link, or another page type that is not a site page) is ingested with its title as its text; an error reading a site page's canvas is reported as a failure.
 
 ### Troubleshooting
 

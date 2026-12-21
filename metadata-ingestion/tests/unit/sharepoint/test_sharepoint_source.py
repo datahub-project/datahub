@@ -986,3 +986,19 @@ def test_document_file_without_download_url_is_still_ingested(
     assert {wu.get_urn() for wu in workunits} == {
         "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-a"
     }
+
+
+def test_page_without_canvas_skips_canvas_fetch(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=True, ingest_files=False), ctx
+    )
+    page = _make_page()
+    page.has_canvas = False
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.return_value = iter([page])
+
+    workunits = list(source.get_workunits_internal())
+
+    client.get_page_html.assert_not_called()
+    assert source.report.pages_processed == 1
+    assert workunits
