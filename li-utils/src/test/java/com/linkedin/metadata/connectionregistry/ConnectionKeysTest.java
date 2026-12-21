@@ -9,7 +9,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.testng.annotations.Test;
 
@@ -57,6 +59,26 @@ public class ConnectionKeysTest {
           textOrNull(vector, "expected"),
           vector.toString());
     }
+  }
+
+  @Test
+  public void testTheJavaNormalizerMatchesThePythonOneOnTheGeneratedCorpus() throws IOException {
+    // Written by metadata-ingestion/tests/unit/connection_registry/normalizer_corpus.py from
+    // the Python normalizer's output, so any input where the two disagree fails here.
+    JsonNode corpus =
+        readJson(
+            Path.of("../metadata-ingestion/tests/unit/connection_registry/normalizer_corpus.json"));
+    List<String> mismatches = new ArrayList<>();
+    for (JsonNode vector : corpus) {
+      String actual =
+          ConnectionKeys.normalizeNamespace(
+              vector.get("input").asText(), textOrNull(vector, "platform"));
+      String expected = textOrNull(vector, "expected");
+      if (!java.util.Objects.equals(actual, expected)) {
+        mismatches.add(vector + " -> java " + actual);
+      }
+    }
+    assertTrue(mismatches.isEmpty(), mismatches.size() + " mismatches: " + mismatches);
   }
 
   @Test
