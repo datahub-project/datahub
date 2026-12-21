@@ -7,8 +7,10 @@ import pytest
 
 from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.sql_parsing_common import QueryType
 from datahub.sql_parsing.sqlglot_lineage import (
     _CLICKHOUSE_DICTIONARY_FUNCTIONS,
+    create_lineage_sql_parsed_result,
     sqlglot_lineage,
 )
 from datahub.testing.check_sql_parser_result import assert_sql_result
@@ -3210,6 +3212,48 @@ def test_snowflake_copy_into_from_stage_select() -> None:
         default_schema="schema",
         expected_file=RESOURCE_DIR / "test_snowflake_copy_into_from_stage_select.json",
     )
+
+
+def test_snowflake_copy_into_from_bare_stage_select() -> None:
+    # A stage with no path used to crash the compiled sqlglot[c] build in qualify.
+    assert_sql_result(
+        "COPY INTO t FROM (SELECT $1 FROM @stg)",
+        dialect="snowflake",
+        default_db="db",
+        default_schema="schema",
+        expected_file=RESOURCE_DIR
+        / "test_snowflake_copy_into_from_bare_stage_select.json",
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected_out"),
+    [
+        ("INSERT INTO t SELECT $1 FROM @stg", "db.schema.t"),
+        ("COPY INTO IDENTIFIER('db.s.t') FROM (SELECT $1 FROM @stg)", "db.s.t"),
+        ('COPY INTO t FROM (SELECT $1 FROM @"my stg")', "db.schema.t"),
+        (
+            "WITH x AS (SELECT $1 FROM @stg) INSERT INTO t SELECT * FROM x",
+            "db.schema.t",
+        ),
+        # Control: a stage with a path never hit the crash.
+        ("COPY INTO t FROM (SELECT $1 FROM @stg/p)", "db.schema.t"),
+    ],
+)
+def test_snowflake_bare_stage_source_is_a_write(sql: str, expected_out: str) -> None:
+    result = create_lineage_sql_parsed_result(
+        query=sql,
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        default_db="db",
+        default_schema="schema",
+    )
+
+    assert result.debug_info.error is None
+    assert result.query_type == QueryType.INSERT
+    assert result.in_tables == []
+    assert result.out_tables == [DatasetUrn("snowflake", expected_out, "PROD").urn()]
 
 
 def test_snowflake_copy_unload_to_stage() -> None:
