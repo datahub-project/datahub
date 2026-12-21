@@ -3,7 +3,7 @@ import re
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Callable, Dict, Generator, Iterable, List, Optional, Set
+from typing import Callable, Dict, Generator, Iterable, List, Optional
 from urllib.parse import urlparse
 
 import msal
@@ -19,6 +19,11 @@ logger = logging.getLogger(__name__)
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
 GRAPH_API_SCOPE = "https://graph.microsoft.com/.default"
 _PAGE_SIZE = 200
+# PKCS#8 and traditional OpenSSL markers of a passphrase-protected key.
+_ENCRYPTED_KEY_MARKERS = (
+    b"-----BEGIN ENCRYPTED PRIVATE KEY-----",
+    b"Proc-Type: 4,ENCRYPTED",
+)
 _SITE_SELECT = "id,name,displayName,webUrl,siteCollection"
 _REQUEST_TIMEOUT_SECONDS = 60
 _DOWNLOAD_TIMEOUT_SECONDS = 120
@@ -238,6 +243,12 @@ def _retry_delay(response: requests.Response, attempt: int) -> float:
     return min(max(delay, _MIN_BACKOFF_SECONDS), _MAX_BACKOFF_SECONDS)
 
 
+def _is_encrypted_pem(pem: bytes) -> bool:
+    # Match the key block's own markers: a certificate subject or a "Bag
+    # Attributes" line may contain the word ENCRYPTED.
+    return any(marker in pem for marker in _ENCRYPTED_KEY_MARKERS)
+
+
 def _certificate_for_key(pem: bytes, password: Optional[str]) -> str:
     """Return the PEM certificate in ``pem`` that matches its private key.
 
@@ -253,7 +264,7 @@ def _certificate_for_key(pem: bytes, password: Optional[str]) -> str:
             "hold both the private key and its certificate.",
         )
     # cryptography rejects a password for an unencrypted key, as MSAL does.
-    key_password = password.encode() if password and b"ENCRYPTED" in pem else None
+    key_password = password.encode() if password and _is_encrypted_pem(pem) else None
     try:
         key = load_pem_private_key(pem, password=key_password)
     except (ValueError, TypeError):
@@ -327,7 +338,7 @@ class SharePointClient:
             }
             # MSAL loads the key with the passphrase whenever one is given, which
             # fails for an unencrypted key.
-            if password and "ENCRYPTED" in pem:
+            if password and _is_encrypted_pem(cert_data):
                 credential["passphrase"] = password
         else:
             credential = {"private_key_pfx_path": self._auth.certificate_path}
@@ -449,9 +460,19 @@ class SharePointClient:
         finally:
             response.close()
 
-    def _paginate(self, path: str, **params: str) -> Generator[Dict, None, None]:
-        """Yield every item from a paginated Graph API list endpoint."""
-        params.setdefault("$top", str(_PAGE_SIZE))
+    def _paginate(
+        self,
+        path: str,
+        params: Optional[Dict[str, str]] = None,
+        page_size: Optional[int] = _PAGE_SIZE,
+    ) -> Generator[Dict, None, None]:
+        """Yield every item from a paginated Graph API list endpoint.
+
+        ``page_size=None`` sends no $top, for endpoints that do not document it.
+        """
+        params = dict(params or {})
+        if page_size is not None:
+            params.setdefault("$top", str(page_size))
         data = self._get(path, **params)
         yield from data.get("value", [])
 
@@ -463,33 +484,37 @@ class SharePointClient:
             next_link = data.get("@odata.nextLink")
 
     def list_sites(self) -> Iterable[SharePointSite]:
-        """Yield all SharePoint sites under the configured hostname.
+        """Yield the sites getAllSites lists under the configured hostname.
 
-        Raises SharePointClientError when the listing fails, so the caller can
-        report it as incomplete rather than ingest a subset.
+        getAllSites may list only site collections; read subsites with
+        ``list_subsites``. Raises SharePointClientError when the listing fails,
+        so the caller can report it as incomplete rather than ingest a subset.
         """
         # getAllSites enumerates every site the app can read. The search-based
         # /sites?search= is ranked and not exhaustive, so sites it leaves out would
         # look deleted to stale-entity removal. serverRelativeUrl is not a site
         # property; from_graph derives the path from webUrl.
-        seen: Set[str] = set()
-        pending: List[SharePointSite] = []
-        for raw in self._paginate("/sites/getAllSites", **{"$select": _SITE_SELECT}):
+        yield from self._sites_on_hostname(
+            self._paginate("/sites/getAllSites", params={"$select": _SITE_SELECT})
+        )
+
+    def list_subsites(self, site_id: str) -> Iterable[SharePointSite]:
+        """Yield the direct subsites of a site under the configured hostname."""
+        # $top is not documented for this endpoint, so Graph picks the page size.
+        yield from self._sites_on_hostname(
+            self._paginate(
+                f"/sites/{site_id}/sites",
+                page_size=None,
+                params={"$select": _SITE_SELECT},
+            )
+        )
+
+    def _sites_on_hostname(self, raw_sites: Iterable[Dict]) -> Iterable[SharePointSite]:
+        hostname = self._hostname.lower()
+        for raw in raw_sites:
             site = SharePointSite.from_graph(raw)
-            if urlparse(site.web_url).hostname == self._hostname.lower():
-                pending.append(site)
-        # getAllSites may list only site collections; subsites are read from each
-        # site so stale-entity removal does not treat them as deleted.
-        while pending:
-            site = pending.pop()
-            if site.id in seen:
-                continue
-            seen.add(site.id)
-            yield site
-            for raw in self._paginate(
-                f"/sites/{site.id}/sites", **{"$select": _SITE_SELECT}
-            ):
-                pending.append(SharePointSite.from_graph(raw))
+            if urlparse(site.web_url).hostname == hostname:
+                yield site
 
     def get_site(self, path: str) -> SharePointSite:
         """Return the site at ``path`` (e.g. '/sites/Engineering') under the hostname."""
@@ -504,7 +529,7 @@ class SharePointClient:
         """Yield immediate children of the drive root."""
         for raw in self._paginate(
             f"/sites/{site_id}/drives/{drive_id}/root/children",
-            **{
+            params={
                 "$select": "id,name,webUrl,size,lastModifiedDateTime,createdDateTime,file,folder,parentReference,@microsoft.graph.downloadUrl"
             },
         ):
@@ -516,7 +541,7 @@ class SharePointClient:
         """Yield immediate children of a specific folder."""
         for raw in self._paginate(
             f"/drives/{drive_id}/items/{item_id}/children",
-            **{
+            params={
                 "$select": "id,name,webUrl,size,lastModifiedDateTime,createdDateTime,file,folder,parentReference,@microsoft.graph.downloadUrl"
             },
         ):
@@ -592,7 +617,7 @@ class SharePointClient:
         """Yield SharePoint modern pages for the given site."""
         for raw in self._paginate(
             f"/sites/{site_id}/pages",
-            **{
+            params={
                 "$select": "id,title,name,webUrl,pageLayout,lastModifiedDateTime,createdDateTime"
             },
         ):

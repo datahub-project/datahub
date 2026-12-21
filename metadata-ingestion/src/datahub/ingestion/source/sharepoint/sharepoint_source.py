@@ -2,7 +2,8 @@ import io
 import logging
 import re
 import time
-from typing import Iterable, List, Optional
+from collections import deque
+from typing import Deque, Iterable, List, Optional, Set
 
 from unstructured.partition.auto import partition  # type: ignore[import]
 from unstructured.partition.common import (  # type: ignore[import]
@@ -83,10 +84,17 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 _SITE_DISCOVERY_FAILED_TITLE = "SharePoint sites could not be listed"
 _SITE_DISCOVERY_FAILED_MESSAGE = (
-    "The Graph site search failed, so no site was read and nothing is removed as "
-    "stale. Check that the app has Sites.Read.All, or list the sites in site_paths."
+    "The Graph site listing failed, so sites after the failure were not read and "
+    "nothing is removed as stale. Check that the app has Sites.Read.All, or list "
+    "the sites in site_paths."
 )
 
+_SUBSITES_UNLISTED_TITLE = "SharePoint subsites could not be listed"
+_SUBSITES_UNLISTED_MESSAGE = (
+    "The subsites of a site could not be listed, so they were not read and "
+    "nothing is removed as stale. Other sites are still read."
+)
+_PERSONAL_SITE_PREFIX = "/personal/"
 _SITE_UNREADABLE_TITLE = "Configured SharePoint site could not be read"
 _SITE_UNREADABLE_MESSAGE = (
     "A site in site_paths could not be read. Check the path and that the app has "
@@ -279,8 +287,14 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 )
 
     def _iter_discovered_sites(self) -> Iterable[SharePointSite]:
+        seen: Set[str] = set()
+        pending: Deque[SharePointSite] = deque()
         try:
-            yield from self.client.list_sites()
+            for site in self.client.list_sites():
+                if site.id not in seen:
+                    seen.add(site.id)
+                    pending.append(site)
+                    yield site
         except SharePointClientError as exc:
             self.report.failure(
                 title=_SITE_DISCOVERY_FAILED_TITLE,
@@ -288,6 +302,33 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 context=self.config.site.hostname,
                 exc=exc,
             )
+        # getAllSites may list only site collections; subsites are read from each
+        # site so stale-entity removal does not treat them as deleted. One site's
+        # failure must not stop the walk of the others.
+        while pending:
+            parent = pending.popleft()
+            if self._is_skipped_personal_site(parent):
+                continue
+            try:
+                subsites = list(self.client.list_subsites(parent.id))
+            except SharePointClientError as exc:
+                self.report.failure(
+                    title=_SUBSITES_UNLISTED_TITLE,
+                    message=_SUBSITES_UNLISTED_MESSAGE,
+                    context=parent.path,
+                    exc=exc,
+                )
+                continue
+            for site in subsites:
+                if site.id not in seen:
+                    seen.add(site.id)
+                    pending.append(site)
+                    yield site
+
+    def _is_skipped_personal_site(self, site: SharePointSite) -> bool:
+        return self.config.site.skip_personal_sites and site.path.lower().startswith(
+            _PERSONAL_SITE_PREFIX
+        )
 
     def _iter_sites(self) -> Iterable[SharePointSite]:
         # Listed once per run: mode 'both' walks the sites twice, and a second
@@ -304,9 +345,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
     def _iter_allowed_sites(self) -> Iterable[SharePointSite]:
         for site in self._iter_sites():
             self.report.report_site_scanned()
-            if self.config.site.skip_personal_sites and site.path.lower().startswith(
-                "/personal/"
-            ):
+            if self._is_skipped_personal_site(site):
                 logger.debug(
                     f"Site '{site.path}' is a personal OneDrive site; "
                     "skipping (set skip_personal_sites: false to include)."

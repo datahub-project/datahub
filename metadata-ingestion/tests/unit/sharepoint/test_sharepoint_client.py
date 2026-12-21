@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -288,9 +288,9 @@ def test_list_sites_filters_by_hostname(client: SharePointClient) -> None:
     assert sites[0].name == "Engineering"
     assert sites[0].path == "/sites/Engineering"
     # getAllSites enumerates every site; the ranked search endpoint omits some.
-    first_call = paginate.call_args_list[0]
-    assert first_call.args[0] == "/sites/getAllSites"
-    assert "serverRelativeUrl" not in first_call.kwargs["$select"]
+    paginate.assert_called_once()
+    assert paginate.call_args.args[0] == "/sites/getAllSites"
+    assert "serverRelativeUrl" not in paginate.call_args.kwargs["params"]["$select"]
 
 
 def test_list_sites_raises_when_search_fails(client: SharePointClient) -> None:
@@ -594,7 +594,10 @@ def test_pem_chain_uses_certificate_matching_key(tmp_path: Path) -> None:
 def test_unencrypted_pem_ignores_password(tmp_path: Path) -> None:
     key_pem, cert = _key_and_cert("app")
     pem = tmp_path / "app.pem"
-    pem.write_bytes(key_pem + cert)
+    # The word alone, outside the key block's markers, is not an encrypted key.
+    pem.write_bytes(
+        b"Bag Attributes\n    friendlyName: ENCRYPTED-app\n" + key_pem + cert
+    )
     auth = SharePointAuthConfig.model_validate(
         {
             "tenant_id": "t",
@@ -682,49 +685,33 @@ def test_page_without_canvas_detected_from_listing() -> None:
     ).has_canvas
 
 
-def test_list_sites_includes_subsites(client: SharePointClient) -> None:
-    def site(site_id: str, path: str) -> Dict[str, str]:
-        return {
-            "id": site_id,
-            "name": site_id,
-            "webUrl": f"https://myorg.sharepoint.com{path}",
-        }
-
-    pages = {
-        "/sites/getAllSites": [
-            site("root", "/sites/Eng"),
-            {**site("other", "/sites/X"), "webUrl": "https://other.sharepoint.com/x"},
-        ],
-        "/sites/root/sites": [site("sub", "/sites/Eng/Team")],
-        "/sites/sub/sites": [site("root", "/sites/Eng")],
-    }
-    with patch.object(
-        client, "_paginate", side_effect=lambda path, **_: iter(pages.get(path, []))
-    ):
-        paths = sorted(s.path for s in client.list_sites())
-
-    assert paths == ["/sites/Eng", "/sites/Eng/Team"]
-
-
-def test_list_sites_raises_when_subsite_listing_fails(
+def test_list_subsites_filters_by_hostname_without_page_size(
     client: SharePointClient,
 ) -> None:
-    root = {
-        "id": "root",
-        "name": "Eng",
-        "webUrl": "https://myorg.sharepoint.com/sites/Eng",
-    }
+    subsites_raw = [
+        {
+            "id": "sub",
+            "name": "Team",
+            "webUrl": "https://myorg.sharepoint.com/sites/Eng/Team",
+        },
+        {"id": "ext", "name": "X", "webUrl": "https://other.sharepoint.com/sites/X"},
+    ]
+    with patch.object(client, "_paginate", return_value=iter(subsites_raw)) as paginate:
+        sites = list(client.list_subsites("root"))
 
-    def paginate(path: str, **_: str) -> Iterable[Dict[str, str]]:
-        if path == "/sites/getAllSites":
-            return iter([root])
-        raise SharePointClientError(403, "Forbidden")
+    assert [s.path for s in sites] == ["/sites/Eng/Team"]
+    assert paginate.call_args.args[0] == "/sites/root/sites"
+    # $top is not documented for the subsites endpoint.
+    assert paginate.call_args.kwargs["page_size"] is None
 
-    with (
-        patch.object(client, "_paginate", side_effect=paginate),
-        pytest.raises(SharePointClientError),
-    ):
-        list(client.list_sites())
+
+def test_paginate_omits_top_without_page_size(client: SharePointClient) -> None:
+    with patch.object(client, "_get", return_value={"value": []}) as get:
+        list(client._paginate("/sites/root/sites", page_size=None))
+        list(client._paginate("/sites/root/drives"))
+
+    assert "$top" not in get.call_args_list[0].kwargs
+    assert get.call_args_list[1].kwargs["$top"] == "200"
 
 
 def test_chain_matching_ignores_password_for_unencrypted_key(tmp_path: Path) -> None:

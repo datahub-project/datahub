@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, Iterable, List
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -679,6 +679,48 @@ def test_site_discovery_failure_is_reported_as_failure(ctx: PipelineContext) -> 
 
     assert list(source.get_workunits_internal()) == []
     assert _failure_titles(source) == ["SharePoint sites could not be listed"]
+
+
+def test_discovery_walks_subsites_in_listing_order(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(_config(mode="data_lake"), ctx)
+    eng = _make_site("eng", "Eng", "/sites/Eng")
+    hr = _make_site("hr", "HR", "/sites/HR")
+    personal = _make_site("me", "Me", "/personal/me")
+    team = _make_site("team", "Team", "/sites/Eng/Team")
+    client.list_sites.return_value = iter([eng, hr, personal])
+    subsites = {"eng": [team], "team": [eng]}
+    client.list_subsites.side_effect = lambda site_id: iter(subsites.get(site_id, []))
+
+    paths = [site.path for site in source._iter_sites()]
+
+    assert paths == ["/sites/Eng", "/sites/HR", "/personal/me", "/sites/Eng/Team"]
+    # Personal sites are dropped later anyway; walking them costs a call each.
+    walked = [c.args[0] for c in client.list_subsites.call_args_list]
+    assert walked == ["eng", "hr", "team"]
+    assert not source.report.failures
+
+
+def test_subsite_listing_failure_does_not_stop_discovery(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(_config(mode="data_lake"), ctx)
+    locked = _make_site("locked", "Locked", "/sites/Locked")
+    eng = _make_site("eng", "Eng", "/sites/Eng")
+    team = _make_site("team", "Team", "/sites/Eng/Team")
+    client.list_sites.return_value = iter([locked, eng])
+
+    def list_subsites(site_id: str) -> Iterable[SharePointSite]:
+        if site_id == "locked":
+            raise SharePointClientError(423, "Locked")
+        return iter([team] if site_id == "eng" else [])
+
+    client.list_subsites.side_effect = list_subsites
+
+    paths = [site.path for site in source._iter_sites()]
+
+    assert paths == ["/sites/Locked", "/sites/Eng", "/sites/Eng/Team"]
+    # A failure, so stale-entity removal keeps the unlisted subsites' entities.
+    assert _failure_titles(source) == ["SharePoint subsites could not be listed"]
 
 
 def test_site_error_is_reported_as_failure(ctx: PipelineContext) -> None:
