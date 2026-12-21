@@ -162,6 +162,7 @@ from datahub.ingestion.source.unity.volume_datasets import (
     VolumeDataset,
     VolumeFileFormat,
     infer_volume_file_schema,
+    looks_like_file,
     spec_may_hold,
     spec_skips_folder,
     volume_schema_inferrer,
@@ -1883,9 +1884,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 table_path: Optional[str] = spec.extract_table_name_and_path(
                     normalized
                 )[1]
-            elif spec.allowed(normalized, ignore_ext=True):
-                # A file the spec does not ingest: its folder may hold no
-                # dataset, so no lineage rather than a dangling urn.
+            elif looks_like_file(normalized):
+                # A file the spec does not ingest (its extension or an exclude
+                # rejects it): its folder may hold no dataset, so no lineage
+                # rather than a dangling urn.
                 continue
             else:
                 table_path = spec.fold_dir_to_table(normalized).table_path

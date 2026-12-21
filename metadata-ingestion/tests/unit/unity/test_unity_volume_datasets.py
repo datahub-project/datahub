@@ -529,6 +529,37 @@ def test_lineage_path_resolves_to_volume_dataset(
 
 
 @pytest.mark.parametrize(
+    "spec, path, expected_table",
+    [
+        # A folder under a recursive include is still a folder, not a file the
+        # spec rejects.
+        (
+            {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": True},
+            f"{ROOT}/raw/orders/2025",
+            f"{ROOT}/raw/orders",
+        ),
+        (
+            {"include": f"{ROOT}/raw/{{table}}"},
+            f"{ROOT}/raw/orders/2025.01",
+            f"{ROOT}/raw/orders",
+        ),
+        # A file whose extension the include rejects has no dataset to point at.
+        (
+            {"include": f"{ROOT}/raw/{{table}}/*/*.parquet"},
+            f"{ROOT}/raw/orders/2025/x.csv",
+            None,
+        ),
+    ],
+)
+def test_lineage_path_kind_follows_its_last_segment(
+    spec: dict, path: str, expected_table: Optional[str]
+) -> None:
+    source = _source(volume_path_specs=[spec])
+    expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
+    assert source._resolve_volume_lineage_path(path) == expected
+
+
+@pytest.mark.parametrize(
     "extra",
     [
         {"volume_pattern": {"deny": ["c.s.landing"]}},

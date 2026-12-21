@@ -43,6 +43,16 @@ def spec_may_hold(spec: PathSpec, directory: str) -> bool:
 _EXCLUDE_PROBE = "\x00"
 
 
+def looks_like_file(path: str) -> bool:
+    """Whether a lineage path names a file rather than a folder. Databricks
+    reports both, and PathSpec cannot tell them apart: `/**` admits folders as
+    readily as files. A last segment with an extension that is not all digits
+    (`a.parquet`, `x.lz4`) is a file; `2025.01` or `v1.2` is a folder."""
+    name = path.rstrip("/").rsplit("/", 1)[-1]
+    stem, dot, extension = name.rpartition(".")
+    return bool(dot and stem and extension.isalnum() and not extension.isdigit())
+
+
 def spec_skips_folder(spec: PathSpec, directory: str) -> bool:
     """Whether the spec rejects every file at or below `directory`, so listing it
     is wasted. `exclude` globs match whole file paths, so a glob that matches the
