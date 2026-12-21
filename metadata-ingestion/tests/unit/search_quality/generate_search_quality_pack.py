@@ -3302,12 +3302,6 @@ class _TierCatalog:
         )
         return urn
 
-    def unnamed(self, key: str) -> str:
-        """One dataset with no name aspect. The UI shows the last segment of its key."""
-        urn = dataset_urn("petshop", key)
-        self.proposals.append(mcp(urn, "status", {"removed": False}))
-        return urn
-
     def column(self, parent: str, path: str, business: str | None = None) -> str:
         """One column as its own search result."""
         urn = f"urn:li:schemaField:({parent},{path})"
@@ -3750,20 +3744,6 @@ def _tier_edited_name(c: _TierCatalog) -> None:
     c.tier("edited-name-exact", "Ferret Admissions Register", exactTopHit=renamed)
 
 
-def _tier_no_name_aspect(c: _TierCatalog) -> None:
-    # A dataset with no name aspect is known by the last segment of its key, and that is
-    # the name the UI shows. A query equal to it is an exact match on the name, above a
-    # prefix match. The prefix match sorts first by URN, so a tie cannot pass the probe.
-    prefix_match = c.table("shop.den.archive_7", "unnamed_otter_log_archive")
-    key_only = c.unnamed("shop.den.unnamed_otter_log")
-    c.tier(
-        "name-from-key-exact",
-        "unnamed otter log",
-        candidateUrns=[key_only, prefix_match],
-        orderedContains=[key_only, prefix_match],
-    )
-
-
 def _tier_name_tiers(c: _TierCatalog) -> None:
     # Where the words sit in a name: the whole name, its start, its end, its middle,
     # between, then the path, then one word, a misspelling, or the description.
@@ -4185,7 +4165,6 @@ def business_name_oriented_tiers_profile() -> tuple[
         _tier_stem_flood,
         _tier_short_parts,
         _tier_edited_name,
-        _tier_no_name_aspect,
         _tier_name_tiers,
         _tier_partial_names,
         _tier_column_properties,

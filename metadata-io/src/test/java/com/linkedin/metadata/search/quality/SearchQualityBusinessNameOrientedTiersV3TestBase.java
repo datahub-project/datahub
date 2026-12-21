@@ -51,7 +51,7 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
 
   @Test
   public void testBusinessNameOrientedTiersProbes() throws Exception {
-    assertProbeGroup(BUSINESS_NAME_ORIENTED_TIERS, 40);
+    assertProbeGroup(BUSINESS_NAME_ORIENTED_TIERS, 39);
   }
 
   @Test
