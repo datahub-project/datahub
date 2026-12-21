@@ -622,6 +622,64 @@ public class IncidentsSummaryHookTest {
   }
 
   @Test
+  public void testSummaryListingAnotherWritersIncidentInTheDeprecatedArraysIsWrittenWithNoRun()
+      throws Exception {
+    // Older summaries still list incidents only in the deprecated arrays, which an add keeps.
+    IncidentInfo info = mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
+    IncidentsSummary legacy =
+        new IncidentsSummary()
+            .setActiveIncidentDetails(new IncidentSummaryDetailsArray())
+            .setResolvedIncidentDetails(new IncidentSummaryDetailsArray())
+            .setActiveIncidents(new UrnArray(ImmutableList.of(TEST_EXISTING_INCIDENT_URN)));
+    IncidentService service = mockIncidentService(legacy, null, info);
+    Mockito.when(
+            service.getIncidentInfoRunIds(
+                any(OperationContext.class), eq(Set.of(TEST_EXISTING_INCIDENT_URN))))
+        .thenReturn(Map.of(TEST_EXISTING_INCIDENT_URN, "other-run"));
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 100).init(opContext);
+    MetadataChangeLog event =
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, ChangeType.UPSERT, info);
+    event.setSystemMetadata(new SystemMetadata().setRunId("load-run"));
+
+    hook.invoke(opContext, event);
+
+    Mockito.verify(service)
+        .updateIncidentsSummary(
+            any(OperationContext.class), eq(TEST_DATASET_URN), any(), Mockito.isNull());
+  }
+
+  @Test
+  public void testIncidentDroppedByTheHistoryLimitStillDecidesTheRun() throws Exception {
+    // With a history limit of 1 the add drops the other writer's incident from the summary, but
+    // that incident still points at the entity, so the run must not own the summary.
+    IncidentInfo info = mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
+    IncidentService service =
+        mockIncidentService(summaryWithActiveIncidents(TEST_EXISTING_INCIDENT_URN), null, info);
+    Mockito.when(
+            service.getIncidentInfoRunIds(
+                any(OperationContext.class), eq(Set.of(TEST_EXISTING_INCIDENT_URN))))
+        .thenReturn(Map.of(TEST_EXISTING_INCIDENT_URN, "other-run"));
+    IncidentsSummaryHook hook = new IncidentsSummaryHook(service, true, 1).init(opContext);
+    MetadataChangeLog event =
+        buildMetadataChangeLog(
+            TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, ChangeType.UPSERT, info);
+    event.setSystemMetadata(new SystemMetadata().setRunId("load-run"));
+
+    hook.invoke(opContext, event);
+
+    ArgumentCaptor<IncidentsSummary> written = ArgumentCaptor.forClass(IncidentsSummary.class);
+    Mockito.verify(service)
+        .updateIncidentsSummary(
+            any(OperationContext.class), eq(TEST_DATASET_URN), written.capture(), Mockito.isNull());
+    Assert.assertEquals(
+        written.getValue().getActiveIncidentDetails().stream()
+            .map(IncidentSummaryDetails::getUrn)
+            .collect(Collectors.toList()),
+        ImmutableList.of(TEST_INCIDENT_URN));
+  }
+
+  @Test
   public void testFailedRunReadWritesTheSummaryWithNoRun() throws Exception {
     IncidentInfo info = mockIncidentInfo(ImmutableList.of(TEST_DATASET_URN), IncidentState.ACTIVE);
     IncidentService service =

@@ -235,6 +235,9 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
     final IncidentService.IncidentsSummaryWithRun current =
         incidentService.getIncidentsSummaryWithRun(operationContext, entityUrn);
     final IncidentsSummary summary = current == null ? emptySummary() : current.summary();
+    // Taken before the add, which can drop the oldest incidents to stay within the history limit:
+    // a dropped incident still points at the entity, so it still decides who owns the summary.
+    final Set<Urn> listedIncidents = listedIncidents(summary);
     IncidentStatus status = info.getStatus();
     IncidentSummaryDetails details = buildIncidentSummaryDetails(incidentUrn, info);
 
@@ -260,31 +263,29 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
     final String runId =
         isRestate
             ? (current == null ? null : current.runId())
-            : summaryRunId(operationContext, incidentUrn, summary, eventRunId);
+            : summaryRunId(operationContext, incidentUrn, listedIncidents, summary, eventRunId);
     updateIncidentSummary(operationContext, entityUrn, summary, runId);
   }
 
   /**
    * The run to write a summary under after an incident from {@code eventRunId} changed it. The
-   * summary belongs to that run only while every other incident it lists was last written by the
-   * same run. A summary that also lists a user's or another run's incident is written with no run,
-   * so rolling the run back keeps the entity those incidents point at. A failed read also falls
-   * back to no run, which keeps the entity.
+   * summary belongs to that run only while every other incident it lists, or listed before this
+   * change, was last written by the same run. A summary that also lists a user's or another run's
+   * incident is written with no run, so rolling the run back keeps the entity those incidents point
+   * at. A failed read also falls back to no run, which keeps the entity.
    */
   @Nullable
   private String summaryRunId(
       @Nonnull OperationContext operationContext,
       @Nonnull final Urn incidentUrn,
+      @Nonnull final Set<Urn> listedBefore,
       @Nonnull final IncidentsSummary summary,
       @Nullable final String eventRunId) {
     if (eventRunId == null) {
       return null;
     }
     final Set<Urn> otherIncidents =
-        Stream.concat(
-                summary.getActiveIncidentDetails().stream(),
-                summary.getResolvedIncidentDetails().stream())
-            .map(IncidentSummaryDetails::getUrn)
+        Stream.concat(listedBefore.stream(), listedIncidents(summary).stream())
             .filter(urn -> !incidentUrn.equals(urn))
             .collect(Collectors.toSet());
     if (otherIncidents.isEmpty()) {
@@ -303,6 +304,21 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
           e);
       return null;
     }
+  }
+
+  /**
+   * Every incident a summary lists, including the deprecated {@code activeIncidents} and {@code
+   * resolvedIncidents} arrays that older summaries still carry.
+   */
+  @Nonnull
+  private static Set<Urn> listedIncidents(@Nonnull final IncidentsSummary summary) {
+    return Stream.of(
+            summary.getActiveIncidentDetails().stream().map(IncidentSummaryDetails::getUrn),
+            summary.getResolvedIncidentDetails().stream().map(IncidentSummaryDetails::getUrn),
+            summary.getActiveIncidents().stream(),
+            summary.getResolvedIncidents().stream())
+        .flatMap(urns -> urns)
+        .collect(Collectors.toSet());
   }
 
   @Nonnull
