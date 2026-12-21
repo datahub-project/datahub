@@ -106,17 +106,12 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
         [appliedRecommendedFilters],
     );
 
-    // List a custom type under Category only once it is applied (e.g. from a Summary card), like the chips.
-    const selectedCategories = selectedFilters.filterCriteria?.category || [];
-    const filterGroupOptions = filterOptions?.filterGroupOptions
-        ? {
-              ...filterOptions.filterGroupOptions,
-              category: filterOptions.filterGroupOptions.category.filter((option) =>
-                  selectedCategories.includes(option.name),
-              ),
-          }
-        : {};
-    const excludedFilterCategories = filterGroupOptions.category?.length ? undefined : ['category'];
+    // The menu has no Category group; a custom type applied elsewhere (e.g. from a Summary card) is kept
+    // through menu changes and removed with its chip.
+    const appliedCategoryFilters = appliedRecommendedFilters.filter((filter) => filter.category === 'category');
+    const menuSelectedOptions = initialSelectedOptions.filter((option) => option.parentValue !== 'category');
+    const handleMenuFilterChange = (updatedFilters: FilterItem[]) =>
+        handleFilterOptionChange([...updatedFilters, ...appliedCategoryFilters]);
 
     // set the filter if there is any url filter object presents
     useSetFilterFromURLParams(selectedFilters, setSelectedFilters);
@@ -138,10 +133,10 @@ export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps>
                 <FiltersContainer>
                     <StyledFilterContainer>
                         <FilterSelect
-                            filterOptions={filterGroupOptions}
-                            onFilterChange={handleFilterOptionChange}
-                            excludedCategories={excludedFilterCategories}
-                            initialSelectedOptions={initialSelectedOptions}
+                            filterOptions={filterOptions.filterGroupOptions}
+                            onFilterChange={handleMenuFilterChange}
+                            excludedCategories={['category']}
+                            initialSelectedOptions={menuSelectedOptions}
                         />
                     </StyledFilterContainer>
                 </FiltersContainer>
