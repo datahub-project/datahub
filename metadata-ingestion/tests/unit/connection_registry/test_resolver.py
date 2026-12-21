@@ -470,3 +470,33 @@ def test_the_golden_snapshot_parses_as_the_java_client_parses_it() -> None:
             before = resolver.report.conflicted
             resolver.resolve(key.platform, case["namespace"], label="golden")
             assert (resolver.report.conflicted > before) == case["conflicted"], case
+
+
+def test_a_broker_list_resolves_through_the_brokers_its_cluster_claimed() -> None:
+    # The Kafka source claims each broker it bootstraps from, not the list a client
+    # names; the Java client resolves the same way.
+    resolver = _resolver(
+        [
+            _entry("kafka", "kafka://b1.internal:9092", "kafka_core"),
+            _entry("kafka", "kafka://b2.internal:9092", "kafka_core"),
+        ]
+    )
+    key = make_connection_key("kafka://b2.internal:9092,b3.internal:9092")
+    assert key is not None
+
+    found = resolver.lookup(key)
+
+    assert (found.resolved, found.instance) == (True, "kafka_core")
+
+
+def test_a_broker_list_whose_brokers_disagree_does_not_resolve() -> None:
+    resolver = _resolver(
+        [
+            _entry("kafka", "kafka://b1.internal:9092", "kafka_core"),
+            _entry("kafka", "kafka://b2.internal:9092", "kafka_edge"),
+        ]
+    )
+    key = make_connection_key("kafka://b1.internal:9092,b2.internal:9092")
+    assert key is not None
+
+    assert not resolver.lookup(key).resolved
