@@ -111,4 +111,3 @@ def test_old_datajob_helper_still_returns_workunits():
     assert len(patch.workunits) == 1
     assert isinstance(patch.workunits[0], MetadataWorkUnit)
     assert isinstance(patch.workunits[0].metadata, MetadataChangeProposalClass)
-
