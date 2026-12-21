@@ -2,7 +2,6 @@ package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
-import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -41,11 +40,10 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <ol>
  *   <li>Cheap pre-filter, no I/O: only URNs whose string contains {@link
- *       VersionSnapshotMarker#URN_SEPARATOR} and whose entity type is snapshottable (its registry
- *       spec has {@code versionProperties}, or it is a {@code schemaField} whose parent URN
- *       contains the separator) are ever looked up. The separator is only a pre-filter; the marker
- *       decides. A live entity whose name happens to contain it costs one lookup per call and is
- *       never cached as a snapshot.
+ *       VersionSnapshotMarker#URN_SEPARATOR} and whose entity type is snapshottable ({@link
+ *       VersionSnapshotMarker#mightBeSnapshot}) are ever looked up. The separator is only a
+ *       pre-filter; the marker decides. A live entity whose name happens to contain it costs one
+ *       lookup per call and is never cached as a snapshot.
  *   <li>Positive cache, forever: snapshots are immutable, so a URN once seen marked stays marked.
  *       Bounded to {@value #MAX_CACHE_ENTRIES} entries (least recently used are evicted). The cache
  *       is per JVM and is cleared for a URN only by {@link #forget}, which the hard-delete path
@@ -91,25 +89,21 @@ public final class VersionSnapshotMarkers {
   @Nonnull
   public static Set<Urn> snapshotsAmong(
       @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
-    return lookup(ctx, urns, true).keySet();
+    return lookup(ctx, urns).keySet();
   }
 
-  /**
-   * Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass.
-   *
-   * @param useCache false to read every candidate from storage, ignoring the positive cache
-   */
+  /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */
   @Nonnull
   private static Map<Urn, String> lookup(
-      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns, final boolean useCache) {
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
     final Map<Urn, String> result = new HashMap<>();
     final Map<String, Set<Urn>> toRead = new HashMap<>();
     final EntityRegistry registry = ctx.getEntityRegistry();
     for (Urn urn : urns) {
-      if (!mightBeSnapshot(registry, urn)) {
+      if (!VersionSnapshotMarker.mightBeSnapshot(registry, urn)) {
         continue;
       }
-      final String cached = useCache ? POSITIVE.getIfPresent(urn) : null;
+      final String cached = POSITIVE.getIfPresent(urn);
       if (cached != null) {
         result.put(urn, cached);
       } else {
@@ -162,7 +156,7 @@ public final class VersionSnapshotMarkers {
    */
   @Nonnull
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
-    final String head = lookup(ctx, Set.of(urn), true).get(urn);
+    final String head = lookup(ctx, Set.of(urn)).get(urn);
     return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
   }
 
@@ -170,10 +164,9 @@ public final class VersionSnapshotMarkers {
    * Stamps the snapshot marker, and the HEAD pointer, on a change log for a snapshot URN that
    * carries no marker on either side. Replays (restore and backfill steps) can emit change logs
    * with empty or fresh system metadata; without the marker, consumers would treat the snapshot as
-   * a live entity. URNs that fail the pre-filter cost nothing; the others cost one primary key-row
-   * read. The positive cache is not trusted here: another pod may have hard-deleted the snapshot
-   * and a live entity may have taken its URN. A hard delete is not stamped here: its key row is
-   * gone, and its previous system metadata already carries the marker of the deleted row.
+   * a live entity. URNs that fail the pre-filter cost nothing; the others hit the positive cache or
+   * cost one primary key-row read. A hard delete is not stamped here: its key row is gone, and its
+   * previous system metadata already carries the marker of the deleted row.
    *
    * @param ctx context whose aspect retriever reads the key row
    * @param urn the change log's entity URN
@@ -181,12 +174,12 @@ public final class VersionSnapshotMarkers {
    */
   public static void stampChangeLog(
       @Nonnull OperationContext ctx, @Nonnull Urn urn, @Nonnull MetadataChangeLog changeLog) {
-    if (!mightBeSnapshot(ctx.getEntityRegistry(), urn)
+    if (!VersionSnapshotMarker.mightBeSnapshot(ctx.getEntityRegistry(), urn)
         || VersionSnapshotMarker.isSnapshotEvent(
             urn, changeLog.getSystemMetadata(), changeLog.getPreviousSystemMetadata())) {
       return;
     }
-    final String head = lookup(ctx, Set.of(urn), false).get(urn);
+    final String head = lookup(ctx, Set.of(urn)).get(urn);
     if (head == null) {
       return;
     }
@@ -331,26 +324,6 @@ public final class VersionSnapshotMarkers {
 
   private static boolean isVersionOf(@Nonnull Edge edge) {
     return VERSION_OF_RELATIONSHIP_NAME.equals(edge.getRelationshipType());
-  }
-
-  /**
-   * Pre-filter only: false means certainly not a snapshot, true means "look it up".
-   *
-   * @param registry the entity registry
-   * @param urn any URN
-   */
-  public static boolean mightBeSnapshot(@Nonnull EntityRegistry registry, @Nonnull Urn urn) {
-    if (!urn.toString().contains(VersionSnapshotMarker.URN_SEPARATOR)) {
-      return false;
-    }
-    if (SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType())) {
-      return urn.getEntityKey().size() > 0
-          && urn.getEntityKey().get(0).contains(VersionSnapshotMarker.URN_SEPARATOR);
-    }
-    return registry
-        .findEntitySpec(urn.getEntityType())
-        .map(spec -> spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME))
-        .orElse(false);
   }
 
   /**

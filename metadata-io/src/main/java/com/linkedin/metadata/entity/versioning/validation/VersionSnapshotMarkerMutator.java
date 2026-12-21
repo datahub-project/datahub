@@ -9,7 +9,6 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
@@ -87,7 +86,7 @@ public class VersionSnapshotMarkerMutator extends MutationHook {
   private static boolean needsMarker(@Nonnull EntityRegistry registry, @Nonnull ChangeMCP item) {
     return item.getChangeType() != ChangeType.DELETE
         && item.getSystemMetadata() != null
-        && VersionSnapshotMarkers.mightBeSnapshot(registry, item.getUrn())
+        && VersionSnapshotMarker.mightBeSnapshot(registry, item.getUrn())
         && !VersionSnapshotMarker.isSnapshotWrite(item.getUrn(), item.getSystemMetadata());
   }
 

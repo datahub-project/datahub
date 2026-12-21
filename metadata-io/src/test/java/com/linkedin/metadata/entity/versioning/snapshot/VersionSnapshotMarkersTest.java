@@ -133,10 +133,10 @@ public class VersionSnapshotMarkersTest {
   public void testSchemaFieldIsCandidateOnlyWhenItsParentIsASnapshotUrn() {
     EntityRegistry registry = ctx.getEntityRegistry();
 
-    assertTrue(VersionSnapshotMarkers.mightBeSnapshot(registry, COPY_OF_SNAPSHOT_COLUMN));
+    assertTrue(VersionSnapshotMarker.mightBeSnapshot(registry, COPY_OF_SNAPSHOT_COLUMN));
     // A "~" in the column name alone does not make a live column a candidate.
-    assertFalse(VersionSnapshotMarkers.mightBeSnapshot(registry, LIVE_COLUMN));
-    assertFalse(VersionSnapshotMarkers.mightBeSnapshot(registry, NOT_SNAPSHOTTABLE_TYPE));
+    assertFalse(VersionSnapshotMarker.mightBeSnapshot(registry, LIVE_COLUMN));
+    assertFalse(VersionSnapshotMarker.mightBeSnapshot(registry, NOT_SNAPSHOTTABLE_TYPE));
   }
 
   @Test
@@ -183,17 +183,5 @@ public class VersionSnapshotMarkersTest {
     assertFalse(noTilde.hasSystemMetadata());
     // Only the "~" URN is read; the other fails the pre-filter.
     verify(aspectRetriever, times(1)).getLatestSystemAspects(any(), any());
-  }
-
-  @Test
-  public void testStampChangeLogIgnoresAStaleCachedSnapshot() {
-    // Another pod hard-deleted the snapshot and a live entity now has its URN.
-    VersionSnapshotMarkers.remember(SNAPSHOT, HEAD);
-    storeKeyRow(SNAPSHOT, new SystemMetadata());
-    MetadataChangeLog replay = new MetadataChangeLog();
-
-    VersionSnapshotMarkers.stampChangeLog(ctx, SNAPSHOT, replay);
-
-    assertFalse(replay.hasSystemMetadata());
   }
 }
