@@ -5,7 +5,7 @@ import React from 'react';
 import SharedFromBadge from '@app/sharedV2/sharedCopy/SharedFromBadge';
 import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
-import { CustomPropertiesEntry } from '@types';
+import { CustomPropertiesEntry, SubTypes } from '@types';
 
 const LINK_URN = 'urn:li:dataset:(urn:li:dataPlatform:glue,consumer.db.orders_link,PROD)';
 const ORIGIN_URN = 'urn:li:dataset:(urn:li:dataPlatform:glue,producer.db.orders,PROD)';
@@ -14,11 +14,14 @@ function properties(values: Record<string, string>): CustomPropertiesEntry[] {
     return Object.entries(values).map(([key, value]) => ({ key, value, associatedUrn: LINK_URN }));
 }
 
-function renderBadge(customProperties: CustomPropertiesEntry[]) {
+function renderBadge(
+    customProperties: CustomPropertiesEntry[],
+    subTypes: SubTypes = { typeNames: ['Table', 'Shared Copy'] },
+) {
     return render(
         <MockedProvider mocks={[]} addTypename={false}>
             <TestPageContainer>
-                <SharedFromBadge customProperties={customProperties} />
+                <SharedFromBadge customProperties={customProperties} subTypes={subTypes} />
             </TestPageContainer>
         </MockedProvider>,
     );
@@ -84,6 +87,15 @@ describe('SharedFromBadge', () => {
 
     it('renders nothing for a dataset that is not a shared copy', () => {
         const { queryByTestId } = renderBadge(properties({ classification: 'parquet' }));
+
+        expect(queryByTestId('shared-from-badge')).toBeNull();
+    });
+
+    it('renders nothing for origin keys on a dataset without the Shared Copy subtype', () => {
+        const { queryByTestId } = renderBadge(
+            properties({ shared_copy_origin_urn: ORIGIN_URN, shared_copy_origin_table: 'orders' }),
+            { typeNames: ['Table'] },
+        );
 
         expect(queryByTestId('shared-from-badge')).toBeNull();
     });

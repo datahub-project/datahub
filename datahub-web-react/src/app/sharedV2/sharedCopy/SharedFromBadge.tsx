@@ -8,7 +8,7 @@ import styled from 'styled-components';
 import { SharedCopyOrigin, getSharedCopyOrigin } from '@app/sharedV2/sharedCopy/sharedCopy.utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { CustomPropertiesEntry, EntityType, Maybe } from '@types';
+import { CustomPropertiesEntry, EntityType, Maybe, SubTypes } from '@types';
 
 const OriginDetails = styled.div`
     display: flex;
@@ -31,6 +31,7 @@ const OriginLink = styled(Link)`
 
 type Props = {
     customProperties?: Maybe<CustomPropertiesEntry[]>;
+    subTypes?: Maybe<SubTypes>;
     className?: string;
 };
 
@@ -62,9 +63,9 @@ function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
     );
 }
 
-export default function SharedFromBadge({ customProperties, className }: Props) {
+export default function SharedFromBadge({ customProperties, subTypes, className }: Props) {
     const { t } = useTranslation('entity.shared.components');
-    const origin = getSharedCopyOrigin(customProperties);
+    const origin = getSharedCopyOrigin(customProperties, subTypes);
 
     if (!origin) {
         return null;

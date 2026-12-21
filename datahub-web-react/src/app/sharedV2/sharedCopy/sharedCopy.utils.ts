@@ -1,4 +1,4 @@
-import { CustomPropertiesEntry, Maybe } from '@types';
+import { CustomPropertiesEntry, Maybe, SubTypes } from '@types';
 
 // Written by ingestion on a shared copy of a dataset (e.g. a Glue / Lake Formation resource link)
 // to name the origin dataset it points at. The origin itself carries none of them. The keys must
@@ -10,6 +10,10 @@ export const SHARED_COPY_ORIGIN_ACCOUNT_KEY = 'shared_copy_origin_account';
 export const SHARED_COPY_ORIGIN_DATABASE_KEY = 'shared_copy_origin_database';
 export const SHARED_COPY_ORIGIN_TABLE_KEY = 'shared_copy_origin_table';
 
+// Must match DatasetSubTypes.SHARED_COPY in
+// metadata-ingestion/src/datahub/ingestion/source/common/subtypes.py.
+export const SHARED_COPY_SUBTYPE = 'Shared Copy';
+
 export type SharedCopyOrigin = {
     urn?: string;
     account?: string;
@@ -17,15 +21,23 @@ export type SharedCopyOrigin = {
     displayName: string;
 };
 
-export function getSharedCopyOrigin(customProperties?: Maybe<CustomPropertiesEntry[]>): SharedCopyOrigin | undefined {
+export function getSharedCopyOrigin(
+    customProperties?: Maybe<CustomPropertiesEntry[]>,
+    subTypes?: Maybe<SubTypes>,
+): SharedCopyOrigin | undefined {
+    // Only the subtype marks a shared copy. Other connectors copy source table properties into
+    // custom properties, and anyone can edit them, so the origin keys alone could badge any entity.
+    if (!subTypes?.typeNames?.includes(SHARED_COPY_SUBTYPE)) {
+        return undefined;
+    }
     const getValue = (key: string) => customProperties?.find((entry) => entry.key === key)?.value || undefined;
 
     const urn = getValue(SHARED_COPY_ORIGIN_URN_KEY);
     const account = getValue(SHARED_COPY_ORIGIN_ACCOUNT_KEY);
     const database = getValue(SHARED_COPY_ORIGIN_DATABASE_KEY);
     const table = getValue(SHARED_COPY_ORIGIN_TABLE_KEY);
-    // Any origin key marks a shared copy, as ingestion writes them only on one, so the badge agrees
-    // with the Shared Copy subtype even when the owning account is unknown.
+    // Any origin key is enough to name the origin, so a shared copy whose owning account is unknown
+    // still gets the badge.
     const name = database && table ? `${database}.${table}` : table;
     const displayName = name || urn || account || database;
     if (!displayName) {

@@ -259,7 +259,10 @@ export const DefaultEntityHeader = ({
                                             versionProperties={entityData?.versionProperties ?? undefined}
                                             showPopover
                                         />
-                                        <SharedFromBadge customProperties={entityData?.customProperties} />
+                                        <SharedFromBadge
+                                            customProperties={entityData?.customProperties}
+                                            subTypes={entityData?.subTypes}
+                                        />
                                     </TitleRow>
                                     <HeaderRow>
                                         <ContextPath

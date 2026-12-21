@@ -30,6 +30,8 @@ class DatasetSubTypes(StrEnum):
     SHARDED_TABLE = "Sharded Table"
     # A local pointer to a dataset shared from another account or catalog, e.g. a Lake Formation
     # resource link. Listed after the real type (Table/View), which stays the type the UI shows.
+    # The UI shows its Shared copy badge only for this name
+    # (datahub-web-react/src/app/sharedV2/sharedCopy/sharedCopy.utils.ts): rename it in both places.
     SHARED_COPY = "Shared Copy"
     EXTERNAL_TABLE = "External Table"
     SIGMA_DATASET = "Sigma Dataset"

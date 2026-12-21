@@ -103,7 +103,7 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
                 />
             )}
             <VersioningBadge versionProperties={previewData?.versionProperties ?? undefined} showPopover={false} />
-            <SharedFromBadge customProperties={previewData?.customProperties} />
+            <SharedFromBadge customProperties={previewData?.customProperties} subTypes={previewData?.subTypes} />
         </EntityTitleContainer>
     );
 };
