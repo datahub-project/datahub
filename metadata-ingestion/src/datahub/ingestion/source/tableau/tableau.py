@@ -1523,7 +1523,9 @@ class TableauSiteSource:
                 # Without the registry only a host:port recipe key is missed, which
                 # a run without the registry never warned about.
                 return None
-            self.report.warning(
+            # Info, not a warning: the upstream keeps the recipe's instance, as it would
+            # without the registry.
+            self.report.info(
                 title="Unreadable database server address",
                 message="A server address is malformed, so its upstream tables are "
                 "not looked up in the platform instance registry.",

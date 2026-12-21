@@ -4,6 +4,9 @@ from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
 from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryConsumerConfigMixin,
+)
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     make_connection_key,
@@ -500,3 +503,45 @@ def test_a_broker_list_whose_brokers_disagree_does_not_resolve() -> None:
     assert key is not None
 
     assert not resolver.lookup(key).resolved
+
+
+class _ConsumerConfig(PlatformInstanceRegistryConsumerConfigMixin):
+    pass
+
+
+def _graph_serving(*entries: PlatformInstanceSnapshotEntry) -> MagicMock:
+    graph = MagicMock()
+    graph.get_platform_instance_snapshot.return_value = {
+        "normalizerVersion": NORMALIZER_VERSION,
+        "entries": list(entries),
+    }
+    return graph
+
+
+def test_a_consumer_with_only_streaming_or_storage_claims_skips_the_registry() -> None:
+    # Tableau and LookML resolve database servers. A Kafka claim alone must not make
+    # Tableau run the extra Metadata API query that resolution needs.
+    graph = _graph_serving(_entry("kafka", "kafka://b1.internal:9092", "kafka_core"))
+
+    resolver = PlatformInstanceResolver.for_consumer(
+        graph, _ConsumerConfig(), PlatformInstanceRegistryReport()
+    )
+
+    assert resolver is None
+
+
+def test_a_consumer_with_a_database_claim_resolves() -> None:
+    graph = _graph_serving(
+        _entry("kafka", "kafka://b1.internal:9092", "kafka_core"),
+        _entry("postgres", "pg.internal:5432", "pg_core"),
+    )
+
+    resolver = PlatformInstanceResolver.for_consumer(
+        graph, _ConsumerConfig(), PlatformInstanceRegistryReport()
+    )
+
+    assert resolver is not None
+    assert (
+        resolver.resolve("postgres", "pg.internal:5432", label="c").instance
+        == "pg_core"
+    )
