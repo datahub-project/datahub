@@ -204,6 +204,21 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testAGlueArnDatasetNamedAsATablePathTakesTheGlueTableName() {
+    // OpenLineage names a Glue table table/{database}/{table}; the Glue source names it
+    // {database}.{table}, as the symlink path already does.
+    DatasetUrn urn =
+        urn(
+            GLUE_ARN,
+            "table/sales/orders",
+            DatahubOpenlineageConfig.builder()
+                .platformInstanceRegistry(registry(GLUE_ARN, new Claim("glue_east", null))));
+
+    assertEquals(
+        urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:glue,glue_east.sales.orders,PROD)");
+  }
+
+  @Test
   public void testAGlueArnNamespaceResolvesThroughTheCatalogClaim() {
     DatasetUrn urn =
         urn(
