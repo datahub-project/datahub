@@ -376,6 +376,11 @@ public class OpenLineageToDataHub {
           && (resolved.outcome() == PlatformInstanceResolution.Outcome.REGISTRY
               || resolved.outcome() == PlatformInstanceResolution.Outcome.REGISTRY_DISPUTED)) {
         platform = arnPlatform;
+        // Named as the service's own source names it, as the symlink path does: OpenLineage
+        // names a Glue table table/{database}/{table}, the Glue source {database}.{table}.
+        if ("glue".equals(arnPlatform) && datasetName.startsWith(TABLE_PREFIX)) {
+          datasetName = datasetName.substring(TABLE_PREFIX.length()).replace("/", ".");
+        }
       }
     }
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
