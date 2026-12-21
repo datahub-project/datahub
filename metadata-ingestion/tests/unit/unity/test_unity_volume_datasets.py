@@ -543,15 +543,24 @@ def test_lineage_path_resolves_to_volume_dataset(
             f"{ROOT}/raw/orders/2025.01",
             f"{ROOT}/raw/orders",
         ),
+        # A dotted table folder is a folder.
+        (
+            {"include": f"{ROOT}/raw/{{table}}/**", "allow_double_stars": True},
+            f"{ROOT}/raw/orders.v2",
+            f"{ROOT}/raw/orders.v2",
+        ),
+        (ORDERS_SPEC, f"{ROOT}/raw/orders.v2", f"{ROOT}/raw/orders.v2"),
         # A file whose extension the include rejects has no dataset to point at.
         (
             {"include": f"{ROOT}/raw/{{table}}/*/*.parquet"},
             f"{ROOT}/raw/orders/2025/x.csv",
             None,
         ),
+        # So has an extensionless file at a fixed-depth include's file level.
+        ({"include": f"{ROOT}/raw/{{table}}/*"}, f"{ROOT}/raw/orders/README", None),
     ],
 )
-def test_lineage_path_kind_follows_its_last_segment(
+def test_lineage_path_kind_follows_the_spec(
     spec: dict, path: str, expected_table: Optional[str]
 ) -> None:
     source = _source(volume_path_specs=[spec])
