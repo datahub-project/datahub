@@ -1,6 +1,8 @@
 import logging
+import re
+import time
 from datetime import datetime, timezone
-from typing import Dict, Generator, Iterable, List, Optional
+from typing import Callable, Dict, Generator, Iterable, List, Optional
 from urllib.parse import urlparse
 
 import msal
@@ -14,6 +16,16 @@ logger = logging.getLogger(__name__)
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
 GRAPH_API_SCOPE = "https://graph.microsoft.com/.default"
 _PAGE_SIZE = 200
+_REQUEST_TIMEOUT_SECONDS = 60
+_DOWNLOAD_TIMEOUT_SECONDS = 120
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+# Graph throttles with 429 and sheds load with 503/504; both carry Retry-After.
+_RETRYABLE_STATUS_CODES = frozenset([429, 502, 503, 504])
+_MAX_ATTEMPTS = 5
+_MAX_BACKOFF_SECONDS = 60.0
+_PEM_CERTIFICATE_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
+)
 
 
 class SharePointSite(BaseModel):
@@ -175,6 +187,20 @@ class SharePointClientError(Exception):
         super().__init__(f"Graph API error {status_code}: {message}")
 
 
+class SharePointFileTooLargeError(SharePointClientError):
+    """Raised when a download exceeds the configured size cap."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(413, f"File is larger than {max_bytes} bytes")
+
+
+def _retry_delay(response: requests.Response, attempt: int) -> float:
+    retry_after = response.headers.get("Retry-After", "")
+    if retry_after.isdigit():
+        return min(float(retry_after), _MAX_BACKOFF_SECONDS)
+    return min(2.0**attempt, _MAX_BACKOFF_SECONDS)
+
+
 class SharePointClient:
     """Authenticated Microsoft Graph API client for SharePoint.
 
@@ -209,11 +235,27 @@ class SharePointClient:
         with open(self._auth.certificate_path, "rb") as cert_file:
             cert_data = cert_file.read()
 
-        # msal accepts either PEM or PFX; determine format by content
+        # MSAL signs the client assertion with the key and identifies the
+        # certificate by its thumbprint, which it computes from the PEM
+        # certificate (msal>=1.35) or reads from the PFX.
+        credential: Dict[str, str]
         if cert_data.lstrip().startswith(b"-----"):
-            credential: Dict = {"private_key": cert_data.decode()}
+            pem = cert_data.decode()
+            certificate = _PEM_CERTIFICATE_RE.search(pem)
+            if certificate is None:
+                raise SharePointClientError(
+                    401,
+                    "The PEM file at certificate_path has no certificate block; "
+                    "it must hold both the private key and its certificate.",
+                )
+            credential = {
+                "private_key": pem,
+                "public_certificate": certificate.group(0),
+            }
         else:
-            credential = {"private_key_pfx": cert_data, "passphrase": password}
+            credential = {"private_key_pfx_path": self._auth.certificate_path}
+        if password:
+            credential["passphrase"] = password
 
         return msal.ConfidentialClientApplication(
             client_id=self._auth.client_id,
@@ -249,16 +291,41 @@ class SharePointClient:
             return str(error.get("message") or response.reason)
         return str(error or response.reason)
 
-    def _send(self, url: str, params: Optional[Dict[str, str]] = None) -> Dict:
-        try:
-            response = self._session.get(url, params=params, timeout=60)
-            if response.status_code == 401:
+    def _request(
+        self, send: Callable[[], requests.Response], refresh_on_401: bool = True
+    ) -> requests.Response:
+        """Send with one token refresh on 401 and backoff on throttling."""
+        refreshed = False
+        for attempt in range(_MAX_ATTEMPTS):
+            try:
+                response = send()
+            except requests.RequestException as exc:
+                # Wrapped so callers that report SharePointClientError as an
+                # incomplete read also cover network errors.
+                raise SharePointClientError(0, f"Request failed: {exc}") from exc
+            if response.status_code == 401 and refresh_on_401 and not refreshed:
                 self._refresh_session_token()
-                response = self._session.get(url, params=params, timeout=60)
-        except requests.RequestException as exc:
-            # Wrapped so callers that report SharePointClientError as an incomplete
-            # read also cover network errors.
-            raise SharePointClientError(0, f"Request failed: {exc}") from exc
+                refreshed = True
+                continue
+            if (
+                response.status_code in _RETRYABLE_STATUS_CODES
+                and attempt < _MAX_ATTEMPTS - 1
+            ):
+                delay = _retry_delay(response, attempt)
+                logger.debug(
+                    f"Graph returned {response.status_code}; retrying in {delay}s."
+                )
+                time.sleep(delay)
+                continue
+            return response
+        return response
+
+    def _send(self, url: str, params: Optional[Dict[str, str]] = None) -> Dict:
+        response = self._request(
+            lambda: self._session.get(
+                url, params=params, timeout=_REQUEST_TIMEOUT_SECONDS
+            )
+        )
         if not response.ok:
             raise SharePointClientError(
                 response.status_code, self._error_message(response)
@@ -275,17 +342,27 @@ class SharePointClient:
         self._refresh_session_token()
         return self._send(f"{GRAPH_API_BASE}{path}", params or None)
 
-    def _get_download(self, url: str) -> bytes:
+    def _get_download(
+        self, send: Callable[[], requests.Response], max_bytes: int
+    ) -> bytes:
+        response = self._request(send)
         try:
-            response = requests.get(url, timeout=120)
+            if not response.ok:
+                raise SharePointClientError(
+                    response.status_code, f"Download failed: {response.reason}"
+                )
+            # Streamed with a cap: item.size can be stale, and a whole large file
+            # in memory can exhaust the ingestion worker.
+            content = bytearray()
+            for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES):
+                content.extend(chunk)
+                if len(content) > max_bytes:
+                    raise SharePointFileTooLargeError(max_bytes)
+            return bytes(content)
         except requests.RequestException as exc:
             raise SharePointClientError(0, f"Download failed: {exc}") from exc
-        if not response.ok:
-            raise SharePointClientError(
-                response.status_code,
-                f"Download failed: {response.reason}",
-            )
-        return response.content
+        finally:
+            response.close()
 
     def _paginate(self, path: str, **params: str) -> Generator[Dict, None, None]:
         """Yield every item from a paginated Graph API list endpoint."""
@@ -303,15 +380,15 @@ class SharePointClient:
     def list_sites(self) -> Iterable[SharePointSite]:
         """Yield all SharePoint sites under the configured hostname.
 
-        Raises SharePointClientError when the search fails, so the caller can
-        report the listing as incomplete rather than ingest a subset.
+        Raises SharePointClientError when the listing fails, so the caller can
+        report it as incomplete rather than ingest a subset.
         """
-        # The sites collection takes the non-OData ``search`` parameter, not
-        # ``$search``. serverRelativeUrl is not a site property; from_graph
-        # derives the path from webUrl.
+        # getAllSites enumerates every site the app can read. The search-based
+        # /sites?search= is ranked and not exhaustive, so sites it leaves out would
+        # look deleted to stale-entity removal. serverRelativeUrl is not a site
+        # property; from_graph derives the path from webUrl.
         for raw in self._paginate(
-            "/sites",
-            search="*",
+            "/sites/getAllSites",
             **{"$select": "id,name,displayName,webUrl,siteCollection"},
         ):
             site = SharePointSite.from_graph(raw)
@@ -378,9 +455,31 @@ class SharePointClient:
                 else:
                     yield item
 
-    def download_file_bytes(self, download_url: str) -> bytes:
-        """Download file content using a pre-authorised download URL."""
-        return self._get_download(download_url)
+    def download_file_bytes(
+        self, drive_id: str, item: SharePointItem, max_bytes: int
+    ) -> bytes:
+        """Download a file's content, up to ``max_bytes``.
+
+        Uses the pre-authorised download URL when Graph returned one, and the
+        item's content endpoint otherwise: Graph leaves the URL out of some
+        listings, and skipping those files would drop them as stale.
+        """
+        if item.download_url:
+            url = item.download_url
+            return self._get_download(
+                lambda: requests.get(
+                    url, stream=True, timeout=_DOWNLOAD_TIMEOUT_SECONDS
+                ),
+                max_bytes,
+            )
+        self._refresh_session_token()
+        content_url = f"{GRAPH_API_BASE}/drives/{drive_id}/items/{item.id}/content"
+        return self._get_download(
+            lambda: self._session.get(
+                content_url, stream=True, timeout=_DOWNLOAD_TIMEOUT_SECONDS
+            ),
+            max_bytes,
+        )
 
     def list_pages(self, site_id: str) -> Iterable[SharePointPage]:
         """Yield SharePoint modern pages for the given site."""
@@ -391,15 +490,15 @@ class SharePointClient:
             yield SharePointPage.from_graph(raw)
 
     def get_page_html(self, site_id: str, page_id: str) -> str:
-        """Return best-effort HTML for a SharePoint page's canvas content."""
-        try:
-            data = self._get(
-                f"/sites/{site_id}/pages/{page_id}/microsoft.graph.sitePage",
-                **{"$expand": "canvasLayout"},
-            )
-        except SharePointClientError as exc:
-            logger.debug(f"Could not fetch canvas layout for page {page_id}: {exc}")
-            return ""
+        """Return the HTML of a SharePoint page's canvas web parts.
+
+        Raises SharePointClientError when the page cannot be read: returning ""
+        would overwrite the page's stored text with its title.
+        """
+        data = self._get(
+            f"/sites/{site_id}/pages/{page_id}/microsoft.graph.sitePage",
+            **{"$expand": "canvasLayout"},
+        )
 
         html_parts: List[str] = []
         canvas = data.get("canvasLayout", {})

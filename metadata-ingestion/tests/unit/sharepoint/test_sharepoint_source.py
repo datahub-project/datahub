@@ -904,3 +904,81 @@ def test_sites_listed_once_in_both_mode(ctx: PipelineContext) -> None:
 
     client.list_sites.assert_called_once()
     assert source.report.sites_processed == 2
+
+
+def test_page_canvas_error_is_reported_as_page_failure(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=True, ingest_files=False), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.return_value = iter([_make_page()])
+    client.get_page_html.side_effect = SharePointClientError(503, "Unavailable")
+
+    assert list(source.get_workunits_internal()) == []
+    assert source.report.pages_failed == 1
+    assert _failure_titles(source) == ["SharePoint page could not be ingested"]
+
+
+def test_oversized_data_lake_file_is_ingested_without_schema(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(mode="data_lake", file_types=["csv"], max_file_size_mb=1), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter([_make_item(size=2 * 1024 * 1024)])
+
+    workunits = list(source.get_workunits_internal())
+
+    client.download_file_bytes.assert_not_called()
+    assert source.report.files_processed == 1
+    assert source.report.files_too_large == 1
+    assert any("dataset" in wu.get_urn() for wu in workunits)
+
+
+def test_oversized_document_file_is_skipped_with_warning(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(
+            mode="document",
+            ingest_pages=False,
+            ingest_files=True,
+            max_file_size_mb=1,
+        ),
+        ctx,
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(
+        [_make_item(name="big.docx", size=2 * 1024 * 1024)]
+    )
+
+    assert list(source.get_workunits_internal()) == []
+    client.download_file_bytes.assert_not_called()
+    assert len(source.report.failures) == 0
+    assert [w.title for w in source.report.warnings] == [
+        "SharePoint document file over max_file_size_mb"
+    ]
+
+
+def test_document_file_without_download_url_is_still_ingested(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=False, ingest_files=True), ctx
+    )
+    item = _make_item(item_id="file-a", name="a.docx")
+    item.download_url = None
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter([item])
+    client.download_file_bytes.return_value = b"content"
+
+    with patch(f"{_SOURCE_MODULE}.partition", return_value=["Some text"]):
+        workunits = list(source.get_workunits_internal())
+
+    assert {wu.get_urn() for wu in workunits} == {
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-a"
+    }

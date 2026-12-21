@@ -74,8 +74,10 @@ Use a certificate instead of a client secret for production workloads:
 auth:
   tenant_id: "${AZURE_TENANT_ID}"
   client_id: "${AZURE_CLIENT_ID}"
-  certificate_path: "/path/to/private-key.pem"
+  certificate_path: "/path/to/app-certificate.pem"
 ```
+
+A PEM file must hold both the private key and the certificate uploaded to the app registration; the certificate's thumbprint identifies the key to Microsoft Entra ID. A PFX (`.pfx`/`.p12`) file already holds both. Set `certificate_password` if the key is encrypted.
 
 ### Limitations
 
@@ -86,7 +88,7 @@ Module behavior is constrained by the Microsoft Graph API, SharePoint permission
 - **Schema inference**: Only CSV, TSV, JSON, JSONL, Parquet, Avro, and Excel files support schema inference. PDF files are ingested as Datasets but without schema.
 - **Large files**: Schema inference downloads files into memory. Very large files may cause memory pressure; consider setting `max_files` to limit scope.
 - **SharePoint Server (on-premises)**: Not supported. Only SharePoint Online (Microsoft 365) via the Graph API is supported.
-- **Graph API rate limits**: The connector retries on HTTP 429 and 401, but sustained high-volume ingestion may hit tenant-level throttling.
+- **Graph API rate limits**: The connector retries HTTP 429, 502, 503 and 504 with backoff (honouring `Retry-After`) and refreshes the token once on 401, but sustained high-volume ingestion may hit tenant-level throttling.
 - **Canvas-only pages**: The `get_page_html` endpoint requires the SharePoint Pages API (available in most tenants). Sites that do not expose the canvas layout API will return empty content.
 
 ### Troubleshooting

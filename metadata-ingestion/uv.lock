@@ -2331,7 +2331,7 @@ requires-dist = [
     { name = "msal", marker = "extra == 'docs'", specifier = ">=1.31.1,<2.0.0" },
     { name = "msal", marker = "extra == 'fivetran'", specifier = "<2.0.0" },
     { name = "msal", marker = "extra == 'powerbi'", specifier = ">=1.31.1,<2.0.0" },
-    { name = "msal", marker = "extra == 'sharepoint'", specifier = ">=1.31.1,<2.0.0" },
+    { name = "msal", marker = "extra == 'sharepoint'", specifier = ">=1.35.0,<2.0.0" },
     { name = "msal", marker = "extra == 'snowflake'", specifier = "<2.0.0" },
     { name = "msal", marker = "extra == 'snowflake-queries'", specifier = "<2.0.0" },
     { name = "msal", marker = "extra == 'snowflake-slim'", specifier = "<2.0.0" },

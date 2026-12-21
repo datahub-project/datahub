@@ -40,6 +40,7 @@ from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointClient,
     SharePointClientError,
     SharePointDrive,
+    SharePointFileTooLargeError,
     SharePointItem,
     SharePointPage,
     SharePointSite,
@@ -422,12 +423,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             )
         )
 
-        if (
-            item.size > 0
-            and item.download_url
-            and item.extension.lower() in SCHEMA_INFERRABLE_EXTENSIONS
-        ):
-            schema = self._try_infer_schema(item)
+        if item.size > self.config.max_file_size_bytes:
+            self.report.report_file_too_large(item.full_path(drive.name), False)
+        elif item.size > 0 and item.extension.lower() in SCHEMA_INFERRABLE_EXTENSIONS:
+            schema = self._try_infer_schema(drive, item)
             if schema is not None:
                 data_platform_urn = make_data_platform_urn(self.platform)
                 aspects.append(
@@ -463,11 +462,17 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             site, drive, item, dataset_urn, wu_creator
         )
 
-    def _try_infer_schema(self, item: SharePointItem) -> Optional[list]:
+    def _try_infer_schema(
+        self, drive: SharePointDrive, item: SharePointItem
+    ) -> Optional[list]:
         try:
-            assert item.download_url is not None
-            file_bytes = self.client.download_file_bytes(item.download_url)
+            file_bytes = self.client.download_file_bytes(
+                drive.id, item, self.config.max_file_size_bytes
+            )
             return infer_schema(item, file_bytes, self.config.max_rows)
+        except SharePointFileTooLargeError:
+            self.report.report_file_too_large(item.full_path(drive.name), False)
+            return None
         except Exception as exc:
             logger.warning(
                 f"Schema inference failed for '{item.name}': {exc}", exc_info=True
@@ -666,10 +671,12 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             for item in self.client.list_items_recursive(site.id, drive.id, drive.name):
                 if item.extension not in allowed_extensions:
                     continue
-                if not item.download_url or item.size == 0:
-                    # Nothing to parse: Graph gives no download URL for some items
-                    # (e.g. files still uploading), and an empty file has no text.
+                if item.size == 0:
+                    # An empty file has no text to index.
                     self.report.report_doc_file_skipped()
+                    continue
+                if item.size > self.config.max_file_size_bytes:
+                    self.report.report_file_too_large(item.full_path(drive.name), True)
                     continue
 
                 self._check_document_limit()
@@ -679,6 +686,8 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.doc_files_processed += 1
                 except (_LimitReached, ServerEmbeddingRunError):
                     raise
+                except SharePointFileTooLargeError:
+                    self.report.report_file_too_large(item.full_path(drive.name), True)
                 except (ImportError, UnsupportedFileFormatError) as exc:
                     self.report.report_doc_file_unparseable(
                         item.full_path(drive.name), exc
@@ -695,8 +704,9 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         item: SharePointItem,
     ) -> Iterable[MetadataWorkUnit]:
         """Emit Document MCPs for a single Office file via unstructured."""
-        assert item.download_url is not None
-        file_bytes = self.client.download_file_bytes(item.download_url)
+        file_bytes = self.client.download_file_bytes(
+            drive.id, item, self.config.max_file_size_bytes
+        )
         # A partitioning error propagates to the caller, which reports a file type
         # the installed packages cannot parse as skipped and any other error as a
         # failure, so the document is not removed as stale. The file name lets

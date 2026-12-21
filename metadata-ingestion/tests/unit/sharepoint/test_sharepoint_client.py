@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from typing import Dict, List
+from pathlib import Path
+from typing import Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -9,11 +10,14 @@ from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointClient,
     SharePointClientError,
     SharePointDrive,
+    SharePointFileTooLargeError,
     SharePointItem,
     SharePointPage,
     SharePointSite,
 )
 from datahub.ingestion.source.sharepoint.sharepoint_config import SharePointAuthConfig
+
+_CLIENT_MODULE = "datahub.ingestion.source.sharepoint.sharepoint_client"
 
 
 @pytest.fixture
@@ -278,12 +282,9 @@ def test_list_sites_filters_by_hostname(client: SharePointClient) -> None:
     assert len(sites) == 1
     assert sites[0].name == "Engineering"
     assert sites[0].path == "/sites/Engineering"
-    # The sites collection takes ``search``; ``$search`` and serverRelativeUrl
-    # make Graph reject the request.
-    params = paginate.call_args.kwargs
-    assert params["search"] == "*"
-    assert "$search" not in params
-    assert "serverRelativeUrl" not in params["$select"]
+    # getAllSites enumerates every site; the ranked search endpoint omits some.
+    assert paginate.call_args.args[0] == "/sites/getAllSites"
+    assert "serverRelativeUrl" not in paginate.call_args.kwargs["$select"]
 
 
 def test_list_sites_raises_when_search_fails(client: SharePointClient) -> None:
@@ -360,18 +361,15 @@ def test_get_page_html_extracts_inner_html(client: SharePointClient) -> None:
     assert "Second section" in html
 
 
-def test_get_page_html_returns_empty_on_error(client: SharePointClient) -> None:
-    mock_app = _make_mock_msal_app()
-
+def test_get_page_html_raises_on_error(client: SharePointClient) -> None:
+    # Returning "" would overwrite the page's stored text with its title.
     with (
-        patch("msal.ConfidentialClientApplication", return_value=mock_app),
         patch.object(
-            client, "_get", side_effect=SharePointClientError(404, "Not found")
+            client, "_get", side_effect=SharePointClientError(503, "Unavailable")
         ),
+        pytest.raises(SharePointClientError),
     ):
-        html = client.get_page_html("site-1", "page-1")
-
-    assert html == ""
+        client.get_page_html("site-1", "page-1")
 
 
 def test_test_connectivity_success(client: SharePointClient) -> None:
@@ -439,3 +437,115 @@ def test_get_wraps_transport_errors(client: SharePointClient) -> None:
         pytest.raises(SharePointClientError),
     ):
         client._get("/sites/myorg.sharepoint.com")
+
+
+def _response(
+    status: int, body: bytes = b"{}", headers: Optional[Dict[str, str]] = None
+) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status
+    response.ok = status < 400
+    response.reason = "reason"
+    response.headers = headers or {}
+    response.json.return_value = {"value": []}
+    response.iter_content.return_value = [body]
+    return response
+
+
+def test_get_retries_throttled_requests(client: SharePointClient) -> None:
+    responses = [_response(429, headers={"Retry-After": "3"}), _response(200)]
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(client._session, "get", side_effect=responses),
+        patch(f"{_CLIENT_MODULE}.time.sleep") as sleep,
+    ):
+        assert client._get("/sites/x") == {"value": []}
+
+    sleep.assert_called_once_with(3.0)
+
+
+def test_get_gives_up_after_max_attempts(client: SharePointClient) -> None:
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(client._session, "get", return_value=_response(503)),
+        patch(f"{_CLIENT_MODULE}.time.sleep"),
+        pytest.raises(SharePointClientError) as exc_info,
+    ):
+        client._get("/sites/x")
+
+    assert exc_info.value.status_code == 503
+
+
+def _item(download_url: Optional[str]) -> SharePointItem:
+    return SharePointItem(
+        id="item-1",
+        name="data.csv",
+        web_url="https://myorg.sharepoint.com/sites/Eng/Docs/data.csv",
+        size=4,
+        last_modified=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        created=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        download_url=download_url,
+    )
+
+
+def test_download_without_url_uses_content_endpoint(client: SharePointClient) -> None:
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(
+            client._session, "get", return_value=_response(200, b"data")
+        ) as session_get,
+    ):
+        assert client.download_file_bytes("drive-1", _item(None), 1024) == b"data"
+
+    assert session_get.call_args.args[0].endswith(
+        "/drives/drive-1/items/item-1/content"
+    )
+
+
+def test_download_over_cap_raises(client: SharePointClient) -> None:
+    with (
+        patch(f"{_CLIENT_MODULE}.requests.get", return_value=_response(200, b"x" * 10)),
+        pytest.raises(SharePointFileTooLargeError),
+    ):
+        client.download_file_bytes("drive-1", _item("https://dl.example.com/f"), 5)
+
+
+_PEM_KEY = "-----BEGIN PRIVATE KEY-----\nkey\n-----END PRIVATE KEY-----\n"
+_PEM_CERT = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----"
+
+
+def _cert_client(path: str) -> SharePointClient:
+    auth = SharePointAuthConfig.model_validate(
+        {"tenant_id": "t", "client_id": "c", "certificate_path": path}
+    )
+    return SharePointClient(auth=auth, hostname="myorg.sharepoint.com")
+
+
+def test_pem_certificate_passes_public_certificate(tmp_path: Path) -> None:
+    pem = tmp_path / "app.pem"
+    pem.write_text(_PEM_KEY + _PEM_CERT)
+    with patch("msal.ConfidentialClientApplication") as app:
+        _cert_client(str(pem))._build_msal_app()
+
+    credential = app.call_args.kwargs["client_credential"]
+    # MSAL computes the thumbprint from public_certificate; without it, token
+    # acquisition fails.
+    assert credential["public_certificate"] == _PEM_CERT
+
+
+def test_pem_without_certificate_raises(tmp_path: Path) -> None:
+    pem = tmp_path / "key.pem"
+    pem.write_text(_PEM_KEY)
+    with pytest.raises(SharePointClientError):
+        _cert_client(str(pem))._build_msal_app()
+
+
+def test_pfx_certificate_passes_path(tmp_path: Path) -> None:
+    pfx = tmp_path / "app.pfx"
+    pfx.write_bytes(b"\x30\x82binary")
+    with patch("msal.ConfidentialClientApplication") as app:
+        _cert_client(str(pfx))._build_msal_app()
+
+    assert app.call_args.kwargs["client_credential"] == {
+        "private_key_pfx_path": str(pfx)
+    }

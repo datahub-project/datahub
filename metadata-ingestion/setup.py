@@ -591,7 +591,7 @@ confluence_common = {
 
 sharepoint_common = {
     # MSAL for Microsoft Graph API authentication (client credentials / service principal)
-    "msal>=1.31.1,<2.0.0",
+    "msal>=1.35.0,<2.0.0",
     # openpyxl for Excel (.xlsx) schema inference in data_lake mode
     "openpyxl>=3.1.5,<4.0.0",
     # Schema inference deps (shared with s3/gcs/abs data lake connectors)
@@ -1042,7 +1042,7 @@ all_exclude_plugins: Set[str] = {
     # [google-drive], [sharepoint], or [unstructured]. Managed ingestion still maps
     # source type to those extras.
     # The full ingestion image re-adds them:
-    # [all,datahub-documents,notion,confluence,google-drive].
+    # [all,datahub-documents,notion,confluence,google-drive,sharepoint].
     "datahub-documents",
     "unstructured",
     "notion",

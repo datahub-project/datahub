@@ -37,6 +37,7 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     doc_files_processed: int = 0
     doc_files_failed: int = 0
     doc_files_skipped: int = 0
+    files_too_large: int = 0
     pages_unavailable_sites: int = 0
     total_text_extracted_bytes: int = 0
 
@@ -148,6 +149,18 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
             context=path,
             exc=exc,
         )
+
+    def report_file_too_large(self, path: str, document: bool) -> None:
+        self.files_too_large += 1
+        if document:
+            # A configured size cap, like document_file_types: a policy skip, so a
+            # warning rather than a failure.
+            self.doc_files_skipped += 1
+            self.warning(
+                title="SharePoint document file over max_file_size_mb",
+                message="Skipped a file larger than max_file_size_mb.",
+                context=path,
+            )
 
     def report_limit_reached(self, limit_name: str, limit: int) -> None:
         # A capped run did not see everything, so it must not soft-delete what

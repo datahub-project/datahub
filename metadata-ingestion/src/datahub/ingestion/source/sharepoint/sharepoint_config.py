@@ -225,6 +225,16 @@ class SharePointSourceConfig(
         gt=0,
         description="Maximum number of files to ingest per run in data_lake mode.",
     )
+    max_file_size_mb: int = Field(
+        default=100,
+        gt=0,
+        description=(
+            "Largest file, in MB, to download for schema inference or text "
+            "extraction. Larger files are still ingested as Datasets without a "
+            "schema in data_lake mode, and are skipped with a warning in document "
+            "mode. Each file is held in memory while it is read."
+        ),
+    )
     ingest_pages: bool = Field(
         default=True,
         description="Whether to ingest SharePoint modern pages as Document entities.",
@@ -317,6 +327,10 @@ class SharePointSourceConfig(
                 f"Supported types are: {sorted(SUPPORTED_DOCUMENT_FILE_TYPES)}."
             )
         return v
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_mb * 1024 * 1024
 
     def uses_data_lake(self) -> bool:
         return self.mode in ("data_lake", "both")

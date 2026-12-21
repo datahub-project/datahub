@@ -54,7 +54,7 @@ Add the following **Application** permissions (not Delegated) under **API permis
 
 Click **Grant admin consent** to apply the permissions.
 
-To limit the app to specific sites, grant `Sites.Selected` instead of `Sites.Read.All` and `Files.Read.All`, give the app read access on each site (via the Microsoft Graph [site permissions API](https://learn.microsoft.com/en-us/graph/api/site-post-permissions)), and list those sites in `site.site_paths`. The source then reads them directly instead of searching for sites, which `Sites.Selected` does not allow.
+To limit the app to specific sites, grant `Sites.Selected` instead of `Sites.Read.All` and `Files.Read.All`, give the app read access on each site (via the Microsoft Graph [site permissions API](https://learn.microsoft.com/en-us/graph/api/site-post-permissions)), and list those sites in `site.site_paths`. The source then reads them directly instead of listing every site in the tenant, which `Sites.Selected` does not allow.
 
 #### 3. Authentication Credentials
 
