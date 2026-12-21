@@ -14,6 +14,7 @@ from datahub.ingestion.source.tableau.tableau import TableauSiteSource, loggable
 from datahub.ingestion.source.tableau.tableau_common import (
     database_server_address,
     get_overridden_info,
+    split_server_address,
 )
 from datahub.ingestion.source.tableau.tableau_initial_sql import (
     extract_initial_sql_connections,
@@ -191,8 +192,13 @@ def test_server_address_brackets_ipv6_and_keeps_one_port() -> None:
 def test_sql_server_host_comma_port_reads_as_host_and_port() -> None:
     # Tableau reports a SQL Server on a non-default port the way SQL Server writes it.
     assert database_server_address("db.example.com,1533") == "db.example.com:1533"
-    with pytest.raises(ValueError):
+    # Two hosts are a list: the registry reads each, a recipe hostname key neither.
+    assert (
         database_server_address("db1.example.com,db2.example.com")
+        == "db1.example.com,db2.example.com"
+    )
+    with pytest.raises(ValueError):
+        split_server_address("db1.example.com,db2.example.com")
 
 
 def test_only_a_name_that_cannot_carry_credentials_is_logged() -> None:
@@ -418,12 +424,14 @@ def test_a_named_instance_matches_a_host_name_key_on_both_lineage_paths(
 
 def test_unreadable_initial_sql_server_keeps_the_configured_lineage(
     site_source: Any,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     source = site_source(
         ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
     )
     source.platform_instance_resolver = _postgres_resolver()
 
+    caplog.set_level(logging.INFO)
     result = source._initial_sql_result_from_connections(
         extract_initial_sql_connections(
             _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
@@ -441,6 +449,8 @@ def test_unreadable_initial_sql_server_keeps_the_configured_lineage(
         i.title == "Unreadable database server address" for i in source.report.infos
     )
     assert not source.report.warnings
+    # Kept in the report, not logged: several call sites can meet the same address.
+    assert "Unreadable database server address" not in caplog.text
 
 
 def _server_with_an_unreadable_address(**kwargs: Any) -> Iterator[Dict[str, Any]]:
@@ -541,15 +551,52 @@ def test_server_address_takes_the_host_after_the_userinfo(
         "postgresql://db.example.com/tenant@archive",
         # ... and so are a password and a property after a ;.
         "postgres://svc_user;user=x@db.example.com/db",
-        # A host list names no one server, and text after a colon that is not a port
-        # leaves the part before it unexplained.
-        "db1.example.com:9042,db2.example.com",
+        # Text after a colon that is not a port leaves the part before it unexplained.
         "svc_user:not-a-port",
+        # One unreadable host in a list makes the list unreadable.
+        "db1.example.com:9042,svc_user:not-a-port",
     ],
 )
 def test_an_address_without_one_readable_host_is_unreadable(server: str) -> None:
     with pytest.raises(ValueError):
         database_server_address(server)
+
+
+@pytest.mark.parametrize(
+    ("server", "expected"),
+    [
+        # A PostgreSQL JDBC failover list, as Tableau reports it.
+        (
+            ("jdbc:postgresql://PG1.internal:5432,pg2.internal:5433/sales", None),
+            "pg1.internal:5432,pg2.internal:5433",
+        ),
+        # The port attribute fills in a host that names none.
+        (
+            ("db1.example.com:9042,db2.example.com", 9043),
+            "db1.example.com:9042,db2.example.com:9043",
+        ),
+    ],
+)
+def test_a_host_list_is_read_for_the_registry(server: Any, expected: str) -> None:
+    assert database_server_address(*server) == expected
+
+
+def test_a_host_list_resolves_through_the_servers_its_recipe_claimed() -> None:
+    entries: List[PlatformInstanceSnapshotEntry] = []
+    for host in ("pg1.internal:5432", "pg2.internal:5432"):
+        key = make_connection_key(host, platform="postgres")
+        assert key is not None
+        entries.append(
+            {"platform": "postgres", "key": key.id, "instance": "pg_core", "env": None}
+        )
+    resolver = PlatformInstanceResolver.from_snapshot({"entries": entries})
+
+    address = database_server_address(
+        "jdbc:postgresql://pg1.internal:5432,pg2.internal:5432/sales"
+    )
+    found = resolver.resolve("postgres", address, label="sales")
+
+    assert (found.resolved, found.instance) == (True, "pg_core")
 
 
 @pytest.mark.parametrize(
