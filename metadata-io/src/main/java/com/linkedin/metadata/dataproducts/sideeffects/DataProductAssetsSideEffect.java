@@ -23,6 +23,7 @@ import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.template.dataproduct.DataProductsTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
@@ -108,7 +109,17 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
         .flatMap(
             item ->
                 generateAssetPatches(
-                    operationContext, item, retrieverContext, companionPropertiesDeletes));
+                    operationContext, item, retrieverContext, companionPropertiesDeletes))
+        .filter(patch -> !isSnapshotAsset(operationContext, patch.getUrn(), retrieverContext));
+  }
+
+  /** Snapshots are frozen copies: a data product listing one must not write onto it. */
+  private static boolean isSnapshotAsset(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Urn assetUrn,
+      @Nonnull RetrieverContext retrieverContext) {
+    return VersionSnapshotMarker.isSnapshot(
+        operationContext, retrieverContext.getAspectRetriever(), assetUrn);
   }
 
   private Stream<MCPItem> generateAssetPatches(

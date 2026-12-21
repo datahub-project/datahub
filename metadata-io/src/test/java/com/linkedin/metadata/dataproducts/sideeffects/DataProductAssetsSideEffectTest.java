@@ -9,6 +9,7 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAM
 import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,11 +29,13 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.template.dataproduct.DataProductsTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
@@ -211,6 +214,31 @@ public class DataProductAssetsSideEffectTest {
     assertEquals(output.get(0).getAspectName(), DATA_PRODUCTS_ASPECT_NAME);
     assertEquals(
         output.get(0), expectedAssetPatch(DATASET_2, PatchOperationType.ADD, false, change));
+  }
+
+  @Test
+  public void testSnapshotAssetGetsNoPatch() {
+    Urn snapshot =
+        UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_schema.events"
+                + VersionSnapshotMarker.URN_SEPARATOR
+                + "v1,PROD)");
+    SystemAspect snapshotKey = mock(SystemAspect.class);
+    when(snapshotKey.getSystemMetadata())
+        .thenReturn(
+            new SystemMetadata()
+                .setProperties(
+                    new StringMap(
+                        Map.of(VersionSnapshotMarker.SYSTEM_METADATA_KEY, DATASET_1.toString()))));
+    when(mockAspectRetriever.getLatestSystemAspect(any(), eq(snapshot), any()))
+        .thenReturn(snapshotKey);
+
+    ChangeItemImpl change = changeItem(propsWith(DATASET_1, snapshot), ChangeType.UPSERT);
+    List<MCPItem> output = run(change, propsWith());
+
+    assertEquals(output.size(), 1, "Expected an ADD patch for the live asset only: " + output);
+    assertEquals(
+        output.get(0), expectedAssetPatch(DATASET_1, PatchOperationType.ADD, false, change));
   }
 
   @Test
