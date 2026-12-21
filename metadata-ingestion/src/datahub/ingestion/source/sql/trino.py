@@ -38,6 +38,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.extractor import schema_util
 from datahub.ingestion.source.common.data_reader import DataReader
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
@@ -284,7 +287,7 @@ class ConnectorDetail(PlatformInstanceConfigMixin, EnvConfigMixin):
     )
 
 
-class TrinoConfig(BasicSQLAlchemyConfig):
+class TrinoConfig(BasicSQLAlchemyConfig, PlatformInstanceRegistryProducerConfigMixin):
     # defaults
     scheme: HiddenFromDocs[str] = Field(default="trino")
     database: str = Field(description="database (catalog)")

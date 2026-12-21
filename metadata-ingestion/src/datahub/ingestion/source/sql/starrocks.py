@@ -19,6 +19,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     SourceCapabilityModifier,
@@ -60,7 +63,11 @@ class StarRocksConnectionConfig(SQLAlchemyConnectionConfig):
     )
 
 
-class StarRocksConfig(StarRocksConnectionConfig, BasicSQLAlchemyConfig):
+class StarRocksConfig(
+    StarRocksConnectionConfig,
+    BasicSQLAlchemyConfig,
+    PlatformInstanceRegistryProducerConfigMixin,
+):
     """
     Configuration for StarRocks metadata ingestion.
 

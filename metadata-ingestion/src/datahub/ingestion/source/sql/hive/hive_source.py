@@ -20,6 +20,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.extractor import schema_util
 from datahub.ingestion.source.common.data_reader import DataReader
 from datahub.ingestion.source.common.subtypes import (
@@ -71,7 +74,11 @@ _REMOVED_SCHEMES = {
 }
 
 
-class HiveConfig(TwoTierSQLAlchemyConfig, HiveStorageLineageConfigMixin):
+class HiveConfig(
+    TwoTierSQLAlchemyConfig,
+    HiveStorageLineageConfigMixin,
+    PlatformInstanceRegistryProducerConfigMixin,
+):
     # defaults
     scheme: HiddenFromDocs[str] = Field(default="hive")
 
