@@ -132,7 +132,8 @@ final class VersionHeadSpecResolver {
       return VersionLookup.NOT_VERSIONED;
     }
     final boolean isVersionSet = Constants.VERSION_SET_ENTITY_NAME.equals(urn.getEntityType());
-    final boolean mightBeSnapshot = raw.contains(VersionSnapshotMarker.URN_SEPARATOR);
+    final boolean mightBeSnapshot =
+        VersionSnapshotMarker.mightBeSnapshot(opContext.getEntityRegistry(), urn);
     if (!isVersionSet && !mightBeSnapshot) {
       return VersionLookup.NOT_VERSIONED;
     }
