@@ -21,6 +21,7 @@ from datahub.cli.docker_cli import (
     _echo_quickstart_mcp_hint,
     _ensure_upgrade_image,
     _keep_existing_opensearch2_install,
+    _opensearch2_kept_message,
     _opensearch2_overrides,
     _quickstart_honors_search_env,
     _quickstart_mcp_url,
@@ -609,20 +610,20 @@ def _raise(error: Exception) -> None:
 
 
 @pytest.mark.parametrize(
-    "version, expected",
+    "composefile_git_ref, expected",
     [
-        (None, False),
-        ("default", False),
-        ("head", True),
-        ("quickstart", True),
-        ("HEAD", True),
-        ("stable", False),
-        ("v1.7.0", False),
-        ("v0.13.0", False),
+        ("master", True),
+        ("releases/v1.9.0", False),
+        ("v1.10.0", False),
+        ("v1.7.0.1", False),
     ],
 )
-def test_quickstart_honors_search_env(version: Optional[str], expected: bool) -> None:
-    assert _quickstart_honors_search_env(version) is expected
+def test_quickstart_honors_search_env(composefile_git_ref: str, expected: bool) -> None:
+    assert _quickstart_honors_search_env(composefile_git_ref) is expected
+
+
+def test_opensearch2_kept_message_default_omits_version() -> None:
+    assert "3. datahub docker quickstart\n" in _opensearch2_kept_message(None)
 
 
 def test_volume_has_named_entry_treats_docker_failure_as_unknown() -> None:

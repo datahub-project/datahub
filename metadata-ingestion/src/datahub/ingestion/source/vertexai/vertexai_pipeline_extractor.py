@@ -763,31 +763,12 @@ class VertexAIPipelineExtractor:
             )
             return
 
-        input_edges: List[EdgeClass] = [
-            EdgeClass(destinationUrn=urn)
-            for urn in task_run.artifacts.input_dataset_urns
-        ]
-        if input_edges:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dpi_urn,
-                aspect=DataProcessInstanceInputClass(
-                    inputs=[],
-                    inputEdges=input_edges,
-                ),
-            ).as_workunit()
-
-        output_edges: List[EdgeClass] = [
-            EdgeClass(destinationUrn=urn)
-            for urn in task_run.artifacts.output_dataset_urns
-        ]
-        if output_edges:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=dpi_urn,
-                aspect=DataProcessInstanceOutputClass(
-                    outputs=[],
-                    outputEdges=output_edges,
-                ),
-            ).as_workunit()
+        yield from self._gen_edge_aspects(
+            dpi_urn,
+            set(task_run.artifacts.input_dataset_urns),
+            set(task_run.artifacts.output_dataset_urns),
+            write_empty=False,
+        )
 
     def gen_held_task_run_aspects(
         self, scope: ScopeLinks, write: bool, datasets_lost_for_now: bool
@@ -997,6 +978,39 @@ class VertexAIPipelineExtractor:
                 versions_by_run[producer_urn].add(version_urn)
         for run_urn, version_urns in versions_by_run.items():
             yield output_edges_workunit(run_urn, version_urns)
+
+    @staticmethod
+    def _output_edges_workunit(urn: str, destinations: Set[str]) -> MetadataWorkUnit:
+        # Sorted, so the aspects do not change between runs that link the same things.
+        return MetadataChangeProposalWrapper(
+            entityUrn=urn,
+            aspect=DataProcessInstanceOutputClass(
+                outputs=[],
+                outputEdges=[
+                    EdgeClass(destinationUrn=dest) for dest in sorted(destinations)
+                ],
+            ),
+        ).as_workunit()
+
+    @staticmethod
+    def _gen_edge_aspects(
+        run_urn: str,
+        input_urns: Set[str],
+        output_urns: Set[str],
+        write_empty: bool,
+    ) -> Iterable[MetadataWorkUnit]:
+        if input_urns or write_empty:
+            yield MetadataChangeProposalWrapper(
+                entityUrn=run_urn,
+                aspect=DataProcessInstanceInputClass(
+                    inputs=[],
+                    inputEdges=[
+                        EdgeClass(destinationUrn=urn) for urn in sorted(input_urns)
+                    ],
+                ),
+            ).as_workunit()
+        if output_urns or write_empty:
+            yield VertexAIPipelineExtractor._output_edges_workunit(run_urn, output_urns)
 
     def _gen_task_lineage(
         self, pending: _PendingTaskLineage

@@ -20,10 +20,11 @@ public class ValidationContext implements ContextInterface {
   private final boolean isRollbackDeletion;
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     return Optional.of(
-        (alternateValidation ? 1 : 0)
-            + (isRemediationDeletion ? 2 : 0)
-            + (isRollbackDeletion ? 4 : 0));
+        String.valueOf(
+            (alternateValidation ? 1 : 0)
+                + (isRemediationDeletion ? 2 : 0)
+                + (isRollbackDeletion ? 4 : 0)));
   }
 }

@@ -52,7 +52,7 @@ export function getMergedTrackingOptions(options?: any) {
         plugins: {
             mixpanel: isThirdPartyLoggingEnabled,
             amplitude: isThirdPartyLoggingEnabled,
-            googleAnalytics: isThirdPartyLoggingEnabled,
+            'google-analytics': isThirdPartyLoggingEnabled,
         },
     };
 }

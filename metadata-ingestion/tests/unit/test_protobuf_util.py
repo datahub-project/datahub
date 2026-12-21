@@ -3,7 +3,7 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List
+from typing import List, Tuple
 from unittest.mock import patch
 
 import pytest
@@ -634,6 +634,90 @@ message NestedImportDep {
         "[version=2.0].[type=NestedImportMain].[type=com_acme_NestedImportDep].dep",
         "[version=2.0].[type=NestedImportMain].[type=com_acme_NestedImportDep].dep.[type=string].id",
     ]
+
+
+def _hyphen_schemas(
+    dep_dir: str, main_name: str
+) -> Tuple[ProtobufSchema, ProtobufSchema]:
+    main_schema = ProtobufSchema(
+        f"{main_name}.proto",
+        f"""
+syntax = "proto2";
+
+import "{dep_dir}/dep.proto";
+
+message {main_name} {{
+  optional common.Dep dep = 1;
+  optional Inner inner = 2;
+
+  message Inner {{
+    optional int32 count = 1;
+  }}
+}}
+""",
+    )
+    dep_schema = ProtobufSchema(
+        f"{dep_dir}/dep.proto",
+        """
+syntax = "proto2";
+
+package common;
+
+message Dep {
+  optional string id = 1;
+}
+""",
+    )
+    return main_schema, dep_schema
+
+
+def _hyphen_field_paths(main_name: str) -> List[str]:
+    return sorted(
+        [
+            f"[version=2.0].[type={main_name}].[type=common_Dep].dep",
+            f"[version=2.0].[type={main_name}].[type=common_Dep].dep.[type=string].id",
+            f"[version=2.0].[type={main_name}].[type={main_name}_Inner].inner",
+            f"[version=2.0].[type={main_name}].[type={main_name}_Inner].inner.[type=int].count",
+        ]
+    )
+
+
+def test_imported_schema_with_hyphenated_path_compiles() -> None:
+    # protoc names generated modules after the path with "-" turned into "_", so the
+    # generated-module compile can't import a hyphenated reference.
+    _DESCRIPTOR_CACHE.clear()
+    main_schema, dep_schema = _hyphen_schemas("shared-protos/common", "HyphenMain")
+
+    fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+    assert sorted(f.fieldPath for f in fields) == _hyphen_field_paths("HyphenMain")
+
+
+def test_topics_sharing_a_hyphenated_import_all_get_fields() -> None:
+    _DESCRIPTOR_CACHE.clear()
+    for main_name in ("SharedHyphenFirst", "SharedHyphenSecond"):
+        main_schema, dep_schema = _hyphen_schemas("team-protos/shared", main_name)
+
+        fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+        assert sorted(f.fieldPath for f in fields) == _hyphen_field_paths(main_name)
+
+
+def test_hyphenated_import_returns_no_fields_when_the_fallback_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _DESCRIPTOR_CACHE.clear()
+    main_schema, dep_schema = _hyphen_schemas("failing-protos/common", "FailingMain")
+
+    with patch.object(
+        protobuf_util,
+        "_compile_with_source_info",
+        side_effect=ValueError("protoc exited with 1"),
+    ):
+        fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+    assert fields == []
+    assert "after the generated-module import failed" in caplog.text
 
 
 def test_imported_schema_with_non_proto_name_is_not_written() -> None:

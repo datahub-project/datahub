@@ -15,6 +15,180 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
+
+Search templates can define named word lists (`lists`) that query synonyms
+(`normalization.synonymLists`), ranking signals (`keywordMatch.valuesList` and
+`excludedValuesList`) and template bodies (`lists` and `listsJson`) read by name. See the
+[Search V3 design](../developers/search-v3-design.md#word-lists). Nothing shipped uses them.
+
+Two things change for custom templates:
+
+- A tag in a template body now reads a value only as a map key, a list or a scalar. A tag that
+  named a Java method or field of a value, such as `{{#query}}{{&trim}}{{/query}}` or
+  `{{names.size}}`, now renders nothing. The shipped templates don't use any.
+- **Rollback:** a release before this one ignores `lists`, `synonymLists` and the `*List`
+  `keywordMatch` fields without an error. A template's synonym lines stop applying, a
+  `normalization` section that set only `synonymLists` is read as empty and drops the
+  parent's normalization settings, and a body that reads `listsJson` renders empty and fails its
+  searches.
+
+**Action:** before rolling back to an earlier release, remove `lists`, `synonymLists` and
+`valuesList`/`excludedValuesList` from your custom templates, or switch them back to inline
+words. If a custom template body names a Java method or field of a value, rewrite it to read
+context values only.
+
+### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
+
+**Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance
+is set, a default browse path built from the running source's platform, even when that source only
+referenced an entity another source owns. That path could replace the owning source's path.
+
+**Now:** a source that sends an entity only as a reference (`is_primary_source=False`) no longer
+gives it this default path. The SQS and SNS sources now write the path for the Lambda, EventBridge
+and EventBridge Pipes region containers they share, under each container's own platform instance.
+
+**Action:** nothing for built-in sources. A custom source that marks entities it owns as
+`is_primary_source=False` must write their `browsePathsV2` itself, or they move to the "Default"
+folder. The ingestion report counts these entities in `num_fallback_skipped_non_primary`.
+
+### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
+
+**Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
+
+Invite links used to work until an admin generated a new one. They now expire 7 days after
+they are created. Opening the Invite Users dialog after a link has expired shows a new link.
+
+Links created before this release have no expiry of their own. They keep working for 7 days
+after they were created, so a link older than that stops working when you upgrade. Share a
+new link from the Invite Users dialog.
+
+Both periods can be changed on `datahub-gms`, in milliseconds: `INVITE_TOKEN_TTL_MS` for new
+links and `INVITE_TOKEN_LEGACY_GRACE_PERIOD_MS` for links created before this release.
+
+Invite and password-reset links now carry the token after `#` instead of `?`
+(`/signup#invite_token=…`, `/reset#reset_token=…`), so browsers do not send it to the server
+or record it in access logs. Links in the old form still work.
+
+### Entity APIs: connections, retention and upgrade entities need platform privileges
+
+**Affected:** API clients that read or write `dataHubConnection`, `dataHubRetention` or `dataHubUpgrade` entities through the OpenAPI, Rest.li or GraphQL `patchEntity` entity APIs with a user token.
+
+**Before:** these entities used the default entity privileges, so **View Entity Page** or **Edit Entity** was enough.
+
+**Now:** `dataHubConnection` needs **Manage Connections** to create, read, update or delete, matching the GraphQL connection APIs. `dataHubRetention` and `dataHubUpgrade` need **Manage System Operations**. Existence checks are unchanged. GMS and system-update run as the system actor and are not affected. The default Admin role has **Manage System Operations** but not **Manage Connections**, which the GraphQL connection APIs already required.
+
+**Action:** grant **Manage Connections** to any principal, Admins included, that reads or writes connections through the entity APIs, and **Manage System Operations** to any non-admin principal that manages retention or upgrade entities through them.
+
+### Power BI: M-Query lineage modules moved to a shared package ([#18610](https://github.com/datahub-project/datahub/pull/18610))
+
+**Affected:** only custom Python code that imports DataHub's M-Query parsing modules
+directly, from `datahub.ingestion.source.powerbi.m_query`. Power BI recipes and ingestion
+output do not change.
+
+The M-Query lineage engine now lives in `datahub.ingestion.source.common.m_query` so that
+other connectors can use it. The old module paths still work but log a deprecation
+warning, and will be removed in a future release. They expose only what the moved
+modules define: Power BI classes such as `PowerBiDashboardSourceConfig`, `Constant` or
+`Table`, which the old modules happened to import, must be imported from
+`datahub.ingestion.source.powerbi` instead.
+
+**Action:** replace `datahub.ingestion.source.powerbi.m_query` with
+`datahub.ingestion.source.common.m_query` in your imports.
+
+### Power BI: Shared semantic models stay in their owning workspace ([#22288](https://github.com/datahub-project/datahub/pull/22288))
+
+**Before:** A report or dashboard tile that used a semantic model from another workspace could
+place the model or its tables in the report or dashboard's workspace.
+
+**Now:** Semantic model containers and table browse paths use the model's owning workspace.
+Tables also use the owning workspace as their container when semantic model grouping is off.
+`profile_pattern` is matched against the owning workspace's name, and DirectLake lineage is
+resolved in the owning workspace. Entity URNs do not change.
+
+**Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
+the consuming workspace for a shared model, change it to the owning workspace.
+
+### Azure Data Factory and Power BI: Databricks metastore setting removed ([#22290](https://github.com/datahub-project/datahub/pull/22290))
+
+**(Ingestion / Azure Data Factory, Power BI)**
+
+Unity Catalog's `include_metastore` has been deprecated since 0.13.0 and is removed in
+[#22282](https://github.com/datahub-project/datahub/pull/22282). The `metastore` setting in Azure
+Data Factory and Power BI only existed to match the URNs of Unity Catalog recipes with
+`include_metastore: true`, so it is removed too, for consistency. Upgrade your Unity Catalog and
+Azure Data Factory or Power BI recipes together.
+
+- **Recipes that don't set `metastore`:** no change.
+- **Recipes that set `metastore`:** the setting is ignored, with a warning that names the linked
+  service or server. Unlike Unity Catalog's `include_metastore: true`, it does not fail the run. It took the metastore
+  name, with spaces replaced by underscores, and only matched Unity Catalog recipes with
+  `include_metastore: true`. Those Unity Catalog recipes now have to drop the flag (#22282), and
+  their URNs become `catalog.schema.table` under their configured platform instance. Once both
+  sides re-run, lineage matches again, provided both use the same platform instance:
+  - **Azure Data Factory:** the platform instance is no longer derived from the workspace URL
+    (such as `adb-1234567890123456`). If the Unity Catalog recipe sets `platform_instance`, set the
+    same value in `platform_instance_map` for that linked service.
+  - **Power BI:** keep `platform_instance` in the `server_to_platform_instance` entry equal to the
+    Unity Catalog recipe's.
+  - **Azure Data Factory:** the per-pair sibling DataJobs for Databricks tables get new URNs. With
+    stateful ingestion the old ones are removed; without it they stay as duplicates.
+- **Azure Analysis Services:** `metastore` in a `server_to_platform_instance` entry is ignored the
+  same way, with a warning. Azure Analysis Services is new in this release, so no existing recipes
+  are affected.
+- **Python code:** `DataBricksPlatformDetail` is removed, including its re-export from
+  `datahub.ingestion.source.powerbi.config`. Code that imports it must drop that import; Databricks
+  entries are plain `PlatformDetail`.
+
+### Unity Catalog: notebook browse paths and ML platform instance ([#22283](https://github.com/datahub-project/datahub/pull/22283))
+
+**(Ingestion / Databricks Unity Catalog)**
+
+- Notebooks are now browsed by the folders that hold them, under the platform instance when one is
+  set, such as `my_instance / Users / someone / etl`. They used to sit directly under the platform
+  instance, or at the top level when none was set. Browse paths include the platform instance only
+  when `generate_browse_path_v2` is on, which is the default.
+- ML model groups and versions now report the configured `platform_instance` (or none) in their
+  platform instance aspect, instead of their schema name. Their URNs do not change.
+
+### Unity Catalog: `include_metastore`, `workspace_name` and `ingest_data_platform_instance_aspect` removed ([#22282](https://github.com/datahub-project/datahub/pull/22282))
+
+**(Ingestion / Databricks Unity Catalog)**
+
+- **`include_metastore`:** a recipe that sets it to `false` only gets a warning, and its URNs
+  do not change. A recipe that sets it to `true` now fails validation. Once you remove it from
+  such a recipe, every Databricks URN changes: no workspace-name platform instance, no metastore
+  prefix in dataset names (the metastore name with spaces replaced by underscores, not its UUID),
+  and no metastore container. With stateful ingestion the new
+  entities replace the old ones, and the old ones (with any metadata added in the UI) are
+  soft-deleted. If `fail_safe_threshold` stops the run, raise it for that one run. No setting
+  reproduces the old URNs. Set `platform_instance` if you ingest several metastores; workspaces
+  that share a metastore must use the same `platform_instance`, or every table gets two URNs.
+- **`workspace_name`:** removed; it only applied with `include_metastore`. The recipe still
+  loads, with a warning.
+- **`ingest_data_platform_instance_aspect`:** removed. Tables, views and notebooks now always
+  carry the platform instance aspect. The recipe still loads, with a warning.
+- **Python SDK:** `MetastoreKey`, `CatalogKeyWithMetastore`, `UnitySchemaKeyWithMetastore` and
+  `UnityVolumeKeyWithMetastore` are removed from `datahub.emitter.mcp_builder`.
+
+### Home page Platforms module counts only default search types ([#21385](https://github.com/datahub-project/datahub/pull/21385))
+
+**Before:** the home page Platforms module counted assets of a fixed list of entity types, whether
+or not default search returns them. A platform tile could show assets that the search it opens
+could not find, and assets of types missing from the list, such as repositories or metrics,
+were not counted.
+
+**Now:** the module counts every entity type that has a platform and is in default search
+(`elasticsearch.search.defaultEntityTypes`), so a tile's count matches what clicking it finds. With
+the default configuration this adds API, Metric and Semantic Model assets. Documents are not
+counted yet: search shows only published documents, and the count does not apply that filter.
+Types added with `SEARCH_DEFAULT_ENTITY_TYPES_ADD`, such as `repository` or `aiAgent`, are counted
+too. Types removed with `SEARCH_DEFAULT_ENTITY_TYPES_REMOVE`, such as `container`, no longer count,
+and a platform with only those assets no longer appears.
+
+**Action:** none for the default configuration. If you removed a type from default search and
+want its assets counted in Platforms tiles, keep it in default search.
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
@@ -55,6 +229,16 @@ example `metric\\..*` and `exposure\\..*`.
 **Now:** parallel Mode and Vertex AI runs stay within the per-minute limit you set (`api_options.requests_per_minute` for Mode, `requests_per_min` for Vertex AI) and may take longer. Slack's public channel listing gets the full `api_requests_per_min`.
 
 **Action:** none.
+
+### Quickstart: no-version quickstart now runs v1.10.0 images on master compose with OpenSearch 3
+
+**Affected:** `datahub docker quickstart` with no `--version`, because the CLI reads the quickstart version mapping from `master`.
+
+**Before:** it used the v1.9.0 compose and images, which run OpenSearch 2.19.3 on the `osdata` volume (as noted in the v1.10.0 `#21030` entry below).
+
+**Now:** it uses the master compose with the v1.10.0 images, superseding the v1.10.0 `#21030` default. That compose runs OpenSearch 3.7 on the `os3data` volume. The CLI keeps an existing install whose data is on the `osdata` volume (quickstart v1.5.0 to v1.9.0) on OpenSearch 2.x, so its search data stays readable. A new install starts on OpenSearch 3.x.
+
+**Action:** upgrade the `datahub` CLI before you run quickstart. CLI versions without this change read the same mapping but do not keep OpenSearch 2.x installs, so an existing `osdata` install started with them starts with an empty search index. To stay on OpenSearch 2.x on purpose, set `DATAHUB_SEARCH_TAG=2.19.3`, `DATAHUB_SEARCH_VOLUME=osdata` and `ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED=false` every time you run quickstart; see [Quickstart](../quickstart.md). To move to OpenSearch 3.x, back up, run `datahub docker nuke`, start quickstart, and restore.
 
 ### Vertex AI: `rate_limit` paces every request ([#22173](https://github.com/datahub-project/datahub/pull/22173))
 
@@ -113,6 +297,54 @@ Links are affected the same way, without attribution: `add_institutional_memory`
 **Now:** builders that use one set of keys still send one request per aspect. A builder that mixes keys starts another request only when an operation would otherwise be sent before an earlier operation on the same entry, so the result matches call order. Such a builder can send more requests than before: the example above sends three, and the tag is kept.
 
 **Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
+
+### Power BI: opt-in OneLake lineage for Fabric Lakehouse and Warehouse SQL endpoints ([#20884](https://github.com/datahub-project/datahub/pull/20884))
+
+**Before:** a semantic-model table (or Dataflow Gen2 entity) that reads a Microsoft Fabric
+Lakehouse or Warehouse through its SQL analytics endpoint (an M query calling
+`Sql.Database("<endpoint>.datawarehouse.fabric.microsoft.com", ...)`) got its upstream lineage edge
+on a generic SQL Server (`mssql`) dataset.
+
+**Now:** nothing changes by default. With the new `extract_fabric_endpoint_lineage: true`, the edge
+lands on the OneLake table (`fabric-onelake` platform, the URN the OneLake connector emits). The
+flag works in both `metadata_api_mode` settings, because the admin scan also lists the workspace's
+Lakehouses and Warehouses. When you turn it on, with the default `incremental_lineage: false`, the
+edge is rewritten in place on the next run; no entity is deleted, but the old `mssql` dataset the
+edge pointed at no longer receives lineage from Power BI. With `incremental_lineage: true`, the new
+OneLake upstream is added while the old `mssql` upstream stays, so run once with
+`incremental_lineage: false` or remove the old upstream by hand. Endpoints that cannot be matched to
+a Lakehouse or Warehouse of the same workspace keep their `mssql` edge and are reported as warnings.
+The OneLake edge is kept even if you narrowed `dataset_type_mapping` to leave out SQL Server, the
+same as DirectLake lineage, so a table that had no upstream edge under such a mapping now gets one.
+
+**Action:** none unless you turn on `extract_fabric_endpoint_lineage`. If you do, ingest the Fabric
+items with the OneLake connector so the new edge lands on an existing dataset, and map the workspace id in `server_to_platform_instance` if that source sets a platform
+instance. By default Power BI lowercases lineage URNs while the OneLake connector keeps schema,
+table and column casing, so if those names use mixed case, add the pipeline-level
+`flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` to the Power BI ingestion recipe
+(see [Lineage URN casing](../../metadata-ingestion/docs/dev_guides/lineage_urn_casing.md)). It reconciles both table and column
+references with the OneLake datasets already in DataHub. Setting `convert_urns_to_lowercase: true`
+in the OneLake ingestion recipe aligns the table-level edges, but it also lowercases that connector's
+column names (column-level edges from Power BI keep the source's column casing) and re-keys datasets
+it already ingested. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI recipe only
+covers table navigations and DirectLake, not SQL queries.
+
+### Power BI: page and tile charts list only the tables they read ([#20885](https://github.com/datahub-project/datahub/pull/20885))
+
+**Before:** with `extract_report_field_usage` enabled, a report page chart and a tile pinned from a
+report listed every table of the semantic model as an input.
+
+**Now:** with `extract_report_field_usage` enabled, a page chart and a tile pinned from a report list
+as inputs only the model tables their fields read, so chart-to-table lineage edges to tables those
+charts do not read are removed on the next run. Only tables emitted in the same run count, so a
+model left out by `filter_dataset_endorsements` gives its charts no table inputs. Two new flags,
+both off by default and usable in either `metadata_api_mode`, add more: `name_untitled_tiles` names
+an untitled tile `Tile <n>` after its 1-based position in the dashboard's tile list, and
+`extract_report_page_urls` links each report page chart to the page in the Power BI service.
+
+**Action:** none if you do not use `extract_report_field_usage`. If you turn on
+`name_untitled_tiles`, note that reordering a dashboard's tiles can rename its untitled tiles; the
+chart URNs do not change.
 
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
@@ -1558,6 +1790,7 @@ option only accepts `s3://` path specs.
 - [#21311](https://github.com/datahub-project/datahub/pull/21311) **(Ingestion / Azure AD)** Users disabled in Azure AD are now ingested as suspended and can't sign in to DataHub. User country now comes from `usageLocation` instead of the mobile phone number. An `azure_ad_response_to_username_attr` that isn't a Graph user property now fails the run. **Action:** before upgrading, check that no one who still needs DataHub access is disabled in Azure AD.
 
 - [#20842](https://github.com/datahub-project/datahub/pull/20842) **(Ingestion / Power BI)** Column-level lineage now follows the same `dataset_type_mapping` filter as table-level lineage, in both `metadata_api_mode` settings. If you narrowed `dataset_type_mapping` to fewer platforms than the default, a Power BI column no longer gets a lineage edge to a column of an upstream table that the mapping excludes; before, the column edge was emitted even though the table edge was not. Duplicate column-level edges, which were emitted once per upstream table of a Power BI table, are also removed. **Action:** none unless you relied on column lineage to platforms you left out of `dataset_type_mapping`; add those platforms to the mapping to keep it. The dropped edges disappear on the next run.
+- [#20876](https://github.com/datahub-project/datahub/pull/20876) **(Ingestion / Power BI)** Column-level lineage no longer links a warehouse column to a Power BI _calculated column_ (a column defined by a DAX expression) of the same name, in both `admin_scan` and `workspace_apis` modes; such columns are computed inside the semantic model and the previous edge pointed at a column the warehouse never feeds. For semantic models read through `metadata_api_mode: workspace_apis`, column lineage now follows each column's TMDL `sourceColumn`, so a field renamed in the model points at its real upstream column instead of a same-named one. Native-SQL column lineage likewise drops edges into Power BI columns that are not source columns of the table, such as calculated columns or columns the model removed; they are counted in the report as `cll_dropped_not_a_source_column`. **Action:** none unless you relied on those edges. With the default `incremental_lineage: false` the dropped edges disappear on the next run; with `incremental_lineage: true` they stay, so run once with `incremental_lineage: false` or remove them by hand.
 
 - [#21272](https://github.com/datahub-project/datahub/pull/21272) **(GMS / Semantic search / AWS Bedrock)** When `BEDROCK_EMBEDDING_AWS_REGION` is not set, GMS now calls Bedrock for embeddings in `BEDROCK_AWS_REGION` if that is set, otherwise in `AWS_REGION`, instead of always `us-west-2`. `us-west-2` remains the default when none of the three is set. This only affects deployments that use the `aws-bedrock` embedding provider. Installs that turn on Bedrock through the Helm chart are not affected, because the chart sets `BEDROCK_EMBEDDING_AWS_REGION`. On EKS, IRSA and Pod Identity set `AWS_REGION` to the cluster's region, so a deployment can move even when nobody set the region. A document ingestion recipe that pins `aws_region: us-west-2` in its own Bedrock embedding config can fail the server check with "AWS region mismatch" once the server moves, so update that recipe too. **Action:** if Bedrock must stay in `us-west-2` while `BEDROCK_AWS_REGION` or `AWS_REGION` points elsewhere, set `BEDROCK_EMBEDDING_AWS_REGION=us-west-2`.
 
@@ -1980,6 +2213,9 @@ Requirements:
 - **(Frontend / `/admin`)** `GET /admin` and `GET /health` on the Play port (9002) are deprecated as health checks. They still return `200 GOOD` (or `503` during graceful shutdown) so existing monitors keep working, but they run on the Play connection table and can time out while the process is up. Use `GET /health/live` and `GET /health/ready` on `MANAGEMENT_SERVER_PORT` (default 4319). **Action:** point Kubernetes liveness and readiness, Docker healthchecks, and any other prober at those management paths. Do not add new checks against `/admin`. The route will be removed in a later release after charts and monitors have moved.
 
 ### Other Notable Changes
+
+- [#20425](https://github.com/datahub-project/datahub/pull/20425) **(Ingestion / Fabric OneLake)** Lakehouse tables that are OneLake shortcuts are now tagged `shortcut` and carry their origin as custom properties. This is on by default (`shortcuts.enabled: true`), so each run now calls the OneLake Shortcuts API once per lakehouse. If the ingestion identity cannot read shortcuts, the run reports a "Failed to List Shortcuts" warning and ingests the tables without the tag. Set `shortcuts.enabled: false` to turn it off.
+  Table listings that fail part-way (access refused on a schemas-enabled lakehouse, or a truncated catalog) are now reported as a "Failed to Process Tables" warning, and that item's tables from the previous run are kept instead of being removed by stale metadata removal. A warehouse with no OneLake catalog (for example a staging warehouse) is reported as information, not a warning. **Action:** none, unless you want to turn shortcut detection off.
 
 - [#19521](https://github.com/datahub-project/datahub/pull/19521) **(Actions / Glossary term propagation)** The OSS `term_propagation` action now propagates glossary terms applied at the **column** level to downstream datasets. Previously a column-level application resolved lineage against the field's `schemaField` URN, matched no dataset-level lineage, and silently propagated nothing (no log line, empty `failed_events.log`). **Term removals now propagate as well**: removing a propagated term from the source removes it from downstream datasets, whereas before removals were a no-op and downstream terms accumulated and went stale. The action is now shipped in the actions image as a **default-off** pipeline, enabled with `DATAHUB_ACTIONS_TERM_PROPAGATION_ENABLED=true`; deployments that do not enable it are unaffected. **Action:** none by default. If you already run `term_propagation`, expect column-level applications and removals to now take effect on downstream datasets. A removal is only propagated once the source no longer carries the term on any field or at the dataset level. Propagated terms are now attributed to the action, and a propagated removal deletes only that attributed entry: a term a user applied directly to a downstream dataset is kept. Terms propagated by earlier versions carry no attribution, so they are treated as user-applied and are not removed.
 
