@@ -274,7 +274,7 @@ class PlatformInstanceResolver:
         return bool(self._entries) or bool(self._conflicted)
 
     def lookup(self, key: ConnectionKey) -> Resolution:
-        entry = self._entries.get((key.platform, key.id))
+        entry = self._entries.get((key.platform, key.id)) or self._each_server(key)
         if entry is None:
             return UNRESOLVED
         return Resolution(
@@ -284,6 +284,28 @@ class PlatformInstanceResolver:
             from_registry=True,
             disputed=entry.disputed,
         )
+
+    def _each_server(self, key: ConnectionKey) -> Optional[RegistryEntry]:
+        """A server list names one cluster, but its connector may have claimed each
+        server on its own (a Kafka source claims every broker it bootstraps from). The
+        servers that are claimed decide when they all carry the same claim; servers
+        nobody claimed say nothing, and a disagreement resolves nothing. The Java
+        client's PlatformInstanceRegistry.lookup does the same."""
+        prefix = f"{key.platform}://"
+        authority = key.namespace[len(prefix) :]
+        if "," not in authority:
+            return None
+        agreed: Optional[RegistryEntry] = None
+        for server in authority.split(","):
+            entry = self._entries.get(
+                (key.platform, ConnectionKey(key.platform, prefix + server).id)
+            )
+            if entry is None:
+                continue
+            if agreed is not None and entry != agreed:
+                return None
+            agreed = entry
+        return agreed
 
     def resolve(
         self,
