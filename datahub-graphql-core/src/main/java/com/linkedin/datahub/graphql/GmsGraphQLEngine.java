@@ -32,6 +32,7 @@ import com.linkedin.datahub.graphql.loaders.EntityExistsBatchLoader;
 import com.linkedin.datahub.graphql.loaders.ParentContainersBatchLoader;
 import com.linkedin.datahub.graphql.loaders.ParentNodesBatchLoader;
 import com.linkedin.datahub.graphql.loaders.SiblingsSearchBatchLoader;
+import com.linkedin.datahub.graphql.loaders.VersionSetPropertiesBatchLoader;
 import com.linkedin.datahub.graphql.plugins.SemanticSearchPlugin;
 import com.linkedin.datahub.graphql.resolvers.MeResolver;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
@@ -106,6 +107,7 @@ import com.linkedin.datahub.graphql.resolvers.entity.EntityExistsResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.EntityPrivilegesResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.LinkAssetVersionResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.UnlinkAssetVersionResolver;
+import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionPropertiesIsHeadResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionSnapshotResolvers;
 import com.linkedin.datahub.graphql.resolvers.file.CreateDataHubFileResolver;
 import com.linkedin.datahub.graphql.resolvers.files.GetPresignedUploadUrlResolver;
@@ -1101,6 +1103,9 @@ public class GmsGraphQLEngine {
         .addDataLoader(
             EntityExistsBatchLoader.LOADER_NAME,
             context -> EntityExistsBatchLoader.create(this.entityService, context))
+        .addDataLoader(
+            VersionSetPropertiesBatchLoader.LOADER_NAME,
+            context -> VersionSetPropertiesBatchLoader.create(this.entityClient, context))
         .addDataLoader(
             ParentContainersBatchLoader.LOADER_NAME,
             context -> ParentContainersBatchLoader.create(this.entityClient, context))
@@ -4677,16 +4682,18 @@ public class GmsGraphQLEngine {
     builder.type(
         "VersionProperties",
         typeWiring ->
-            typeWiring.dataFetcher(
-                "versionSet",
-                new LoadableTypeResolver<>(
-                    versionSetType,
-                    (env) -> {
-                      final VersionProperties versionProperties = env.getSource();
-                      return versionProperties != null
-                          ? versionProperties.getVersionSet().getUrn()
-                          : null;
-                    })));
+            typeWiring
+                .dataFetcher(
+                    "versionSet",
+                    new LoadableTypeResolver<>(
+                        versionSetType,
+                        (env) -> {
+                          final VersionProperties versionProperties = env.getSource();
+                          return versionProperties != null
+                              ? versionProperties.getVersionSet().getUrn()
+                              : null;
+                        }))
+                .dataFetcher("isHead", new VersionPropertiesIsHeadResolver()));
   }
 
   /**

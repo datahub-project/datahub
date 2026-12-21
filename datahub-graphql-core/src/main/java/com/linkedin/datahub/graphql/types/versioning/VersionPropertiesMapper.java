@@ -1,31 +1,28 @@
 package com.linkedin.datahub.graphql.types.versioning;
 
+import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.VersionProperties;
 import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.datahub.graphql.types.mappers.MapperUtils;
-import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.VersionTagMapper;
-import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
-public class VersionPropertiesMapper
-    implements ModelMapper<com.linkedin.common.VersionProperties, VersionProperties> {
-  public static final VersionPropertiesMapper INSTANCE = new VersionPropertiesMapper();
+public class VersionPropertiesMapper {
 
+  private VersionPropertiesMapper() {}
+
+  /**
+   * @param entityUrn the entity these versionProperties belong to; isHead is resolved from it
+   */
   public static VersionProperties map(
       @Nullable QueryContext context,
-      @Nonnull final com.linkedin.common.VersionProperties versionProperties) {
-    return INSTANCE.apply(context, versionProperties);
-  }
-
-  @Override
-  public VersionProperties apply(
-      @Nullable QueryContext context, @Nonnull com.linkedin.common.VersionProperties input) {
-    final VersionProperties result = new VersionProperties();
+      @Nonnull final Urn entityUrn,
+      @Nonnull final com.linkedin.common.VersionProperties input) {
+    final VersionProperties result = new EntityVersionProperties(entityUrn);
 
     result.setVersionSet(
         VersionSet.builder()
@@ -41,7 +38,8 @@ public class VersionPropertiesMapper
     result.setComment(input.getComment());
     result.setIsLatest(Boolean.TRUE.equals(input.isIsLatest()));
     result.setIsSnapshot(Boolean.TRUE.equals(input.isIsSnapshot()));
-    result.setIsHead(VersionSnapshotMarker.hasHeadLabel(input));
+    // Resolved by VersionPropertiesIsHeadResolver from the stored set head.
+    result.setIsHead(false);
 
     if (input.getMetadataCreatedTimestamp() != null) {
       result.setCreated(MapperUtils.createResolvedAuditStamp(input.getMetadataCreatedTimestamp()));
