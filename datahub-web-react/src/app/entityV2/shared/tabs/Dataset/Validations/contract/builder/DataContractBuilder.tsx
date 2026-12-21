@@ -4,7 +4,6 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { TableLoadingSkeleton } from '@app/entityV2/shared/TableLoadingSkeleton';
 import { extractAssertionsFromQuery } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylUtils';
 import { DataContractAssertionGroupSelect } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/DataContractAssertionGroupSelect';
@@ -17,6 +16,7 @@ import {
     buildUpsertDataContractMutationVariables,
     partitionAssertionsByContractCategory,
 } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/utils';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 import { useGetDatasetAssertionsWithRunEventsQuery } from '@src/graphql/dataset.generated';
 
 import { useUpsertDataContractMutation } from '@graphql/contract.generated';
@@ -75,8 +75,7 @@ type Props = {
 export const DataContractBuilder = ({ entityUrn, initialState, onSubmit, onCancel }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
     const { t: tc } = useTranslation('common.actions');
-    const { entityData } = useEntityData();
-    const canEditDataContract = !!entityData?.privileges?.canEditDataContract;
+    const { canEdit: canEditDataContract, noPermissionMessage } = useCanEditDataContract();
     const isEdit = !!initialState;
     const [builderState, setBuilderState] = useState(initialState || DEFAULT_BUILDER_STATE);
     const [upsertDataContractMutation] = useUpsertDataContractMutation();
@@ -207,7 +206,7 @@ export const DataContractBuilder = ({ entityUrn, initialState, onSubmit, onCance
                     {tc('cancel')}
                 </CancelButton>
                 <div>
-                    <Tooltip title={canEditDataContract ? undefined : t('contractBuilder.noEditPermission')}>
+                    <Tooltip title={noPermissionMessage}>
                         <span>
                             <SaveButton
                                 disabled={editDisabled || !canEditDataContract}

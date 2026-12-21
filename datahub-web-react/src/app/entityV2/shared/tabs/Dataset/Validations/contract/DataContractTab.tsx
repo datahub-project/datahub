@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
@@ -12,6 +11,7 @@ import { FreshnessContractSummary } from '@app/entityV2/shared/tabs/Dataset/Vali
 import { SchemaContractSummary } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/SchemaContractSummary';
 import { DataContractBuilderModal } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/DataContractBuilderModal';
 import { createBuilderState } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/utils';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 
 import { useGetDatasetContractQuery } from '@graphql/contract.generated';
 import { DataContract, DataContractState } from '@types';
@@ -32,11 +32,8 @@ const RightColumn = styled.div`
  * Component used for rendering the Data Contract Tab on the Assertions parent tab.
  */
 export const DataContractTab = () => {
-    const { urn, entityData, loading } = useEntityData();
-    const { t } = useTranslation('entity.profile.validations');
-    // Privileges are unknown while the entity loads, so don't show "no permission" yet. Save still checks it.
-    const canEditContract = loading || !!entityData?.privileges?.canEditDataContract;
-    const noPermissionMessage = canEditContract ? undefined : t('contractBuilder.noEditPermission');
+    const { urn } = useEntityData();
+    const { canEdit: canEditContract, noPermissionMessage } = useCanEditDataContract();
 
     const { data, refetch } = useGetDatasetContractQuery({
         variables: {
