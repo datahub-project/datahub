@@ -621,19 +621,33 @@ def test_guessed_lineage_path_kind_follows_its_name(
     assert source._resolve_volume_lineage_path(path) == expected
 
 
+_PARTITIONED_SPEC = {"include": f"{ROOT}/raw/{{table}}/year=*/*.parquet"}
+
+
 @pytest.mark.parametrize(
-    "path, expected_table",
+    "spec, path, expected_table",
     [
-        (f"{ROOT}/raw/orders/*", f"{ROOT}/raw/orders"),
-        (f"{ROOT}/raw/orders/2025/*.json", f"{ROOT}/raw/orders"),
-        (f"{ROOT}/raw/*", None),
-        (f"{ROOT}/raw/*/2025", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*", f"{ROOT}/raw/orders"),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/2025/*.json", f"{ROOT}/raw/orders"),
+        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/*", f"{ROOT}/raw/orders"),
+        (
+            _PARTITIONED_SPEC,
+            f"{ROOT}/raw/orders/year=*/*.parquet",
+            f"{ROOT}/raw/orders",
+        ),
+        # Names files the spec does not ingest.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders/*.txt", None),
+        (_PARTITIONED_SPEC, f"{ROOT}/raw/orders/year=*/*.csv", None),
+        # At or above the table folder.
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/*", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/*/2025", None),
+        (_RECURSIVE_SPEC, f"{ROOT}/raw/orders_{{v1,v2}}/2025", None),
     ],
 )
 def test_glob_lineage_path_folds_only_below_the_table(
-    path: str, expected_table: Optional[str]
+    spec: dict, path: str, expected_table: Optional[str]
 ) -> None:
-    source = _source(volume_path_specs=[_RECURSIVE_SPEC])
+    source = _source(volume_path_specs=[spec])
     lookup = MagicMock(return_value=None)
     source.unity_catalog_api_proxy.volume_path_is_directory = lookup  # type: ignore[method-assign]
     expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None

@@ -6,6 +6,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict
 
+from datahub.ingestion.source.common.object_store_files import has_glob_characters
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.schema_inference.base import SchemaInferenceBase
 from datahub.ingestion.source.unity.proxy_types import VolumeFile
@@ -42,12 +43,15 @@ def spec_may_hold(spec: PathSpec, directory: str) -> bool:
 # matches whatever file sits there.
 _EXCLUDE_PROBE = "\x00"
 
-_GLOB_CHARS = ("*", "?", "[")
+# One concrete name each glob token matches, to judge a glob read by.
+_GLOB_CLASS = re.compile(r"\[[^\]]*\]")
+_GLOB_WILDCARD = re.compile(r"[*?]")
 
 
-def has_glob(path: str) -> bool:
-    """Spark reads may name globs, which the Files API takes literally."""
-    return any(char in path for char in _GLOB_CHARS)
+def is_glob_path(path: str) -> bool:
+    """Spark reads may name globs, which the Files API takes literally. Brace
+    alternation counts too: one segment of it names several folders."""
+    return has_glob_characters(path) or "{" in path
 
 
 def lineage_path_is_file(path: str) -> bool:
@@ -165,3 +169,26 @@ def _newer(candidate: VolumeFile, current: Optional[VolumeFile]) -> bool:
     return (
         current.last_modified is None or candidate.last_modified > current.last_modified
     )
+
+
+def glob_table_path(spec: PathSpec, path: str) -> Optional[str]:
+    """The table folder a glob read covers. A glob naming files (`*.csv`) is
+    judged on one file it matches; any other covers the folder above its first
+    glob segment. None when the glob sits at or above the table folder, names
+    files the spec does not ingest, or uses brace alternation."""
+    if "{" in path:
+        return None
+    parts = path.split("/")
+    first_glob = next(i for i, part in enumerate(parts) if is_glob_path(part))
+    sample = _GLOB_WILDCARD.sub("x", _GLOB_CLASS.sub("x", path))
+    table_path: Optional[str] = None
+    if lineage_path_is_file(sample):
+        if spec.allowed(sample):
+            table_path = spec.extract_table_name_and_path(sample)[1]
+    else:
+        folder = "/".join(parts[:first_glob])
+        if spec_may_hold(spec, folder) and not spec_skips_folder(spec, folder):
+            table_path = spec.fold_dir_to_table(folder).table_path
+    if table_path is None or len(table_path.split("/")) > first_glob:
+        return None
+    return table_path

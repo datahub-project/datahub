@@ -161,8 +161,9 @@ from datahub.ingestion.source.unity.usage import UnityCatalogUsageExtractor
 from datahub.ingestion.source.unity.volume_datasets import (
     VolumeDataset,
     VolumeFileFormat,
-    has_glob,
+    glob_table_path,
     infer_volume_file_schema,
+    is_glob_path,
     lineage_path_is_file,
     spec_may_hold,
     spec_skips_folder,
@@ -1883,10 +1884,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             return None
         normalized = "/" + "/".join(parts)
         for spec in self.config.volume_path_specs:
-            if spec.allowed(normalized):
-                table_path: Optional[str] = spec.extract_table_name_and_path(
-                    normalized
-                )[1]
+            if is_glob_path(normalized):
+                table_path: Optional[str] = glob_table_path(spec, normalized)
+            elif spec.allowed(normalized):
+                table_path = spec.extract_table_name_and_path(normalized)[1]
             elif not spec_may_hold(spec, normalized) or spec_skips_folder(
                 spec, normalized
             ):
@@ -1895,17 +1896,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 continue
             else:
                 table_path = spec.fold_dir_to_table(normalized).table_path
-                if (
-                    table_path is not None
-                    and not has_glob(normalized)
-                    and self._volume_lineage_path_is_file(normalized)
+                if table_path is not None and self._volume_lineage_path_is_file(
+                    normalized
                 ):
                     # A file the spec does not ingest; its folder may hold no
                     # dataset, so no lineage rather than a dangling urn.
                     continue
-            if table_path is None or has_glob(table_path):
-                # A glob at or above the table segment names no one dataset;
-                # below it, the read is of that table's files.
+            if table_path is None:
                 continue
             urn = self.gen_volume_dataset_urn(table_path)
             return urn if urn_encoded_length(urn) <= MAX_URN_BYTES else None
