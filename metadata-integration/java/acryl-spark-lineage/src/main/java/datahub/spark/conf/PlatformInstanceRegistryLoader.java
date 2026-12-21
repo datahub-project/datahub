@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
@@ -71,6 +72,7 @@ public final class PlatformInstanceRegistryLoader {
 
   static volatile LongSupplier clock = System::currentTimeMillis;
   static volatile Function<RestEmitterConfig, RestEmitter> emitterFactory = RestEmitter::new;
+  static volatile Consumer<String> refusalWarnings = message -> log.warn(message);
 
   private PlatformInstanceRegistryLoader() {}
 
@@ -190,6 +192,7 @@ public final class PlatformInstanceRegistryLoader {
     // Whether this server has served a snapshot, which tells a transient 404 from a server that
     // has no registry.
     private boolean servedSnapshot;
+    private boolean refused;
     private volatile PlatformInstanceRegistry registry;
     private volatile String etag;
     private volatile long expiresAt;
@@ -301,6 +304,7 @@ public final class PlatformInstanceRegistryLoader {
                 SnapshotPlatformInstanceRegistry.fromJson(response.body());
             etag = response.etag();
             servedSnapshot = true;
+            refused = false;
             log.info("Loaded {} platform instance registry claims", loaded.size());
             return new Fetched(loaded, true);
           } catch (RuntimeException | Error e) {
@@ -329,9 +333,14 @@ public final class PlatformInstanceRegistryLoader {
           // A definite refusal: the token lost access, so claims it may no longer read stop
           // resolving. Retried soon, in case access is restored. It says nothing about whether
           // the server has the registry, so a 404 after it is still a transient error.
-          log.warn(
-              "DataHub refused the platform instance registry (HTTP {}); continuing without it",
-              response.status());
+          // Retried every minute; a refusal that persists is warned once, not on every retry.
+          if (!refused) {
+            refusalWarnings.accept(
+                "DataHub refused the platform instance registry (HTTP "
+                    + response.status()
+                    + "); continuing without it until access is restored");
+          }
+          refused = true;
           etag = null;
           return new Fetched(EMPTY, false);
         default:
@@ -354,5 +363,6 @@ public final class PlatformInstanceRegistryLoader {
     }
     clock = System::currentTimeMillis;
     emitterFactory = RestEmitter::new;
+    refusalWarnings = message -> log.warn(message);
   }
 }

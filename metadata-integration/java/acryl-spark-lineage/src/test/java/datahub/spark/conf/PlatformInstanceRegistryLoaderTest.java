@@ -368,6 +368,37 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void aRefusalThatPersistsIsWarnedOnceUntilAccessReturns() throws Exception {
+    List<String> warnings = new ArrayList<>();
+    // The job's classpath decides which logging backend SLF4J binds to, so the warning is
+    // captured where the loader emits it rather than through a backend's appender.
+    PlatformInstanceRegistryLoader.refusalWarnings = warnings::add;
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(config());
+
+    status = 403;
+    for (int retry = 0; retry < 3; retry++) {
+      now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+      registry.lookup(PG, "postgres");
+      awaitRequests(retry + 2);
+      PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    }
+    assertEquals(1, warnings.size());
+
+    // Access comes back and is lost again: that is news, so it is warned again.
+    status = 200;
+    now.addAndGet(PlatformInstanceRegistryLoader.RETRY_AFTER_MILLIS);
+    assertEquals("pg_core", awaitInstance(registry));
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    status = 403;
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    assertTrue(awaitNoInstance(registry));
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    assertEquals(2, warnings.size());
+  }
+
+  @Test
   void a404After401IsRetriedSoon() throws Exception {
     assertA404AfterARefusalIsRetriedSoon(401);
   }
