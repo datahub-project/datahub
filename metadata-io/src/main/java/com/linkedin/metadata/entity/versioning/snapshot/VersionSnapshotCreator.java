@@ -678,7 +678,6 @@ final class VersionSnapshotCreator {
       pins.addAll(ReferencePinner.report(aspectName, copy, schema, liveUrn, plan));
       UrnReferenceRewriter.rewrite(copy, schema, plan.urnValuedProperties(), plan.rewrites());
       writes.add(snapshotMcp(targetUrn, aspectName, copy, ChangeType.UPSERT));
-      final AuditStamp created = entry.getValue().getCreated();
       newest = newer(newest, entry.getValue().getCreated());
     }
     return newest;
