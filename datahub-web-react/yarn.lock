@@ -11035,10 +11035,10 @@ make-plural@^6.2.1, make-plural@^6.2.2:
   resolved "https://registry.npmjs.org/make-plural/-/make-plural-6.2.2.tgz"
   integrity sha512-8iTuFioatnTTmb/YJjywkVIHLjcwkFD9Ms0JpxjEm9Mo8eQYkh1z+55dwv4yc1jQ8ftVBxWQbihvZL1DfzGGWA==
 
-mammoth@^1.12.0:
-  version "1.12.0"
-  resolved "https://registry.yarnpkg.com/mammoth/-/mammoth-1.12.0.tgz#102ed719a933ac08ed65b37e9856622f1051effb"
-  integrity sha512-cwnK1RIcRdDMi2HRx2EXGYlxqIEh0Oo3bLhorgnsVJi2UkbX1+jKxuBNR9PC5+JaX7EkmJxFPmo6mjLpqShI2w==
+mammoth@^1.12.3:
+  version "1.12.3"
+  resolved "https://registry.yarnpkg.com/mammoth/-/mammoth-1.12.3.tgz#b8d1e923f99410141b319331f3d18734de38df59"
+  integrity sha512-kkv2MrSFk3f/w3uLsz4FG/91LdWp2j+qmp7AjG2v7w2xgX5YDxiaFlaWourXrXtyUR6335+9guyIlPBnhHLvKw==
   dependencies:
     "@xmldom/xmldom" "^0.8.6"
     argparse "~1.0.3"
