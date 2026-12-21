@@ -706,8 +706,8 @@ def test_glob_lineage_path_folds_only_below_the_table(
     source.unity_catalog_api_proxy.volume_path_is_directory = lookup  # type: ignore[method-assign]
     expected = source.gen_volume_dataset_urn(expected_table) if expected_table else None
     assert source._resolve_volume_lineage_path(path) == expected
-    # One lookup: whether the glob is in fact a literal name.
-    lookup.assert_called_once_with(path)
+    # One lookup, unreported: whether the glob is in fact a literal name.
+    lookup.assert_called_once_with(path, report_failure=False)
 
 
 def test_glob_with_patterned_extension_is_not_claimed_by_a_broader_spec() -> None:

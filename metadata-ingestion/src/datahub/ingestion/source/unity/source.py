@@ -1884,7 +1884,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         ):
             return None
         normalized = "/" + "/".join(parts)
-        # Names may hold glob characters; a path that exists is read literally.
+        # Names may hold glob characters; a path the Files API finds is read
+        # literally.
         is_glob = is_glob_path(normalized) and not self._volume_path_exists(normalized)
         for spec in self.config.volume_path_specs:
             if is_glob:
@@ -1917,9 +1918,21 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return None
 
     def _volume_path_exists(self, path: str) -> bool:
+        """Whether a path holding glob characters names a real file or folder.
+        Asked only when a spec could hold it; a failed lookup means a glob, so
+        it is not reported."""
+        parts = path.split("/")
+        first_glob = next(i for i, part in enumerate(parts) if is_glob_path(part))
+        folder = "/".join(parts[:first_glob])
+        if not any(
+            spec_may_hold(spec, folder) for spec in self.config.volume_path_specs
+        ):
+            return False
         if path not in self._volume_path_is_directory:
             self._volume_path_is_directory[path] = (
-                self.unity_catalog_api_proxy.volume_path_is_directory(path)
+                self.unity_catalog_api_proxy.volume_path_is_directory(
+                    path, report_failure=False
+                )
             )
         return self._volume_path_is_directory[path] is not None
 

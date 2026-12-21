@@ -759,7 +759,9 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             exc=error,
         )
 
-    def volume_path_is_directory(self, path: str) -> Optional[bool]:
+    def volume_path_is_directory(
+        self, path: str, report_failure: bool = True
+    ) -> Optional[bool]:
         """True for a folder, False for a file, None when the Files API cannot
         say: a path gone since the read, or a failed call."""
         try:
@@ -768,7 +770,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         except NotFound:
             pass
         except Exception as e:
-            self._report_path_kind_unknown(path, e)
+            if report_failure:
+                self._report_path_kind_unknown(path, e)
             return None
         # The directory lookup answers 404 for a file and for a missing path
         # alike; only the file lookup tells them apart.
@@ -778,7 +781,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         except NotFound:
             return None
         except Exception as e:
-            self._report_path_kind_unknown(path, e)
+            if report_failure:
+                self._report_path_kind_unknown(path, e)
             return None
 
     def _report_path_kind_unknown(self, path: str, error: Exception) -> None:
