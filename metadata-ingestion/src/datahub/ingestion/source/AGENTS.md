@@ -82,6 +82,8 @@ Configs". On top of that:
   not `warning`: only `report.failures` stops `StaleEntityRemovalHandler` from soft-deleting
   everything it did not see (`source/state/stale_entity_removal_handler.py`). Example:
   `source/bigquery_v2/bigquery_schema_gen.py`.
+- The exception: a skip confined to one scope (a bucket, folder or schema) may be a `warning`
+  plus `report.keep_from_stale_removal(scope, matcher)`, whose matcher covers every URN under it.
 - Never drop data silently: every `except` on the ingestion path ends in a `report.*` call
   or a counter. No broad `except Exception: pass`.
 - Release per-run resources (connections, temp tables, warehouses) in `finally` or `close()`.

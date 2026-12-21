@@ -31,7 +31,7 @@ Context Documents are first-class citizens in DataHub. You can:
 
 - **Classify by type** — Runbook, FAQ, Policy, Decision Log, and more
 - **Organize with metadata** — Domains, Tags, Glossary Terms, Owners, and Structured Properties
-- **Link related assets** — Connect to the tables, dashboards, charts, domains, data products, and glossary terms they describe. Agents see related documents whenever they look up those assets.
+- **Link related assets** — Connect to the tables, dashboards, charts, metrics, semantic models, domains, data products, and glossary terms they describe. Agents see related documents whenever they look up those assets.
 - **Control visibility** — Publish to share with your organization and AI agents, or keep as draft
 - **Track version history** — See changes over time and restore previous versions
 - **Import from external sources** — Bring in docs from Notion, Confluence, GitHub, GitLab, or SharePoint
@@ -66,7 +66,7 @@ Some knowledge belongs to one table: "amounts are in cents", "always filter out 
 - From the document, add the table under **Related Assets**.
 - Or, from the table's page, use **Add related link or context**.
 
-Related documents travel with the asset. When an agent looks up the table, it gets the guardrails along with the schema, without having to know to search for them. The same works for dashboards, domains, data products, and glossary terms.
+Related documents travel with the asset. When an agent looks up the table, it gets the guardrails along with the schema, without having to know to search for them. The same works for dashboards, metrics, semantic models, domains, data products, and glossary terms.
 
 ## Importing Documents
 

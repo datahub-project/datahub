@@ -1,11 +1,17 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
+import com.datahub.authorization.AuthUtil;
+import com.datahub.authorization.config.ViewAuthorizationConfiguration;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchQueryBuilder;
+import com.linkedin.metadata.service.SearchTemplateWriteRules;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.metadata.exception.ActorAccessException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -15,9 +21,10 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
- * Caller URN, otherwise the seed for the fulltext flag. The seed's routes then choose the template.
- * A miss with no default stays on the current template. A route's {@code match} conditions read the
- * full request entity set, the surface, and the set's semantic eligibility.
+ * Caller URN (named by the request, or by the View it searches through), otherwise the seed for the
+ * fulltext flag. The seed's routes then choose the template. A miss with no default stays on the
+ * current template. A route's {@code match} conditions read the full request entity set, the
+ * surface, and the set's semantic eligibility.
  */
 public class SearchTemplateSelector {
   private final SearchTemplateConfiguration configuration;
@@ -57,9 +64,39 @@ public class SearchTemplateSelector {
           selectUnchecked(opContext, query, fulltext, engineType, inputs);
       SearchTemplateMetrics.selected(opContext, resolved.getUrn(), resolved.getEngineSlot());
       return resolved;
+    } catch (ActorAccessException e) {
+      // A refused read is an authorization result, not a template failure
+      throw e;
     } catch (RuntimeException e) {
       SearchTemplateMetrics.renderFailure(opContext, "select");
       throw e;
+    }
+  }
+
+  /**
+   * A template the request or its View names is read under the usual policies, as reading it
+   * through the entity APIs is: with view authorization on, a caller who may not read it may not
+   * search with it. A View's template is checked too, since naming one in a View checks no read and
+   * a View is resolved without checking the caller may use it. System templates ({@code editable:
+   * false}, as every shipped one is) are not checked: they hold no user content and may be the
+   * defaults every search runs. The leaf alone is read for that, before anything is merged, so a
+   * template the caller may not read cannot fail on its parents first. The templates a named one
+   * reaches through parents and routes are not checked, because a template may only reference
+   * system or global ones.
+   */
+  void requireReadable(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+    ViewAuthorizationConfiguration config =
+        opContext.getOperationContextConfig().getViewAuthorizationConfiguration();
+    if (!config.isEnabled()
+        || opContext.isSystemAuth()
+        || !AuthUtil.isViewRestrictedEntityType(config, urn.getEntityType())) {
+      return;
+    }
+    if (SearchTemplateWriteRules.isSystem(loader.leaf(opContext, urn.toString()))) {
+      return;
+    }
+    if (!EntityAuthorizationUtils.canViewEntity(opContext, urn)) {
+      throw new ActorAccessException("Not authorized to read search template " + urn);
     }
   }
 
@@ -74,20 +111,30 @@ public class SearchTemplateSelector {
     String engineKey = SearchTemplateDialects.engineKey(engineType);
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     if (flags != null && flags.getSearchTemplate() != null) {
+      requireReadable(opContext, flags.getSearchTemplate());
       ResolvedSearchTemplate resolved =
           walk(opContext, query, requestDialect, flags.getSearchTemplate().toString(), inputs);
-      resolved.setEngineSlot(SearchTemplateMetrics.SLOT_CALLER);
+      resolved.setEngineSlot(
+          opContext.getSearchContext().isSearchTemplateFromView()
+              ? SearchTemplateMetrics.SLOT_VIEW
+              : SearchTemplateMetrics.SLOT_CALLER);
       return resolved;
     }
-    String seed = fulltext ? "fulltext" : "structured";
+    String seed = fulltext ? SearchTemplateSeeds.FULLTEXT : SearchTemplateSeeds.STRUCTURED;
     String surface = opContext.getSearchContext().getSearchSurface();
     Map<String, Object> surfaceSlots = surfaceSlots(surface, seed);
     Map<String, Object> globalSlots = configuration.getDefaults().get(seed);
     List<Candidate> candidates = new ArrayList<>();
-    add(candidates, urnAt(surfaceSlots, engineKey), engineKey);
-    add(candidates, urnAt(surfaceSlots, "default"), "default");
-    add(candidates, urnAt(globalSlots, engineKey), engineKey);
-    add(candidates, urnAt(globalSlots, "default"), "default");
+    add(candidates, SearchTemplateSeeds.urnAt(surfaceSlots, engineKey), engineKey);
+    add(
+        candidates,
+        SearchTemplateSeeds.urnAt(surfaceSlots, SearchTemplateSeeds.DEFAULT_SLOT),
+        SearchTemplateSeeds.DEFAULT_SLOT);
+    add(candidates, SearchTemplateSeeds.urnAt(globalSlots, engineKey), engineKey);
+    add(
+        candidates,
+        SearchTemplateSeeds.urnAt(globalSlots, SearchTemplateSeeds.DEFAULT_SLOT),
+        SearchTemplateSeeds.DEFAULT_SLOT);
     for (Candidate candidate : candidates) {
       MergedSearchTemplate template = loader.find(opContext, candidate.urn());
       if (template != null
@@ -174,18 +221,6 @@ public class SearchTemplateSelector {
       return null;
     }
     return intents.get(seed);
-  }
-
-  @Nullable
-  private static String urnAt(@Nullable Map<String, Object> slots, @Nonnull String key) {
-    if (slots == null) {
-      return null;
-    }
-    Object value = slots.get(key);
-    if (value instanceof String urn && !urn.isBlank()) {
-      return urn;
-    }
-    return null;
   }
 
   private static void add(

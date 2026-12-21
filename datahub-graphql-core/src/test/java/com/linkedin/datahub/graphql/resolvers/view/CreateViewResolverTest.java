@@ -54,7 +54,8 @@ public class CreateViewResolverTest {
                       new FacetFilterInput(
                           "test2", ImmutableList.of("value1", "value2"), true, FilterOperator.IN)),
                   null,
-                  null)));
+                  null),
+              null));
 
   private static final Urn TEST_VIEW_URN = UrnUtils.getUrn("urn:li:dataHubView:test");
 
