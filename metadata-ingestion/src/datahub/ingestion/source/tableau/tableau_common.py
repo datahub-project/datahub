@@ -18,6 +18,7 @@ from datahub.ingestion.connection_registry.address_grammar import (
     UnreadableAddress,
     is_ipv6,
     read_authority,
+    server_address,
 )
 from datahub.ingestion.connection_registry.resolver import (
     UNRESOLVED,
@@ -961,10 +962,7 @@ def database_server_address(
     host, own_port = split_server_address(server)
     if host is None:
         return None
-    if ":" in host:
-        host = f"[{host}]"
-    final_port = own_port if own_port is not None else _positive_port(port)
-    return host if final_port is None else f"{host}:{final_port}"
+    return server_address(host, own_port if own_port is not None else port)
 
 
 @dataclass(frozen=True)

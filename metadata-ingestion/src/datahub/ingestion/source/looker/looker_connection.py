@@ -5,7 +5,7 @@ from looker_sdk.error import SDKError
 from looker_sdk.sdk.api40.models import DBConnection
 
 from datahub.configuration.common import ConfigurationError
-from datahub.ingestion.connection_registry.address_grammar import is_ipv6
+from datahub.ingestion.connection_registry.address_grammar import server_address
 from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
 from datahub.ingestion.source.looker.looker_lib_wrapper import LookerAPI
@@ -124,14 +124,9 @@ def _resolve_platform_instance(
     mapped is kept; the resolver reports a claim that disagrees with it as drift."""
     if not looker_connection.host:
         return
-    host = looker_connection.host.strip()
-    if is_ipv6(host):
-        host = f"[{host}]"
-    port = (looker_connection.port or "").strip()
-    # Looker may report a missing port as 0 or -1, as Tableau does. A host that already
-    # carries its port keeps it.
-    if port.isascii() and port.isdigit() and int(port) > 0 and _has_no_port(host):
-        host = f"{host}:{port}"
+    host = server_address(looker_connection.host, looker_connection.port)
+    if host is None:
+        return
     resolution = resolver.resolve(
         platform=connection_def.platform,
         connection=host,
@@ -145,7 +140,3 @@ def _resolve_platform_instance(
         connection_def.platform_env,
         env_is_default and connection_def.platform_env is None,
     )
-
-
-def _has_no_port(host: str) -> bool:
-    return ":" not in (host.rpartition("]")[2] if host.startswith("[") else host)
