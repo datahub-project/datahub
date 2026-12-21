@@ -3,9 +3,9 @@
 import logging
 from typing import Callable, List, Optional
 
+from datahub.ingestion.connection_registry.claim_report import ConnectionClaimReport
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
     make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import make_connection_key

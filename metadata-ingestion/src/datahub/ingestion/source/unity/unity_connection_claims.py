@@ -2,9 +2,9 @@
 
 from typing import List, Optional
 
+from datahub.ingestion.connection_registry.claim_report import ConnectionClaimReport
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
-    ConnectionClaimReport,
     make_fingerprint,
     read_fingerprint_or_report,
 )
