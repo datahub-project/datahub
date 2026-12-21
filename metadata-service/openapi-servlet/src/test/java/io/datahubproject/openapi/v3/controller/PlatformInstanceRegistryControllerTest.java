@@ -37,6 +37,9 @@ import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
 import com.linkedin.metadata.connectionregistry.ClaimOutcome;
+import com.linkedin.metadata.connectionregistry.ClaimRelease;
+import com.linkedin.metadata.connectionregistry.ClaimStatus;
+import com.linkedin.metadata.connectionregistry.ClaimTransition;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
@@ -368,7 +371,13 @@ public class PlatformInstanceRegistryControllerTest {
   public void testARunIsReportedAndItsResultReturned() {
     PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
     RunResult result =
-        new RunResult(List.of(), List.of("released"), List.of(), List.of(), List.of(), null);
+        new RunResult(
+            List.of(),
+            List.of(new ClaimRelease("urn:li:dataPlatformConnection:x", "released", null)),
+            List.of(),
+            List.of(),
+            List.of(),
+            null);
     when(service.reportRun(
             any(OperationContext.class),
             any(ClaimAuthorizer.class),
@@ -561,7 +570,7 @@ public class PlatformInstanceRegistryControllerTest {
     PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
     ClaimOutcome outcome =
         new ClaimOutcome(
-            "postgres://pg.internal:5432", "MOVE", true, false, null, null, null, null, null, null);
+            "postgres://pg.internal:5432", ClaimStatus.WRITTEN, ClaimTransition.MOVE, List.of());
     when(service.claimManually(
             any(OperationContext.class), any(ClaimAuthorizer.class), any(ClaimIntent.class)))
         .thenReturn(outcome);

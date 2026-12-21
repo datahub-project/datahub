@@ -87,14 +87,14 @@ public class PlatformInstanceClaimService {
   private static final String NOT_WRITTEN =
       "The server could not write the claim; its log has the cause.";
   private static final String NOT_RELEASED =
-      "the claim could not be released; the server's log has the cause.";
+      "The claim could not be released; the server's log has the cause.";
 
   /** Collects what a run's releases did. */
   private record Releases(
-      List<String> released,
-      List<String> retired,
-      List<String> failed,
-      List<String> unauthorized,
+      List<ClaimRelease> released,
+      List<ClaimRelease> retired,
+      List<ClaimRelease> failed,
+      List<ClaimRelease> unauthorized,
       Map<Urn, Urn> leftClaims) {
     Releases() {
       this(
@@ -131,18 +131,10 @@ public class PlatformInstanceClaimService {
     for (ClaimIntent claim : unique.values()) {
       ClaimOutcome outcome = claimOne(caller, authorizer, pipeline, claim, releases);
       outcomes.add(outcome);
-      switch (outcome.outcome()) {
-        case ClaimOutcome.FAILED -> {
-          releases.failed().add(claim.namespace() + ": " + outcome.error());
-          everyClaimWritten = false;
-        }
-        case ClaimOutcome.UNAUTHORIZED -> {
-          releases.unauthorized().add(claim.namespace());
-          everyClaimWritten = false;
-        }
-        // A soft-deleted connection the run still presents is not recorded either, so the run
-        // cannot tell what it no longer presents.
-        case ClaimOutcome.REJECTED_KEY, ClaimOutcome.DELETED -> everyClaimWritten = false;
+      // A claim the run could not record leaves its claim set unknown: one it still presents
+      // could look abandoned.
+      switch (outcome.status()) {
+        case FAILED, UNAUTHORIZED, REJECTED_KEY, DELETED -> everyClaimWritten = false;
         default -> {}
       }
     }
@@ -181,17 +173,17 @@ public class PlatformInstanceClaimService {
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull ClaimIntent intent) {
     if (!isKeyed(intent)) {
-      return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.REJECTED_KEY, null);
+      return ClaimOutcome.refused(intent.namespace(), ClaimStatus.REJECTED_KEY, null);
     }
     Urn urn = intent.connectionUrn();
     try {
       // A manual claim outranks every recipe, so it is an operator's decision, not an ingestion
       // token's.
       if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, urn, read(urn) != null)) {
-        return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+        return ClaimOutcome.refused(intent.namespace(), ClaimStatus.UNAUTHORIZED, null);
       }
       if (isRemoved(urn)) {
-        return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.DELETED, null);
+        return ClaimOutcome.refused(intent.namespace(), ClaimStatus.DELETED, null);
       }
       Written written =
           write(
@@ -201,13 +193,13 @@ public class PlatformInstanceClaimService {
               existing -> ClaimPlanner.planManualClaim(intent, existing));
       return ClaimOutcome.of(intent.namespace(), written.plan(), written.written());
     } catch (NotAllowed e) {
-      return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+      return ClaimOutcome.refused(intent.namespace(), ClaimStatus.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
       return ClaimOutcome.failed(intent.namespace(), e.plan, e.reason());
     } catch (Exception e) {
       log.warn("Failed to claim {} manually", intent.namespace(), e);
-      return ClaimOutcome.refused(intent.namespace(), ClaimOutcome.FAILED, NOT_WRITTEN);
+      return ClaimOutcome.refused(intent.namespace(), ClaimStatus.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -222,7 +214,7 @@ public class PlatformInstanceClaimService {
       @Nonnull Urn connection) {
     try {
       if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
-        return ClaimOutcome.refused(connection.getId(), ClaimOutcome.UNAUTHORIZED, null);
+        return ClaimOutcome.refused(connection.getId(), ClaimStatus.UNAUTHORIZED, null);
       }
       Written written = write(caller, connection, existing -> true, ClaimPlanner::planUnclaim);
       return ClaimOutcome.of(connection.getId(), written.plan(), written.written());
@@ -231,7 +223,7 @@ public class PlatformInstanceClaimService {
       return ClaimOutcome.failed(connection.getId(), e.plan, e.reason());
     } catch (Exception e) {
       log.warn("Failed to unclaim {}", connection, e);
-      return ClaimOutcome.refused(connection.getId(), ClaimOutcome.FAILED, NOT_WRITTEN);
+      return ClaimOutcome.refused(connection.getId(), ClaimStatus.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -246,19 +238,19 @@ public class PlatformInstanceClaimService {
     if (!isKeyed(claim)) {
       return ClaimOutcome.refused(
           claim.namespace(),
-          ClaimOutcome.REJECTED_KEY,
+          ClaimStatus.REJECTED_KEY,
           "The namespace is not in the form DataHub computes for its platform; upgrade the client.");
     }
     try {
       // Authorized first: telling a caller who may not update it that the connection is
       // soft-deleted would reveal that it exists.
       if (!authorizer.mayUpdate(caller, urn, read(urn) != null)) {
-        return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+        return ClaimOutcome.refused(claim.namespace(), ClaimStatus.UNAUTHORIZED, null);
       }
       // A soft-deleted claim drops out of the registry, but writing the claim does not touch its
       // status, so the write would look accepted while the connection no longer resolves.
       if (isRemoved(urn)) {
-        return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.DELETED, null);
+        return ClaimOutcome.refused(claim.namespace(), ClaimStatus.DELETED, null);
       }
       Urn reporter = caller.getAuditStamp().getActor();
       Written written =
@@ -277,13 +269,13 @@ public class PlatformInstanceClaimService {
       }
       return ClaimOutcome.of(claim.namespace(), written.plan(), written.written());
     } catch (NotAllowed e) {
-      return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.UNAUTHORIZED, null);
+      return ClaimOutcome.refused(claim.namespace(), ClaimStatus.UNAUTHORIZED, null);
     } catch (WriteFailed e) {
       log.warn("Failed to claim {}", claim.namespace(), e);
       return ClaimOutcome.failed(claim.namespace(), e.plan, e.reason());
     } catch (Exception e) {
       log.warn("Failed to claim {}", claim.namespace(), e);
-      return ClaimOutcome.refused(claim.namespace(), ClaimOutcome.FAILED, NOT_WRITTEN);
+      return ClaimOutcome.refused(claim.namespace(), ClaimStatus.FAILED, NOT_WRITTEN);
     }
   }
 
@@ -312,7 +304,7 @@ public class PlatformInstanceClaimService {
         // pipeline: a connection the caller may not read is left out entirely, since even a
         // count would tell them it exists.
         if (authorizer.mayRead(caller, urn)) {
-          releases.unauthorized().add(urn.toString());
+          releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
         }
         continue;
       }
@@ -341,12 +333,12 @@ public class PlatformInstanceClaimService {
       (written.plan().transition() == ClaimTransition.RETIRE
               ? releases.retired()
               : releases.released())
-          .add(namespace);
+          .add(new ClaimRelease(urn.toString(), namespace, null));
     } catch (NotAllowed e) {
-      releases.unauthorized().add(urn.toString());
+      releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
     } catch (Exception e) {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
-      releases.failed().add(urn + ": " + NOT_RELEASED);
+      releases.failed().add(new ClaimRelease(urn.toString(), null, NOT_RELEASED));
     }
   }
 

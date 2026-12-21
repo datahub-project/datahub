@@ -1,68 +1,75 @@
 package com.linkedin.metadata.connectionregistry;
 
+import java.util.ArrayList;
+import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
  * What happened to one claim a client reported.
  *
- * @param outcome a {@link ClaimTransition} name, or REJECTED_KEY (the namespace is not in the form
- *     the server computes), UNAUTHORIZED, DELETED (the connection is soft-deleted) or FAILED
- * @param written the claim was written
- * @param error why the claim was not written, for FAILED
+ * @param transition what the planner decided; null when the claim was refused before planning
  */
 public record ClaimOutcome(
     @Nonnull String namespace,
-    @Nonnull String outcome,
-    boolean written,
-    boolean unchanged,
-    @Nullable String rejected,
-    @Nullable String outranked,
-    @Nullable String envConflict,
-    @Nullable String sharedInstance,
-    @Nullable String conflicted,
-    @Nullable String error) {
+    @Nonnull ClaimStatus status,
+    @Nullable ClaimTransition transition,
+    @Nonnull List<ClaimNotice> notices) {
 
-  public static final String REJECTED_KEY = "REJECTED_KEY";
-  public static final String UNAUTHORIZED = "UNAUTHORIZED";
-  public static final String DELETED = "DELETED";
-  public static final String FAILED = "FAILED";
+  public ClaimOutcome {
+    notices = List.copyOf(notices);
+  }
 
   @Nonnull
   static ClaimOutcome of(@Nonnull String namespace, @Nonnull ClaimPlan plan, boolean written) {
-    return new ClaimOutcome(
-        namespace,
-        plan.transition().name(),
-        written,
-        plan.unchanged(),
-        plan.rejected(),
-        plan.outranked(),
-        plan.envConflict(),
-        plan.sharedInstance(),
-        plan.conflicted(),
-        null);
+    ClaimStatus status =
+        written
+            ? ClaimStatus.WRITTEN
+            : plan.unchanged() ? ClaimStatus.UNCHANGED : ClaimStatus.SKIPPED;
+    return new ClaimOutcome(namespace, status, plan.transition(), notices(plan, null));
   }
 
-  /** A planned write GMS did not store: the plan's warnings are kept, nothing was written. */
+  /** A planned write GMS did not store: the plan's notices are kept, nothing was written. */
   @Nonnull
   static ClaimOutcome failed(
-      @Nonnull String namespace, @Nonnull ClaimPlan plan, @Nullable String error) {
-    return new ClaimOutcome(
-        namespace,
-        FAILED,
-        false,
-        false,
-        plan.rejected(),
-        plan.outranked(),
-        plan.envConflict(),
-        plan.sharedInstance(),
-        plan.conflicted(),
-        error);
+      @Nonnull String namespace, @Nonnull ClaimPlan plan, @Nonnull String error) {
+    return new ClaimOutcome(namespace, ClaimStatus.FAILED, plan.transition(), notices(plan, error));
   }
 
   @Nonnull
   static ClaimOutcome refused(
-      @Nonnull String namespace, @Nonnull String outcome, @Nullable String error) {
-    return new ClaimOutcome(namespace, outcome, false, false, null, null, null, null, null, error);
+      @Nonnull String namespace, @Nonnull ClaimStatus status, @Nullable String error) {
+    return new ClaimOutcome(
+        namespace,
+        status,
+        null,
+        error == null ? List.of() : List.of(new ClaimNotice(ClaimNotice.Kind.ERROR, error)));
+  }
+
+  /** The text of the first notice of {@code kind}, or null. */
+  @Nullable
+  public String notice(@Nonnull ClaimNotice.Kind kind) {
+    return notices.stream()
+        .filter(notice -> notice.kind() == kind)
+        .map(ClaimNotice::text)
+        .findFirst()
+        .orElse(null);
+  }
+
+  private static List<ClaimNotice> notices(@Nonnull ClaimPlan plan, @Nullable String error) {
+    List<ClaimNotice> notices = new ArrayList<>();
+    add(notices, ClaimNotice.Kind.REJECTED, plan.rejected());
+    add(notices, ClaimNotice.Kind.OUTRANKED, plan.outranked());
+    add(notices, ClaimNotice.Kind.ENV_CONFLICT, plan.envConflict());
+    add(notices, ClaimNotice.Kind.SHARED_INSTANCE, plan.sharedInstance());
+    add(notices, ClaimNotice.Kind.CONFLICTED, plan.conflicted());
+    add(notices, ClaimNotice.Kind.ERROR, error);
+    return notices;
+  }
+
+  private static void add(List<ClaimNotice> notices, ClaimNotice.Kind kind, @Nullable String text) {
+    if (text != null) {
+      notices.add(new ClaimNotice(kind, text));
+    }
   }
 }

@@ -312,35 +312,46 @@ class PlatformInstanceSnapshot(TypedDict, total=False):
     conflicted: List[PlatformInstanceSnapshotConflicted]
 
 
+class PlatformInstanceClaimNotice(TypedDict):
+    # REJECTED, OUTRANKED, ENV_CONFLICT, SHARED_INSTANCE, CONFLICTED or ERROR.
+    kind: str
+    text: str
+
+
 class PlatformInstanceClaimOutcome(TypedDict, total=False):
     """What the server did with one claim a run reported."""
 
     namespace: str
-    # CREATE, JOIN, MOVE, CONFLICT, REJECTED, OUTRANKED, AGREE, WITHDRAW, DROP_OUT or
-    # NOTHING, as the server's claim planner decided; DELETED, UNAUTHORIZED,
-    # REJECTED_KEY or FAILED when it was not planned.
-    outcome: str
-    written: bool
-    unchanged: bool
-    # Notes for the run report, set when they apply.
-    rejected: Optional[str]
-    outranked: Optional[str]
-    envConflict: Optional[str]
-    sharedInstance: Optional[str]
-    conflicted: Optional[str]
-    error: Optional[str]
+    # WRITTEN, UNCHANGED, SKIPPED (the planner wrote nothing), or why it was not
+    # written: REJECTED_KEY, UNAUTHORIZED, DELETED or FAILED.
+    status: str
+    # What the server's claim planner decided, such as CREATE, JOIN, MOVE, CONFLICT,
+    # REJECTED or WITHDRAW; None when the claim was refused before planning.
+    transition: Optional[str]
+    notices: List[PlatformInstanceClaimNotice]
+
+
+class PlatformInstanceClaimRelease(TypedDict, total=False):
+    """A claim a run released or retired, or could not release."""
+
+    urn: str
+    # None when the caller may not see the claim's namespace.
+    namespace: Optional[str]
+    reason: Optional[str]
 
 
 class PlatformInstanceRunResult(TypedDict, total=False):
     """The body of POST /openapi/v3/platform-instances/runs."""
 
+    # One per claim the run reported; a refused claim is listed here only.
     claims: List[PlatformInstanceClaimOutcome]
-    # Namespaces of claims this pipeline no longer presents, taken off them.
-    released: List[str]
-    # Namespaces of claims no pipeline presents any more.
-    retired: List[str]
-    failed: List[str]
-    unauthorized: List[str]
+    # Claims this pipeline no longer presents, taken off them.
+    released: List[PlatformInstanceClaimRelease]
+    # Claims no pipeline presents any more.
+    retired: List[PlatformInstanceClaimRelease]
+    # Releases that could not be written, and releases the caller may not make.
+    failed: List[PlatformInstanceClaimRelease]
+    unauthorized: List[PlatformInstanceClaimRelease]
     # Why nothing was released, when the run's claim set could not be trusted.
     notReleased: Optional[str]
 

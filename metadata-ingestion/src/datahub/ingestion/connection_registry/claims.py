@@ -22,9 +22,10 @@ from typing_extensions import LiteralString
 from datahub.configuration.common import OperationalError
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.report import Report
-from datahub.ingestion.connection_registry.namespace import ConnectionKey
+from datahub.ingestion.connection_registry.namespace import ConnectionKey, key_platform
 from datahub.ingestion.graph.client import (
     PlatformInstanceClaimOutcome,
+    PlatformInstanceClaimRelease,
     PlatformInstanceRunResult,
 )
 from datahub.ingestion.source_report.ingestion_stage import (
@@ -238,11 +239,14 @@ def claim_connections(
     report: ConnectionClaimReport,
     pipeline_name: Optional[str],
     complete: bool = True,
+    platforms: Optional[Sequence[str]] = None,
 ) -> None:
     """Reports this run's claims to GMS, which decides and writes them, and records what
     it did. Never raises: a report that fails is recorded, and ingestion carries on
     exactly as it would without the registry. ``complete`` is false when the run could
-    not read every connection; GMS then releases nothing."""
+    not read every connection; GMS then releases nothing. ``platforms`` bounds what a
+    complete run releases; None lets GMS take the platforms of the claims sent, or
+    every platform when none are."""
     if graph is None:
         report.claims_skipped = (
             "No DataHub connection (datahub-rest sink or datahub_api config): "
@@ -268,6 +272,7 @@ def claim_connections(
             pipeline_name,
             unique,
             complete=complete and not report.claims_incomplete,
+            platforms=platforms,
         )
     except Exception as e:
         logger.warning(f"Failed to report the connection claims: {e}")
@@ -279,20 +284,59 @@ def claim_connections(
             "were not claimed."
         )
         return
-    instances = {claim.key.namespace: claim.instance for claim in unique}
+    try:
+        _record_result(report, result, unique)
+    except (AttributeError, KeyError, TypeError) as e:
+        # A proxy or a mismatched server can answer with something else; ingestion
+        # must carry on either way.
+        logger.warning(f"Unexpected answer to the claim report: {e}")
+        report.claims_failed.append(f"The server's answer to the claim report: {e}")
+
+
+def _record_result(
+    report: ConnectionClaimReport,
+    result: PlatformInstanceRunResult,
+    claims: Sequence[ConnectionClaim],
+) -> None:
+    if not isinstance(result, dict):
+        raise TypeError(f"expected an object, got {type(result).__name__}")
+    instances = {claim.key.namespace: claim.instance for claim in claims}
     for outcome in result.get("claims", []):
         _record_outcome(report, outcome, instances)
-    report.claims_failed.extend(result.get("failed", []))
-    report.claims_failed.extend(result.get("unauthorized", []))
-    report.claims_unauthorized.extend(result.get("unauthorized", []))
-    report.claims_released.extend(result.get("released", []))
-    report.claims_retired.extend(result.get("retired", []))
+    for entry in result.get("released", []):
+        report.claims_released.append(_release_name(entry))
+    for entry in result.get("retired", []):
+        report.claims_retired.append(_release_name(entry))
+    for entry in result.get("failed", []):
+        report.claims_failed.append(f"{_release_name(entry)}: {entry.get('reason')}")
+    for entry in result.get("unauthorized", []):
+        report.claims_unauthorized.append(_release_name(entry))
     not_released = result.get("notReleased")
     if not_released and not report.claims_incomplete:
         report.claims_incomplete = not_released
 
 
+def _key_platforms(platform_name: str, claims: Sequence[ConnectionClaim]) -> List[str]:
+    """The platforms a source's run may release claims on: its own, and those of the
+    claims it built. Without them GMS falls back to the claims' platforms, so a run of a
+    source that found nothing would release this pipeline's claims on every platform."""
+    return sorted({key_platform(platform_name)} | {c.key.platform for c in claims})
+
+
+def _release_name(entry: PlatformInstanceClaimRelease) -> str:
+    return entry.get("namespace") or entry["urn"]
+
+
 _WRITTEN = ("CREATE", "JOIN", "MOVE")
+
+# The notices a run report lists, by kind.
+_NOTICE_FIELDS = {
+    "REJECTED": "claims_rejected",
+    "OUTRANKED": "claims_outranked",
+    "ENV_CONFLICT": "claims_env_conflicts",
+    "SHARED_INSTANCE": "claims_shared_instance",
+    "CONFLICTED": "claims_conflicted",
+}
 
 
 def _record_outcome(
@@ -301,27 +345,28 @@ def _record_outcome(
     instances: Dict[str, Optional[str]],
 ) -> None:
     namespace = outcome.get("namespace", "")
-    kind = outcome.get("outcome")
+    status = outcome.get("status")
+    transition = outcome.get("transition")
     instance = instances.get(namespace)
-    for entries, note in (
-        (report.claims_rejected, outcome.get("rejected")),
-        (report.claims_outranked, outcome.get("outranked")),
-        (report.claims_env_conflicts, outcome.get("envConflict")),
-        (report.claims_shared_instance, outcome.get("sharedInstance")),
-        (report.claims_conflicted, outcome.get("conflicted")),
-    ):
-        if note:
-            entries.append(note)
+    error = None
+    for notice in outcome.get("notices", []):
+        field_name = _NOTICE_FIELDS.get(notice["kind"])
+        if field_name is not None:
+            getattr(report, field_name).append(notice["text"])
+        elif notice["kind"] == "ERROR":
+            error = notice["text"]
     # A run without an instance never counts as an unchanged claim: it holds none.
-    if outcome.get("unchanged") and instance is not None:
+    if status == "UNCHANGED" and instance is not None:
         report.claims_unchanged += 1
-    if kind == "DELETED":
+    if status == "DELETED":
         report.claims_deleted.append(namespace)
-    elif kind == "REJECTED_KEY":
-        report.claims_failed.append(f"{namespace}: {outcome.get('error')}")
-    elif outcome.get("written") and kind == "WITHDRAW":
+    elif status == "UNAUTHORIZED":
+        report.claims_unauthorized.append(namespace)
+    elif status in ("REJECTED_KEY", "FAILED"):
+        report.claims_failed.append(f"{namespace}: {error}")
+    elif status == "WRITTEN" and transition == "WITHDRAW":
         report.claims_retired.append(namespace)
-    elif outcome.get("written") and kind in _WRITTEN:
+    elif status == "WRITTEN" and transition in _WRITTEN:
         report.claims_written.append(f"{namespace} -> {instance or 'no instance'}")
 
 
@@ -349,15 +394,23 @@ def claim_platform_instance_connections(
         if enabled:
             _claim_and_report(ctx, report, build_claims, platform_name)
         else:
-            _release_when_disabled(ctx, report)
+            _release_when_disabled(ctx, report, platform_name)
 
 
-def _release_when_disabled(ctx: PipelineContext, report: _ClaimingSourceReport) -> None:
+def _release_when_disabled(
+    ctx: PipelineContext, report: _ClaimingSourceReport, platform_name: str
+) -> None:
     """Releases the claims an earlier run of this pipeline made. Claiming is often
     turned off because the registry fails, so a failure here is only noted: the
     option must not leave the run with warnings."""
     claims_report = report.platform_instance_claims
-    claim_connections(ctx.graph, [], claims_report, pipeline_name=ctx.pipeline_name)
+    claim_connections(
+        ctx.graph,
+        [],
+        claims_report,
+        pipeline_name=ctx.pipeline_name,
+        platforms=_key_platforms(platform_name, []),
+    )
     if claims_report.claims_failed:
         report.info(
             title="Platform instance claims not released",
@@ -532,6 +585,7 @@ def _claim_and_report(
         claims_report,
         pipeline_name=ctx.pipeline_name,
         complete=complete,
+        platforms=_key_platforms(platform_name, claims),
     )
     for notice in _NOTICES:
         value = getattr(claims_report, notice.field)

@@ -27,6 +27,7 @@ from datahub.ingestion.connection_registry.claims import (
 from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.graph.client import (
     PlatformInstanceClaimOutcome,
+    PlatformInstanceClaimRelease,
     PlatformInstanceRunResult,
 )
 from datahub.ingestion.source_report.ingestion_stage import IngestionStageReport
@@ -76,8 +77,7 @@ class _FakeGraph:
             return self.result
         return {
             "claims": [
-                _outcome(claim.key.namespace, "CREATE", written=True)
-                for claim in claims
+                _outcome(claim.key.namespace, "WRITTEN", "CREATE") for claim in claims
             ],
             "released": [],
             "retired": [],
@@ -92,16 +92,27 @@ class _FakeGraph:
 
 
 def _outcome(
-    namespace: str, outcome: str, written: bool = False, **notes: str
+    namespace: str,
+    status: str,
+    transition: Optional[str] = None,
+    **notices: str,
 ) -> PlatformInstanceClaimOutcome:
-    result: PlatformInstanceClaimOutcome = {
+    return {
         "namespace": namespace,
-        "outcome": outcome,
-        "written": written,
-        "unchanged": False,
+        "status": status,
+        "transition": transition,
+        "notices": [{"kind": kind, "text": text} for kind, text in notices.items()],
     }
-    result.update(notes)  # type: ignore[typeddict-item]
-    return result
+
+
+def _release(
+    namespace: str, reason: Optional[str] = None
+) -> PlatformInstanceClaimRelease:
+    return {
+        "urn": f"urn:li:dataPlatformConnection:{namespace}",
+        "namespace": namespace,
+        "reason": reason,
+    }
 
 
 def _claim(
@@ -143,33 +154,36 @@ def test_a_run_reports_each_outcome() -> None:
     graph = _FakeGraph(
         {
             "claims": [
-                _outcome("snowflake://created", "CREATE", written=True),
-                _outcome("snowflake://moved", "MOVE", written=True),
-                {
-                    "namespace": "snowflake://same",
-                    "outcome": "NOTHING",
-                    "written": False,
-                    "unchanged": True,
-                },
-                _outcome("snowflake://withdrawn", "WITHDRAW", written=True),
-                _outcome("snowflake://rejected", "REJECTED", rejected="by hand"),
-                _outcome("snowflake://outranked", "OUTRANKED", outranked="kept PROD"),
+                _outcome("snowflake://created", "WRITTEN", "CREATE"),
+                _outcome("snowflake://moved", "WRITTEN", "MOVE"),
+                _outcome("snowflake://same", "UNCHANGED", "AGREE"),
+                _outcome("snowflake://withdrawn", "WRITTEN", "WITHDRAW"),
+                _outcome(
+                    "snowflake://rejected", "SKIPPED", "REJECTED", REJECTED="by hand"
+                ),
+                _outcome(
+                    "snowflake://outranked",
+                    "SKIPPED",
+                    "OUTRANKED",
+                    OUTRANKED="kept PROD",
+                ),
                 _outcome("snowflake://deleted", "DELETED"),
                 _outcome("snowflake://refused", "UNAUTHORIZED"),
-                _outcome("snowflake://BAD", "REJECTED_KEY", error="not canonical"),
+                _outcome("snowflake://BAD", "REJECTED_KEY", ERROR="not canonical"),
+                _outcome("snowflake://lost", "FAILED", "MOVE", ERROR="see the log"),
                 _outcome(
                     "snowflake://noted",
+                    "WRITTEN",
                     "CONFLICT",
-                    written=True,
-                    conflicted="a uses b",
-                    envConflict="PROD and DEV",
-                    sharedInstance="two servers",
+                    CONFLICTED="a uses b",
+                    ENV_CONFLICT="PROD and DEV",
+                    SHARED_INSTANCE="two servers",
                 ),
             ],
-            "released": ["snowflake://released"],
-            "retired": ["snowflake://retired"],
-            "failed": ["snowflake://broken: 500"],
-            "unauthorized": ["snowflake://refused"],
+            "released": [_release("snowflake://released")],
+            "retired": [_release("snowflake://retired")],
+            "failed": [_release("snowflake://broken", "see the log")],
+            "unauthorized": [_release("snowflake://not-mine")],
             "notReleased": "A claim could not be written, so no claim was released.",
         }
     )
@@ -198,15 +212,37 @@ def test_a_run_reports_each_outcome() -> None:
     assert list(report.claims_conflicted) == ["a uses b"]
     assert list(report.claims_env_conflicts) == ["PROD and DEV"]
     assert list(report.claims_shared_instance) == ["two servers"]
-    assert list(report.claims_unauthorized) == ["snowflake://refused"]
+    # Each refusal is reported once, under the heading that says why.
+    assert list(report.claims_unauthorized) == [
+        "snowflake://refused",
+        "snowflake://not-mine",
+    ]
     assert list(report.claims_failed) == [
         "snowflake://BAD: not canonical",
-        "snowflake://broken: 500",
-        "snowflake://refused",
+        "snowflake://lost: see the log",
+        "snowflake://broken: see the log",
     ]
     assert report.claims_incomplete == (
         "A claim could not be written, so no claim was released."
     )
+
+
+def test_a_source_reports_its_own_platform_so_only_its_claims_are_released() -> None:
+    graph = _FakeGraph()
+
+    _claim_from_source(graph, lambda: [])
+    _claim_from_source(graph, lambda: [_claim("prod_a")], enabled=False)
+
+    assert [run.platforms for run in graph.runs] == [["snowflake"], ["snowflake"]]
+
+
+@pytest.mark.parametrize("body", [["not", "an", "object"], "text", 3])
+def test_an_unexpected_response_is_recorded_not_raised(body: object) -> None:
+    graph = _FakeGraph(body)  # type: ignore[arg-type]
+
+    report = _run(graph, _claim("prod_a"))
+
+    assert len(report.claims_failed) == 1
 
 
 def test_an_address_without_an_instance_is_reported_and_still_sent() -> None:

@@ -15,6 +15,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
@@ -198,6 +199,14 @@ public class PlatformInstanceClaimServiceTest {
     return service.reportRun(CALLER, ANYONE, pipeline, List.of(claims), complete, null);
   }
 
+  private static List<String> namespaces(List<ClaimRelease> connections) {
+    return connections.stream().map(ClaimRelease::namespace).toList();
+  }
+
+  private static List<String> urns(List<ClaimRelease> connections) {
+    return connections.stream().map(ClaimRelease::urn).toList();
+  }
+
   /** Lists the stored claims in the cache, as a refresh would. */
   private void refreshCache() {
     cached =
@@ -214,8 +223,8 @@ public class PlatformInstanceClaimServiceTest {
 
     assertEquals(result.claims().size(), 1);
     ClaimOutcome outcome = result.claims().get(0);
-    assertEquals(outcome.outcome(), "CREATE");
-    assertTrue(outcome.written());
+    assertEquals(outcome.transition(), ClaimTransition.CREATE);
+    assertEquals(outcome.status(), ClaimStatus.WRITTEN);
     assertEquals(writes.size(), 1);
     assertEquals(writes.get(0).getHeaders().get(HTTP_HEADER_IF_VERSION_MATCH), "-1");
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("sf-prod"));
@@ -228,7 +237,7 @@ public class PlatformInstanceClaimServiceTest {
 
     RunResult result = run("sf-prod", true, claim);
 
-    assertEquals(result.claims().get(0).outcome(), "JOIN");
+    assertEquals(result.claims().get(0).transition(), ClaimTransition.JOIN);
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("other", "sf-prod"));
   }
 
@@ -236,7 +245,7 @@ public class PlatformInstanceClaimServiceTest {
   public void testANonCanonicalNamespaceIsRefused() {
     RunResult result = run("sf-prod", true, intent("postgres://UPPER.internal:5432", "prod_a"));
 
-    assertEquals(result.claims().get(0).outcome(), "REJECTED_KEY");
+    assertEquals(result.claims().get(0).status(), ClaimStatus.REJECTED_KEY);
     assertTrue(writes.isEmpty());
   }
 
@@ -267,8 +276,8 @@ public class PlatformInstanceClaimServiceTest {
     RunResult result = run("sf-prod", true, intent("postgres://pg-third.internal:5432", "prod_a"));
 
     assertNull(result.notReleased());
-    assertEquals(result.retired(), List.of(ClaimFixtures.NAMESPACE));
-    assertEquals(result.released(), List.of(OTHER_NAMESPACE));
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(namespaces(result.released()), List.of(OTHER_NAMESPACE));
   }
 
   @Test
@@ -278,7 +287,7 @@ public class PlatformInstanceClaimServiceTest {
 
     RunResult result = run("sf-prod", true, claim);
 
-    assertEquals(result.claims().get(0).outcome(), "DELETED");
+    assertEquals(result.claims().get(0).status(), ClaimStatus.DELETED);
     assertTrue(writes.isEmpty());
   }
 
@@ -296,9 +305,10 @@ public class PlatformInstanceClaimServiceTest {
             true,
             null);
 
-    assertEquals(result.claims().get(0).outcome(), "CREATE");
-    assertEquals(result.claims().get(1).outcome(), "UNAUTHORIZED");
-    assertEquals(result.unauthorized(), List.of(OTHER_NAMESPACE));
+    assertEquals(result.claims().get(0).transition(), ClaimTransition.CREATE);
+    assertEquals(result.claims().get(1).status(), ClaimStatus.UNAUTHORIZED);
+    // Listed once, among the claims, not again with the releases.
+    assertTrue(result.unauthorized().isEmpty());
     assertNotNull(result.notReleased());
     assertEquals(writes.size(), 1);
   }
@@ -341,7 +351,7 @@ public class PlatformInstanceClaimServiceTest {
     // this run no longer presents.
     RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_b"), deleted);
 
-    assertEquals(result.claims().get(1).outcome(), ClaimOutcome.DELETED);
+    assertEquals(result.claims().get(1).status(), ClaimStatus.DELETED);
     assertNotNull(result.notReleased());
     assertTrue(result.released().isEmpty());
     assertTrue(result.retired().isEmpty());
@@ -364,8 +374,8 @@ public class PlatformInstanceClaimServiceTest {
 
     ClaimOutcome outcome = service.unclaim(CALLER, ANYONE, claim.connectionUrn());
 
-    assertEquals(outcome.outcome(), "RETIRE");
-    assertTrue(outcome.written());
+    assertEquals(outcome.transition(), ClaimTransition.RETIRE);
+    assertEquals(outcome.status(), ClaimStatus.WRITTEN);
     assertFalse(stored.get(claim.connectionUrn()).hasInstance());
   }
 
@@ -375,7 +385,7 @@ public class PlatformInstanceClaimServiceTest {
 
     ClaimOutcome outcome = service.claimManually(CALLER, (c, urn, exists) -> false, claim);
 
-    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
     assertTrue(writes.isEmpty());
   }
 
@@ -388,7 +398,7 @@ public class PlatformInstanceClaimServiceTest {
     ClaimOutcome outcome =
         service.unclaim(CALLER, (c, urn, exists) -> false, claim.connectionUrn());
 
-    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(writes.size(), written);
   }
 
@@ -405,8 +415,8 @@ public class PlatformInstanceClaimServiceTest {
     RunResult result = run("sf-prod", true, mismatched);
     ClaimOutcome manual = service.claimManually(CALLER, ANYONE, mismatched);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.REJECTED_KEY);
-    assertEquals(manual.outcome(), ClaimOutcome.REJECTED_KEY);
+    assertEquals(result.claims().get(0).status(), ClaimStatus.REJECTED_KEY);
+    assertEquals(manual.status(), ClaimStatus.REJECTED_KEY);
     assertTrue(writes.isEmpty());
   }
 
@@ -417,7 +427,7 @@ public class PlatformInstanceClaimServiceTest {
 
     ClaimOutcome outcome = service.claimManually(CALLER, ANYONE, claim);
 
-    assertEquals(outcome.outcome(), ClaimOutcome.DELETED);
+    assertEquals(outcome.status(), ClaimStatus.DELETED);
     assertTrue(writes.isEmpty());
   }
 
@@ -432,8 +442,8 @@ public class PlatformInstanceClaimServiceTest {
     ClaimOutcome manual =
         service.claimManually(CALLER, (caller, connection, exists) -> false, claim);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
-    assertEquals(manual.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
+    assertEquals(manual.status(), ClaimStatus.UNAUTHORIZED);
   }
 
   @Test
@@ -459,7 +469,7 @@ public class PlatformInstanceClaimServiceTest {
             true,
             null);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(writes.size(), written);
     assertEquals(
         name(stored.get(intent(ClaimFixtures.NAMESPACE, null).connectionUrn()).getInstance()),
@@ -492,7 +502,7 @@ public class PlatformInstanceClaimServiceTest {
             true,
             null);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimTransition.MOVE.name());
+    assertEquals(result.claims().get(0).transition(), ClaimTransition.MOVE);
     DataPlatformConnectionInfo claim =
         stored.get(intent(ClaimFixtures.NAMESPACE, null).connectionUrn());
     assertEquals(claim.getParticipants().get(0).getReportedBy(), OTHER_URN);
@@ -515,7 +525,7 @@ public class PlatformInstanceClaimServiceTest {
             true,
             null);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimTransition.JOIN.name());
+    assertEquals(result.claims().get(0).transition(), ClaimTransition.JOIN);
     assertEquals(stored.get(urn).getParticipants().get(0).getReportedBy(), OTHER_URN);
   }
 
@@ -524,7 +534,7 @@ public class PlatformInstanceClaimServiceTest {
     ClaimOutcome outcome =
         service.claimManually(CALLER, INGESTION, intent(ClaimFixtures.NAMESPACE, "prod_a"));
 
-    assertEquals(outcome.outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
     assertTrue(stored.isEmpty());
   }
 
@@ -538,10 +548,12 @@ public class PlatformInstanceClaimServiceTest {
     RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
 
     ClaimOutcome outcome = result.claims().get(0);
-    assertEquals(outcome.outcome(), ClaimOutcome.FAILED);
-    assertNotNull(outcome.error());
-    assertFalse(outcome.error().contains("jdbc"));
-    assertTrue(result.failed().stream().noneMatch(failure -> failure.contains("jdbc")));
+    assertEquals(outcome.status(), ClaimStatus.FAILED);
+    assertNotNull(outcome.notice(ClaimNotice.Kind.ERROR));
+    assertFalse(outcome.notice(ClaimNotice.Kind.ERROR).contains("jdbc"));
+    assertTrue(
+        result.failed().stream()
+            .noneMatch(failure -> String.valueOf(failure.reason()).contains("jdbc")));
   }
 
   @Test
@@ -573,8 +585,8 @@ public class PlatformInstanceClaimServiceTest {
 
     // Not even a count of the others: any caller may name any pipeline, so a count would tell
     // them that claims they cannot read exist.
-    assertEquals(result.unauthorized(), List.of(readable.connectionUrn().toString()));
-    assertFalse(result.unauthorized().contains(hidden.connectionUrn().toString()));
+    assertEquals(urns(result.unauthorized()), List.of(readable.connectionUrn().toString()));
+    assertFalse(urns(result.unauthorized()).contains(hidden.connectionUrn().toString()));
     assertEquals(writes.size(), written);
   }
 
@@ -586,8 +598,8 @@ public class PlatformInstanceClaimServiceTest {
 
     RunResult result = run("other", true, claim);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.FAILED);
-    assertFalse(result.claims().get(0).written());
+    assertEquals(result.claims().get(0).status(), ClaimStatus.FAILED);
+    assertNotEquals(result.claims().get(0).status(), ClaimStatus.WRITTEN);
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("sf-prod"));
     assertNotNull(result.notReleased());
   }
@@ -601,8 +613,8 @@ public class PlatformInstanceClaimServiceTest {
     RunResult result = run("other", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
 
     ClaimOutcome outcome = result.claims().get(0);
-    assertEquals(outcome.outcome(), ClaimOutcome.FAILED);
-    assertNotNull(outcome.conflicted());
+    assertEquals(outcome.status(), ClaimStatus.FAILED);
+    assertNotNull(outcome.notice(ClaimNotice.Kind.CONFLICTED));
   }
 
   /** Another writer changes the claim before each of this run's writes. */
@@ -627,7 +639,7 @@ public class PlatformInstanceClaimServiceTest {
         service.reportRun(
             CALLER, (caller, connection, exists) -> !exists, "sf-prod", List.of(claim), true, null);
 
-    assertEquals(result.claims().get(0).outcome(), ClaimOutcome.UNAUTHORIZED);
+    assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("other"));
   }
 }

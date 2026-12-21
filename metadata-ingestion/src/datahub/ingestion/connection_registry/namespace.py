@@ -212,6 +212,12 @@ def normalize_namespace(raw: str, platform: Optional[str] = None) -> Optional[st
     return f"{resolved}://{authority}"
 
 
+def key_platform(platform: str) -> str:
+    """The platform a connection key is built under for this platform name: the
+    DataHub platform id, with URL scheme aliases folded."""
+    return _platform_id(platform)
+
+
 def _platform_id(name: str) -> str:
     name = ascii_lower(name.strip(SPACE))
     if name.startswith("urn:li:dataplatform:"):
