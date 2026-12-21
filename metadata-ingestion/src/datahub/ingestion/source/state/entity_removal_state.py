@@ -1,4 +1,4 @@
-from typing import Any, Dict, Iterable, List, Tuple, Type
+from typing import AbstractSet, Any, Dict, Iterable, List, Tuple, Type
 
 import pydantic
 from pydantic import model_validator
@@ -125,19 +125,26 @@ class GenericCheckpointState(CheckpointStateBase):
             yield from (urn for urn in diff if guess_entity_type(urn) == type)
 
     def get_percent_entities_changed(
-        self, old_checkpoint_state: "GenericCheckpointState"
+        self,
+        old_checkpoint_state: "GenericCheckpointState",
+        excluded_urns: AbstractSet[str] = frozenset(),
     ) -> float:
         """
         Returns the percentage of entities that have changed relative to `old_checkpoint_state`.
 
         :param old_checkpoint_state: the old checkpoint state to compute the relative change percent against.
+        :param excluded_urns: urns left out of both states, such as those kept from a
+            part of the source the run skipped, which would otherwise count as unchanged.
         :return: (1-|intersection(self, old_checkpoint_state)| / |old_checkpoint_state|) * 100.0
         """
 
-        old_urns_filtered = filter_ignored_entity_types(old_checkpoint_state.urns)
+        old_urns_filtered = filter_ignored_entity_types(
+            [urn for urn in old_checkpoint_state.urns if urn not in excluded_urns]
+        )
 
         return compute_percent_entities_changed(
-            new_entities=self.urns, old_entities=old_urns_filtered
+            new_entities=[urn for urn in self.urns if urn not in excluded_urns],
+            old_entities=old_urns_filtered,
         )
 
     def urn_count(self) -> int:

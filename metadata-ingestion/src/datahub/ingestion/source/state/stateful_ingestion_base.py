@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Generic, Optional, Type, TypeVar
+from typing import Any, Callable, Dict, Generic, Optional, Type, TypeVar
 
 import pydantic
 from pydantic import model_validator
@@ -22,6 +22,7 @@ from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import (
 )
 from datahub.ingestion.api.source import Source, SourceCapability, SourceReport
 from datahub.ingestion.source.state.checkpoint import Checkpoint, StateType
+from datahub.ingestion.source.state.stale_removal_keeps import StaleRemovalKeeps
 from datahub.ingestion.source.state.use_case_handler import (
     StatefulIngestionUsecaseHandlerBase,
 )
@@ -257,6 +258,36 @@ class StateProviderWrapper:
         self.report: StatefulIngestionReport = StatefulIngestionReport()
         self._initialize_checkpointing_state_provider()
         self._usecase_handlers: Dict[JobId, StatefulIngestionUsecaseHandlerBase] = {}
+        self.stale_removal_keeps = StaleRemovalKeeps()
+
+    def keep_from_stale_removal(
+        self, scope: str, matches: Callable[[str], bool]
+    ) -> None:
+        """Keep a scope this run skipped from stale entity removal.
+
+        Call it when the source skipped part of what it reads (for example a folder
+        whose listing failed) and reported that with a warning rather than a failure.
+        The rest of the run still gets stale removal.
+
+        `matches` is called only for URNs that were in the previous run's checkpoint
+        and that this run did not emit; a match keeps the URN in the new checkpoint.
+        If `matches` raises, the run reports a failure and nothing is soft-deleted.
+
+        Kept URNs are left out of the `fail_safe_threshold` check, so a large drop in
+        the part of the source that was read still trips it.
+
+        Register a keep before the source's work units run out: stale removal reads
+        the keeps once the stream ends, so a keep added later, such as in `close()`,
+        is ignored.
+
+        The matcher sees only the URN string, because that is all a checkpoint
+        stores. URNs that hash their key, such as containers, cannot be placed in a
+        scope, so a matcher has to keep all of them or none.
+
+        Keeps apply to every stale-removal run of this source, such as each
+        per-workspace checkpoint. Without stateful ingestion they do nothing.
+        """
+        self.stale_removal_keeps.add(scope, matches)
 
     #
     # Checkpointing specific support.

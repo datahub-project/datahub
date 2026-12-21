@@ -698,6 +698,7 @@ class ABSSource(StatefulIngestionSourceBase):
         )
         report_skipped_listing(
             self.report,
+            self.state_provider,
             title="Failed to list Azure Blob Storage folder",
             message="Listing this folder failed, so it was skipped and its datasets "
             "from the previous run were kept from stale-metadata removal.",

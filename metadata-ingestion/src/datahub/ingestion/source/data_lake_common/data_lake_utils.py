@@ -13,6 +13,7 @@ from datahub.emitter.mcp_builder import (
     add_dataset_to_container,
     gen_containers,
 )
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws.s3_util import (
     get_bucket_relative_path,
@@ -34,8 +35,8 @@ from datahub.ingestion.source.gcs.gcs_utils import (
     get_gcs_prefix,
     is_gcs_uri,
 )
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalSourceReport,
+from datahub.ingestion.source.state.stateful_ingestion_base import (
+    StateProviderWrapper,
 )
 from datahub.metadata.schema_classes import (
     SchemaFieldClass,
@@ -354,7 +355,8 @@ def skipped_path_matcher(
 
 
 def report_skipped_listing(
-    report: StaleEntityRemovalSourceReport,
+    report: SourceReport,
+    state_provider: StateProviderWrapper,
     *,
     title: str,
     message: str,
@@ -370,6 +372,6 @@ def report_skipped_listing(
         context=scope,
         exc=exc,
     )
-    report.keep_from_stale_removal(
+    state_provider.keep_from_stale_removal(
         scope, skipped_path_matcher(platform, platform_instance, dataset_name_prefix)
     )
