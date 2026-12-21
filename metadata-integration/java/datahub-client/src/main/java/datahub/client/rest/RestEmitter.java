@@ -351,9 +351,6 @@ public class RestEmitter implements Emitter {
    *     there is none, as on a 304
    * @param etag the {@code ETag} response header, to send as {@code If-None-Match} next time
    */
-  /** The most a {@link #conditionalGet} body may hold unless the caller sets its own limit. */
-  public static final long DEFAULT_MAX_BODY_BYTES = 64L * 1024 * 1024;
-
   public record ConditionalGetResponse(int status, @Nullable String body, @Nullable String etag) {}
 
   /**
@@ -363,17 +360,9 @@ public class RestEmitter implements Emitter {
    * @param path the path on the server, starting with {@code /}
    * @param etag the ETag of the copy the caller holds, or null
    * @param timeoutMillis how long to wait for the response; the request is cancelled after it
-   */
-  public ConditionalGetResponse conditionalGet(
-      String path, @Nullable String etag, long timeoutMillis)
-      throws InterruptedException, ExecutionException, TimeoutException {
-    return conditionalGet(path, etag, timeoutMillis, DEFAULT_MAX_BODY_BYTES);
-  }
-
-  /**
-   * As {@link #conditionalGet(String, String, long)}, failing with an {@link ExecutionException}
-   * once the body passes {@code maxBodyBytes}, so a misbehaving server or proxy cannot make the
-   * caller hold an unbounded response in memory.
+   * @param maxBodyBytes the most the body may hold; a larger one fails with an {@link
+   *     ExecutionException}, so a misbehaving server or proxy cannot make the caller hold an
+   *     unbounded response in memory
    */
   public ConditionalGetResponse conditionalGet(
       String path, @Nullable String etag, long timeoutMillis, long maxBodyBytes)

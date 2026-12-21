@@ -1,9 +1,7 @@
 package io.datahubproject.openlineage.registry;
 
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -17,7 +15,8 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
 
   private final Map<String, Claim> claims;
 
-  // Connections whose claim does not resolve because recipes disagree, with who uses which.
+  // Connections whose claim does not resolve because recipes disagree, with the server's words
+  // for who uses which.
   private final Map<String, String> conflicts;
 
   public SnapshotPlatformInstanceRegistry(@Nonnull Map<String, Claim> claimsByPlatformAndKey) {
@@ -62,7 +61,7 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
             new Claim(
                 nullableString(entry, "instance"),
                 nullableString(entry, "env"),
-                entry.optJSONArray("conflicts") == null ? null : describeDisputed(entry)));
+                nullableString(entry, "dispute")));
         // A claim keyed by other rules may be under another key for the same server.
         if (entry.has("normalizerVersion")
             && !entry.isNull("normalizerVersion")
@@ -86,81 +85,10 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
       String platform = entry.optString("platform", null);
       String key = entry.optString("key", null);
       if (platform != null && key != null) {
-        conflicts.put(index(platform, key), describeConflict(entry));
+        conflicts.put(index(platform, key), entry.optString("dispute"));
       }
     }
     return new SnapshotPlatformInstanceRegistry(claims, conflicts);
-  }
-
-  /** A pipeline on a claim and the instance it uses; a null instance means it uses none. */
-  public record PipelineUse(@Nonnull String pipeline, @Nullable String instance) {}
-
-  private static String describeConflict(JSONObject entry) {
-    List<String> claimedBy = new ArrayList<>();
-    JSONArray holders = entry.optJSONArray("claimedBy");
-    for (int i = 0; holders != null && i < holders.length(); i++) {
-      claimedBy.add(holders.getString(i));
-    }
-    return describeConflict(nullableString(entry, "instance"), claimedBy, uses(entry));
-  }
-
-  private static String describeDisputed(JSONObject entry) {
-    return describeDisputed(nullableString(entry, "instance"), uses(entry));
-  }
-
-  private static List<PipelineUse> uses(JSONObject entry) {
-    List<PipelineUse> uses = new ArrayList<>();
-    JSONArray others = entry.optJSONArray("conflicts");
-    for (int i = 0; others != null && i < others.length(); i++) {
-      JSONObject other = others.getJSONObject(i);
-      uses.add(
-          new PipelineUse(other.optString("pipeline", "?"), nullableString(other, "instance")));
-    }
-    return uses;
-  }
-
-  /**
-   * Who uses which instance on a claim recipes disagree on. The address is not part of it. Shared
-   * with the GMS OpenLineage endpoint, so both say the same thing.
-   */
-  @Nonnull
-  public static String describeConflict(
-      @Nullable String instance,
-      @Nonnull List<String> claimedBy,
-      @Nonnull List<PipelineUse> conflicts) {
-    List<String> uses = new ArrayList<>();
-    for (String pipeline : claimedBy) {
-      uses.add(pipeline + " uses " + instanceText(instance));
-    }
-    for (PipelineUse other : conflicts) {
-      uses.add(other.pipeline() + " uses " + instanceText(other.instance()));
-    }
-    return "recipes disagree on its platform instance (" + String.join("; ", uses) + ")";
-  }
-
-  /**
-   * Who disagrees with a claim that still resolves because it resolved before they did. The
-   * disagreeing recipes' tables may resolve to this claim's instance by mistake.
-   */
-  @Nonnull
-  public static String describeDisputed(
-      @Nullable String instance, @Nonnull List<PipelineUse> conflicts) {
-    String target = instanceText(instance);
-    List<String> uses = new ArrayList<>();
-    for (PipelineUse other : conflicts) {
-      uses.add(other.pipeline() + " uses " + instanceText(other.instance()));
-    }
-    return "resolved to "
-        + target
-        + ", which it resolved to before other recipes disagreed ("
-        + String.join("; ", uses)
-        + "); tables those recipes ingest may resolve to "
-        + target
-        + " by mistake";
-  }
-
-  private static String instanceText(@Nullable String instance) {
-    return instance == null ? "no instance" : instance;
   }
 
   @Nonnull

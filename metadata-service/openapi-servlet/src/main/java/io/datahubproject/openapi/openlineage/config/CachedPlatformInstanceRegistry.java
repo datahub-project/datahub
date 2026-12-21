@@ -51,19 +51,9 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
           case CONFLICTED ->
               // Left out of /snapshot's entries too: events from that server build their URNs as
               // if no claim existed, and the reason is kept so it can be reported.
-              conflicts.put(
-                  key,
-                  SnapshotPlatformInstanceRegistry.describeConflict(
-                      claim.getInstance(), claim.getClaimedBy(), uses(claim)));
-          case RESOLVES -> byKey.put(key, new Claim(claim.getInstance(), claim.getEnv(), null));
-          case RESOLVES_DISPUTED ->
-              byKey.put(
-                  key,
-                  new Claim(
-                      claim.getInstance(),
-                      claim.getEnv(),
-                      SnapshotPlatformInstanceRegistry.describeDisputed(
-                          claim.getInstance(), uses(claim))));
+              conflicts.put(key, claim.getDispute());
+          case RESOLVES, RESOLVES_DISPUTED ->
+              byKey.put(key, new Claim(claim.getInstance(), claim.getEnv(), claim.getDispute()));
           case WITHDRAWN -> {
             // Resolves like no claim.
           }
@@ -73,14 +63,6 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
       index = current;
     }
     return current;
-  }
-
-  private static List<SnapshotPlatformInstanceRegistry.PipelineUse> uses(
-      PlatformInstanceRegistryCache.Claim claim) {
-    return claim.getConflicts().stream()
-        .map(
-            c -> new SnapshotPlatformInstanceRegistry.PipelineUse(c.getPipeline(), c.getInstance()))
-        .toList();
   }
 
   private record Index(
