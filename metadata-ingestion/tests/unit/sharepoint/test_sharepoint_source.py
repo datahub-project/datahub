@@ -3,9 +3,11 @@ from typing import Dict, List
 from unittest.mock import MagicMock, patch
 
 import pytest
+from unstructured.partition.common import UnsupportedFileFormatError
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
 from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointClientError,
     SharePointDrive,
@@ -809,3 +811,96 @@ def test_no_platform_info_emitted(ctx: PipelineContext) -> None:
     client.list_sites.return_value = iter([])
 
     assert list(source.get_workunits_internal()) == []
+
+
+def test_unparseable_document_type_is_skipped_not_failed(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=False, ingest_files=True), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([_make_drive()])
+    client.list_items_recursive.return_value = iter(_doc_items()[:1])
+    client.download_file_bytes.return_value = b"content"
+
+    with patch(
+        f"{_SOURCE_MODULE}.partition",
+        side_effect=UnsupportedFileFormatError("no parser"),
+    ):
+        list(source.get_workunits_internal())
+
+    assert source.report.doc_files_skipped == 1
+    assert len(source.report.failures) == 0
+    assert [w.title for w in source.report.warnings] == [
+        "SharePoint document file type cannot be parsed"
+    ]
+
+
+def test_document_count_equal_to_limit_is_not_a_failure(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(
+            mode="document", ingest_pages=True, ingest_files=False, max_documents=2
+        ),
+        ctx,
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.return_value = iter(
+        [_make_page(page_id=f"p{i}") for i in range(2)]
+    )
+    client.get_page_html.return_value = "<p>Content</p>"
+
+    list(source.get_workunits_internal())
+
+    assert source.report.pages_processed == 2
+    assert not source.report.num_documents_limit_reached
+    assert len(source.report.failures) == 0
+
+
+def test_chunking_source_limit_is_disabled(ctx: PipelineContext) -> None:
+    with patch(f"{_SOURCE_MODULE}.SharePointClient"):
+        source = SharePointSource(_config(mode="document", max_documents=5), ctx)
+    assert source.chunking_source.config.max_documents == -1
+
+
+def test_server_embedding_error_stops_the_run(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=True, ingest_files=False), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.return_value = iter([_make_page()])
+    client.get_page_html.return_value = "<p>Content</p>"
+    chunking = MagicMock()
+    chunking.process_elements_inline.side_effect = ServerEmbeddingRunError("down")
+    source.chunking_source = chunking
+
+    with pytest.raises(ServerEmbeddingRunError):
+        list(source.get_workunits_internal())
+
+
+def test_site_without_pages_library_is_not_a_failure(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=True, ingest_files=False), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.side_effect = SharePointClientError(404, "Not found")
+
+    list(source.get_workunits_internal())
+
+    assert source.report.pages_unavailable_sites == 1
+    assert len(source.report.failures) == 0
+
+
+def test_sites_listed_once_in_both_mode(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="both", ingest_pages=False, ingest_files=False), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = iter([])
+
+    list(source.get_workunits_internal())
+
+    client.list_sites.assert_called_once()
+    assert source.report.sites_processed == 2

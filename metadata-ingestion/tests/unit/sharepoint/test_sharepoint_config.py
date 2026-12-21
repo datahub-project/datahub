@@ -233,3 +233,36 @@ def test_site_config_site_paths_accept_paths_and_urls() -> None:
         }
     )
     assert config.site_paths == ["/sites/Engineering", "/sites/HR"]
+
+
+def test_hostname_accepts_site_url_and_lowercases() -> None:
+    site = SharePointSiteConfig.model_validate(
+        {"hostname": "https://MyOrg.SharePoint.com/sites/Engineering"}
+    )
+    assert site.hostname == "myorg.sharepoint.com"
+
+
+def test_site_paths_deduplicated() -> None:
+    site = SharePointSiteConfig.model_validate(
+        {
+            "hostname": "myorg.sharepoint.com",
+            "site_paths": [
+                "/sites/Eng",
+                "https://myorg.sharepoint.com/sites/eng/",
+                "/sites/HR",
+            ],
+        }
+    )
+    assert site.site_paths == ["/sites/Eng", "/sites/HR"]
+
+
+def test_file_type_lists_are_normalized() -> None:
+    config = SharePointSourceConfig.model_validate(
+        {
+            **_BASE_CONFIG,
+            "file_types": ["CSV", ".parquet"],
+            "document_file_types": "PDF",
+        }
+    )
+    assert config.file_types == ["csv", "parquet"]
+    assert config.document_file_types == ["pdf"]

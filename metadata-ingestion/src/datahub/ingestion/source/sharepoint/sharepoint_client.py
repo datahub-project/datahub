@@ -168,7 +168,7 @@ class SharePointPage(BaseModel):
 
 
 class SharePointClientError(Exception):
-    """Raised when the Graph API returns an error response."""
+    """Raised when a Graph API call fails, by error response or by transport error."""
 
     def __init__(self, status_code: int, message: str) -> None:
         self.status_code = status_code
@@ -236,24 +236,50 @@ class SharePointClient:
         token = self._acquire_token()
         self._session.headers.update({"Authorization": f"Bearer {token}"})
 
+    @staticmethod
+    def _error_message(response: requests.Response) -> str:
+        # Graph errors are {"error": {"message": ...}}, but proxies and the token
+        # endpoint return HTML, plain text or {"error": "<code>"}.
+        try:
+            body = response.json()
+        except ValueError:
+            return response.reason or ""
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict):
+            return str(error.get("message") or response.reason)
+        return str(error or response.reason)
+
+    def _send(self, url: str, params: Optional[Dict[str, str]] = None) -> Dict:
+        try:
+            response = self._session.get(url, params=params, timeout=60)
+            if response.status_code == 401:
+                self._refresh_session_token()
+                response = self._session.get(url, params=params, timeout=60)
+        except requests.RequestException as exc:
+            # Wrapped so callers that report SharePointClientError as an incomplete
+            # read also cover network errors.
+            raise SharePointClientError(0, f"Request failed: {exc}") from exc
+        if not response.ok:
+            raise SharePointClientError(
+                response.status_code, self._error_message(response)
+            )
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise SharePointClientError(
+                response.status_code, "Response was not JSON"
+            ) from exc
+
     def _get(self, path: str, **params: str) -> Dict:
         """Authenticated GET against the Graph API; retries once on 401."""
-        url = f"{GRAPH_API_BASE}{path}"
         self._refresh_session_token()
-        response = self._session.get(url, params=params or None, timeout=60)
-        if response.status_code == 401:
-            self._refresh_session_token()
-            response = self._session.get(url, params=params or None, timeout=60)
-
-        if not response.ok:
-            body = response.json() if response.content else {}
-            msg = body.get("error", {}).get("message", response.reason)
-            raise SharePointClientError(response.status_code, msg)
-
-        return response.json()  # type: ignore[return-value]
+        return self._send(f"{GRAPH_API_BASE}{path}", params or None)
 
     def _get_download(self, url: str) -> bytes:
-        response = requests.get(url, timeout=120)
+        try:
+            response = requests.get(url, timeout=120)
+        except requests.RequestException as exc:
+            raise SharePointClientError(0, f"Download failed: {exc}") from exc
         if not response.ok:
             raise SharePointClientError(
                 response.status_code,
@@ -270,12 +296,7 @@ class SharePointClient:
         next_link: Optional[str] = data.get("@odata.nextLink")
         while next_link:
             self._refresh_session_token()
-            response = self._session.get(next_link, timeout=60)
-            if not response.ok:
-                body = response.json() if response.content else {}
-                msg = body.get("error", {}).get("message", response.reason)
-                raise SharePointClientError(response.status_code, msg)
-            data = response.json()
+            data = self._send(next_link)
             yield from data.get("value", [])
             next_link = data.get("@odata.nextLink")
 
@@ -300,15 +321,6 @@ class SharePointClient:
     def get_site(self, path: str) -> SharePointSite:
         """Return the site at ``path`` (e.g. '/sites/Engineering') under the hostname."""
         return SharePointSite.from_graph(self._get(f"/sites/{self._hostname}:{path}"))
-
-    def get_root_site(self) -> Optional[SharePointSite]:
-        """Return the root site for the configured hostname."""
-        try:
-            raw = self._get(f"/sites/{self._hostname}")
-            return SharePointSite.from_graph(raw)
-        except SharePointClientError as exc:
-            logger.error(f"Failed to fetch root site for {self._hostname}: {exc}")
-            return None
 
     def list_drives(self, site_id: str) -> Iterable[SharePointDrive]:
         """Yield document libraries for the given site."""

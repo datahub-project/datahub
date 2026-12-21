@@ -3,6 +3,7 @@ from typing import Dict, List
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointClient,
@@ -406,3 +407,35 @@ def test_get_site_reads_the_site_by_path(client: SharePointClient) -> None:
 
     get.assert_called_once_with("/sites/myorg.sharepoint.com:/sites/Engineering")
     assert site.path == "/sites/Engineering"
+
+
+def test_get_raises_client_error_for_non_json_error_body(
+    client: SharePointClient,
+) -> None:
+    mock_response = MagicMock()
+    mock_response.ok = False
+    mock_response.status_code = 502
+    mock_response.reason = "Bad Gateway"
+    mock_response.json.side_effect = ValueError("not JSON")
+
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(client._session, "get", return_value=mock_response),
+        pytest.raises(SharePointClientError) as exc_info,
+    ):
+        client._get("/sites/myorg.sharepoint.com")
+
+    assert exc_info.value.status_code == 502
+
+
+def test_get_wraps_transport_errors(client: SharePointClient) -> None:
+    with (
+        patch("msal.ConfidentialClientApplication", return_value=_make_mock_msal_app()),
+        patch.object(
+            client._session,
+            "get",
+            side_effect=requests.ConnectionError("connection reset"),
+        ),
+        pytest.raises(SharePointClientError),
+    ):
+        client._get("/sites/myorg.sharepoint.com")

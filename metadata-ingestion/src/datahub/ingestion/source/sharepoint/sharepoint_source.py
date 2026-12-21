@@ -5,6 +5,9 @@ import time
 from typing import Iterable, List, Optional
 
 from unstructured.partition.auto import partition  # type: ignore[import]
+from unstructured.partition.common import (  # type: ignore[import]
+    UnsupportedFileFormatError,
+)
 
 from datahub.emitter.mce_builder import (
     make_data_platform_urn,
@@ -28,6 +31,7 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
 )
@@ -209,6 +213,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         self.config = config
         self.report = SharePointSourceReport()
         self.client = SharePointClient(auth=config.auth, hostname=config.site.hostname)
+        self._sites: Optional[List[SharePointSite]] = None
 
         if config.uses_document():
             self.document_builder = DocumentEntityBuilder(
@@ -219,7 +224,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 datahub=DataHubConnectionConfig(),
                 chunking=config.chunking,
                 embedding=config.embedding,
-                max_documents=config.max_documents,
+                # This source enforces max_documents before each document. The
+                # chunking source would raise after the Nth one, reporting a run
+                # with exactly max_documents documents as capped.
+                max_documents=-1,
             )
             self.chunking_source = DocumentChunkingSource(
                 ctx=ctx,
@@ -281,9 +289,16 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             )
 
     def _iter_sites(self) -> Iterable[SharePointSite]:
-        if self.config.site.site_paths:
-            return self._iter_configured_sites()
-        return self._iter_discovered_sites()
+        # Listed once per run: mode 'both' walks the sites twice, and a second
+        # search would double the API calls and any failure it reports.
+        if self._sites is None:
+            source = (
+                self._iter_configured_sites()
+                if self.config.site.site_paths
+                else self._iter_discovered_sites()
+            )
+            self._sites = list(source)
+        return self._sites
 
     def _iter_allowed_sites(self) -> Iterable[SharePointSite]:
         for site in self._iter_sites():
@@ -330,6 +345,8 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.report_site_processed()
             except _LimitReached:
                 return
+            except ServerEmbeddingRunError:
+                raise
             except Exception as exc:
                 self.report.report_site_failed(site.path, exc)
                 if not self.config.advanced.continue_on_failure:
@@ -527,6 +544,8 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.report_site_processed()
             except _LimitReached:
                 return
+            except ServerEmbeddingRunError:
+                raise
             except Exception as exc:
                 self.report.report_site_failed(site.path, exc)
                 if not self.config.advanced.continue_on_failure:
@@ -544,6 +563,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         try:
             pages = list(self.client.list_pages(site.id))
         except SharePointClientError as exc:
+            if exc.status_code == 404:
+                # The site has no Site Pages library, so it has no pages to keep.
+                self.report.pages_unavailable_sites += 1
+                return
             # Library files can still be read when the pages API is unavailable.
             self.report.report_pages_unlisted(site.path, exc)
             return
@@ -553,7 +576,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             try:
                 yield from self._ingest_page(site, page)
                 self.report.report_page_processed()
-            except _LimitReached:
+            except (_LimitReached, ServerEmbeddingRunError):
                 raise
             except Exception as exc:
                 self.report.report_page_failed(page.id, site.path, exc)
@@ -631,13 +654,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 document_urn=document_urn,
                 elements=elements,
             )
+        except ServerEmbeddingRunError:
+            # A server-wide embedding failure: no other document can succeed.
+            raise
         except Exception as exc:
-            if self.chunking_source.report.num_documents_limit_reached:
-                self.report.num_documents_limit_reached = True
-                self.report.report_limit_reached(
-                    "max_documents", self.config.max_documents
-                )
-                raise _LimitReached() from exc
             self.report.report_embedding_failed(document_urn, exc)
 
     def _iter_site_doc_files(self, site: SharePointSite) -> Iterable[MetadataWorkUnit]:
@@ -646,7 +666,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             for item in self.client.list_items_recursive(site.id, drive.id, drive.name):
                 if item.extension not in allowed_extensions:
                     continue
-                if not item.download_url:
+                if not item.download_url or item.size == 0:
+                    # Nothing to parse: Graph gives no download URL for some items
+                    # (e.g. files still uploading), and an empty file has no text.
+                    self.report.report_doc_file_skipped()
                     continue
 
                 self._check_document_limit()
@@ -654,8 +677,12 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 try:
                     yield from self._ingest_doc_file(site, drive, item)
                     self.report.doc_files_processed += 1
-                except _LimitReached:
+                except (_LimitReached, ServerEmbeddingRunError):
                     raise
+                except (ImportError, UnsupportedFileFormatError) as exc:
+                    self.report.report_doc_file_unparseable(
+                        item.full_path(drive.name), exc
+                    )
                 except Exception as exc:
                     self.report.report_doc_file_failed(item.full_path(drive.name), exc)
                     if not self.config.advanced.continue_on_failure:
@@ -670,9 +697,15 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         """Emit Document MCPs for a single Office file via unstructured."""
         assert item.download_url is not None
         file_bytes = self.client.download_file_bytes(item.download_url)
-        # A partitioning error propagates: the caller reports it as a failure so
-        # the document is not removed as stale.
-        elements = partition(file=io.BytesIO(file_bytes), content_type=item.mime_type)
+        # A partitioning error propagates to the caller, which reports a file type
+        # the installed packages cannot parse as skipped and any other error as a
+        # failure, so the document is not removed as stale. The file name lets
+        # unstructured pick a parser when Graph reports no or a generic mimeType.
+        elements = partition(
+            file=io.BytesIO(file_bytes),
+            content_type=item.mime_type,
+            metadata_filename=item.name,
+        )
         element_dicts = [
             {"type": type(e).__name__, "text": str(e), "metadata": {}} for e in elements
         ]
@@ -682,12 +715,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         instance_id = self.config.platform_instance or self.config.site.hostname
         doc_id = f"sharepoint-{instance_id}-file-{item.id}"
         document_urn = f"urn:li:document:{doc_id}"
-        title = (
-            self.document_builder.title_extractor.extract_title(
-                element_dicts, item.name
-            )
-            or item.name
+        title = self.document_builder.title_extractor.extract_title(
+            element_dicts, item.name
         )
+        assert title is not None
         text = self.document_builder.content_mapper.extract_text_content(element_dicts)
 
         doc = Document.create_external_document(

@@ -1,5 +1,5 @@
 import re
-from typing import List, Literal, Optional
+from typing import List, Literal, Optional, Union
 from urllib.parse import urlparse
 
 from pydantic import Field, field_validator, model_validator
@@ -39,6 +39,13 @@ SUPPORTED_FILE_TYPES = frozenset(
 SUPPORTED_DOCUMENT_FILE_TYPES = frozenset(
     ["docx", "doc", "pdf", "pptx", "ppt", "txt", "md"]
 )
+
+
+def _normalize_extensions(value: Union[str, List[str]]) -> List[str]:
+    # Item extensions are compared lowercased and without the dot, so 'PDF' and
+    # '.pdf' in a recipe mean 'pdf'.
+    values = [value] if isinstance(value, str) else list(value)
+    return [str(ext).strip().lstrip(".").lower() for ext in values]
 
 
 class SharePointAuthConfig(ConfigModel):
@@ -141,19 +148,23 @@ class SharePointSiteConfig(ConfigModel):
     @field_validator("hostname")
     @classmethod
     def normalize_hostname(cls, v: str) -> str:
-        v = v.strip()
-        for prefix in ("https://", "http://"):
-            if v.startswith(prefix):
-                v = v[len(prefix) :]
-        return v.rstrip("/")
+        # Accept a pasted site URL: Graph addresses sites by bare hostname, and
+        # site discovery and document ids compare it case-insensitively.
+        raw = v.strip()
+        hostname = urlparse(raw if "://" in raw else f"//{raw}").hostname
+        if not hostname:
+            raise ValueError(f"hostname '{v}' is not a valid SharePoint hostname.")
+        return hostname
 
     @field_validator("site_paths")
     @classmethod
     def normalize_site_paths(cls, v: List[str]) -> List[str]:
-        paths = []
+        paths: List[str] = []
         for raw in v:
             path = urlparse(raw.strip()).path if "://" in raw else raw.strip()
-            paths.append("/" + path.strip("/"))
+            normalized = "/" + path.strip("/")
+            if normalized.lower() not in {p.lower() for p in paths}:
+                paths.append(normalized)
         return paths
 
 
@@ -285,7 +296,8 @@ class SharePointSourceConfig(
 
     @field_validator("file_types", mode="before")
     @classmethod
-    def validate_file_types(cls, v: List[str]) -> List[str]:
+    def validate_file_types(cls, v: Union[str, List[str]]) -> List[str]:
+        v = _normalize_extensions(v)
         unsupported = set(v) - SUPPORTED_FILE_TYPES
         if unsupported:
             raise ValueError(
@@ -296,7 +308,8 @@ class SharePointSourceConfig(
 
     @field_validator("document_file_types", mode="before")
     @classmethod
-    def validate_document_file_types(cls, v: List[str]) -> List[str]:
+    def validate_document_file_types(cls, v: Union[str, List[str]]) -> List[str]:
+        v = _normalize_extensions(v)
         unsupported = set(v) - SUPPORTED_DOCUMENT_FILE_TYPES
         if unsupported:
             raise ValueError(

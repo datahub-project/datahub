@@ -36,6 +36,8 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     doc_files_scanned: int = 0
     doc_files_processed: int = 0
     doc_files_failed: int = 0
+    doc_files_skipped: int = 0
+    pages_unavailable_sites: int = 0
     total_text_extracted_bytes: int = 0
 
     # Embedding statistics (mirrored from DocumentChunkingSource)
@@ -125,6 +127,24 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
         self.failure(
             title="SharePoint document file could not be ingested",
             message="Failed to extract or emit a document file.",
+            context=path,
+            exc=exc,
+        )
+
+    def report_doc_file_skipped(self) -> None:
+        self.doc_files_skipped += 1
+
+    def report_doc_file_unparseable(self, path: str, exc: BaseException) -> None:
+        # A warning, not a failure: the file type cannot be parsed with the packages
+        # installed here, so no run could ingest it and there is nothing to keep.
+        self.doc_files_skipped += 1
+        self.warning(
+            title="SharePoint document file type cannot be parsed",
+            message=(
+                "Skipped a file whose type cannot be parsed with the installed "
+                "packages. Install the unstructured extra for that type, or remove "
+                "it from document_file_types."
+            ),
             context=path,
             exc=exc,
         )
