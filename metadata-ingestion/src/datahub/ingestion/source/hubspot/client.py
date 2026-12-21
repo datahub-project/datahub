@@ -17,6 +17,9 @@ from datahub.ingestion.source.hubspot.constants import (
     CUSTOM_SCHEMA_PARAMS,
     CUSTOM_SCHEMAS_PATH,
     DASHBOARDS_PATH,
+    DATA_SYNC_ACCOUNTS_PATH,
+    DATA_SYNC_CONNECTIONS_PATH,
+    DATA_SYNC_FIELD_MAPPINGS_PATH,
     DEFAULT_PAGE_SIZE,
     ERROR_API_STATUS,
     ERROR_BATCH_INCOMPLETE,
@@ -79,6 +82,9 @@ from datahub.ingestion.source.hubspot.models import (
     BatchResults,
     CustomObjectSchema,
     Dashboard,
+    DataSyncAccount,
+    DataSyncConnection,
+    DataSyncFieldMapping,
     ErrorBody,
     HubDbTable,
     HubSpotForm,
@@ -478,4 +484,22 @@ class HubSpotClient:
             self._preview(REPORTS_PATH),
             Report,
             params={PARAM_ARCHIVED: QUERY_FALSE},
+        )
+
+    def get_data_sync_accounts(self) -> Iterator[DataSyncAccount]:
+        return self._paginate_models(
+            self._preview(DATA_SYNC_ACCOUNTS_PATH), DataSyncAccount
+        )
+
+    def get_data_sync_connections(self) -> Iterator[DataSyncConnection]:
+        return self._paginate_models(
+            self._preview(DATA_SYNC_CONNECTIONS_PATH), DataSyncConnection
+        )
+
+    def get_data_sync_field_mappings(
+        self, connection_id: str
+    ) -> Iterator[DataSyncFieldMapping]:
+        return self._paginate_models(
+            self._preview(DATA_SYNC_FIELD_MAPPINGS_PATH, connection_id=connection_id),
+            DataSyncFieldMapping,
         )

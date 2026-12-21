@@ -24,6 +24,7 @@ from datahub.ingestion.source.hubspot.constants import (
     SENSITIVE_PROPERTIES_NOT_READ,
     SENSITIVITY_REJECTED_STATUS_CODES,
     STANDARD_OBJECTS,
+    TRANSFORM_CALCULATION,
     UI_OBJECT_URL,
     UNAVAILABLE_STATUS_CODES,
     UNKNOWN_PROPERTY_TYPE,
@@ -46,15 +47,18 @@ from datahub.ingestion.source.hubspot.schema import (
     map_property_type,
 )
 from datahub.ingestion.source.hubspot.utils import (
+    field_lineage,
+    formula_property_names,
     qualified_name,
     record_count_profile,
 )
 from datahub.metadata.schema_classes import (
     DatasetProfileClass,
+    FineGrainedLineageClass,
     ForeignKeyConstraintClass,
     SchemaFieldClass,
 )
-from datahub.sdk.dataset import Dataset, UpstreamInputType, UpstreamLineageInputType
+from datahub.sdk.dataset import Dataset, UpstreamLineageInputType
 
 
 def object_schema_fields(
@@ -367,11 +371,37 @@ class ObjectExtractor:
         self.ctx.report.num_association_foreign_keys += 1
 
     def _upstreams(self, state: ObjectState) -> Optional[UpstreamLineageInputType]:
-        upstreams: List[UpstreamInputType] = [*state.upstreams, *state.fine_grained]
-        if upstreams or self.ctx.form_lineage_complete:
-            # An empty list still clears edges to forms that were deleted or filtered.
-            return upstreams
-        return None
+        if not self.ctx.object_lineage_complete:
+            return None
+        # An empty list still clears edges to forms and synced apps that were deleted
+        # or filtered.
+        return [
+            *state.upstreams,
+            *state.fine_grained,
+            *self._calculation_lineage(state),
+        ]
+
+    def _calculation_lineage(self, state: ObjectState) -> List[FineGrainedLineageClass]:
+        object_urn = self.ctx.object_urn(state)
+        names = state.field_names()
+        lineage: List[FineGrainedLineageClass] = []
+        for prop in state.properties:
+            if not prop.calculation_formula:
+                continue
+            inputs = sorted(
+                formula_property_names(prop.calculation_formula) & names - {prop.name}
+            )
+            if not inputs:
+                continue
+            lineage.append(
+                field_lineage(
+                    [self.ctx.urns.field(object_urn, name) for name in inputs],
+                    [self.ctx.urns.field(object_urn, prop.name)],
+                    transform_operation=TRANSFORM_CALCULATION,
+                )
+            )
+            self.ctx.report.num_calculated_property_lineage += 1
+        return lineage
 
     def _object_dataset(self, state: ObjectState) -> Dataset:
         ctx = self.ctx

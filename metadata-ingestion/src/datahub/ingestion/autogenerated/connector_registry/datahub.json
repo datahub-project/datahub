@@ -2428,7 +2428,7 @@
         },
         {
           "capability": "LINEAGE_FINE",
-          "description": "Form fields to properties, filter properties to segments, workflow property reads and writes",
+          "description": "Form fields to properties, filter properties to segments, workflow property reads and writes, calculation formulas, data sync field mappings",
           "subtype_modifier": null,
           "supported": true
         },
@@ -2491,7 +2491,7 @@
         },
         {
           "capability": "LINEAGE_COARSE",
-          "description": "Forms to objects, segments to objects, forms and segments, workflows to objects",
+          "description": "Forms to objects, segments to objects, forms and segments, workflows to objects, data sync between objects and connected apps",
           "subtype_modifier": null,
           "supported": true
         },

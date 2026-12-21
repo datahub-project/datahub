@@ -55,6 +55,9 @@ GMS_SERVER = "http://localhost:8080"
 DATASET_URN_PREFIX = "urn:li:dataset:"
 CORP_USER_URN_PREFIX = "urn:li:corpuser:"
 ACCESS_TOKEN = "pat-na1-00000000-test-token"
+DATA_SYNC_ACCOUNTS: Dict[str, JsonValue] = {
+    "example.my.salesforce.com": {"platform": "salesforce", "env": "PROD"}
+}
 MISSING_SCOPES = {
     "status": "error",
     "category": "MISSING_SCOPES",
@@ -117,6 +120,16 @@ def register_hubspot_api(
         ("GET", "/cms/hubdb/2026-09/tables"): "hubdb_tables",
         ("GET", "/analytics/reporting/2027-03-beta/reports"): "reports",
         ("GET", "/analytics/reporting/2027-03-beta/dashboards"): "dashboards",
+        ("GET", "/developers/data-sync/2027-03-beta/accounts"): "data_sync_accounts",
+        ("GET", "/developers/data-sync/2027-03-beta/connections"): (
+            "data_sync_connections"
+        ),
+        ("GET", "/developers/data-sync/2027-03-beta/connections/1001/field-mappings"): (
+            "data_sync_field_mappings_1001"
+        ),
+        ("GET", "/developers/data-sync/2027-03-beta/connections/1002/field-mappings"): (
+            "data_sync_field_mappings_1002"
+        ),
     }
     mocker.register_uri("GET", PROPERTIES_RE, json=_properties)
     mocker.register_uri("GET", ASSOCIATIONS_RE, json=_association_labels)
@@ -200,6 +213,8 @@ def test_hubspot_ingest(pytestconfig: pytest.Config, tmp_path: Path) -> None:
                 "include_reports": True,
                 "profiling": {"enabled": True},
                 "domain": {"urn:li:domain:sales": {"allow": ["deals"]}},
+                "include_data_sync": True,
+                "data_sync_accounts": DATA_SYNC_ACCOUNTS,
             },
             "hubspot_mces.json",
         )
@@ -216,6 +231,16 @@ def test_hubspot_ingest(pytestconfig: pytest.Config, tmp_path: Path) -> None:
     assert report.num_association_pairs_skipped > 0
     assert "Association Labels Not Readable" not in titles(report.warnings)
     assert not report.failures
+    # One formula references other properties; the other names properties the object
+    # does not have.
+    assert report.num_calculated_property_lineage == 1
+    # The companies connection belongs to an account the recipe does not map.
+    assert report.num_data_sync_accounts_unmapped == 1
+    assert "Data Sync Account Not Mapped" in titles(report.warnings)
+    assert report.num_data_sync_connections_scanned == 3
+    assert report.num_data_sync_connections_skipped == 1
+    # A composite remote field and a disabled mapping.
+    assert report.num_data_sync_field_mappings_skipped == 2
 
     mce_helpers.check_golden_file(
         pytestconfig,
@@ -290,6 +315,36 @@ def test_hubspot_denied_family_is_a_failure(tmp_path: Path) -> None:
     assert "urn:li:dataPlatform:hubspot,contacts,PROD" in emitted
     # Without every form, an empty lineage aspect would erase the stored form edges.
     assert '"upstreamLineage"' not in emitted
+
+
+def test_hubspot_denied_data_sync_keeps_stored_object_lineage(tmp_path: Path) -> None:
+    with requests_mock.Mocker() as mocker:
+        register_hubspot_api(
+            mocker, overrides={"/developers/data-sync/2027-03-beta/connections": 403}
+        )
+        pipeline = run_pipeline(
+            tmp_path,
+            {
+                "object_pattern": {"allow": ["contacts", "deals"]},
+                "include_forms": False,
+                "include_lists": False,
+                "include_workflows": False,
+                "include_hubdb": False,
+                "include_data_sync": True,
+                "data_sync_accounts": DATA_SYNC_ACCOUNTS,
+            },
+            "hubspot_data_sync_denied.json",
+        )
+
+    report = pipeline.source.get_report()
+    assert isinstance(report, HubSpotSourceReport)
+    assert "Data Sync Not Read" in titles(report.failures)
+    emitted = (tmp_path / "hubspot_data_sync_denied.json").read_text()
+    assert "urn:li:dataPlatform:hubspot,deals,PROD" in emitted
+    # The calculated deals property has lineage, but emitting it without the synced
+    # app's edges would erase them from the stored aspect.
+    assert '"upstreamLineage"' not in emitted
+    assert "urn:li:dataPlatform:salesforce" not in emitted
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)

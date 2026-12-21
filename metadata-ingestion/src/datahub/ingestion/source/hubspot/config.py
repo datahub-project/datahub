@@ -10,6 +10,7 @@ from datahub.configuration.common import (
 )
 from datahub.configuration.source_common import (
     EnvConfigMixin,
+    PlatformDetail,
     PlatformInstanceConfigMixin,
 )
 from datahub.ingestion.source.hubspot.constants import (
@@ -59,6 +60,13 @@ class HubSpotProfilingConfig(ConfigModel):
         description="Emit record counts for CRM objects and row counts for HubDB tables. "
         "CRM counts come from one call to HubSpot's limits API, which needs the "
         "`crm.objects.<object>.read` scope for each counted object.",
+    )
+
+
+class HubSpotDataSyncAccountConfig(PlatformDetail):
+    platform: str = Field(
+        description="DataHub platform of the app the data sync account connects to, "
+        "for example `salesforce`. Its datasets are named after the app's object types."
     )
 
 
@@ -189,6 +197,20 @@ class HubSpotSourceConfig(
     report_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
         description="Reports to ingest, matched on the report name.",
+    )
+    include_data_sync: bool = Field(
+        default=False,
+        description="Emit lineage between CRM objects and the objects of apps connected "
+        "through HubSpot data sync, at object and property level, in the direction each "
+        "connection and field mapping syncs. HubSpot only offers this API in beta: the account "
+        "must opt in to it. Needs the data_sync.read scope.",
+    )
+    data_sync_accounts: Dict[str, HubSpotDataSyncAccountConfig] = Field(
+        default_factory=dict,
+        description="Map of connected data sync account to the DataHub platform, platform "
+        "instance and env of its datasets, keyed by the account id or the account identifier "
+        "HubSpot reports for it, such as the org URL. The data sync API does not say which "
+        "app an account belongs to, so connections of accounts not listed get no lineage.",
     )
     include_users_and_teams: bool = Field(
         default=False,

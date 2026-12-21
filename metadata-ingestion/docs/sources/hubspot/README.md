@@ -2,7 +2,7 @@
 
 [HubSpot](https://www.hubspot.com/) is a customer platform for marketing, sales and service. Its CRM stores records in standard objects such as contacts, companies and deals, and in custom objects, each described by a set of properties. The [HubSpot developer documentation](https://developers.hubspot.com/docs/api-reference/overview) describes the APIs this source plugin reads.
 
-The DataHub integration ingests the data model of a HubSpot account: CRM objects with their properties, association labels as foreign keys, pipelines and stages, segments (lists), forms, workflows, HubDB tables, users and teams, and, in beta, dashboards and reports. It emits lineage from forms to the properties they fill, from filtered properties to segments, and from the properties each workflow action reads to those it writes. Ownership, tags for property groups and data sensitivity, record-count profiling and stateful deletion are supported.
+The DataHub integration ingests the data model of a HubSpot account: CRM objects with their properties, association labels as foreign keys, pipelines and stages, segments (lists), forms, workflows, HubDB tables, users and teams, and, in beta, dashboards and reports. It emits lineage from forms to the properties they fill, from filtered properties to segments, from the properties each workflow action reads to those it writes, and from the properties a calculation formula reads. In beta, it also emits lineage between CRM objects and the apps they sync with through HubSpot data sync. Ownership, tags for property groups and data sensitivity, record-count profiling and stateful deletion are supported.
 
 ## Concept Mapping
 

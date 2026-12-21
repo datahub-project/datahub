@@ -64,13 +64,18 @@ class HubSpotRunContext:
         self.objects_by_type_id: Dict[str, ObjectState] = {}
         self.emitted_form_ids: Set[str] = set()
         self.emitted_list_ids: Set[str] = set()
-        # Object lineage from forms replaces the stored aspect only when every form
-        # was read; a partial read must not erase edges to forms it did not see.
+        # Object lineage replaces the stored aspect only when every form and data sync
+        # connection was read; a partial read must not erase edges it did not see.
         self.form_lineage_complete = not config.include_forms
+        self.data_sync_lineage_complete = not config.include_data_sync
         # Domain names are resolved to their URNs once, through DataHub.
         self.domain_registry = DomainRegistry(
             cached_domains=list(config.domain), graph=graph
         )
+
+    @property
+    def object_lineage_complete(self) -> bool:
+        return self.form_lineage_complete and self.data_sync_lineage_complete
 
     def report_entry(
         self,

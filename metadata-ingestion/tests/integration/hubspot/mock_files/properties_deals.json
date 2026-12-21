@@ -193,6 +193,30 @@
       ],
       "type": "bool",
       "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": true,
+      "calculationFormula": "if dealname = 'closedate' then amount * 2 elseif is_present(closedate) then amount else 0 endif",
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "calculation_equation",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Weighted amount",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "weighted_amount",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
     }
   ]
 }

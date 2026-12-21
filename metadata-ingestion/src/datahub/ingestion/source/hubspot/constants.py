@@ -1,3 +1,4 @@
+import re
 from typing import Dict, List, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -38,6 +39,11 @@ WORKFLOWS_PATH = "/automation/v4/{version}/flows"
 WORKFLOWS_BATCH_READ_PATH = "/automation/v4/{version}/flows/batch/read"
 DASHBOARDS_PATH = "/analytics/reporting/{version}/dashboards"
 REPORTS_PATH = "/analytics/reporting/{version}/reports"
+DATA_SYNC_ACCOUNTS_PATH = "/developers/data-sync/{version}/accounts"
+DATA_SYNC_CONNECTIONS_PATH = "/developers/data-sync/{version}/connections"
+DATA_SYNC_FIELD_MAPPINGS_PATH = (
+    "/developers/data-sync/{version}/connections/{connection_id}/field-mappings"
+)
 
 AUTHORIZATION_HEADER = "Authorization"
 BEARER_PREFIX = "Bearer "
@@ -361,6 +367,7 @@ SCOPE_CUSTOM_SCHEMAS = "crm.schemas.custom.read"
 SCOPE_OBJECTS = "crm.objects.<object>.read"
 SCOPE_USERS = "settings.users.read"
 SCOPE_FORMS = "forms"
+SCOPE_DATA_SYNC = "data_sync.read"
 TEST_INVALID_CONFIG = "Invalid configuration: {error}"
 TEST_CONNECTIVITY_FAILED = "Could not read contact properties: {error}"
 TEST_CONNECTIVITY_MITIGATION = (
@@ -378,11 +385,13 @@ STAGE_SEGMENTS = "Segments"
 STAGE_WORKFLOWS = "Workflows"
 STAGE_HUBDB = "HubDB"
 STAGE_REPORTS = "Dashboards and reports"
+STAGE_DATA_SYNC = "Data sync"
 
 CONTEXT_OBJECT = "object={object}"
 CONTEXT_OBJECT_PROPERTY = "object={object}, property={property}, type={type}"
 CONTEXT_ASSOCIATION = "from={source}, to={target}"
 CONTEXT_OBJECT_SENSITIVITY = "object={object}, data_sensitivity={level}"
+CONTEXT_DATA_SYNC_ACCOUNT = "account_id={account_id}, account={account}"
 
 
 class ReportEntry(BaseModel):
@@ -426,6 +435,18 @@ REPORTS_NOT_READ = ReportEntry(
     message="Dashboards and reports could not be read, so they are missing and "
     "stale-entity removal is skipped. The reporting API is in beta: the account must opt "
     "in to it and grant reporting.full.read.",
+)
+DATA_SYNC_NOT_READ = ReportEntry(
+    title="Data Sync Not Read",
+    message="Data sync connections could not be read, so lineage between HubSpot objects "
+    "and the apps they sync with is missing, and the stored lineage of CRM objects is kept. "
+    "The data sync API is in beta: the account must opt in to it and grant data_sync.read.",
+)
+DATA_SYNC_ACCOUNT_NOT_MAPPED = ReportEntry(
+    title="Data Sync Account Not Mapped",
+    message="A data sync account is not in data_sync_accounts, so its connections get no "
+    "lineage. Add the account id or account identifier with the DataHub platform it "
+    "connects to.",
 )
 USERS_NOT_READ = ReportEntry(
     title="Users Not Read",
@@ -557,6 +578,14 @@ STAGE_PIPELINE_HEADER = "- {label}:\n"
 STAGES_HEADER = "Stages by pipeline:\n"
 CALCULATED_FORMULA = "Calculated: `{formula}`"
 CALCULATED_BY_HUBSPOT = "Calculated by HubSpot."
+TRANSFORM_CALCULATION = "CALCULATION"
+TRANSFORM_DATA_SYNC = "DATA_SYNC"
+DATA_SYNC_MAPPING_ENABLED = "ENABLED"
+# Calculation formulas reference other properties of the same record by name. String
+# literals are removed first so quoted text is never read as a property, and names
+# followed by a parenthesis are functions such as is_present.
+FORMULA_STRING_LITERAL_PATTERN = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+FORMULA_IDENTIFIER_PATTERN = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()")
 
 AUTH_REJECTED_STATUS_CODES = (STATUS_BAD_REQUEST, STATUS_UNAUTHORIZED, STATUS_FORBIDDEN)
 
@@ -564,6 +593,18 @@ AUTH_REJECTED_STATUS_CODES = (STATUS_BAD_REQUEST, STATUS_UNAUTHORIZED, STATUS_FO
 class ReportSeverity(StrEnum):
     FAILURE = "failure"
     WARNING = "warning"
+
+
+class DataSyncDirection(StrEnum):
+    INBOUND = "INBOUND"
+    OUTBOUND = "OUTBOUND"
+    TWO_WAY = "TWO_WAY"
+
+    def into_hubspot(self) -> bool:
+        return self in (DataSyncDirection.INBOUND, DataSyncDirection.TWO_WAY)
+
+    def out_of_hubspot(self) -> bool:
+        return self in (DataSyncDirection.OUTBOUND, DataSyncDirection.TWO_WAY)
 
 
 class HubSpotFolder(StrEnum):

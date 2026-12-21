@@ -1,0 +1,34 @@
+{
+  "results": [
+    {
+      "id": "1001",
+      "accountId": "12345",
+      "objectType": "contacts",
+      "objectTypeId": "0-1",
+      "remoteObjectType": "Contact",
+      "direction": "TWO_WAY",
+      "status": "STARTED",
+      "params": []
+    },
+    {
+      "id": "1002",
+      "accountId": "12345",
+      "objectType": "deals",
+      "objectTypeId": "0-3",
+      "remoteObjectType": "Opportunity",
+      "direction": "OUTBOUND",
+      "status": "STARTED",
+      "params": []
+    },
+    {
+      "id": "1003",
+      "accountId": "67890",
+      "objectType": "companies",
+      "objectTypeId": "0-2",
+      "remoteObjectType": "accounts",
+      "direction": "INBOUND",
+      "status": "STARTED",
+      "params": []
+    }
+  ]
+}

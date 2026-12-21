@@ -651,6 +651,74 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:salesforce,Contact,PROD)",
+    "changeType": "PATCH",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": [
+            {
+                "op": "add",
+                "path": "/upstreams/urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+                "value": {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+                    "type": "COPY"
+                }
+            },
+            {
+                "op": "add",
+                "path": "/fineGrainedLineages/DATA_SYNC/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:salesforce,Contact,PROD),FirstName)/NONE/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),firstname)",
+                "value": {
+                    "confidenceScore": 1.0
+                }
+            }
+        ]
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:salesforce,Opportunity,PROD)",
+    "changeType": "PATCH",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": [
+            {
+                "op": "add",
+                "path": "/upstreams/urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+                "value": {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+                    "type": "COPY"
+                }
+            },
+            {
+                "op": "add",
+                "path": "/fineGrainedLineages/DATA_SYNC/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:salesforce,Opportunity,PROD),Amount)/NONE/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),amount)",
+                "value": {
+                    "confidenceScore": 1.0
+                }
+            }
+        ]
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
     "changeType": "UPSERT",
     "aspectName": "schemaMetadata",
@@ -1275,6 +1343,14 @@
                     },
                     "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
                     "type": "TRANSFORMED"
+                },
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:salesforce,Contact,PROD)",
+                    "type": "COPY"
                 }
             ],
             "fineGrainedLineages": [
@@ -1309,6 +1385,30 @@
                     "downstreams": [
                         "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),preferred_channels)"
                     ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:salesforce,Contact,PROD),FirstName)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),firstname)"
+                    ],
+                    "transformOperation": "DATA_SYNC",
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:salesforce,Contact,PROD),Email)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),email)"
+                    ],
+                    "transformOperation": "DATA_SYNC",
                     "confidenceScore": 1.0
                 }
             ]
@@ -1372,7 +1472,7 @@
                 "type": "FULL_TABLE"
             },
             "rowCount": 840,
-            "columnCount": 7
+            "columnCount": 8
         }
     },
     "systemMetadata": {
@@ -1709,6 +1809,28 @@
                     },
                     "isPartOfKey": false,
                     "jsonProps": "{\"fieldType\": \"select\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "weighted_amount",
+                    "nullable": true,
+                    "description": "Calculated: `if dealname = 'closedate' then amount * 2 elseif is_present(closedate) then amount else 0 endif`",
+                    "label": "Weighted amount",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/calculation_equation",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"calculated\": true, \"fieldType\": \"calculation_equation\", \"groupName\": \"dealinformation\"}"
                 }
             ],
             "foreignKeys": [
@@ -1739,7 +1861,22 @@
     "aspect": {
         "json": {
             "upstreams": [],
-            "fineGrainedLineages": []
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),amount)",
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),closedate)",
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),dealname)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),weighted_amount)"
+                    ],
+                    "transformOperation": "CALCULATION",
+                    "confidenceScore": 1.0
+                }
+            ]
         }
     },
     "systemMetadata": {

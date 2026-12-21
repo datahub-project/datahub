@@ -469,6 +469,36 @@ class Dashboard(HubSpotModel):
     tags: List[ReportingTag] = Field(default_factory=list)
 
 
+class DataSyncAccount(HubSpotModel):
+    id: str
+    name: Optional[str] = None
+    account_identifier: Optional[str] = None
+
+
+class DataSyncConnection(HubSpotModel):
+    id: str
+    account_id: str
+    object_type_id: Optional[str] = None
+    remote_object_type: str
+    direction: str
+
+
+class DataSyncHubSpotField(HubSpotModel):
+    crm_property: Optional[str] = None
+
+
+class DataSyncRemoteField(HubSpotModel):
+    # Absent for composite fields, which map several remote fields to one property.
+    upstream_field_id: Optional[str] = None
+
+
+class DataSyncFieldMapping(HubSpotModel):
+    hubspot_field: DataSyncHubSpotField
+    remote_field: DataSyncRemoteField
+    direction: Optional[str] = None
+    status: Optional[str] = None
+
+
 class PropertyRef(InternalModel):
     model_config = ConfigDict(frozen=True)
 

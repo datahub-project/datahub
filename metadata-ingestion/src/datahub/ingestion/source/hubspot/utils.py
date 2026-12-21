@@ -1,11 +1,13 @@
 import json
 import time
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Set
 
 from pydantic import JsonValue
 
 from datahub.ingestion.source.hubspot.constants import (
     FILTER_BRANCH_TYPE_KEY,
+    FORMULA_IDENTIFIER_PATTERN,
+    FORMULA_STRING_LITERAL_PATTERN,
     MILLIS_PER_SECOND,
     NAME_DELIMITER,
     JsonKey,
@@ -47,6 +49,13 @@ def field_lineage(
         downstreams=downstreams,
         transformOperation=transform_operation,
     )
+
+
+def formula_property_names(formula: str) -> Set[str]:
+    # Keywords such as if and then are also returned; callers keep only names that
+    # are properties of the object.
+    without_literals = FORMULA_STRING_LITERAL_PATTERN.sub(" ", formula)
+    return set(FORMULA_IDENTIFIER_PATTERN.findall(without_literals))
 
 
 def as_object(value: JsonValue) -> Optional[JsonObject]:

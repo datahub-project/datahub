@@ -31,5 +31,6 @@ Grant read scopes only. Each family of metadata needs its own scopes; turn off t
 | Users and owners                             | `settings.users.read`                                                                                                                         | `include_users_and_teams`, `include_ownership`                   |
 | Teams                                        | `settings.users.teams.read`                                                                                                                   | `include_users_and_teams`                                        |
 | Dashboards and reports (beta)                | `reporting.full.read`, and the account must be enrolled in the reporting beta                                                                 | `include_reports`                                                |
+| Data sync lineage (beta)                     | `data_sync.read`, and the account must be enrolled in the data sync beta                                                                      | `include_data_sync`                                              |
 
 Custom objects and sensitive data are Enterprise features; on other tiers those parts are empty, the report carries a warning for sensitive properties, and the run continues. Set `include_sensitive_properties: false` to avoid the warning.

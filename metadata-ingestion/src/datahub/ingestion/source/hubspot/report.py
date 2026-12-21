@@ -45,6 +45,12 @@ class HubSpotSourceReport(StaleEntityRemovalSourceReport):
     num_dashboard_widgets_without_report: int = 0
     num_reports_scanned: int = 0
     num_reports_filtered: int = 0
+    num_calculated_property_lineage: int = 0
+    num_data_sync_accounts_unmapped: int = 0
+    num_data_sync_connections_scanned: int = 0
+    num_data_sync_connections_skipped: int = 0
+    num_data_sync_field_mappings_scanned: int = 0
+    num_data_sync_field_mappings_skipped: int = 0
     num_users_scanned: int = 0
     num_users_without_email: int = 0
     num_teams_scanned: int = 0

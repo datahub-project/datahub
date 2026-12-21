@@ -24,16 +24,19 @@ from datahub.ingestion.source.hubspot.config import HubSpotSourceConfig
 from datahub.ingestion.source.hubspot.constants import (
     ACCOUNT_NOT_READ,
     AUTH_FAILED,
+    DATA_SYNC_NOT_READ,
     FORMS_NOT_READ,
     HUBDB_NOT_READ,
     PLATFORM,
     REPORTS_NOT_READ,
     SCOPE_CUSTOM_SCHEMAS,
+    SCOPE_DATA_SYNC,
     SCOPE_FORMS,
     SCOPE_OBJECTS,
     SCOPE_USERS,
     SEGMENTS_NOT_READ,
     STAGE_ACCOUNT,
+    STAGE_DATA_SYNC,
     STAGE_EMIT_OBJECTS,
     STAGE_FORMS,
     STAGE_HUBDB,
@@ -53,6 +56,7 @@ from datahub.ingestion.source.hubspot.constants import (
     ReportSeverity,
 )
 from datahub.ingestion.source.hubspot.context import FAMILY_ERRORS, HubSpotRunContext
+from datahub.ingestion.source.hubspot.datasync import DataSyncExtractor
 from datahub.ingestion.source.hubspot.forms import FormExtractor
 from datahub.ingestion.source.hubspot.hubdb import HubDbExtractor
 from datahub.ingestion.source.hubspot.models import CapabilityProbe
@@ -98,11 +102,13 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 @capability(
     SourceCapability.LINEAGE_COARSE,
-    "Forms to objects, segments to objects, forms and segments, workflows to objects",
+    "Forms to objects, segments to objects, forms and segments, workflows to objects, "
+    "data sync between objects and connected apps",
 )
 @capability(
     SourceCapability.LINEAGE_FINE,
-    "Form fields to properties, filter properties to segments, workflow property reads and writes",
+    "Form fields to properties, filter properties to segments, workflow property reads "
+    "and writes, calculation formulas, data sync field mappings",
 )
 @capability(SourceCapability.OWNERSHIP, "Enabled by default via `include_ownership`")
 @capability(
@@ -199,6 +205,12 @@ class HubSpotSource(StatefulIngestionSourceBase, TestableSource):
                 run.form_lineage_complete = yield from self._family(
                     STAGE_FORMS, FormExtractor(run).workunits, FORMS_NOT_READ
                 )
+            if config.include_data_sync:
+                run.data_sync_lineage_complete = yield from self._family(
+                    STAGE_DATA_SYNC,
+                    DataSyncExtractor(run).workunits,
+                    DATA_SYNC_NOT_READ,
+                )
 
             with self.report.new_stage(STAGE_EMIT_OBJECTS):
                 yield from objects.workunits()
@@ -272,6 +284,12 @@ def _capability_probes(
             enabled=config.include_forms,
             probe=lambda: next(iter(client.get_forms()), None),
             scope=SCOPE_FORMS,
+        ),
+        CapabilityProbe(
+            capability=SourceCapability.LINEAGE_FINE,
+            enabled=config.include_data_sync,
+            probe=lambda: next(iter(client.get_data_sync_accounts()), None),
+            scope=SCOPE_DATA_SYNC,
         ),
     ]
 
