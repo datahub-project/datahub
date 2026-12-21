@@ -166,8 +166,8 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
         self.warning(
             title="SharePoint document file over max_file_size_mb",
             message=(
-                "Skipped a file larger than max_file_size_mb; a Document ingested "
-                "from it before is kept."
+                "Skipped a file larger than max_file_size_mb. Raise the cap to "
+                "ingest it."
             ),
             context=path,
         )

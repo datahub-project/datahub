@@ -1003,10 +1003,7 @@ def test_oversized_document_file_is_skipped_with_warning(
     assert [w.title for w in source.report.warnings] == [
         "SharePoint document file over max_file_size_mb"
     ]
-    # A Document ingested before the file grew past the cap is not soft-deleted.
-    keep = source.report.stale_removal_keeps[0]
-    assert keep.matches("urn:li:document:sharepoint-myorg.sharepoint.com-file-item-1")
-    assert not keep.matches("urn:li:document:sharepoint-myorg.sharepoint.com-file-x")
+    assert source.report.doc_files_skipped == 1
 
 
 def test_document_file_without_download_url_is_still_ingested(

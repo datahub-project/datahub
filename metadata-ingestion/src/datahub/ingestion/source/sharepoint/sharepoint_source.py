@@ -746,14 +746,10 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
     def _skip_oversized_doc_file(
         self, drive: SharePointDrive, item: SharePointItem
     ) -> None:
-        path = item.full_path(drive.name)
-        self.report.report_doc_file_too_large(path)
-        # Its Document may come from a run before the file grew or the cap was
-        # lowered; skipping it must not soft-delete that Document.
-        document_urn = f"urn:li:document:{self._doc_file_id(item)}"
-        self.report.keep_from_stale_removal(
-            scope=path, matches=lambda urn: urn == document_urn
-        )
+        # Out of scope like a file outside document_file_types: a warning, not a
+        # failure, so stale-entity removal may delete a Document from an earlier
+        # run instead of being blocked on every run while the file stays too big.
+        self.report.report_doc_file_too_large(item.full_path(drive.name))
 
     def _ingest_doc_file(
         self,
