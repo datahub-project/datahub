@@ -652,6 +652,24 @@ class FormCustomProperties(CustomProperties):
     form_type: Optional[str] = None
 
 
+class AccountCustomProperties(CustomProperties):
+    portal_id: str
+    account_type: Optional[str] = None
+    data_hosting_location: Optional[str] = None
+    time_zone: Optional[str] = None
+    company_currency: Optional[str] = None
+
+    @classmethod
+    def build(cls, account: AccountDetails) -> "AccountCustomProperties":
+        return cls(
+            portal_id=str(account.portal_id),
+            account_type=account.account_type,
+            data_hosting_location=account.data_hosting_location,
+            time_zone=account.time_zone,
+            company_currency=account.company_currency,
+        )
+
+
 class SegmentCustomProperties(CustomProperties):
     list_id: str
     object_type_id: str

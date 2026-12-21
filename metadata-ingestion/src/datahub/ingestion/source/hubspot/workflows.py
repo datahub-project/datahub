@@ -6,6 +6,7 @@ from datahub.ingestion.source.hubspot.constants import (
     PLATFORM,
     UI_WORKFLOW_URL,
     UNKNOWN_ACTION_KIND,
+    HubSpotFolder,
 )
 from datahub.ingestion.source.hubspot.context import HubSpotRunContext
 from datahub.ingestion.source.hubspot.lineage import (
@@ -35,6 +36,7 @@ class WorkflowExtractor:
         self.ctx = ctx
 
     def workunits(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.ctx.folder_container(HubSpotFolder.WORKFLOWS).as_workunits()
         ctx = self.ctx
         workflows: List[Workflow] = []
         for workflow in ctx.client.get_workflows():
@@ -61,6 +63,7 @@ class WorkflowExtractor:
         ctx = self.ctx
         ctx.report.num_workflow_actions_without_id += lineage.num_actions_without_id
         flow = DataFlow(
+            parent_container=self.ctx.folder(HubSpotFolder.WORKFLOWS),
             platform=PLATFORM,
             name=workflow.id,
             display_name=workflow.name,

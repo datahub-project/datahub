@@ -564,3 +564,15 @@ AUTH_REJECTED_STATUS_CODES = (STATUS_BAD_REQUEST, STATUS_UNAUTHORIZED, STATUS_FO
 class ReportSeverity(StrEnum):
     FAILURE = "failure"
     WARNING = "warning"
+
+
+class HubSpotFolder(StrEnum):
+    CRM_OBJECTS = "CRM Objects"
+    SEGMENTS = "Segments"
+    FORMS = "Forms"
+    WORKFLOWS = "Workflows"
+    HUBDB = "HubDB"
+    REPORTS = "Reports"
+
+
+DEFAULT_ACCOUNT_NAME = "HubSpot account"

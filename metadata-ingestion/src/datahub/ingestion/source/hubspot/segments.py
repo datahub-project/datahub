@@ -8,6 +8,7 @@ from datahub.ingestion.source.hubspot.constants import (
     RECORD_ID_PROPERTY,
     SEGMENT_VIEW_LANGUAGE,
     UI_LIST_URL,
+    HubSpotFolder,
 )
 from datahub.ingestion.source.hubspot.context import HubSpotRunContext
 from datahub.ingestion.source.hubspot.lineage import collect_filter_references
@@ -31,6 +32,7 @@ class SegmentExtractor:
         self.ctx = ctx
 
     def workunits(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.ctx.folder_container(HubSpotFolder.SEGMENTS).as_workunits()
         ctx = self.ctx
         selected: List[HubSpotList] = []
         for hubspot_list in ctx.client.get_lists():
@@ -95,6 +97,7 @@ class SegmentExtractor:
             *fine_grained,
         ]
         return Dataset(
+            parent_container=self.ctx.folder(HubSpotFolder.SEGMENTS),
             platform=PLATFORM,
             name=name,
             platform_instance=ctx.config.platform_instance,

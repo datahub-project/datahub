@@ -58,7 +58,7 @@ class HubSpotProfilingConfig(ConfigModel):
         default=False,
         description="Emit record counts for CRM objects and row counts for HubDB tables. "
         "CRM counts come from one call to HubSpot's limits API, which needs the "
-        "crm.objects.<object>.read scope for each counted object.",
+        "`crm.objects.<object>.read` scope for each counted object.",
     )
 
 

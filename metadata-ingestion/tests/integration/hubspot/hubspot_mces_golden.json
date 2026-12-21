@@ -1,5 +1,81 @@
 [
 {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "portal_id": "12345678",
+                "account_type": "STANDARD",
+                "data_hosting_location": "na1",
+                "time_zone": "US/Eastern",
+                "company_currency": "USD"
+            },
+            "name": "Example Account",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Account"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "corpGroup",
     "entityUrn": "urn:li:corpGroup:hubspot.team.501",
     "changeType": "UPSERT",
@@ -307,6 +383,99 @@
     }
 },
 {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "folder": "Forms"
+            },
+            "name": "Forms",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
     "changeType": "UPSERT",
@@ -385,6 +554,22 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:e6ec648a6afe95a242bb889c2f651818"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
     "changeType": "UPSERT",
     "aspectName": "subTypes",
@@ -392,6 +577,31 @@
         "json": {
             "typeNames": [
                 "Form"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+                    "urn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818"
+                }
             ]
         }
     },
@@ -585,6 +795,22 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:e6ec648a6afe95a242bb889c2f651818"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
     "changeType": "UPSERT",
     "aspectName": "upstreamLineage",
@@ -622,6 +848,31 @@
                         "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),annualrevenue)"
                     ],
                     "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+                    "urn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818"
                 }
             ]
         }
@@ -1122,6 +1373,140 @@
             },
             "rowCount": 840,
             "columnCount": 7
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "folder": "CRM Objects"
+            },
+            "name": "CRM Objects",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+                    "urn": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -1687,12 +2072,53 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
     "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
             "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+                    "urn": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -1857,6 +2283,22 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
     "changeType": "UPSERT",
     "aspectName": "viewProperties",
@@ -1882,6 +2324,31 @@
         "json": {
             "typeNames": [
                 "Segment"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+                    "urn": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+                }
             ]
         }
     },
@@ -2103,6 +2570,22 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataFlow",
     "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
     "changeType": "UPSERT",
@@ -2151,6 +2634,47 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:45f7bb89629c9921e2629b681642c202"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+                    "urn": "urn:li:container:9552394a94ece9c72272c17b741e7331"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataFlow",
     "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
     "changeType": "UPSERT",
@@ -2159,6 +2683,31 @@
         "json": {
             "typeNames": [
                 "Workflow"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+                    "urn": "urn:li:container:45f7bb89629c9921e2629b681642c202"
+                }
             ]
         }
     },
@@ -2180,6 +2729,140 @@
                 "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)"
             ],
             "outputDatasets": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:45f7bb89629c9921e2629b681642c202"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "folder": "Segments"
+            },
+            "name": "Segments",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+                    "urn": "urn:li:container:45f7bb89629c9921e2629b681642c202"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -2254,6 +2937,14 @@
     "aspect": {
         "json": {
             "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
                 {
                     "id": "urn:li:dataFlow:(hubspot,301,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
@@ -2360,6 +3051,14 @@
         "json": {
             "path": [
                 {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
+                {
                     "id": "urn:li:dataFlow:(hubspot,301,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
                 }
@@ -2461,6 +3160,14 @@
     "aspect": {
         "json": {
             "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
                 {
                     "id": "urn:li:dataFlow:(hubspot,301,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
@@ -2565,6 +3272,14 @@
         "json": {
             "path": [
                 {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
+                {
                     "id": "urn:li:dataFlow:(hubspot,301,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
                 }
@@ -2641,6 +3356,99 @@
     }
 },
 {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "folder": "Workflows"
+            },
+            "name": "Workflows",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataJob",
     "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
     "changeType": "UPSERT",
@@ -2666,6 +3474,14 @@
     "aspect": {
         "json": {
             "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
                 {
                     "id": "urn:li:dataFlow:(hubspot,301,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
@@ -2768,6 +3584,14 @@
         "json": {
             "path": [
                 {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
+                {
                     "id": "urn:li:dataFlow:(hubspot,301,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
                 }
@@ -2836,6 +3660,47 @@
         "json": {
             "typeNames": [
                 "Workflow"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                }
             ]
         }
     },
@@ -2931,6 +3796,14 @@
     "aspect": {
         "json": {
             "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
                 {
                     "id": "urn:li:dataFlow:(hubspot,302,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,302,PROD)"
@@ -3034,8 +3907,57 @@
         "json": {
             "path": [
                 {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+                },
+                {
                     "id": "urn:li:dataFlow:(hubspot,302,PROD)",
                     "urn": "urn:li:dataFlow:(hubspot,302,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+                    "urn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca"
                 }
             ]
         }
@@ -3768,6 +4690,99 @@
     }
 },
 {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "folder": "Reports"
+            },
+            "name": "Reports",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "dataJob",
     "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
     "changeType": "UPSERT",
@@ -3881,6 +4896,156 @@
 },
 {
     "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "hubspot",
+                "env": "PROD",
+                "folder": "HubDB"
+            },
+            "name": "HubDB",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+                    "urn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Folder"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
     "changeType": "UPSERT",
     "aspectName": "status",
@@ -3898,6 +5063,22 @@
 {
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {
@@ -4072,6 +5253,22 @@
     }
 },
 {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
     "entityType": "tag",
     "entityUrn": "urn:li:tag:hubspot_property_group:deal_information",
     "changeType": "UPSERT",
@@ -4079,6 +5276,31 @@
     "aspect": {
         "json": {
             "name": "hubspot_property_group:deal_information"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+                    "urn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -4127,6 +5349,168 @@
     "aspect": {
         "json": {
             "name": "hubspot_sensitive"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+                    "urn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:e6ec648a6afe95a242bb889c2f651818",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:9552394a94ece9c72272c17b741e7331",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:45f7bb89629c9921e2629b681642c202",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:f00afc18443a8290b42be2dbbbd6de9b",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89",
+                    "urn": "urn:li:container:ba4d5b8cdc9355a77b94f34fc1670e89"
+                },
+                {
+                    "id": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a",
+                    "urn": "urn:li:container:3a2412aae31f92b8f60f1c5d704aaf4a"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:bed3e435f4ede576828b03c748ed9bca",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
         }
     },
     "systemMetadata": {

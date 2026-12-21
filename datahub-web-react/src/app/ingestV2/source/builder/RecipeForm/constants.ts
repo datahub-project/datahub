@@ -229,6 +229,18 @@ import {
     HIVE_USERNAME,
 } from '@app/ingestV2/source/builder/RecipeForm/hive';
 import {
+    HUBSPOT_ACCESS_TOKEN,
+    HUBSPOT_INCLUDE_FORMS,
+    HUBSPOT_INCLUDE_HUBDB,
+    HUBSPOT_INCLUDE_LISTS,
+    HUBSPOT_INCLUDE_REPORTS,
+    HUBSPOT_INCLUDE_USERS_AND_TEAMS,
+    HUBSPOT_INCLUDE_WORKFLOWS,
+    HUBSPOT_OBJECT_ALLOW,
+    HUBSPOT_OBJECT_DENY,
+    HUBSPOT_PROFILING_ENABLED,
+} from '@app/ingestV2/source/builder/RecipeForm/hubspot';
+import {
     INFORMIX_ACCEPT_IBM_JDBC_LICENSE,
     INFORMIX_DATABASE,
     INFORMIX_HOST_PORT,
@@ -589,6 +601,7 @@ import { DATAPLEX } from '@app/ingestV2/source/conf/dataplex/dataplex';
 import { HEX } from '@app/ingestV2/source/conf/hex/hex';
 import { HIGHTOUCH } from '@app/ingestV2/source/conf/hightouch/hightouch';
 import { HIVE } from '@app/ingestV2/source/conf/hive/hive';
+import { HUBSPOT } from '@app/ingestV2/source/conf/hubspot/hubspot';
 import { KAFKA } from '@app/ingestV2/source/conf/kafka/kafka';
 import { LOOKER } from '@app/ingestV2/source/conf/looker/looker';
 import { ODCS } from '@app/ingestV2/source/conf/odcs/odcs';
@@ -1346,6 +1359,23 @@ export const RECIPE_FIELDS: RecipeFields = {
         ],
         get filterSectionTooltip() {
             return i18next.t('ingestion.sourceBuilder:hightouch.filterSection.tooltip');
+        },
+    },
+    [HUBSPOT]: {
+        fields: [HUBSPOT_ACCESS_TOKEN],
+        filterFields: [HUBSPOT_OBJECT_ALLOW, HUBSPOT_OBJECT_DENY],
+        advancedFields: [
+            HUBSPOT_INCLUDE_LISTS,
+            HUBSPOT_INCLUDE_FORMS,
+            HUBSPOT_INCLUDE_WORKFLOWS,
+            HUBSPOT_INCLUDE_HUBDB,
+            HUBSPOT_INCLUDE_REPORTS,
+            HUBSPOT_INCLUDE_USERS_AND_TEAMS,
+            HUBSPOT_PROFILING_ENABLED,
+            STATEFUL_INGESTION_ENABLED,
+        ],
+        get filterSectionTooltip() {
+            return i18next.t('ingestion.sourceBuilder:hubspot.filterSection.tooltip');
         },
     },
     [RDF]: {

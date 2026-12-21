@@ -3,15 +3,27 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict
 
 from datahub.emitter.mce_builder import make_group_urn, make_schema_field_urn
+from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.hubspot.constants import (
     FORMS_NAME_PREFIX,
     HUBDB_NAME_PREFIX,
     PLATFORM,
     SEGMENTS_NAME_PREFIX,
     TEAM_GROUP_PREFIX,
+    HubSpotFolder,
 )
 from datahub.ingestion.source.hubspot.utils import qualified_name
 from datahub.metadata.urns import ChartUrn, DataFlowUrn, DataJobUrn, DatasetUrn
+
+
+class HubSpotAccountKey(ContainerKey):
+    # One account per platform instance, so the key needs no portal id: a failed
+    # account read must not move every entity to another container.
+    pass
+
+
+class HubSpotFolderKey(HubSpotAccountKey):
+    folder: str
 
 
 class HubSpotUrns(BaseModel):
@@ -76,3 +88,16 @@ class HubSpotUrns(BaseModel):
         if self.platform_instance:
             parts.append(self.platform_instance)
         return make_group_urn(qualified_name(*parts, TEAM_GROUP_PREFIX, team_id))
+
+    def account_key(self) -> HubSpotAccountKey:
+        return HubSpotAccountKey(
+            platform=PLATFORM, instance=self.platform_instance, env=self.env
+        )
+
+    def folder_key(self, folder: HubSpotFolder) -> HubSpotFolderKey:
+        return HubSpotFolderKey(
+            platform=PLATFORM,
+            instance=self.platform_instance,
+            env=self.env,
+            folder=folder.value,
+        )

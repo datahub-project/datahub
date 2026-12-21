@@ -71,6 +71,10 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 @config_class(HubSpotSourceConfig)
 @support_status(SupportStatus.ALPHA)
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
+@capability(
+    SourceCapability.CONTAINERS,
+    "Enabled by default, one per account with a folder per family",
+)
 @capability(SourceCapability.DOMAINS, "Supported via the `domain` config field")
 @capability(SourceCapability.DESCRIPTIONS, "Enabled by default")
 @capability(
@@ -181,6 +185,7 @@ class HubSpotSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.data_hosting_location = (
                         run.account.data_hosting_location
                     )
+                yield from run.account_container().as_workunits()
 
             if config.include_ownership or config.include_users_and_teams:
                 with self.report.new_stage(STAGE_USERS_AND_TEAMS):

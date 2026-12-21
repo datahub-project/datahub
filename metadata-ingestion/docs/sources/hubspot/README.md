@@ -6,19 +6,20 @@ The DataHub integration ingests the data model of a HubSpot account: CRM objects
 
 ## Concept Mapping
 
-| HubSpot concept            | DataHub entity    | Subtype                             | Notes                                                    |
-| -------------------------- | ----------------- | ----------------------------------- | -------------------------------------------------------- |
-| Account (portal)           | Platform instance | —                                   | Set `platform_instance` when you ingest several accounts |
-| Standard CRM object        | Dataset           | CRM Object                          | Named by its API plural name, for example `contacts`     |
-| Custom object              | Dataset           | Custom CRM Object                   | Named by its API name                                    |
-| Property                   | Schema field      | —                                   | Options, pipeline stages and formulas in the description |
-| Association label          | Foreign key       | —                                   | Between the `hs_object_id` fields of both objects        |
-| Segment (list)             | Dataset           | Segment                             | `segments.<list id>`, filter stored as view logic        |
-| Form                       | Dataset           | Form                                | `forms.<form id>`, one field per form field              |
-| Workflow                   | DataFlow          | Workflow                            | One per workflow                                         |
-| Enrollment trigger, action | DataJob           | Enrollment Trigger, Workflow Action | Inputs and outputs from the properties read and written  |
-| HubDB table                | Dataset           | HubDB Table                         | `hubdb.<table name>`, foreign id columns as foreign keys |
-| User                       | CorpUser          | —                                   | Keyed by email; opt-in with `include_users_and_teams`    |
-| Team                       | CorpGroup         | —                                   | Opt-in; users get group membership                       |
-| Report (beta)              | Chart             | Report                              |                                                          |
-| Dashboard (beta)           | Dashboard         | Dashboard                           | Contains its reports                                     |
+| HubSpot concept            | DataHub entity | Subtype                             | Notes                                                                                  |
+| -------------------------- | -------------- | ----------------------------------- | -------------------------------------------------------------------------------------- |
+| Account (portal)           | Container      | Account                             | Root of every browse path; set `platform_instance` per account when you ingest several |
+| Entity family              | Container      | Folder                              | CRM Objects, Segments, Forms, Workflows, HubDB, Reports                                |
+| Standard CRM object        | Dataset        | CRM Object                          | Named by its API plural name, for example `contacts`                                   |
+| Custom object              | Dataset        | Custom CRM Object                   | Named by its API name                                                                  |
+| Property                   | Schema field   | —                                   | Options, pipeline stages and formulas in the description                               |
+| Association label          | Foreign key    | —                                   | Between the `hs_object_id` fields of both objects                                      |
+| Segment (list)             | Dataset        | Segment                             | `segments.<list id>`, filter stored as view logic                                      |
+| Form                       | Dataset        | Form                                | `forms.<form id>`, one field per form field                                            |
+| Workflow                   | DataFlow       | Workflow                            | One per workflow                                                                       |
+| Enrollment trigger, action | DataJob        | Enrollment Trigger, Workflow Action | Inputs and outputs from the properties read and written                                |
+| HubDB table                | Dataset        | HubDB Table                         | `hubdb.<table name>`, foreign id columns as foreign keys                               |
+| User                       | CorpUser       | —                                   | Keyed by email; opt-in with `include_users_and_teams`                                  |
+| Team                       | CorpGroup      | —                                   | Opt-in; users get group membership                                                     |
+| Report (beta)              | Chart          | Report                              |                                                                                        |
+| Dashboard (beta)           | Dashboard      | Dashboard                           | Contains its reports                                                                   |

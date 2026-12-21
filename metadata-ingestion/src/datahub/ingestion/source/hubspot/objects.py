@@ -28,6 +28,7 @@ from datahub.ingestion.source.hubspot.constants import (
     UNAVAILABLE_STATUS_CODES,
     UNKNOWN_PROPERTY_TYPE,
     DataSensitivity,
+    HubSpotFolder,
     ReportSeverity,
 )
 from datahub.ingestion.source.hubspot.context import FAMILY_ERRORS, HubSpotRunContext
@@ -109,6 +110,7 @@ class ObjectExtractor:
             self._load_associations()
 
     def workunits(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.ctx.folder_container(HubSpotFolder.CRM_OBJECTS).as_workunits()
         states = sorted(
             self.ctx.objects_by_type_id.values(),
             key=lambda state: state.object_type.name,
@@ -381,6 +383,7 @@ class ObjectExtractor:
                 record_count_profile(state.record_count, len(state.properties))
             )
         return Dataset(
+            parent_container=self.ctx.folder(HubSpotFolder.CRM_OBJECTS),
             platform=PLATFORM,
             name=object_type.name,
             platform_instance=ctx.config.platform_instance,

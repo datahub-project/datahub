@@ -7,6 +7,7 @@ from datahub.ingestion.source.hubspot.constants import (
     PLATFORM,
     UI_HUBDB_TABLE_URL,
     HubDbColumnType,
+    HubSpotFolder,
 )
 from datahub.ingestion.source.hubspot.context import HubSpotRunContext
 from datahub.ingestion.source.hubspot.models import (
@@ -32,6 +33,7 @@ class HubDbExtractor:
         self.ctx = ctx
 
     def workunits(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.ctx.folder_container(HubSpotFolder.HUBDB).as_workunits()
         ctx = self.ctx
         tables = list(ctx.client.get_hubdb_tables())
         index = HubDbIndex.build(tables)
@@ -90,6 +92,7 @@ class HubDbExtractor:
             extra_aspects.append(record_count_profile(table.row_count, len(columns)))
         creator = table.created_by
         return Dataset(
+            parent_container=self.ctx.folder(HubSpotFolder.HUBDB),
             platform=PLATFORM,
             name=name,
             platform_instance=ctx.config.platform_instance,

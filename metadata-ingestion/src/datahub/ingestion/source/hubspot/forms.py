@@ -2,7 +2,11 @@ from typing import Dict, Iterable, List, Set
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
-from datahub.ingestion.source.hubspot.constants import PLATFORM, UI_FORM_URL
+from datahub.ingestion.source.hubspot.constants import (
+    PLATFORM,
+    UI_FORM_URL,
+    HubSpotFolder,
+)
 from datahub.ingestion.source.hubspot.context import HubSpotRunContext
 from datahub.ingestion.source.hubspot.models import (
     FormCustomProperties,
@@ -30,6 +34,7 @@ class FormExtractor:
         self._fine_grained: Dict[str, List[FineGrainedLineageClass]] = {}
 
     def workunits(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.ctx.folder_container(HubSpotFolder.FORMS).as_workunits()
         ctx = self.ctx
         for form in ctx.client.get_forms():
             ctx.report.num_forms_scanned += 1
@@ -73,6 +78,7 @@ class FormExtractor:
             )
 
         return Dataset(
+            parent_container=self.ctx.folder(HubSpotFolder.FORMS),
             platform=PLATFORM,
             name=name,
             platform_instance=ctx.config.platform_instance,

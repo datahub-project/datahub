@@ -441,6 +441,21 @@ def test_hubspot_rejected_sensitivity_level_is_a_warning(tmp_path: Path) -> None
     assert report.num_objects_scanned == 1
 
 
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_hubspot_account_container_survives_a_failed_account_read(
+    tmp_path: Path,
+) -> None:
+    run_with_override(
+        tmp_path,
+        "/account-info/2026-09/details",
+        403,
+        {"object_pattern": {"allow": ["contacts"]}, "include_workflows": False},
+    )
+    emitted = (tmp_path / "hubspot_override.json").read_text()
+    # Children keep their browse path root; only the name falls back.
+    assert '"name": "HubSpot account"' in emitted
+
+
 @pytest.mark.parametrize(
     "url, source_config, failure, warning",
     [

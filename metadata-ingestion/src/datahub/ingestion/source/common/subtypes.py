@@ -91,6 +91,8 @@ class GenericContainerSubTypes(StrEnum):
     # AWS region containers (kinesis, sqs, sns, lambda, eventbridge, eventbridge-pipes).
     AWS_REGION = "Region"
     HIGHTOUCH_WORKSPACE = "Workspace"
+    HUBSPOT_ACCOUNT = "Account"
+    HUBSPOT_FOLDER = "Folder"
 
 
 class DatasetContainerSubTypes(StrEnum):

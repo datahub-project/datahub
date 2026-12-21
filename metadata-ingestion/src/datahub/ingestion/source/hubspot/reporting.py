@@ -3,7 +3,11 @@ from typing import Iterable, List, Optional, Set
 from datahub.emitter.mce_builder import make_tag_urn
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
-from datahub.ingestion.source.hubspot.constants import PLATFORM, UI_DASHBOARD_URL
+from datahub.ingestion.source.hubspot.constants import (
+    PLATFORM,
+    UI_DASHBOARD_URL,
+    HubSpotFolder,
+)
 from datahub.ingestion.source.hubspot.context import HubSpotRunContext
 from datahub.ingestion.source.hubspot.models import (
     Dashboard as HubSpotDashboard,
@@ -26,6 +30,7 @@ class ReportingExtractor:
         self.ctx = ctx
 
     def workunits(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.ctx.folder_container(HubSpotFolder.REPORTS).as_workunits()
         ctx = self.ctx
         emitted_reports: Set[str] = set()
         for report in ctx.client.get_reports():
@@ -45,6 +50,7 @@ class ReportingExtractor:
     def _chart(self, report: Report) -> Chart:
         ctx = self.ctx
         return Chart(
+            parent_container=self.ctx.folder(HubSpotFolder.REPORTS),
             name=report.id,
             platform=PLATFORM,
             platform_instance=ctx.config.platform_instance,
@@ -70,6 +76,7 @@ class ReportingExtractor:
             elif widget.report_id in emitted_reports:
                 chart_urns.add(ctx.urns.chart(widget.report_id))
         return Dashboard(
+            parent_container=self.ctx.folder(HubSpotFolder.REPORTS),
             name=dashboard.id,
             platform=PLATFORM,
             platform_instance=ctx.config.platform_instance,

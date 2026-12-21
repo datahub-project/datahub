@@ -5,14 +5,21 @@ from pydantic import ValidationError
 
 from datahub.emitter.mce_builder import make_domain_urn, make_user_urn
 from datahub.ingestion.graph.client import DataHubGraph
+from datahub.ingestion.source.common.subtypes import GenericContainerSubTypes
 from datahub.ingestion.source.hubspot.client import (
     HubSpotApiError,
     HubSpotAuthError,
     HubSpotClient,
 )
 from datahub.ingestion.source.hubspot.config import HubSpotSourceConfig
-from datahub.ingestion.source.hubspot.constants import ReportEntry, ReportSeverity
+from datahub.ingestion.source.hubspot.constants import (
+    DEFAULT_ACCOUNT_NAME,
+    HubSpotFolder,
+    ReportEntry,
+    ReportSeverity,
+)
 from datahub.ingestion.source.hubspot.models import (
+    AccountCustomProperties,
     AccountDetails,
     FilterReferences,
     ObjectState,
@@ -20,9 +27,10 @@ from datahub.ingestion.source.hubspot.models import (
     ResolvedPropertyRefs,
 )
 from datahub.ingestion.source.hubspot.report import HubSpotSourceReport
-from datahub.ingestion.source.hubspot.urns import HubSpotUrns
+from datahub.ingestion.source.hubspot.urns import HubSpotFolderKey, HubSpotUrns
 from datahub.ingestion.source.hubspot.utils import normalise_email
 from datahub.metadata.schema_classes import OwnerClass, OwnershipTypeClass
+from datahub.sdk.container import Container
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 FAMILY_ERRORS = (HubSpotApiError, requests.RequestException, ValidationError)
@@ -88,6 +96,30 @@ class HubSpotRunContext:
         except FAMILY_ERRORS as e:
             self.report_entry(entry, severity, e, context)
             return None
+
+    def account_container(self) -> Container:
+        # Emitted even when the account read failed, so the root of every browse path
+        # survives the run; only its name and properties fall back.
+        account = self.account
+        return Container(
+            self.urns.account_key(),
+            display_name=(account.portal_name if account else None)
+            or DEFAULT_ACCOUNT_NAME,
+            extra_properties=AccountCustomProperties.build(account).as_dict()
+            if account
+            else None,
+            subtype=GenericContainerSubTypes.HUBSPOT_ACCOUNT,
+        )
+
+    def folder_container(self, folder: HubSpotFolder) -> Container:
+        return Container(
+            self.urns.folder_key(folder),
+            display_name=folder.value,
+            subtype=GenericContainerSubTypes.HUBSPOT_FOLDER,
+        )
+
+    def folder(self, folder: HubSpotFolder) -> HubSpotFolderKey:
+        return self.urns.folder_key(folder)
 
     def ui_url(self, template: str, **ids: str) -> Optional[str]:
         return self.account.ui_url(template, **ids) if self.account else None
