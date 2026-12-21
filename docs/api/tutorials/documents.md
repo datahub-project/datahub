@@ -33,10 +33,10 @@ DataHub supports two types of documents:
 Documents can be configured to:
 
 - **Show in global context** (default): Appear in global search results and the knowledge base sidebar
-- **Hide from global context**: Only accessible through related assets. This is useful for:
+- **Hide from global context**: Hidden from global search and the sidebar by default, not access control: use permissions for content only some users may see. This is useful for:
   - Documentation specific to a single dataset
   - Context documents for AI agents
-  - Private notes attached to assets
+  - Notes attached to assets
 
 ### Goal Of This Guide
 
@@ -194,8 +194,8 @@ from datahub.sdk import DataHubClient, Document
 
 client = DataHubClient.from_env()
 
-# Create a document hidden from global context
-# Only accessible via the related asset - useful for AI agents
+# Create a document hidden from global search and the sidebar by default
+# This is not access control; the related asset still leads to it - useful for AI agents
 doc = Document.create_document(
     id="orders-dataset-context",
     title="Orders Dataset Context",
@@ -606,9 +606,25 @@ if doc:
 ## End-to-End: Push, Index, and Verify
 
 This workflow covers pushing pre-refined documents, triggering semantic indexing, and confirming
-retrieval. By default, DataHub includes a built-in scheduled embedding job that runs every 15
-minutes to index new and updated documents. If you don't want to wait for the next scheduled run,
-you can trigger it on demand as shown below.
+retrieval. By default, DataHub includes a built-in scheduled embedding job, the `datahub-documents`
+ingestion source, that runs every 15 minutes to index new and updated documents. To stop the
+schedule, set `DATAHUB_DOCUMENTS_BOOTSTRAP_VALUES='{"enabled": false}'` on the system-update job; setting
+it back to `{"enabled": true}` turns it back on at the next system update. The standard `datahub-upgrade`
+image defaults to `{"enabled": true}`, so removing your override there has the same effect. The source runs
+only while the values set `"enabled": true`: values without `enabled`, such as `{"ingestion": {"version": "1.7.0.20"}}`,
+turn it off, so new and updated documents get no vectors. For Helm, use chart version 1.1.12 or later, which sets
+`enabled: true` in `datahubSystemUpdate.bootstrapMCPs.datahubDocuments.values`. On an earlier chart, add `enabled: true`
+there before you upgrade. If you don't want to wait for the next scheduled run, you can trigger it on demand as shown
+below.
+
+The bootstrap step owns the `datahub-documents` source definition. Whenever `DATAHUB_DOCUMENTS_BOOTSTRAP_VALUES`
+changes, the next system update writes the whole source again, so edits made to the source in the UI or API (schedule,
+recipe, executor, extra environment variables) are replaced. To customize the source, put the change in the values
+instead: `schedule.timezone`, `schedule.interval`, `ingestion.name`, `ingestion.version` and `ingestion.extra_env_vars`.
+Keep `"enabled": true` in any values you set yourself, for example
+`DATAHUB_DOCUMENTS_BOOTSTRAP_VALUES='{"enabled": true, "schedule": {"interval": "0 * * * *"}}'`.
+To apply the current values again without changing them, set `DATAHUB_DOCUMENTS_REVISION='{"force": true}'` on the
+system-update job.
 
 ### Step 1: Push Your Documents
 
@@ -782,7 +798,7 @@ The Document SDK provides the following methods:
 | `doc.status` / `doc.set_status(...)` | Get/set PUBLISHED or UNPUBLISHED status   |
 | `doc.publish()` / `doc.unpublish()`  | Publish or unpublish the document         |
 | `doc.show_in_global_context`         | Check if visible in global search/sidebar |
-| `doc.hide_from_global_context()`     | Hide from global context (AI-only access) |
+| `doc.hide_from_global_context()`     | Hide from global context                  |
 | `doc.show_in_global_search()`        | Show in global context                    |
 
 ### Relationships

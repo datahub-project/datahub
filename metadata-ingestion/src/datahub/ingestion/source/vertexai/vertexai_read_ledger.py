@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Tuple
 
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINKS_LOST_ON_STOP,
+    PIPELINE_LIST_LOST_JOBS,
     READ_SWITCHES,
     ResourceReads,
 )
@@ -13,6 +14,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     ErrorKind,
     Scope,
     StoppedScopes,
+    StoredLinksReadError,
     classify_error,
     error_message,
     error_title,
@@ -108,8 +110,13 @@ class ReadLedger:
     def every_read_failed(self, project_id: str) -> bool:
         with self._lock:
             reads = list(self._reads.get(project_id, {}).values())
+        # A model step lost to the stored-links read is not a failed Vertex AI
+        # read: the model list was read.
         return bool(reads) and all(
-            read.error is not None and not read.wrote_output for read in reads
+            read.error is not None
+            and not read.wrote_output
+            and not isinstance(read.error, StoredLinksReadError)
+            for read in reads
         )
 
     def representative_error(self, project_id: str) -> Exception:
@@ -183,14 +190,16 @@ class ReadLedger:
                 temporary=loss_kind is ErrorKind.TRANSIENT,
             )
 
-    def report_lost_reads(self, project_id: str, listed: bool) -> None:
+    def report_lost_reads(
+        self, project_id: str, *, listed: bool, job_records: bool
+    ) -> None:
         """A temporary loss is a warning. A lasting one fails the run for a listed
         project; a discovered project, which nobody chose to ingest, gets a
         warning instead."""
         for lost in self._failed(project_id):
             if lost.temporary and lost.kind == ResourceReads.MODELS:
                 title = "Model step skipped"
-                message = "The model step was skipped in this region, because the links it depends on or the model list could not be read. Its earlier entities are kept and not soft-deleted."
+                message = "The model step was skipped in this region, because the links it depends on, the model list or the links DataHub stores for the models could not be read. Its earlier entities are kept and not soft-deleted."
             elif lost.temporary:
                 title = "Resource type could not be read"
                 message = "This resource type could not be read in this region. Its earlier entities are kept and not soft-deleted. If it is the training job or pipeline list, or a pipeline's tasks, the region's models also keep their previous version for this run."
@@ -200,6 +209,10 @@ class ReadLedger:
             else:
                 title = "Resource type could not be read"
                 message = "This resource type could not be read in this region of a discovered project, and the error repeats on every run. Its earlier entities are kept, except experiment folders when an 'Experiment folders not kept while unreadable' warning names the project, and what depends on it is written without it. Grant the permission named in the context, or turn the read off with the switch named there."
+            message = error_message(lost.error, message)
+            if job_records and lost.kind == ResourceReads.PIPELINES:
+                # The held jobs are joined only to runs this list reads.
+                message = message + " " + PIPELINE_LIST_LOST_JOBS
             emit = (
                 self._report.failure
                 if listed and not lost.temporary
@@ -208,7 +221,7 @@ class ReadLedger:
             context = self._list_context(project_id, lost)
             emit(
                 title=error_title(lost.error, title),
-                message=error_message(lost.error, message),
+                message=message,
                 context=context,
                 exc=lost.error,
             )

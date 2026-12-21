@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_IDENTITY_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIGHT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_BY_URN_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_URN;
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SEARCH_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_EXACT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_URN;
@@ -19,6 +20,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNotSame;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
@@ -372,6 +374,53 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
               SearchTemplateRoutes.decide(template, "orders", NO_INPUTS).target()),
           urn);
     }
+  }
+
+  /**
+   * The shipped semantic template sends a query that is an entity URN, a lowercase urn:li, an
+   * entity type, a colon, and a key, to similarity. Any other query misses and stays on semantic.
+   */
+  @Test
+  public void testShippedSemanticRoutesAnEntityUrnToSimilarity() {
+    String semantic = "urn:li:searchTemplate:semantic";
+    String similarity = "urn:li:searchTemplate:similarity";
+    SearchTemplateSelector selector =
+        new SearchTemplateSelector(
+            templates,
+            new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH),
+            SearchTemplateGates.none());
+    OperationContext named =
+        opContext.withSearchFlags(
+            flags -> flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(semantic)));
+
+    for (String urn :
+        List.of(
+            "urn:li:document:runbook",
+            "urn:li:glossaryTerm:pii",
+            "urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)")) {
+      ResolvedSearchTemplate routed = selector.select(named, urn, true, null, REQUEST);
+      assertEquals(routed.getUrn(), similarity, urn);
+      assertEquals(routed.getRouteChain(), List.of(semantic, similarity), urn);
+    }
+    for (String query :
+        List.of(
+            "customer orders",
+            "URN:LI:document:runbook",
+            "urn:li:",
+            "urn:li:document",
+            "urn:li:document:")) {
+      ResolvedSearchTemplate stayed = selector.select(named, query, true, null, REQUEST);
+      assertEquals(stayed.getUrn(), semantic, query);
+      assertEquals(stayed.getRouteChain(), List.of(semantic), query);
+    }
+    // A miss is retried without the structured prefix, as on every template, so this also routes,
+    // and similarity drops the prefix from its anchor the same way
+    assertEquals(
+        selector.select(named, "\\/q urn:li:document:runbook", true, null, REQUEST).getUrn(),
+        similarity);
+    assertEquals(
+        SearchTemplateVectorRetrieval.anchorUrn("\\/q urn:li:document:runbook"),
+        UrnUtils.getUrn("urn:li:document:runbook"));
   }
 
   @Test
@@ -735,7 +784,7 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
     SearchTemplateRoute bySurface = route(".*", SEARCH_TEMPLATE_EXACT_URN);
     bySurface.setMatch(
         new SearchTemplateRouteMatch()
-            .setSurfaces(new StringArray("searchEntities", "semanticSearch")));
+            .setSurfaces(new StringArray("searchEntities", "aggregateEntities")));
     SearchTemplateProperties router = body("Router", "{ \"match_all\": {} }", null);
     router.setApiVersion(2);
     router.setRoutes(routes(bySurface));
@@ -765,7 +814,7 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
     String onSearch = cacheKey(coordinator, routed.withSearchSurface("searchEntities"));
     // Both surfaces fire the route to the same template, and the surface is not otherwise in the
     // search cache key, so the route's inputs are
-    assertNotEquals(onSearch, cacheKey(coordinator, routed.withSearchSurface("semanticSearch")));
+    assertNotEquals(onSearch, cacheKey(coordinator, routed.withSearchSurface("aggregateEntities")));
     assertNotEquals(onSearch, cacheKey(coordinator, pinned.withSearchSurface("searchEntities")));
   }
 
@@ -846,13 +895,68 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
     assertFalse(withoutExplain.getMetadata().hasRouteChain());
   }
 
+  /**
+   * An explained page reports the route chain, so with includeExplain a template a route reached
+   * and the same template named directly do not share a cached page, even through a route with no
+   * match conditions.
+   */
   @Test
-  public void testParentIsSearchableAndStaysOutOfTheDefaultQuery() {
-    var fields = registry.getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME).getSearchableFieldSpecs();
+  public void testExplainKeysTheCacheOnTheRouteChain() {
+    installShippedRoutes();
+    SearchTemplateCoordinator coordinator =
+        new SearchTemplateCoordinator(
+            v3Config(),
+            null,
+            loader,
+            ForkJoinPool.commonPool(),
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
+    OperationContext explained = opContext.withSearchFlags(flags -> flags.setIncludeExplain(true));
+    OperationContext routed = coordinator.bind(explained, "customer orders");
+    OperationContext pinned =
+        coordinator.bind(
+            explained.withSearchFlags(
+                flags ->
+                    flags
+                        .setFulltext(true)
+                        .setSearchTemplate(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN))),
+            "customer orders");
+
+    assertEquals(
+        routed.getSearchContext().getResolvedSearchTemplate().getRouteChain(),
+        List.of(SEARCH_TEMPLATE_SEARCH_URN, SEARCH_TEMPLATE_FULLTEXT_URN));
+    assertNull(routed.getSearchContext().getResolvedSearchTemplate().getRouteMatch());
+    assertNotEquals(
+        routed.getSearchContext().getResolvedSearchTemplate().cacheKeyComponent(),
+        pinned.getSearchContext().getResolvedSearchTemplate().cacheKeyComponent());
+  }
+
+  @Test
+  public void testNameAndDescriptionAreQueriedAndTheOtherFieldsStayOutOfTheDefaultQuery() {
+    var fields =
+        registry
+            .getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME)
+            .getAspectSpec(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME)
+            .getSearchableFieldSpecs();
     assertEqualsNoOrder(
         fields.stream().map(field -> field.getSearchableAnnotation().getFieldName()).toArray(),
-        new String[] {"dialect", "apiVersion", "parent", "editable"});
-    assertTrue(
-        fields.stream().noneMatch(field -> field.getSearchableAnnotation().isQueryByDefault()));
+        new String[] {
+          "name",
+          "description",
+          "dialect",
+          "apiVersion",
+          "parent",
+          "editable",
+          "type",
+          "referencedTemplates"
+        });
+    // A template is found by its name or description, as a View is; the fields that administer
+    // templates are filters only
+    assertEqualsNoOrder(
+        registry.getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME).getSearchableFieldSpecs().stream()
+            .filter(field -> field.getSearchableAnnotation().isQueryByDefault())
+            .map(field -> field.getSearchableAnnotation().getFieldName())
+            .toArray(),
+        new String[] {"name", "description"});
   }
 }

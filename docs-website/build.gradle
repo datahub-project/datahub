@@ -95,6 +95,9 @@ task generateJsonSchema(type: Exec, dependsOn: [':metadata-ingestion:docGen']) {
  */
 task yarnInstall(type: YarnTask) {
   logger.info('CI = "{}"', System.env.CI)
+  // Shares the yarn cache with the other yarn installs; the lock keeps Yarn 1 from corrupting it
+  // ("the file appears to be corrupt ... ENOENT"). See yarnInstallLock in the root build.gradle.
+  usesService(rootProject.ext.yarnInstallLock)
   if (System.env.CI != null && System.env.CI == "true") {
     args = ['install', '--frozen-lockfile', '--network-timeout', '300000']
   } else {
@@ -117,6 +120,9 @@ task yarnGenerate(type: YarnTask, dependsOn: [yarnInstall,
     ':metadata-ingestion:modelDocGen', ':metadata-ingestion:docGen',
     ]) {
   inputs.files(projectMdFiles)
+  // Production builds turn on last-updated dates (see vercel-build.sh); a cached
+  // output from a build without them must not be reused, or the reverse.
+  inputs.property('docsLastUpdated', providers.environmentVariable('DOCS_LAST_UPDATED').orElse(''))
   outputs.cacheIf { true }
   args = ['run', 'generate']
 }
@@ -154,6 +160,7 @@ task serve(type: YarnTask, dependsOn: [yarnInstall] ) {
 task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   inputs.files(projectMdFiles)
   inputs.file("package.json").withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.property('docsLastUpdated', providers.environmentVariable('DOCS_LAST_UPDATED').orElse(''))
   inputs.dir("src").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.dir("static").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.file("yarn.lock").withPathSensitivity(PathSensitivity.RELATIVE)
@@ -171,6 +178,15 @@ task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   args = ['run', 'build']
 
 }
+
+// The releases page calls the GitHub API, which stalls builds on rate-limited shared runner IPs.
+// Builds can opt out with DOCS_SKIP_RELEASES=true; generateDocsDir.ts and sidebars.js both read it,
+// so outputs built with and without it differ and must not share a cache entry.
+def docsSkipReleases = providers.environmentVariable('DOCS_SKIP_RELEASES').map { it == 'true' }.orElse(false)
+[yarnGenerate, yarnBuild].each { t ->
+  t.inputs.property('docsSkipReleases', docsSkipReleases)
+}
+
 task yarnClear(type: YarnTask) {
   args = ['run','clear']
 }

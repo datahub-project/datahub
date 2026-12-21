@@ -187,6 +187,8 @@ export enum EventType {
     // Micro frontend (MFE) host events
     MfePageViewEvent,
     MfeLoadEvent,
+    GithubStarClickEvent,
+    DarkModeToggleEvent,
 }
 
 /**
@@ -1112,6 +1114,11 @@ export interface WelcomeToDataHubModalClickViewDocumentationEvent extends BaseEv
     url: string;
 }
 
+export interface GithubStarClickEvent extends BaseEvent {
+    type: EventType.GithubStarClickEvent;
+    sourceType: 'welcomeModal' | 'resourcesMenu';
+}
+
 export interface ProductTourButtonClickEvent extends BaseEvent {
     type: EventType.ProductTourButtonClickEvent;
     originPage: string; // Page where the button was clicked
@@ -1390,6 +1397,11 @@ interface GoToPhysicalChildColumnEvent extends BaseEvent {
  * A user changed their UI language in Settings. `newLanguage` is null when they cleared their
  * choice; `browserLanguage` is what browser detection would pick, so overrides can be counted.
  */
+export interface DarkModeToggleEvent extends BaseEvent {
+    type: EventType.DarkModeToggleEvent;
+    isDarkMode: boolean;
+}
+
 export interface LanguageChangeEvent extends BaseEvent {
     type: EventType.LanguageChangeEvent;
     previousLanguage: string;
@@ -1578,6 +1590,7 @@ export type Event =
     | WelcomeToDataHubModalExitEvent
     | WelcomeToDataHubModalClickViewDocumentationEvent
     | ProductTourButtonClickEvent
+    | GithubStarClickEvent
     | IngestionTestConnectionEvent
     | IngestionExecutionResultViewedEvent
     | IngestionViewAllClickEvent
@@ -1609,5 +1622,6 @@ export type Event =
     | GoToLogicalParentColumnEvent
     | GoToPhysicalChildColumnEvent
     | LanguageChangeEvent
+    | DarkModeToggleEvent
     | MfePageViewEvent
     | MfeLoadEvent;

@@ -1,16 +1,27 @@
 import logging
+import os
 import time
+import uuid
 
 import pytest
 from opensearchpy import OpenSearch
 
-from tests.e2e.utils import delete_urn, delete_urns, wait_for_writes_to_sync
+from tests.e2e.utils import (
+    delete_urn,
+    delete_urns,
+    unique_dataset_urn,
+    wait_for_writes_to_sync,
+)
+from utilities import env_vars
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
-es = OpenSearch(["http://localhost:9200"])
+es = OpenSearch([env_vars.get_elasticsearch_url()])
+_SYSTEM_METADATA_INDEX = "_".join(
+    filter(None, [env_vars.get_index_prefix(), "system_metadata_service_v1"])
+)
 
 
 generated_urns = {
@@ -66,6 +77,139 @@ def test_successful_async_write(auth_session):
             }
         }
     }
+
+
+def _ingress_parent_mode() -> str:
+    """The server's TRACE_INGRESS_PARENT_MODE, which a test run has to be told about."""
+    return os.environ.get("TRACE_INGRESS_PARENT_MODE", "link").lower()
+
+
+def _embedded_epoch_micros(trace_id: str) -> int:
+    return int(trace_id[:16], 16)
+
+
+def _async_write_with_external_trace_id(auth_session, graph_client, urn_name):
+    """Async write carrying a W3C trace ID from outside DataHub (e.g. a service mesh), whose
+    first 16 hex chars are not epoch micros. Returns (external trace ID, trace ID of the write)."""
+    urn = unique_dataset_urn(urn_name, platform="test")
+    aspect_name = "status"
+    external_trace_id = "4bf92f3577b34da6" + uuid.uuid4().hex[:16]
+
+    try:
+        resp = auth_session.post(
+            f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
+            params={"async": "true", "systemMetadata": "true"},
+            headers={
+                "traceparent": f"00-{external_trace_id}-{uuid.uuid4().hex[:16]}-01"
+            },
+            json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
+        )
+
+        trace_id = compare_trace_header_system_metadata(
+            resp, resp.json()[0][aspect_name]["systemMetadata"]
+        )
+        ids = (external_trace_id, trace_id)
+        wait_for_writes_to_sync()
+
+        resp = auth_session.post(
+            f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
+            params={"onlyIncludeErrors": "false", "detailed": "true"},
+            json={urn: [aspect_name]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            urn: {
+                aspect_name: {
+                    "success": True,
+                    "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                    "searchStorage": {"writeStatus": "ACTIVE_STATE"},
+                }
+            }
+        }
+        return ids
+    finally:
+        try:
+            delete_urn(graph_client, urn)
+        except Exception:
+            logger.warning("cleanup failed for %s", urn, exc_info=True)
+
+
+@pytest.mark.p0
+@pytest.mark.skipif(
+    _ingress_parent_mode() != "link",
+    reason="The default TRACE_INGRESS_PARENT_MODE=link is what this asserts",
+)
+def test_external_trace_id_is_linked_not_adopted(auth_session, graph_client):
+    """A trace ID without a DataHub timestamp is linked: the write is traced under a new
+    DataHub-issued ID, which carries a timestamp, so its status can be located in time."""
+    external_trace_id, trace_id = _async_write_with_external_trace_id(
+        auth_session, graph_client, "apiTraceExternalTraceId"
+    )
+
+    assert trace_id != external_trace_id
+    issued_at_seconds = _embedded_epoch_micros(trace_id) / 1_000_000
+    assert abs(time.time() - issued_at_seconds) < 3600
+
+
+@pytest.mark.p0
+@pytest.mark.skipif(
+    _ingress_parent_mode() != "honor",
+    reason="Needs a server started with TRACE_INGRESS_PARENT_MODE=honor, and the same variable "
+    "set for this test run",
+)
+def test_external_trace_id_is_adopted_in_honor_mode(auth_session, graph_client):
+    """With honor, the caller's trace ID is kept, and the trace API finds the write by ID alone."""
+    external_trace_id, trace_id = _async_write_with_external_trace_id(
+        auth_session, graph_client, "apiTraceExternalTraceIdHonor"
+    )
+
+    assert trace_id == external_trace_id
+
+
+@pytest.mark.p0
+def test_external_trace_id_async_write(auth_session, graph_client):
+    """A write traced under an inbound DataHub-compatible W3C trace ID (e.g. from the web UI)."""
+    urn = unique_dataset_urn("apiTraceExternalTraceId", platform="test")
+    aspect_name = "status"
+    # First 16 hex chars are epoch micros so the server continues this trace ID.
+    external_trace_id = f"{int(time.time() * 1_000_000):016x}" + uuid.uuid4().hex[:16]
+
+    try:
+        resp = auth_session.post(
+            f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
+            params={"async": "true", "systemMetadata": "true"},
+            headers={
+                "traceparent": f"00-{external_trace_id}-{uuid.uuid4().hex[:16]}-01"
+            },
+            json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
+        )
+
+        trace_id = compare_trace_header_system_metadata(
+            resp, resp.json()[0][aspect_name]["systemMetadata"]
+        )
+        assert trace_id == external_trace_id
+        wait_for_writes_to_sync()
+
+        resp = auth_session.post(
+            f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
+            params={"onlyIncludeErrors": "false", "detailed": "true"},
+            json={urn: [aspect_name]},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            urn: {
+                aspect_name: {
+                    "success": True,
+                    "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
+                    "searchStorage": {"writeStatus": "ACTIVE_STATE"},
+                }
+            }
+        }
+    finally:
+        try:
+            delete_urn(graph_client, urn)
+        except Exception:
+            logger.warning("cleanup failed for %s", urn, exc_info=True)
 
 
 @pytest.mark.p0
@@ -463,7 +607,7 @@ def extract_trace_system_metadata(system_metadata):
 
 def delete_elasticsearch_trace(trace_id, timeout=10, refresh_interval=3):
     field_name = "telemetryTraceId"
-    index_name = "system_metadata_service_v1"
+    index_name = _SYSTEM_METADATA_INDEX
 
     update_body = {
         "query": {"term": {field_name: trace_id}},
@@ -487,7 +631,7 @@ def delete_elasticsearch_trace(trace_id, timeout=10, refresh_interval=3):
 
 
 def delete_elasticsearch_system_metadata(urn, timeout=10, refresh_interval=1):
-    index_name = "system_metadata_service_v1"
+    index_name = _SYSTEM_METADATA_INDEX
 
     update_body = {"query": {"term": {"urn": urn}}}
 
@@ -508,7 +652,7 @@ def delete_elasticsearch_system_metadata(urn, timeout=10, refresh_interval=1):
 
 
 def wait_until_system_metadata_deleted(urn, timeout=30, poll_interval=1):
-    index_name = "system_metadata_service_v1"
+    index_name = _SYSTEM_METADATA_INDEX
     deadline = time.time() + timeout
 
     while time.time() < deadline:

@@ -19,12 +19,12 @@ RUN printf '%s\n' "${APK_REPOSITORY_URL}" > /etc/apk/repositories \
     && apk update --no-cache \
     && apk upgrade --no-cache
 
-COPY docker/snippets/setup_java_runtime.sh /tmp/setup_java_runtime.sh
+COPY docker/snippets/setup_java_runtime.sh docker/snippets/java_serial_filter.sh /tmp/
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     chmod +x /tmp/setup_java_runtime.sh \
     && mkdir -p /datahub/datahub-upgrade/lib \
     && INSTALL_JATTACH=0 OTEL_JMX_DIR=/datahub/datahub-upgrade/lib /tmp/setup_java_runtime.sh \
-    && rm -f /tmp/setup_java_runtime.sh \
+    && rm -f /tmp/setup_java_runtime.sh /tmp/java_serial_filter.sh \
     && chmod -R a+r /datahub/datahub-upgrade/lib
 
 COPY docker/snippets/wait_for_deps.sh /usr/local/lib/datahub/wait_for_deps.sh
@@ -51,6 +51,8 @@ USER datahub
 # application-upgrade.yaml holds health checks, the entity client, and cache defaults.
 # An explicit SPRING_PROFILES_ACTIVE still overrides this image default.
 ENV SPRING_PROFILES_ACTIVE=upgrade
+# Runs the datahub-documents ingestion source by default. Override with '{"enabled": false}' to stop it.
+ENV DATAHUB_DOCUMENTS_BOOTSTRAP_VALUES='{"enabled": true}'
 ENV OTEL_EXPORTER_OTLP_MAX_PAYLOAD_SIZE=4194304 \
     OTEL_EXPORTER_OTLP_HTTP_HTTP2_MAX_FRAME_SIZE=16777215 \
     OTEL_EXPORTER_OTLP_HTTP_COMPRESSION=gzip \

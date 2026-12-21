@@ -23,4 +23,11 @@ record InviteToken {
     "hasValuesFieldName": "hasRole"
   }
   role: optional Urn
+
+  /**
+   * Time after which this invite token can no longer be redeemed, in epoch milliseconds.
+   * Absent on tokens created before invite tokens expired; those are honoured for a grace
+   * period counted from when they were created.
+   */
+  expiresAt: optional long
 }

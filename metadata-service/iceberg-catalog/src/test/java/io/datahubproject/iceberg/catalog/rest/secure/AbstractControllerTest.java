@@ -15,6 +15,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataplatforminstance.IcebergWarehouseInfo;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.client.CacheEvictionService;
 import io.datahubproject.iceberg.catalog.DataHubIcebergWarehouse;
@@ -40,6 +41,7 @@ public abstract class AbstractControllerTest<T extends AbstractIcebergController
       "s3://test-location/test_table/sample.metadata.json";
 
   @Mock protected EntityService entityService;
+  @Mock protected HardDeleteService hardDeleteService;
   @Mock protected CredentialProvider credentialProvider;
   @Mock protected Authorizer authorizer;
   @Mock protected HttpServletRequest request;
@@ -85,6 +87,7 @@ public abstract class AbstractControllerTest<T extends AbstractIcebergController
 
   private void injectControllerDependencies() throws Exception {
     injectField("entityService", entityService);
+    injectField("hardDeleteService", hardDeleteService);
     injectField("secretService", secretService);
     injectField("authorizer", authorizer);
     injectField("systemOperationContext", systemOperationContext);

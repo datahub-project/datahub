@@ -13,6 +13,9 @@ record RankingSignal {
    */
   name: string
 
+  /**
+   * Signal kind. The engine stage ({@code ranking.rescore}) does not support {@code SYSTEM_TAG}.
+   */
   kind: RankingSignalKind
 
   /**
@@ -32,7 +35,8 @@ record RankingSignal {
   /**
    * Registry entity names this signal applies to. At least one when set. A document of another
    * type contributes the neutral value. Unset does not restrict the type. A name also listed in
-   * {@code excludedEntityTypes} is rejected.
+   * {@code excludedEntityTypes} is rejected. A {@code SCORE} signal in the engine stage
+   * ({@code ranking.rescore}) does not take it.
    */
   entityTypes: optional array[string]
 
@@ -49,8 +53,14 @@ record RankingSignal {
   booleanMatch: optional RankingBooleanMatch
 
   /**
-   * When a keyword signal is true. Only a {@code FIELD_KEYWORD} signal may set this, and that
-   * kind requires it.
+   * When a keyword signal is true. A {@code FIELD_KEYWORD} signal requires it and matches its
+   * field. A {@code NON_PRODUCTION_NAME} signal in the engine stage ({@code ranking.rescore}) may
+   * set it and matches name tokens: {@code values}
+   * are the words that mark a non-production asset and {@code excludedValues} words that do not;
+   * {@code presence} is rejected there. Unset on that kind uses the built-in words {@code test},
+   * {@code testing}, {@code staging}, {@code stage}, {@code tmp}, {@code temp}, {@code scratch},
+   * {@code sandbox}, {@code nonprod}, {@code non_prod}, {@code dev} and {@code deprecated}. Other
+   * kinds may not set it.
    */
   keywordMatch: optional RankingKeywordMatch
 

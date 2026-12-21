@@ -639,6 +639,57 @@ public class AggregateAcrossEntitiesResolverTest {
             .map(context -> context.getSearchContext().getCallerFiltered())
             .collect(Collectors.toList()),
         List.of(false, true));
+    // An aggregation counts a similarity rung's neighbors, so its anchor is held to the defaults
+    assertEquals(
+        contexts.getAllValues().stream()
+            .map(context -> context.getSearchContext().getAnchorFilter())
+            .collect(Collectors.toList()),
+        List.of(buildDocumentDefaultFilter(), buildDocumentDefaultFilter()));
+  }
+
+  @Test
+  public static void testAViewsSearchTemplateServesAnAggregationThatNamesNone() throws Exception {
+    Urn template = UrnUtils.getUrn("urn:li:searchTemplate:view-own");
+    DataHubViewInfo info = getViewInfo(createFilter("field", "test"));
+    info.getDefinition().setSearchTemplate(template);
+    ViewService mockService = initMockViewService(TEST_VIEW_URN, info);
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray())
+                .setNumEntities(0)
+                .setFrom(0)
+                .setPageSize(0)
+                .setMetadata(
+                    new SearchResultMetadata().setAggregations(new AggregationMetadataArray())));
+    final AggregateAcrossEntitiesResolver resolver =
+        new AggregateAcrossEntitiesResolver(
+            mockClient, mockService, Mockito.mock(FormService.class));
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input")))
+        .thenReturn(
+            new AggregateAcrossEntitiesInput(
+                ImmutableList.of(EntityType.DATASET),
+                "",
+                null,
+                null,
+                TEST_VIEW_URN.toString(),
+                null));
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    resolver.get(mockEnv).get();
+
+    ArgumentCaptor<OperationContext> aggregated = ArgumentCaptor.forClass(OperationContext.class);
+    Mockito.verify(mockClient)
+        .searchAcrossEntities(
+            aggregated.capture(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+    assertEquals(
+        aggregated.getValue().getSearchContext().getSearchFlags().getSearchTemplate(), template);
+    assertTrue(aggregated.getValue().getSearchContext().isSearchTemplateFromView());
   }
 
   private static ViewService initMockViewService(Urn viewUrn, DataHubViewInfo viewInfo) {
