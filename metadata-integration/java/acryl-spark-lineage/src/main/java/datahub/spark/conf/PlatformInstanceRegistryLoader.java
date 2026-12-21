@@ -111,6 +111,27 @@ public final class PlatformInstanceRegistryLoader {
   }
 
   /**
+   * The job's settings with a fresh HTTP client builder. RestEmitter configures the builder it is
+   * given in place (retries, timeouts, connection pool), so reusing the job's would change the job
+   * emitter's client.
+   */
+  static RestEmitterConfig ownClientConfig(RestEmitterConfig config) {
+    return RestEmitterConfig.builder()
+        .server(config.getServer())
+        .timeoutSec(config.getTimeoutSec())
+        .disableSslVerification(config.isDisableSslVerification())
+        .disableChunkedEncoding(config.isDisableChunkedEncoding())
+        .maxRetries(config.getMaxRetries())
+        .retryIntervalSec(config.getRetryIntervalSec())
+        .token(config.getToken())
+        .extraHeaders(config.getExtraHeaders())
+        .clientVersion(config.getClientVersion())
+        .eventFormatter(config.getEventFormatter())
+        .asyncIngest(config.getAsyncIngest())
+        .build();
+  }
+
+  /**
    * The server plus a hash of everything that decides what the fetch may read and how it connects,
    * so the raw token is never held in a key. The Spark agent sets no custom HTTP client builder;
    * one could not be compared, so it is not part of the key.
@@ -261,7 +282,7 @@ public final class PlatformInstanceRegistryLoader {
       RestEmitter.ConditionalGetResponse response;
       try {
         if (emitter == null) {
-          emitter = emitterFactory.apply(config);
+          emitter = emitterFactory.apply(ownClientConfig(config));
         }
         response =
             emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS, MAX_SNAPSHOT_BYTES);

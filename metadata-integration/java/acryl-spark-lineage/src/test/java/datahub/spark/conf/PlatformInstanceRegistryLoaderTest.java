@@ -23,6 +23,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.hc.client5.http.impl.async.HttpAsyncClientBuilder;
+import org.apache.hc.client5.http.impl.async.HttpAsyncClients;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -144,6 +146,33 @@ class PlatformInstanceRegistryLoaderTest {
     registry.lookup(PG, "postgres");
     PlatformInstanceRegistryLoader.awaitRefresherForTesting();
     assertEquals(2, requests.get());
+  }
+
+  @Test
+  void theRegistryClientDoesNotReuseTheJobsHttpClientBuilder() {
+    HttpAsyncClientBuilder jobBuilder = HttpAsyncClients.custom();
+    RestEmitterConfig jobConfig =
+        RestEmitterConfig.builder()
+            .server("http://127.0.0.1:" + server.getAddress().getPort() + "/")
+            .token("secret")
+            .asyncHttpClientBuilder(jobBuilder)
+            .build();
+    List<RestEmitterConfig> seen = new ArrayList<>();
+    PlatformInstanceRegistryLoader.emitterFactory =
+        emitterConfig -> {
+          seen.add(emitterConfig);
+          return new RestEmitter(emitterConfig);
+        };
+
+    PlatformInstanceRegistry registry = PlatformInstanceRegistryLoader.load(jobConfig);
+
+    // RestEmitter's constructor configures the builder it is given; sharing the job's would
+    // change the job emitter's retries, timeouts and connection pool.
+    assertEquals(1, seen.size());
+    assertTrue(seen.get(0).getAsyncHttpClientBuilder() != jobBuilder);
+    assertEquals(jobConfig.getServer(), seen.get(0).getServer());
+    assertEquals("pg_core", registry.lookup(PG, "postgres").get().instance());
+    assertEquals("Bearer secret", authorization.get());
   }
 
   @Test
