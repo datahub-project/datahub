@@ -38,6 +38,25 @@ def spec_may_hold(spec: PathSpec, directory: str) -> bool:
     return True
 
 
+# A child name no exclude glob names on purpose, so an exclude that matches it
+# matches whatever file sits there.
+_EXCLUDE_PROBE = "\x00"
+
+
+def spec_skips_folder(spec: PathSpec, directory: str) -> bool:
+    """Whether the spec rejects every file at or below `directory`, so listing it
+    is wasted. `exclude` globs match whole file paths, so a glob that matches the
+    folder alone (`/Volumes/c/s/v/*`) still admits the files inside it."""
+    if spec.folder_rejection_reason(directory) == "include_hidden_folders":
+        # Hidden-ness is checked on every path component, files included.
+        return True
+    base = directory.rstrip("/")
+    return all(
+        spec.folder_rejection_reason(f"{base}/{child}") == "exclude"
+        for child in (_EXCLUDE_PROBE, f"{_EXCLUDE_PROBE}/{_EXCLUDE_PROBE}")
+    )
+
+
 class VolumeFileFormat(StrEnum):
     PARQUET = "parquet"
     CSV = "csv"

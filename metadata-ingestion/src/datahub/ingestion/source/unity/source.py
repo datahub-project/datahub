@@ -163,6 +163,7 @@ from datahub.ingestion.source.unity.volume_datasets import (
     VolumeFileFormat,
     infer_volume_file_schema,
     spec_may_hold,
+    spec_skips_folder,
     volume_schema_inferrer,
 )
 from datahub.ingestion.workunit_processors.auto_lowercase_urns import (
@@ -1173,10 +1174,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         failed_dirs: Set[str] = set()
         for volume_file in self.unity_catalog_api_proxy.volume_files(
             volume,
-            # folder_allowed prunes hidden and excluded folders: each listing
-            # costs a Files API call, and one that fails blocks stale removal.
+            # Hidden and excluded folders are skipped: each listing costs a
+            # Files API call, and one that fails blocks stale removal.
             dir_allowed=lambda path: any(
-                spec_may_hold(spec, path) and spec.folder_allowed(path)
+                spec_may_hold(spec, path) and not spec_skips_folder(spec, path)
                 for spec in specs
             ),
             failed_dirs=failed_dirs,
@@ -1802,8 +1803,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     volume_urn = self._resolve_volume_lineage_path(external_ref.path)
                     if volume_urn is None:
                         self.report.num_external_upstreams_volume_unmatched += 1
-                    elif volume_urn not in volume_upstreams:
-                        volume_upstreams.add(volume_urn)
+                        continue
+                    # Paths differing only by case are one dataset once urns are
+                    # lowercased, so one upstream.
+                    upstream_key = (
+                        volume_urn.lower()
+                        if self._volume_urns_lowercased()
+                        else volume_urn
+                    )
+                    if upstream_key not in volume_upstreams:
+                        volume_upstreams.add(upstream_key)
                         self.report.num_external_upstreams_volume_resolved += 1
                         upstreams.append(
                             UpstreamClass(

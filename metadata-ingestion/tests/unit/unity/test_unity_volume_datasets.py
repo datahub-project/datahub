@@ -235,7 +235,7 @@ def test_walk_skips_hidden_and_excluded_folders() -> None:
             {
                 "include": f"{ROOT}/raw/{{table}}/**",
                 "allow_double_stars": True,
-                "exclude": [f"{ROOT}/raw/*/tmp"],
+                "exclude": [f"{ROOT}/raw/*/tmp/**", f"{ROOT}/raw/*"],
             }
         ]
     )
@@ -247,6 +247,7 @@ def test_walk_skips_hidden_and_excluded_folders() -> None:
             f"{ROOT}/raw/orders/_delta_log",
             f"{ROOT}/raw/orders/.tmp",
             f"{ROOT}/raw/orders/tmp",
+            f"{ROOT}/raw/orders/2025",
         ):
             allowed[directory] = dir_allowed(directory)
         return iter([])
@@ -258,6 +259,8 @@ def test_walk_skips_hidden_and_excluded_folders() -> None:
         f"{ROOT}/raw/orders/_delta_log": False,
         f"{ROOT}/raw/orders/.tmp": False,
         f"{ROOT}/raw/orders/tmp": False,
+        # Matches `raw/*` as a folder, but no file below it does.
+        f"{ROOT}/raw/orders/2025": True,
     }
 
 
@@ -574,6 +577,28 @@ def test_table_lineage_points_at_volume_dataset() -> None:
     ]
     assert source.report.num_external_upstreams_volume_resolved == 1
     assert source.report.num_external_upstreams_volume_unmatched == 1
+
+
+def test_lineage_paths_differing_by_case_are_one_upstream_when_recipe_lowercases() -> (
+    None
+):
+    source = _source()
+    _lowercase_in_recipe(source)
+    table = MagicMock(upstreams={}, upstream_notebooks={})
+    table.external_upstreams = {
+        ExternalTableReference(
+            path=f"{ROOT}/raw/{folder}/2025/a.parquet",
+            has_permission=True,
+            name=None,
+            type=None,
+            storage_location=None,
+        )
+        for folder in ("orders", "Orders")
+    }
+    lineage = source._generate_lineage_aspect("urn:li:dataset:x", table)
+    assert lineage is not None
+    assert len(lineage.upstreams) == 1
+    assert source.report.num_external_upstreams_volume_resolved == 1
 
 
 def test_listing_failure_under_other_case_marks_merged_dataset_incomplete() -> None:
