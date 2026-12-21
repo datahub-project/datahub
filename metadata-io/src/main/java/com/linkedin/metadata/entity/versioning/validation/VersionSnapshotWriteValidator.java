@@ -219,7 +219,7 @@ public class VersionSnapshotWriteValidator extends AspectPayloadValidator {
     if (!isColumn || isKnownSnapshot || isMarkedSystemUpdateRewrite) {
       return null;
     }
-    if (!VersionSnapshotMarkers.mightBeSnapshot(opContext.getEntityRegistry(), urn)) {
+    if (!VersionSnapshotMarker.mightBeSnapshot(opContext.getEntityRegistry(), urn)) {
       return null;
     }
     return parentOf(urn);
