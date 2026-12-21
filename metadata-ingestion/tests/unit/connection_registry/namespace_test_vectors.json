@@ -994,6 +994,19 @@
       "input": "db.example.com",
       "platform": "  ",
       "expected": null
+    },
+    {
+      "input": "mariadb-host",
+      "platform": "mariadb",
+      "expected": "mariadb://mariadb-host:3306"
+    },
+    {
+      "input": "mariadb://mariadb.internal",
+      "expected": "mariadb://mariadb.internal:3306"
+    },
+    {
+      "input": "jdbc:mariadb://mariadb.internal:3307/app",
+      "expected": "mariadb://mariadb.internal:3307"
     }
   ],
   "keys": [

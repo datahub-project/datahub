@@ -12,7 +12,6 @@
       "gs": "gcs",
       "s3a": "s3",
       "s3n": "s3",
-      "mariadb": "mysql",
       "abfs": "abs",
       "abfss": "abs",
       "wasb": "abs",
@@ -27,6 +26,7 @@
     "description": "The port a key gets when the address has none, so host and host:defaultport build one key. crate is CrateDB's HTTP client scheme; its PostgreSQL wire port comes as postgres.",
     "values": {
       "postgres": 5432,
+      "mariadb": 3306,
       "mysql": 3306,
       "oracle": 1521,
       "mssql": 1433,
