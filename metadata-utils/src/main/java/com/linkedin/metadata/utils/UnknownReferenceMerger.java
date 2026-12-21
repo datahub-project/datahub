@@ -1,6 +1,5 @@
 package com.linkedin.metadata.utils;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.ArrayDataSchema;
@@ -89,7 +88,6 @@ public final class UnknownReferenceMerger {
     return -1;
   }
 
-  @VisibleForTesting
   static boolean sameValue(@Nullable final Object a, @Nullable final Object b) {
     if (a instanceof Number x && b instanceof Number y) {
       if (!Double.isFinite(x.doubleValue()) || !Double.isFinite(y.doubleValue())) {

@@ -1,0 +1,229 @@
+package com.linkedin.metadata.utils;
+
+import com.linkedin.data.DataList;
+import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.ArrayDataSchema;
+import com.linkedin.data.schema.DataSchema;
+import com.linkedin.data.schema.MapDataSchema;
+import com.linkedin.data.schema.RecordDataSchema;
+import com.linkedin.data.schema.UnionDataSchema;
+import com.linkedin.data.template.RecordTemplate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+/**
+ * Keeps the fields of a stored aspect that this version's schema doesn't define when the aspect is
+ * written.
+ *
+ * <p>After a rollback, a write validates the aspect against this version's schema, which drops the
+ * fields only a newer version defines: a patch or a read-modify-write would delete them, though the
+ * client never saw them. Instead, a write puts back each such field it lacks, where the stored
+ * aspect held it. Only fields the schema doesn't define come back, so a client can still change or
+ * clear anything it can see; clearing a record that held such fields clears them too.
+ *
+ * <p>An element of an array is matched to a stored element by the fields this version defines; it
+ * gets the stored element's unknown fields back only if those are equal. An element the write
+ * changed loses them, since positions shift when elements are added or removed.
+ */
+public final class UnknownFieldMerger {
+
+  private UnknownFieldMerger() {}
+
+  /**
+   * Puts the fields of {@code stored} that the schema doesn't define, and that {@code request}
+   * lacks, into {@code request}, in place.
+   *
+   * @param stored the stored aspect as written, before validation dropped fields; null if none
+   * @return how many fields were put back
+   */
+  public static int merge(
+      @Nonnull final RecordTemplate request, @Nullable final RecordTemplate stored) {
+    // Most writes have nothing to keep: one read-only walk instead of the merge's copies.
+    if (stored == null || !holdsUnknownFields(stored.data(), request.schema())) {
+      return 0;
+    }
+    return mergeValue(request.data(), stored.data(), request.schema());
+  }
+
+  private static int mergeValue(
+      @Nullable final Object request, @Nullable final Object stored, @Nonnull DataSchema schema) {
+    schema = schema.getDereferencedDataSchema();
+    if (schema instanceof RecordDataSchema record
+        && request instanceof DataMap requestMap
+        && stored instanceof DataMap storedMap) {
+      return mergeRecord(requestMap, storedMap, record);
+    }
+    if (schema instanceof UnionDataSchema union
+        && request instanceof DataMap requestMember
+        && stored instanceof DataMap storedMember
+        && requestMember.size() == 1
+        && requestMember.keySet().equals(storedMember.keySet())) {
+      final String key = requestMember.keySet().iterator().next();
+      final DataSchema memberSchema = union.getTypeByMemberKey(key);
+      return memberSchema == null
+          ? 0
+          : mergeValue(requestMember.get(key), storedMember.get(key), memberSchema);
+    }
+    if (schema instanceof ArrayDataSchema array
+        && request instanceof DataList requestList
+        && stored instanceof DataList storedList) {
+      return mergeList(requestList, storedList, array.getItems());
+    }
+    if (schema instanceof MapDataSchema map
+        && request instanceof DataMap requestMap
+        && stored instanceof DataMap storedMap) {
+      int kept = 0;
+      for (Map.Entry<String, Object> entry : requestMap.entrySet()) {
+        kept += mergeValue(entry.getValue(), storedMap.get(entry.getKey()), map.getValues());
+      }
+      return kept;
+    }
+    return 0;
+  }
+
+  private static int mergeRecord(
+      @Nonnull final DataMap request,
+      @Nonnull final DataMap stored,
+      @Nonnull final RecordDataSchema schema) {
+    int kept = 0;
+    for (Map.Entry<String, Object> entry : stored.entrySet()) {
+      if (schema.getField(entry.getKey()) == null && !request.containsKey(entry.getKey())) {
+        request.put(entry.getKey(), UnknownEntityUrnStripper.copyOf(entry.getValue()));
+        kept++;
+      }
+    }
+    for (RecordDataSchema.Field field : schema.getFields()) {
+      final Object requestField = request.get(field.getName());
+      final Object storedField = stored.get(field.getName());
+      if (requestField != null && storedField != null) {
+        kept += mergeValue(requestField, storedField, field.getType());
+      }
+    }
+    return kept;
+  }
+
+  private static int mergeList(
+      @Nonnull final DataList request,
+      @Nonnull final DataList stored,
+      @Nonnull final DataSchema items) {
+    if (!holdsFields(items)) {
+      return 0;
+    }
+    // Only stored elements holding unknown fields have anything to give; each is copied once.
+    final List<Object> unused = new ArrayList<>();
+    final List<Object> unusedKnown = new ArrayList<>();
+    for (Object element : stored) {
+      if (holdsUnknownFields(element, items)) {
+        unused.add(element);
+        unusedKnown.add(known(element, items));
+      }
+    }
+    int kept = 0;
+    for (Object element : request) {
+      if (unused.isEmpty()) {
+        break;
+      }
+      final Object seen = known(element, items);
+      for (int i = 0; i < unused.size(); i++) {
+        if (UnknownReferenceMerger.sameValue(seen, unusedKnown.get(i))) {
+          kept += mergeValue(element, unused.remove(i), items);
+          unusedKnown.remove(i);
+          break;
+        }
+      }
+    }
+    return kept;
+  }
+
+  /** Whether {@code value} holds, at any depth, a record field {@code schema} doesn't define. */
+  private static boolean holdsUnknownFields(
+      @Nullable final Object value, @Nonnull DataSchema schema) {
+    schema = schema.getDereferencedDataSchema();
+    if (schema instanceof RecordDataSchema record && value instanceof DataMap map) {
+      for (Map.Entry<String, Object> entry : map.entrySet()) {
+        final RecordDataSchema.Field field = record.getField(entry.getKey());
+        if (field == null || holdsUnknownFields(entry.getValue(), field.getType())) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (schema instanceof UnionDataSchema union && value instanceof DataMap member) {
+      for (Map.Entry<String, Object> entry : member.entrySet()) {
+        final DataSchema memberSchema = union.getTypeByMemberKey(entry.getKey());
+        if (memberSchema != null && holdsUnknownFields(entry.getValue(), memberSchema)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (schema instanceof ArrayDataSchema array && value instanceof DataList list) {
+      for (Object element : list) {
+        if (holdsUnknownFields(element, array.getItems())) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (schema instanceof MapDataSchema map && value instanceof DataMap values) {
+      for (Object element : values.values()) {
+        if (holdsUnknownFields(element, map.getValues())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Whether values of {@code schema} can hold record fields. */
+  private static boolean holdsFields(@Nonnull final DataSchema schema) {
+    final DataSchema.Type type = schema.getDereferencedType();
+    return type == DataSchema.Type.RECORD
+        || type == DataSchema.Type.UNION
+        || type == DataSchema.Type.ARRAY
+        || type == DataSchema.Type.MAP;
+  }
+
+  /** A copy of {@code value} holding only the fields {@code schema} defines. */
+  @Nullable
+  private static Object known(@Nullable final Object value, @Nonnull DataSchema schema) {
+    schema = schema.getDereferencedDataSchema();
+    if (schema instanceof RecordDataSchema record && value instanceof DataMap map) {
+      final DataMap copy = new DataMap();
+      for (RecordDataSchema.Field field : record.getFields()) {
+        if (map.containsKey(field.getName())) {
+          copy.put(field.getName(), known(map.get(field.getName()), field.getType()));
+        }
+      }
+      return copy;
+    }
+    if (schema instanceof UnionDataSchema union && value instanceof DataMap member) {
+      final DataMap copy = new DataMap();
+      for (Map.Entry<String, Object> entry : member.entrySet()) {
+        final DataSchema memberSchema = union.getTypeByMemberKey(entry.getKey());
+        copy.put(
+            entry.getKey(),
+            memberSchema == null ? entry.getValue() : known(entry.getValue(), memberSchema));
+      }
+      return copy;
+    }
+    if (schema instanceof ArrayDataSchema array && value instanceof DataList list) {
+      final DataList copy = new DataList();
+      for (Object element : list) {
+        copy.add(known(element, array.getItems()));
+      }
+      return copy;
+    }
+    if (schema instanceof MapDataSchema map && value instanceof DataMap values) {
+      final DataMap copy = new DataMap();
+      for (Map.Entry<String, Object> entry : values.entrySet()) {
+        copy.put(entry.getKey(), known(entry.getValue(), map.getValues()));
+      }
+      return copy;
+    }
+    return value;
+  }
+}

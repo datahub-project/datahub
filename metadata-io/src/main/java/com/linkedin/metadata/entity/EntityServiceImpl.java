@@ -193,6 +193,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       UnknownDataGuard.forSite(EntityServiceImpl.class, "read of");
   private static final UnknownDataGuard KEPT_REFERENCES =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "stored references in aspect write");
+  private static final UnknownDataGuard KEPT_FIELDS =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "stored unknown fields in aspect write");
   private static final UnknownDataGuard UNKNOWN_ROLLBACK_ROW =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "rollback row (left in place)");
 
@@ -377,6 +379,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       // Before the no-op check, so writing back what was read changes nothing.
       if (opContext != null && changeMCP.getRecordTemplate() != null) {
         mergeStoredReferences(opContext, changeMCP, latestAspect);
+        mergeStoredFields(opContext, changeMCP, latestAspect);
       }
 
       // This is the proposed version for this MCP, it can never be 0 (even if stored with row
@@ -640,6 +643,57 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               + changeMCP.getAspectName(),
           changeMCP.getUrn());
     }
+  }
+
+  /**
+   * Keeps the stored fields this version's schema doesn't define (written by a newer version before
+   * a rollback), which validating the write drops, in the aspect being written. Compared with the
+   * stored row as written, not the in-memory latest aspect, so applying it again changes nothing.
+   * Only rows written at this version's schema version of the aspect are merged; see {@link
+   * #writtenAtSchemaVersion}.
+   */
+  private static void mergeStoredFields(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final ChangeMCP changeMCP,
+      @Nullable final SystemAspect latestAspect) {
+    // Lazy: getDatabaseAspect() parses the stored row, which only tolerant handling needs.
+    final int kept =
+        handling()
+            .mergeStoredFields(
+                changeMCP.getRecordTemplate(),
+                () ->
+                    latestAspect == null
+                        ? null
+                        : latestAspect
+                            .getDatabaseAspect()
+                            .filter(
+                                stored ->
+                                    writtenAtSchemaVersion(
+                                        stored, changeMCP.getAspectSpec().getSchemaVersion()))
+                            .map(SystemAspect::getRecordTemplate)
+                            .orElse(null));
+    if (kept > 0) {
+      KEPT_FIELDS.kept(
+          opContext.getMetricUtils(),
+          changeMCP.getAspectName(),
+          kept,
+          kept + " stored fields this version doesn't define in " + changeMCP.getAspectName(),
+          changeMCP.getUrn());
+    }
+  }
+
+  /**
+   * Only a row written at this schema version is merged. Adding an optional field doesn't bump the
+   * version, so a newer build that only added fields writes this version too. Any other change
+   * bumps it: an older row may hold fields this version removed, and a newer row's fields may be
+   * derived from fields this write changes, which a migration from this version would not rebuild.
+   */
+  private static boolean writtenAtSchemaVersion(
+      @Nonnull final SystemAspect stored, final long schemaVersion) {
+    final SystemMetadata systemMetadata = stored.getSystemMetadata();
+    return systemMetadata != null
+        && systemMetadata.hasSchemaVersion()
+        && systemMetadata.getSchemaVersion() == schemaVersion;
   }
 
   public void setUpdateIndicesService(@Nullable SearchIndicesService updateIndicesService) {
