@@ -1522,6 +1522,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * an earlier version by someone else is kept: the rollback restores that version, which can still
    * reference what the rollback deleted.
    *
+   * <p>Known limitation: the check runs when the side effect is produced, and the target row is
+   * removed later in the same rollback. If another writer changes the target in between, the
+   * rollback keeps that aspect and the dropped write is not retried, so its reference to the
+   * deleted entity stays. This needs a concurrent write, during the rollback, to an aspect the run
+   * wrote all of; the rollback keeps no record of dropped writes to replay afterwards.
+   *
    * <p>Fails open: if the stored rows cannot be read, every write is kept, as without a run id.
    */
   @VisibleForTesting
