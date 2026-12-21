@@ -1,6 +1,6 @@
 import json
 import pathlib
-from typing import List
+from typing import List, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -300,10 +300,9 @@ class TestResolveTableBatching:
         assert schema_info is None
         assert mock_graph.get_entities.call_count == 1
         # No per-URN schema fetch; the only read is the aliases backfill marker.
-        assert all(
-            call.args[1] is DataHubUpgradeResultClass
-            for call in mock_graph.get_aspect.call_args_list
-        )
+        assert [call.args[1] for call in mock_graph.get_aspect.call_args_list] == [
+            DataHubUpgradeResultClass
+        ]
 
         # Verify URNs are cached as None to prevent repeated lookups
         resolved_urn2, schema_info2 = schema_resolver.resolve_table(table)
@@ -878,7 +877,9 @@ def test_reopened_cache_file_restores_schemas_and_original_field_paths(tmp_path)
     }
 
 
-def _datahub_holding(*urns: str, aliases_backfilled: bool = True) -> MagicMock:
+def _datahub_holding(
+    *urns: str, aliases_backfilled: bool = True, schemaless: Tuple[str, ...] = ()
+) -> MagicMock:
     """A graph that stores a schema for each of `urns` and nothing else, and
     answers a case-insensitive lookup the way GMS does."""
     stored = set(urns)
@@ -900,7 +901,7 @@ def _datahub_holding(*urns: str, aliases_backfilled: bool = True) -> MagicMock:
         else DataHubUpgradeStateClass.IN_PROGRESS,
     )
     graph.get_dataset_urns_ignoring_case.side_effect = lambda key: [
-        urn for urn in urns if lowercased_urn(urn) == key
+        urn for urn in (*urns, *schemaless) if lowercased_urn(urn) == key
     ]
     return graph
 
@@ -980,6 +981,55 @@ class TestCaseInsensitiveResolution:
         assert schema is None
         assert urn == resolver.get_urn_for_unresolved_table(table)
         assert report.num_case_insensitive_collisions == 1
+
+    def test_casing_registered_this_run_resolves_before_datahub_has_it(
+        self,
+    ) -> None:
+        registered = _teradata_urn("Sales", "Orders")
+        resolver = SchemaResolver(
+            platform="teradata", env="PROD", graph=_datahub_holding()
+        )
+        resolver.add_raw_schema_info(registered, {"col_a": "VARCHAR"})
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert urn == registered
+        assert schema == {"col_a": "VARCHAR"}
+
+    def test_casing_without_a_schema_does_not_win(self) -> None:
+        with_schema = _teradata_urn("Sales", "Orders")
+        resolver = SchemaResolver(
+            platform="teradata",
+            env="PROD",
+            graph=_datahub_holding(
+                with_schema, schemaless=(_teradata_urn("SALES", "ORDERS"),)
+            ),
+        )
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="SALES", table="ORDERS")
+        )
+
+        assert urn == with_schema
+        assert schema is not None
+
+    def test_failed_lookup_is_not_retried_for_later_tables(self) -> None:
+        graph = _datahub_holding()
+        graph.get_dataset_urns_ignoring_case.side_effect = ConnectionError("down")
+        report = SchemaResolverReport()
+        resolver = SchemaResolver(
+            platform="teradata", env="PROD", graph=graph, report=report
+        )
+
+        for table in ("orders", "customers"):
+            resolver.resolve_table(
+                _TableName(database=None, db_schema="sales", table=table)
+            )
+
+        assert graph.get_dataset_urns_ignoring_case.call_count == 1
+        assert report.num_case_insensitive_lookups_failed == 1
 
     def test_without_aliases_backfill_only_cached_casings_count(self) -> None:
         registered = _teradata_urn("Sales", "Orders")

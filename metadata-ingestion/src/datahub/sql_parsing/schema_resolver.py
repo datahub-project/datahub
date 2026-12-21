@@ -356,6 +356,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                 try:
                     self._aliases_searchable = dataset_aliases_backfilled(self.graph)
                 except Exception:
+                    if self.report is not None:
+                        self.report.num_case_insensitive_lookups_failed += 1
                     logger.debug(
                         "Could not read the dataset aliases backfill marker",
                         exc_info=True,
@@ -363,29 +365,43 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         return self._aliases_searchable
 
     def _registered_casings(self, urn: str) -> List[str]:
-        """Every casing of `urn` DataHub holds, or, with no graph to ask, every casing
-        this resolver has a schema for."""
+        """Every casing of `urn` this resolver has a schema for, plus, when DataHub
+        can be asked, every casing DataHub holds."""
+        key = lowercased_urn(urn)
+        if key is None:
+            return []
+        # Casings registered in this run may not have reached DataHub yet.
+        casings = list(self._urns_by_lower_urn.get(key, []))
         if self._can_search_aliases():
             assert self.graph is not None
             try:
                 # Exhaustive, so casings no query here has touched still count, and a
                 # collision does not depend on what was cached first.
-                return graph_urn_alias_resolver(self.graph).find_match(urn)
+                stored = graph_urn_alias_resolver(self.graph).find_match(urn)
             except Exception:
+                # Stop asking: a search that failed once would cost a failed, retried
+                # call for every later miss.
+                self._aliases_searchable = False
                 if self.report is not None:
                     self.report.num_case_insensitive_lookups_failed += 1
                 logger.debug(
                     f"Case-insensitive lookup failed for {urn}; using the cache",
                     exc_info=True,
                 )
-        key = lowercased_urn(urn)
-        return self._urns_by_lower_urn.get(key, []) if key is not None else []
+            else:
+                casings.extend(c for c in stored if c not in casings)
+        return casings
 
     def _resolve_case_insensitive(self, urn: str) -> Optional[Tuple[str, SchemaInfo]]:
         if not self._prefers_urn_lower():
             # On case-sensitive platforms `MyTable` and `mytable` are different tables.
             return None
-        registered = self._registered_casings(urn)
+        casings = self._registered_casings(urn)
+        if self.graph is not None:
+            self._fetch_schemas(casings)
+        # Only casings with a schema: a lineage-only stub must not win over the
+        # casing that holds the table's columns.
+        registered = [c for c in casings if self._schema_cache.get(c) is not None]
         # The same rule AutoResolveLineageUrnsProcessor applies to emitted lineage, so
         # the parser and the processor pick the same entity.
         match = pick_match(urn, registered)
@@ -398,11 +414,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     f"{sorted(registered)}"
                 )
             return None
-        if self.graph is not None:
-            self._fetch_schemas([match])
-        schema_info = self._schema_cache.get(match)
-        if schema_info is None:
-            return None
+        schema_info = self._schema_cache[match]
+        assert schema_info is not None
         self._track_cache_hit()
         if self.report is not None:
             self.report.num_case_insensitive_hits += 1
