@@ -29,7 +29,6 @@ from typing import (
     TypedDict,
     Union,
 )
-from urllib.parse import quote
 
 import progressbar
 from avro.schema import RecordSchema
@@ -2372,18 +2371,20 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         )
 
     def release_platform_instance_pipeline(
-        self, pipeline: str, connections: Optional[List[str]] = None
+        self,
+        pipeline: str,
+        connections: Optional[List[str]] = None,
+        dry_run: bool = False,
     ) -> Optional[PlatformInstanceRunResult]:
         """Takes a pipeline off platform instance claims, as its own run does when it
         stops ingesting a connection: off the given connection URNs, or off every claim
-        that lists it. Needs the Manage Metadata Ingestion privilege. Returns None when
-        the server predates the endpoint."""
-        body: Dict[str, Any] = {}
+        that lists it. ``dry_run`` reports what would be released and writes nothing.
+        Needs the Manage Metadata Ingestion privilege. Returns None when the server
+        predates the endpoint."""
+        body: Dict[str, Any] = {"pipeline": pipeline, "dryRun": dry_run}
         if connections is not None:
             body["connections"] = connections
-        return self._post_platform_instances(
-            f"pipelines/{quote(pipeline, safe='')}/release", body
-        )
+        return self._post_platform_instances("claims/release", body)
 
     def _post_platform_instances(self, path: str, body: Dict[str, Any]) -> Any:
         url = f"{self._gms_server}/openapi/v3/platform-instances/{path}"

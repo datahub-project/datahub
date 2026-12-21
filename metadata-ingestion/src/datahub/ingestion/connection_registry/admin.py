@@ -45,7 +45,10 @@ class AdminGraph(Protocol):
     ) -> Optional[PlatformInstanceClaimListing]: ...
 
     def release_platform_instance_pipeline(
-        self, pipeline: str, connections: Optional[List[str]] = None
+        self,
+        pipeline: str,
+        connections: Optional[List[str]] = None,
+        dry_run: bool = False,
     ) -> Optional[PlatformInstanceRunResult]: ...
 
 
@@ -151,7 +154,9 @@ def claim_row(claim: PlatformInstanceListedClaim) -> ClaimRow:
         claimed_by=list(claim.get("claimedBy", [])),
         fingerprints=list(claim.get("server", [])),
         deleted=bool(claim.get("removed")),
-        conflicts={c["pipeline"]: c.get("instance") for c in claim.get("conflicts", [])},
+        conflicts={
+            c["pipeline"]: c.get("instance") for c in claim.get("conflicts", [])
+        },
         resolution=claim["resolution"],
     )
 

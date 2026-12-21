@@ -122,7 +122,10 @@ class _FakeGraph:
         }
 
     def release_platform_instance_pipeline(
-        self, pipeline: str, connections: Optional[List[str]] = None
+        self,
+        pipeline: str,
+        connections: Optional[List[str]] = None,
+        dry_run: bool = False,
     ) -> Optional[PlatformInstanceRunResult]:
         self.releases.append((pipeline, connections))
         if self.release_error is not None:
