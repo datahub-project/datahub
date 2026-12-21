@@ -384,12 +384,13 @@ public class PlatformInstanceRegistryControllerTest {
             anyString(),
             any(List.class),
             anyBoolean(),
+            any(),
             any()))
         .thenReturn(result);
     PlatformInstanceRegistryController controller = controller("reports-a-run", r -> true);
     ReflectionTestUtils.setField(controller, "claimService", service);
 
-    ResponseEntity<RunResult> response =
+    ResponseEntity<?> response =
         controller.reportRun(
             new MockHttpServletRequest(),
             new RunReport(
@@ -402,7 +403,8 @@ public class PlatformInstanceRegistryControllerTest {
                         "postgres://pg.internal:5432",
                         "pg_a",
                         "PROD",
-                        List.of("postgres:sysid:1")))));
+                        List.of("postgres:sysid:1"))),
+                1));
 
     assertEquals(response.getStatusCode(), HttpStatus.OK);
     assertSame(response.getBody(), result);
@@ -415,7 +417,8 @@ public class PlatformInstanceRegistryControllerTest {
             eq("pg_recipe"),
             intents.capture(),
             eq(true),
-            platforms.capture());
+            platforms.capture(),
+            eq(1));
     assertEquals(
         intents.getValue(),
         List.of(
@@ -440,13 +443,14 @@ public class PlatformInstanceRegistryControllerTest {
             anyString(),
             any(List.class),
             anyBoolean(),
+            any(),
             any()))
         .thenReturn(new RunResult(List.of(), List.of(), List.of(), List.of(), List.of(), null));
 
     PlatformInstanceRegistryController denied = controller("may-not-update", r -> false);
     ReflectionTestUtils.setField(denied, "claimService", service);
     denied.reportRun(
-        new MockHttpServletRequest(), new RunReport("pg_recipe", true, null, List.of()));
+        new MockHttpServletRequest(), new RunReport("pg_recipe", true, null, List.of(), null));
     assertFalse(authorizer.getValue().mayUpdate(caller.getValue(), connection, true));
     assertFalse(authorizer.getValue().mayUpdate(caller.getValue(), connection, false));
 
@@ -454,7 +458,7 @@ public class PlatformInstanceRegistryControllerTest {
         controller("may-update", r -> r.equals(connection.toString()));
     ReflectionTestUtils.setField(allowed, "claimService", service);
     allowed.reportRun(
-        new MockHttpServletRequest(), new RunReport("pg_recipe", true, null, List.of()));
+        new MockHttpServletRequest(), new RunReport("pg_recipe", true, null, List.of(), null));
     assertTrue(authorizer.getValue().mayUpdate(caller.getValue(), connection, true));
     assertTrue(authorizer.getValue().mayUpdate(caller.getValue(), connection, false));
   }
@@ -465,13 +469,13 @@ public class PlatformInstanceRegistryControllerTest {
     PlatformInstanceRegistryController controller = controller("no-pipeline", r -> true);
     ReflectionTestUtils.setField(controller, "claimService", service);
 
-    ResponseEntity<RunResult> response =
+    ResponseEntity<?> response =
         controller.reportRun(
-            new MockHttpServletRequest(), new RunReport(" ", true, null, List.of()));
+            new MockHttpServletRequest(), new RunReport(" ", true, null, List.of(), null));
 
     assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
     verify(service, never())
-        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any(), any());
   }
 
   @Test
@@ -488,14 +492,14 @@ public class PlatformInstanceRegistryControllerTest {
             new RunReport.ReportedClaim("postgres", null, "pg_a", "PROD", null),
             new RunReport.ReportedClaim(
                 "postgres", "postgres://pg.internal:5432", "pg_a", "PROD", nullFingerprint))) {
-      ResponseEntity<RunResult> response =
+      ResponseEntity<?> response =
           controller.reportRun(
               new MockHttpServletRequest(),
-              new RunReport("pg_recipe", true, null, List.of(malformed)));
+              new RunReport("pg_recipe", true, null, List.of(malformed), null));
       assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
     }
     verify(service, never())
-        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any(), any());
   }
 
   @Test
@@ -511,9 +515,10 @@ public class PlatformInstanceRegistryControllerTest {
 
     for (RunReport report :
         List.of(
-            new RunReport("p".repeat(2_000), true, null, List.of(claim)),
-            new RunReport("pg_recipe", true, nullPlatform, List.of(claim)),
-            new RunReport("pg_recipe", true, null, java.util.Collections.nCopies(20_000, claim)),
+            new RunReport("p".repeat(2_000), true, null, List.of(claim), null),
+            new RunReport("pg_recipe", true, nullPlatform, List.of(claim), null),
+            new RunReport(
+                "pg_recipe", true, null, java.util.Collections.nCopies(20_000, claim), null),
             new RunReport(
                 "pg_recipe",
                 true,
@@ -524,13 +529,26 @@ public class PlatformInstanceRegistryControllerTest {
                         "postgres://pg.internal:5432",
                         "pg_a",
                         "PROD",
-                        java.util.Collections.nCopies(1_000, "postgres:sysid:1")))))) {
+                        java.util.Collections.nCopies(1_000, "postgres:sysid:1"))),
+                null))) {
       assertEquals(
           controller.reportRun(new MockHttpServletRequest(), report).getStatusCode(),
           HttpStatus.BAD_REQUEST);
     }
     verify(service, never())
-        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any());
+        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any(), any());
+  }
+
+  @Test
+  public void testABadRequestSaysWhatIsWrong() {
+    PlatformInstanceRegistryController controller = controller("explains-400", r -> true);
+
+    ResponseEntity<?> response =
+        controller.reportRun(
+            new MockHttpServletRequest(), new RunReport(" ", true, null, List.of(), null));
+
+    assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+    assertTrue(response.getBody() instanceof PlatformInstanceRegistryController.BadRequest);
   }
 
   @Test
@@ -539,7 +557,7 @@ public class PlatformInstanceRegistryControllerTest {
     PlatformInstanceRegistryController controller = controller("malformed-manual", r -> true);
     ReflectionTestUtils.setField(controller, "claimService", service);
 
-    ResponseEntity<ClaimOutcome> response =
+    ResponseEntity<?> response =
         controller.claimManually(
             new MockHttpServletRequest(),
             new RunReport.ReportedClaim("postgres", " ", "pg_a", "PROD", List.of()));
@@ -558,7 +576,7 @@ public class PlatformInstanceRegistryControllerTest {
     PlatformInstanceRegistryController controller = controller("no-manage", r -> false);
     ReflectionTestUtils.setField(controller, "claimService", service);
 
-    ResponseEntity<ClaimOutcome> response =
+    ResponseEntity<?> response =
         controller.claimManually(new MockHttpServletRequest(), MANUAL_CLAIM);
 
     assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
@@ -577,7 +595,7 @@ public class PlatformInstanceRegistryControllerTest {
     PlatformInstanceRegistryController controller = controller("manages", r -> true);
     ReflectionTestUtils.setField(controller, "claimService", service);
 
-    ResponseEntity<ClaimOutcome> response =
+    ResponseEntity<?> response =
         controller.claimManually(new MockHttpServletRequest(), MANUAL_CLAIM);
 
     assertEquals(response.getStatusCode(), HttpStatus.OK);
@@ -602,7 +620,7 @@ public class PlatformInstanceRegistryControllerTest {
     PlatformInstanceRegistryController controller = controller("no-manage-unclaim", r -> false);
     ReflectionTestUtils.setField(controller, "claimService", service);
 
-    ResponseEntity<ClaimOutcome> response =
+    ResponseEntity<?> response =
         controller.unclaim(
             new MockHttpServletRequest(), new ConnectionRef(CLAIM_A.getUrn().toString()));
 

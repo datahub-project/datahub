@@ -535,6 +535,28 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
+  public void testARejectedKeySaysWhichSideHasOlderKeyRules() {
+    ClaimIntent stale = intent("postgres://UPPER.internal:5432", "prod_a");
+    int server = com.linkedin.metadata.connectionregistry.ConnectionKeys.NORMALIZER_VERSION;
+
+    String newerClient =
+        service
+            .reportRun(CALLER, ANYONE, "sf-prod", List.of(stale), true, null, server + 1)
+            .claims()
+            .get(0)
+            .notice(ClaimNotice.Kind.ERROR);
+    String olderClient =
+        service
+            .reportRun(CALLER, ANYONE, "sf-prod", List.of(stale), true, null, server - 1)
+            .claims()
+            .get(0)
+            .notice(ClaimNotice.Kind.ERROR);
+
+    assertTrue(newerClient.contains("upgrade DataHub"));
+    assertTrue(olderClient.contains("upgrade the client"));
+  }
+
+  @Test
   public void testAFailedWriteDoesNotTellTheClientWhy() {
     beforeNextWrite =
         () -> {

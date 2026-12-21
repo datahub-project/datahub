@@ -18,7 +18,10 @@ from datahub.configuration.common import (
 )
 from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.connection_registry.claims import ConnectionClaim
-from datahub.ingestion.connection_registry.namespace import make_connection_key
+from datahub.ingestion.connection_registry.namespace import (
+    NORMALIZER_VERSION,
+    make_connection_key,
+)
 from datahub.ingestion.graph.client import _APPEND_MAX_ATTEMPTS, DataHubGraph
 from datahub.metadata.schema_classes import (
     AuditStampClass,
@@ -801,6 +804,7 @@ class TestPlatformInstanceClaims:
             "pipeline": "pg_recipe",
             "complete": False,
             "platforms": None,
+            "normalizerVersion": NORMALIZER_VERSION,
             "claims": [
                 {
                     "platform": "postgres",
@@ -811,6 +815,15 @@ class TestPlatformInstanceClaims:
                 }
             ],
         }
+
+    def test_a_bad_request_raises_with_the_servers_reason(self) -> None:
+        session = MagicMock()
+        response = self._response(400, {"error": "needs a pipeline name"})
+        response.raise_for_status.side_effect = HTTPError(response=response)
+        session.post.return_value = response
+
+        with pytest.raises(HTTPError, match="needs a pipeline name"):
+            _graph(session).report_platform_instance_claims("p", [], complete=True)
 
     def test_a_server_without_the_run_endpoint_answers_none(self) -> None:
         session = MagicMock()
@@ -823,11 +836,11 @@ class TestPlatformInstanceClaims:
 
     def test_a_manual_claim_is_posted(self) -> None:
         session = MagicMock()
-        session.post.return_value = self._response(200, {"outcome": "CREATE"})
+        session.post.return_value = self._response(200, {"status": "WRITTEN"})
 
         result = _graph(session).claim_platform_instance_manually(self._claim())
 
-        assert result == {"outcome": "CREATE"}
+        assert result == {"status": "WRITTEN"}
         assert session.post.call_args.args[0].endswith(
             "/platform-instances/claims/manual"
         )
@@ -835,7 +848,7 @@ class TestPlatformInstanceClaims:
 
     def test_unclaim_is_posted_with_the_connection(self) -> None:
         session = MagicMock()
-        session.post.return_value = self._response(200, {"outcome": "JOIN"})
+        session.post.return_value = self._response(200, {"status": "WRITTEN"})
 
         _graph(session).unclaim_platform_instance("urn:li:dataPlatformConnection:abc")
 

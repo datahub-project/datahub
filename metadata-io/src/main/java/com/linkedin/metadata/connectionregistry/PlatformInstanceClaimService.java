@@ -123,13 +123,31 @@ public class PlatformInstanceClaimService {
       @Nonnull List<ClaimIntent> claims,
       boolean complete,
       @Nullable Set<Urn> platforms) {
+    return reportRun(caller, authorizer, pipeline, claims, complete, platforms, null);
+  }
+
+  /**
+   * As {@link #reportRun(OperationContext, ClaimAuthorizer, String, List, boolean, Set)}, with the
+   * key rules version the client built its namespaces with, so a rejected namespace says which side
+   * to upgrade.
+   */
+  @Nonnull
+  public RunResult reportRun(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull String pipeline,
+      @Nonnull List<ClaimIntent> claims,
+      boolean complete,
+      @Nullable Set<Urn> platforms,
+      @Nullable Integer clientNormalizerVersion) {
     Map<Urn, ClaimIntent> unique = new LinkedHashMap<>();
     claims.forEach(claim -> unique.putIfAbsent(claim.connectionUrn(), claim));
     List<ClaimOutcome> outcomes = new ArrayList<>();
     Releases releases = new Releases();
     boolean everyClaimWritten = true;
     for (ClaimIntent claim : unique.values()) {
-      ClaimOutcome outcome = claimOne(caller, authorizer, pipeline, claim, releases);
+      ClaimOutcome outcome =
+          claimOne(caller, authorizer, pipeline, claim, clientNormalizerVersion, releases);
       outcomes.add(outcome);
       // A claim the run could not record leaves its claim set unknown: one it still presents
       // could look abandoned. A soft-deleted connection is not among them: the run presented it,
@@ -234,13 +252,12 @@ public class PlatformInstanceClaimService {
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull String pipeline,
       @Nonnull ClaimIntent claim,
+      @Nullable Integer clientNormalizerVersion,
       @Nonnull Releases releases) {
     Urn urn = claim.connectionUrn();
     if (!isKeyed(claim)) {
       return ClaimOutcome.refused(
-          claim.namespace(),
-          ClaimStatus.REJECTED_KEY,
-          "The namespace is not in the form DataHub computes for its platform; upgrade the client.");
+          claim.namespace(), ClaimStatus.REJECTED_KEY, rejectedKey(clientNormalizerVersion));
     }
     try {
       // Authorized first: telling a caller who may not update it that the connection is
@@ -400,6 +417,28 @@ public class PlatformInstanceClaimService {
         throw new WriteFailed(plan, e);
       }
     }
+  }
+
+  /** Why a namespace was not in canonical form, and which side to upgrade when that is known. */
+  @Nonnull
+  static String rejectedKey(@Nullable Integer clientVersion) {
+    int server = ConnectionKeys.NORMALIZER_VERSION;
+    if (clientVersion != null && clientVersion > server) {
+      return "The client builds connection keys with newer rules (version "
+          + clientVersion
+          + ") than this DataHub server (version "
+          + server
+          + "); upgrade DataHub.";
+    }
+    if (clientVersion != null && clientVersion < server) {
+      return "The client builds connection keys with older rules (version "
+          + clientVersion
+          + ") than this DataHub server (version "
+          + server
+          + "); upgrade the client.";
+    }
+    return "The namespace is not in the form DataHub computes for its platform; the client and"
+        + " server may build connection keys differently, so upgrade whichever is older.";
   }
 
   /**

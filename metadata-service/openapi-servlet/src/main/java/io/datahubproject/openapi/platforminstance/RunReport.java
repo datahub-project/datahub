@@ -13,12 +13,15 @@ import javax.annotation.Nullable;
  * @param platforms the platforms whose claims a complete run may release; null means the platforms
  *     it presented
  * @param claims one entry per connection the run read
+ * @param normalizerVersion the version of the key rules the client built its namespaces with, so a
+ *     rejected namespace can say whether the client or the server is behind
  */
 public record RunReport(
     @Nullable String pipeline,
     boolean complete,
     @Nullable List<String> platforms,
-    @Nullable List<ReportedClaim> claims) {
+    @Nullable List<ReportedClaim> claims,
+    @Nullable Integer normalizerVersion) {
 
   /**
    * @param platform the platform id, for example {@code postgres}

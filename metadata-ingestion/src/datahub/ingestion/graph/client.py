@@ -54,6 +54,7 @@ from datahub.emitter.rest_emitter import DatahubRestEmitter
 from datahub.emitter.serialization_helper import post_json_transform
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.ingestion.auth.registry import build_token_provider
+from datahub.ingestion.connection_registry.namespace import NORMALIZER_VERSION
 from datahub.ingestion.graph.config import (
     ClientMode,
     DatahubClientConfig as DatahubClientConfig,
@@ -2301,6 +2302,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             "pipeline": pipeline,
             "complete": complete,
             "platforms": list(platforms) if platforms is not None else None,
+            # Lets the server say whether it or the client is behind when it rejects
+            # a namespace.
+            "normalizerVersion": NORMALIZER_VERSION,
             "claims": [_claim_body(claim) for claim in claims],
         }
         return self._post_platform_instances("runs", body)
@@ -2328,6 +2332,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         response = self._session.post(url, json=body)
         if response.status_code == 404:
             return None
+        if response.status_code == 400:
+            try:
+                reason = response.json().get("error")
+            except (ValueError, AttributeError):
+                reason = None
+            if reason:
+                raise HTTPError(f"400 Bad Request: {reason}", response=response)
         response.raise_for_status()
         return response.json()
 

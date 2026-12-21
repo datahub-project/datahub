@@ -8,11 +8,9 @@ import com.datahub.authorization.AuthorizerChain;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
-import com.linkedin.metadata.connectionregistry.ClaimOutcome;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
-import com.linkedin.metadata.connectionregistry.RunResult;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
@@ -29,6 +27,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -129,10 +128,11 @@ public class PlatformInstanceRegistryController {
       summary =
           "Report the connections one ingestion run read. The server decides and writes the claims, "
               + "releases those a complete run no longer presents, and returns what it did.")
-  public ResponseEntity<RunResult> reportRun(
-      HttpServletRequest request, @RequestBody RunReport report) {
+  public ResponseEntity<?> reportRun(HttpServletRequest request, @RequestBody RunReport report) {
     if (!isWellFormed(report)) {
-      return ResponseEntity.badRequest().build();
+      return badRequest(
+          "A run report needs a pipeline name and, for each claim, a platform and a namespace;"
+              + " its lists and fields are bounded in size.");
     }
     List<ClaimIntent> intents =
         Stream.ofNullable(report.claims())
@@ -152,7 +152,8 @@ public class PlatformInstanceRegistryController {
             report.pipeline(),
             intents,
             report.complete(),
-            platforms));
+            platforms,
+            report.normalizerVersion()));
   }
 
   @PostMapping(
@@ -163,14 +164,14 @@ public class PlatformInstanceRegistryController {
       summary =
           "Pin a connection to a platform instance by hand. A manual claim outranks every "
               + "connector's. Needs the Manage Metadata Ingestion privilege.")
-  public ResponseEntity<ClaimOutcome> claimManually(
+  public ResponseEntity<?> claimManually(
       HttpServletRequest request, @RequestBody RunReport.ReportedClaim claim) {
     OperationContext caller = session(request, "claimPlatformInstanceManually");
     if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
     if (!isWellFormed(claim)) {
-      return ResponseEntity.badRequest().build();
+      return badRequest("A manual claim needs a platform and a namespace, within the size limits.");
     }
     return ResponseEntity.ok(
         claimService.claimManually(caller, ClaimAuthorizer.POLICIES, toIntent(claim)));
@@ -184,7 +185,7 @@ public class PlatformInstanceRegistryController {
       summary =
           "Hand a manual claim back to the recipes that ingest the connection, or withdraw it "
               + "when none does. Needs the Manage Metadata Ingestion privilege.")
-  public ResponseEntity<ClaimOutcome> unclaim(
+  public ResponseEntity<?> unclaim(
       HttpServletRequest request, @RequestBody ConnectionRef connection) {
     OperationContext caller = session(request, "unclaimPlatformInstance");
     if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
@@ -192,9 +193,16 @@ public class PlatformInstanceRegistryController {
     }
     Urn urn = connectionUrn(connection);
     if (urn == null) {
-      return ResponseEntity.badRequest().build();
+      return badRequest("The connection must be a dataPlatformConnection URN.");
     }
     return ResponseEntity.ok(claimService.unclaim(caller, ClaimAuthorizer.POLICIES, urn));
+  }
+
+  /** The body of a 400, so a client can show what was wrong with its request. */
+  public record BadRequest(@Nonnull String error) {}
+
+  private static ResponseEntity<BadRequest> badRequest(@Nonnull String error) {
+    return ResponseEntity.badRequest().body(new BadRequest(error));
   }
 
   @Nullable
