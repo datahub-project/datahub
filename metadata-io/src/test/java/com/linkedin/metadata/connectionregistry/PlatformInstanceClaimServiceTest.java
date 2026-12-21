@@ -943,7 +943,7 @@ public class PlatformInstanceClaimServiceTest {
     run("sf-usage", true, shared);
 
     RunResult result =
-        service.releasePipeline(CALLER, ANYONE, "sf-prod", List.of(only.connectionUrn()));
+        service.releasePipeline(CALLER, ANYONE, "sf-prod", List.of(only.connectionUrn()), false);
 
     assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
     assertTrue(result.released().isEmpty());
@@ -958,7 +958,7 @@ public class PlatformInstanceClaimServiceTest {
     run("sf-usage", true, shared);
     refreshCache();
 
-    RunResult result = service.releasePipeline(CALLER, ANYONE, "sf-prod", null);
+    RunResult result = service.releasePipeline(CALLER, ANYONE, "sf-prod", null, false);
 
     assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
     assertEquals(namespaces(result.released()), List.of(OTHER_NAMESPACE));
@@ -973,11 +973,72 @@ public class PlatformInstanceClaimServiceTest {
 
     RunResult result =
         service.releasePipeline(
-            CALLER, (c, urn, exists) -> false, "sf-prod", List.of(claim.connectionUrn()));
+            CALLER,
+            new ClaimAuthorizer() {
+              @Override
+              public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+                return false;
+              }
+
+              @Override
+              public boolean mayRead(OperationContext caller, Urn connection) {
+                return true;
+              }
+            },
+            "sf-prod",
+            List.of(claim.connectionUrn()),
+            false);
 
     assertEquals(
         result.unauthorized().stream().map(ClaimRelease::urn).toList(),
         List.of(claim.connectionUrn().toString()));
     assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testADryRunReleaseReportsWhatItWouldReleaseAndWritesNothing() {
+    ClaimIntent only = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, only, shared);
+    run("sf-usage", true, shared);
+    int written = writes.size();
+
+    RunResult result =
+        service.releasePipeline(
+            CALLER, ANYONE, "sf-prod", List.of(only.connectionUrn(), shared.connectionUrn()), true);
+
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(namespaces(result.released()), List.of(OTHER_NAMESPACE));
+    assertEquals(writes.size(), written);
+    assertEquals(holders(stored.get(only.connectionUrn())), List.of("sf-prod"));
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-prod", "sf-usage"));
+  }
+
+  @Test
+  public void testAPipelineReleaseNamesOnlyTheClaimsTheCallerMayRead() {
+    ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, readable, hidden);
+    refreshCache();
+
+    RunResult result =
+        service.releasePipeline(
+            CALLER,
+            new ClaimAuthorizer() {
+              @Override
+              public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+                return false;
+              }
+
+              @Override
+              public boolean mayRead(OperationContext caller, Urn connection) {
+                return connection.equals(readable.connectionUrn());
+              }
+            },
+            "sf-prod",
+            null,
+            false);
+
+    assertEquals(urns(result.unauthorized()), List.of(readable.connectionUrn().toString()));
   }
 }

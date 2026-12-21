@@ -738,11 +738,10 @@ public class PlatformInstanceRegistryControllerTest {
     ResponseEntity<?> response =
         controller.releasePipeline(
             new MockHttpServletRequest(),
-            "pipeline",
-            new PipelineRelease(List.of(CLAIM_A.getUrn().toString())));
+            new PipelineRelease("pipeline", List.of(CLAIM_A.getUrn().toString()), false));
 
     assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
-    verify(service, never()).releasePipeline(any(), any(), any(), any());
+    verify(service, never()).releasePipeline(any(), any(), any(), any(), anyBoolean());
   }
 
   @Test
@@ -757,7 +756,11 @@ public class PlatformInstanceRegistryControllerTest {
             List.of(),
             null);
     when(service.releasePipeline(
-            any(OperationContext.class), any(ClaimAuthorizer.class), eq("pipeline"), any()))
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq("pipeline"),
+            any(),
+            anyBoolean()))
         .thenReturn(result);
     PlatformInstanceRegistryController controller = controller("manages-release", r -> true);
     ReflectionTestUtils.setField(controller, "claimService", service);
@@ -765,8 +768,7 @@ public class PlatformInstanceRegistryControllerTest {
     ResponseEntity<?> response =
         controller.releasePipeline(
             new MockHttpServletRequest(),
-            "pipeline",
-            new PipelineRelease(List.of(CLAIM_A.getUrn().toString())));
+            new PipelineRelease("pipeline", List.of(CLAIM_A.getUrn().toString()), false));
 
     assertEquals(response.getStatusCode(), HttpStatus.OK);
     assertSame(response.getBody(), result);
@@ -775,7 +777,8 @@ public class PlatformInstanceRegistryControllerTest {
             any(OperationContext.class),
             any(ClaimAuthorizer.class),
             eq("pipeline"),
-            eq(List.of(CLAIM_A.getUrn())));
+            eq(List.of(CLAIM_A.getUrn())),
+            eq(false));
   }
 
   @Test
@@ -787,12 +790,48 @@ public class PlatformInstanceRegistryControllerTest {
     ResponseEntity<?> response =
         controller.releasePipeline(
             new MockHttpServletRequest(),
-            "pipeline",
             new PipelineRelease(
-                List.of("urn:li:dataset:(urn:li:dataPlatform:postgres,db.t,PROD)")));
+                "pipeline",
+                List.of("urn:li:dataset:(urn:li:dataPlatform:postgres,db.t,PROD)"),
+                false));
 
     assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
-    verify(service, never()).releasePipeline(any(), any(), any(), any());
+    verify(service, never()).releasePipeline(any(), any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testAReleaseTakesItsPipelineAndDryRunFromTheBody() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("body-release", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    controller.releasePipeline(
+        new MockHttpServletRequest(), new PipelineRelease("pg recipe/1", null, true));
+
+    verify(service)
+        .releasePipeline(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq("pg recipe/1"),
+            eq(null),
+            eq(true));
+  }
+
+  @Test
+  public void testAReleaseWithoutAPipelineIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("no-pipeline", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    for (PipelineRelease release :
+        List.of(
+            new PipelineRelease(" ", null, false),
+            new PipelineRelease("x".repeat(2_000), null, false))) {
+      assertEquals(
+          controller.releasePipeline(new MockHttpServletRequest(), release).getStatusCode(),
+          HttpStatus.BAD_REQUEST);
+    }
+    verify(service, never()).releasePipeline(any(), any(), any(), any(), anyBoolean());
   }
 
   /** An active policy granting every privilege READ on a connection needs. */

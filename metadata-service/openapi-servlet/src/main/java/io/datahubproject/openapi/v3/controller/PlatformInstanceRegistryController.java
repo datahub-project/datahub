@@ -44,7 +44,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -225,27 +224,29 @@ public class PlatformInstanceRegistryController {
       "The connection must be a dataPlatformConnection URN.";
 
   @PostMapping(
-      value = "/pipelines/{pipeline}/release",
+      value = "/claims/release",
       consumes = MediaType.APPLICATION_JSON_VALUE,
       produces = MediaType.APPLICATION_JSON_VALUE)
   @Operation(
       summary =
           "Take a pipeline off platform instance claims, as its own run does when it stops "
-              + "ingesting a connection. For a recipe deleted without a last run. Needs the Manage "
-              + "Metadata Ingestion privilege and permission to update each connection.")
+              + "ingesting a connection. For a recipe deleted without a last run. Set dryRun to "
+              + "see what would be released. Needs the Manage Metadata Ingestion privilege and "
+              + "permission to update each connection.")
   public ResponseEntity<?> releasePipeline(
-      HttpServletRequest request,
-      @PathVariable("pipeline") String pipeline,
-      @RequestBody(required = false) PipelineRelease release) {
+      HttpServletRequest request, @RequestBody PipelineRelease release) {
     OperationContext caller = session(request, "releasePlatformInstancePipeline");
     if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
-    if (pipeline == null || pipeline.isBlank()) {
-      return badRequest("A release needs a pipeline name.");
+    if (release == null || !isText(release.pipeline())) {
+      return badRequest("A release needs a pipeline name, within the size limits.");
     }
     List<Urn> connections = null;
-    if (release != null && release.connections() != null) {
+    if (release.connections() != null) {
+      if (release.connections().size() > MAX_CLAIMS) {
+        return badRequest("A release names at most " + MAX_CLAIMS + " connections.");
+      }
       connections = new ArrayList<>();
       for (String connection : release.connections()) {
         Urn urn = connectionUrn(new ConnectionRef(connection));
@@ -256,7 +257,12 @@ public class PlatformInstanceRegistryController {
       }
     }
     return ResponseEntity.ok(
-        claimService.releasePipeline(caller, ClaimAuthorizer.POLICIES, pipeline, connections));
+        claimService.releasePipeline(
+            caller,
+            ClaimAuthorizer.POLICIES,
+            release.pipeline(),
+            connections,
+            Boolean.TRUE.equals(release.dryRun())));
   }
 
   /** The body of a 400, so a client can show what was wrong with its request. */
