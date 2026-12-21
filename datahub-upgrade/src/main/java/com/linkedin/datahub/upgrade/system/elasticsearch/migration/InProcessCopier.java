@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.util.Iterator;
 import java.util.function.BooleanSupplier;
+import java.util.function.ToIntFunction;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -49,7 +50,7 @@ public final class InProcessCopier implements CrossClusterCopier {
 
   private final ClusterHttp source;
   private final ClusterHttp target;
-  private final int pageSize;
+  private final ToIntFunction<String> batchSizes;
   private final String keepAlive;
   private final int checkpointEveryPages;
   private final Pacer pacer;
@@ -65,13 +66,26 @@ public final class InProcessCopier implements CrossClusterCopier {
   public InProcessCopier(
       @Nonnull final ClusterHttp source,
       @Nonnull final ClusterHttp target,
-      final int pageSize,
+      final int batchSize,
+      @Nonnull final String keepAlive,
+      final int checkpointEveryPages,
+      @Nonnull final Pacer pacer) {
+    this(source, target, indexName -> batchSize, keepAlive, checkpointEveryPages, pacer);
+  }
+
+  /**
+   * @param batchSizes the scroll page size for a partition's source index, by index name
+   */
+  public InProcessCopier(
+      @Nonnull final ClusterHttp source,
+      @Nonnull final ClusterHttp target,
+      @Nonnull final ToIntFunction<String> batchSizes,
       @Nonnull final String keepAlive,
       final int checkpointEveryPages,
       @Nonnull final Pacer pacer) {
     this.source = source;
     this.target = target;
-    this.pageSize = Math.max(1, pageSize);
+    this.batchSizes = batchSizes;
     this.keepAlive = keepAlive;
     this.checkpointEveryPages = Math.max(1, checkpointEveryPages);
     this.pacer = pacer;
@@ -91,6 +105,7 @@ public final class InProcessCopier implements CrossClusterCopier {
       @Nonnull final Checkpointer checkpointer,
       @Nonnull final BooleanSupplier shouldStop)
       throws IOException, InterruptedException {
+    final int batchSize = Math.max(1, batchSizes.applyAsInt(partition.sourceIndex()));
     long read = 0;
     long created = 0;
     long alreadyPresent = 0;
@@ -110,8 +125,12 @@ public final class InProcessCopier implements CrossClusterCopier {
         failures = resumeFrom.failures();
       }
     }
+    final boolean resumed = page != null;
     if (page == null) {
-      page = openScroll(partition);
+      log.info("Copying {} with batch size {}", partition.label(), batchSize);
+      page = openScroll(partition, batchSize);
+    } else {
+      log.info("Resuming copy of {} from scroll {}", partition.label(), resumeFrom.cursor());
     }
     final long total = page.path("hits").path("total").path("value").asLong(-1);
     int pagesSinceCheckpoint = 0;
@@ -130,7 +149,7 @@ public final class InProcessCopier implements CrossClusterCopier {
         alreadyPresent += outcome.alreadyPresent;
         failures += outcome.failures;
         pagesSinceCheckpoint++;
-        if (hits.size() < pageSize) {
+        if (lastPage(hits, batchSize, resumed, read, total)) {
           break;
         }
         final boolean stop = shouldStop.getAsBoolean();
@@ -180,10 +199,28 @@ public final class InProcessCopier implements CrossClusterCopier {
     return result;
   }
 
+  /**
+   * A scroll opened at {@code batchSize} ends on its first short page. A resumed scroll keeps the
+   * page size it was opened with, which can differ from the current one, so it ends once it has
+   * read the source total.
+   */
+  private static boolean lastPage(
+      @Nonnull final JsonNode hits,
+      final int batchSize,
+      final boolean resumed,
+      final long read,
+      final long total) {
+    if (resumed) {
+      return total >= 0 && read >= total;
+    }
+    return hits.size() < batchSize;
+  }
+
   @Nonnull
-  private JsonNode openScroll(@Nonnull final CopyPartition partition) throws IOException {
+  private JsonNode openScroll(@Nonnull final CopyPartition partition, final int batchSize)
+      throws IOException {
     final ObjectNode body = source.object();
-    body.put("size", pageSize);
+    body.put("size", batchSize);
     if (partition.filter() != null) {
       body.set("query", partition.filter());
     }

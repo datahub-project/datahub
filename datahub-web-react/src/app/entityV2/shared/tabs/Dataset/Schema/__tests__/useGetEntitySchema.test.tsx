@@ -373,12 +373,12 @@ describe('useGetEntityWithSchema two-phase sequencing', () => {
 });
 
 describe('useGetColumnTabCount', () => {
-    it('is undefined while loading, then reports the structural field count', async () => {
+    it('has no count while loading, then reports the structural field count without a tooltip', async () => {
         const { result } = renderHook(() => useGetColumnTabCount(), {
             wrapper: wrapperWith([structuralMock]),
         });
-        expect(result.current).toBeUndefined();
-        await waitFor(() => expect(result.current).toEqual(2));
+        expect(result.current).toEqual({});
+        await waitFor(() => expect(result.current).toEqual({ count: 2, tooltip: undefined }));
     });
 });
 

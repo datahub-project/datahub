@@ -6,11 +6,13 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.mustachejava.DefaultMustacheFactory;
 import com.github.mustachejava.Mustache;
 import com.github.mustachejava.MustacheFactory;
+import com.github.mustachejava.reflect.ReflectionObjectHandler;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields;
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.Writer;
+import java.lang.reflect.AccessibleObject;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -33,20 +35,43 @@ import javax.annotation.Nullable;
 public final class SearchTemplateMustache {
   private static final Pattern SECTION = Pattern.compile("\\{\\{#\\s*([A-Za-z0-9_]+)\\s*}}");
 
-  private static final MustacheFactory FACTORY =
-      new DefaultMustacheFactory(
-          name -> {
-            throw new SearchTemplateException("Search template partials are not allowed");
-          }) {
+  /** Words a list the write check cannot see renders with, one needing JSON escapes. */
+  private static final List<String> SAMPLE_WORDS = List.of("sample", "a \"quoted\" \\ word");
+
+  /**
+   * Reads a context value only as a map key, a list or a scalar, never through a Java method or
+   * field. With the default handler a tag such as {@code {{&trim}}} calls {@code String.trim()} on
+   * the value in scope, a list word or the user's query, and writes it unescaped.
+   */
+  private static final ReflectionObjectHandler NO_MEMBERS =
+      new ReflectionObjectHandler() {
         @Override
-        public void encode(String value, Writer writer) {
-          try {
-            writer.write(jsonEscape(value));
-          } catch (IOException e) {
-            throw new SearchTemplateException("Failed to encode a template value", e);
-          }
+        protected AccessibleObject findMember(Class sClass, String name) {
+          return null;
         }
       };
+
+  private static final MustacheFactory FACTORY = factory();
+
+  @Nonnull
+  private static MustacheFactory factory() {
+    DefaultMustacheFactory factory =
+        new DefaultMustacheFactory(
+            name -> {
+              throw new SearchTemplateException("Search template partials are not allowed");
+            }) {
+          @Override
+          public void encode(String value, Writer writer) {
+            try {
+              writer.write(jsonEscape(value));
+            } catch (IOException e) {
+              throw new SearchTemplateException("Failed to encode a template value", e);
+            }
+          }
+        };
+    factory.setObjectHandler(NO_MEMBERS);
+    return factory;
+  }
 
   private static final Cache<String, Mustache> COMPILED =
       Caffeine.newBuilder().maximumSize(256).build();
@@ -233,6 +258,13 @@ public final class SearchTemplateMustache {
     fieldFunction.put(SearchTemplateContextVariables.MISSING, 0.0d);
     fieldFunction.put(SearchTemplateContextVariables.MODIFIER, "log1p");
     context.put(SearchTemplateContextVariables.FIELD_SCORE_FUNCTIONS, List.of(fieldFunction));
+    Map<String, List<String>> lists = new LinkedHashMap<>();
+    for (String name : SearchTemplateWordLists.references(source)) {
+      lists.put(name, SAMPLE_WORDS);
+    }
+    context.put(SearchTemplateWordLists.LISTS, new LinkedHashMap<>());
+    context.put(SearchTemplateWordLists.LISTS_JSON, new LinkedHashMap<>());
+    putLists(context, lists);
     SearchTemplateContextVariables.requireProduced(context.keySet(), Set.of());
     Set<String> splices = SearchTemplateHoles.splices(source);
     Set<String> allowed = recognized(context);
@@ -245,6 +277,26 @@ public final class SearchTemplateMustache {
       throw new SearchTemplateException("Search template section is not recognized: " + name);
     }
     return context;
+  }
+
+  /**
+   * Puts each list's words under {@code lists} and its encoded array under {@code listsJson}, over
+   * the lists already in the context.
+   */
+  @SuppressWarnings("unchecked")
+  static void putLists(
+      @Nonnull Map<String, Object> context, @Nonnull Map<String, List<String>> lists) {
+    Map<String, Object> words =
+        new LinkedHashMap<>(
+            (Map<String, Object>) context.getOrDefault(SearchTemplateWordLists.LISTS, Map.of()));
+    Map<String, Object> encoded =
+        new LinkedHashMap<>(
+            (Map<String, Object>)
+                context.getOrDefault(SearchTemplateWordLists.LISTS_JSON, Map.of()));
+    words.putAll(lists);
+    encoded.putAll(SearchTemplateWordLists.json(lists));
+    context.put(SearchTemplateWordLists.LISTS, words);
+    context.put(SearchTemplateWordLists.LISTS_JSON, encoded);
   }
 
   /**

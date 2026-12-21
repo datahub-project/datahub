@@ -145,9 +145,6 @@ export class ApiEntity implements Entity<Api> {
         },
         {
             component: SidebarDomainSection,
-            properties: {
-                updateOnly: true,
-            },
         },
         {
             component: DataProductSection,

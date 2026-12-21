@@ -6,6 +6,7 @@ import com.linkedin.datahub.upgrade.sqlsetup.SqlSetup;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
+import java.util.function.IntConsumer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -78,9 +79,27 @@ public class UpgradeCliApplication {
     }
 
     // System Update (always run with original arguments)
-    new SpringApplicationBuilder(UpgradeConfigurationSelector.class, UpgradeCli.class)
-        .web(WebApplicationType.NONE)
-        .run(args);
+    runUpgradeApplication(
+        () ->
+            new SpringApplicationBuilder(UpgradeConfigurationSelector.class, UpgradeCli.class)
+                .web(WebApplicationType.NONE)
+                .run(args),
+        System::exit);
+  }
+
+  /**
+   * Executes the Spring upgrade application and terminates the JVM with exit code 1 if startup or
+   * execution fails with an uncaught error. Without an explicit exit, non-daemon client threads
+   * started earlier during context initialization (e.g., OpenSearch IOReactor or Kafka producer
+   * threads) keep the JVM alive indefinitely.
+   */
+  static void runUpgradeApplication(Runnable appRunner, IntConsumer exitHandler) {
+    try {
+      appRunner.run();
+    } catch (Throwable t) {
+      log.error("UpgradeCli Application failed, exiting", t);
+      exitHandler.accept(1);
+    }
   }
 
   /**

@@ -1,6 +1,16 @@
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Dict, Iterable, List, Optional, Protocol, Set
+from typing import (
+    Annotated,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Protocol,
+    Set,
+    Union,
+)
 
 from google.cloud.aiplatform import Endpoint, Experiment, ExperimentRun, Model
 from google.cloud.aiplatform.base import VertexAiResourceNoun
@@ -15,7 +25,14 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     ResourceCategoryType,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_tree import TaskRun
-from datahub.metadata.schema_classes import EdgeClass, MLHyperParamClass, MLMetricClass
+from datahub.metadata.schema_classes import (
+    EdgeClass,
+    MLHyperParamClass,
+    MLMetricClass,
+    MLModelGroupPropertiesClass,
+    MLModelPropertiesClass,
+    TrainingDataClass,
+)
 from datahub.metadata.urns import DataFlowUrn, DataJobUrn, MlModelUrn
 from datahub.utilities.urns.urn import guess_entity_type
 
@@ -390,6 +407,15 @@ class AutoMLJobConfig(BaseModel):
     modelToUpload: Optional[ModelToUpload] = None
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+
+@dataclass
+class StoredModelAspects:
+    """What DataHub already holds for a model version or model group; None for
+    an aspect it does not hold."""
+
+    properties: Optional[Union[MLModelPropertiesClass, MLModelGroupPropertiesClass]]
+    training_data: Optional[TrainingDataClass]
 
 
 class ModelLineageRelationships(BaseModel):
