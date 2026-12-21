@@ -50,6 +50,7 @@
     "sources.hightouch.description": "Modellek, szinkronizálások, futási előzmények és a raktárforrások és alsóbb célhelyek közötti leszármazás importálása a Hightouchból.",
     "sources.hive.description": "Táblák, nézetek, adatbázisok, sémák és statisztikák importálása a Hive-ból.",
     "sources.hiveMetastore.description": "Adatbázisok, táblák, nézetek és tárolási Lineage importálása közvetlenül egy Hive Metastore-ból.",
+    "sources.hubspot.description": "CRM-objektumok, tulajdonságok, társítások, szegmensek, űrlapok, munkafolyamatok, HubDB-táblák és Lineage importálása a HubSpotból.",
     "sources.iceberg.description": "Adatbázisok és táblák betöltése bármely Iceberg katalógusimplementációból.",
     "sources.informatica.description": "Mappings, Taskflows, Lineage, tulajdonlás és címkék importálása az Informatica Intelligent Data Management Cloud-ból (IDMC).",
     "sources.kafka.description": "Streaming topicok importálása a Kafka-ból.",
