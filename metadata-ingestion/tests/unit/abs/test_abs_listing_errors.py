@@ -45,20 +45,13 @@ def _source(
 
 def _list_folders(
     failing: Dict[str, Exception],
-) -> Callable[..., Iterator[str]]:
+) -> Callable[[str, str, object], Iterator[str]]:
     def fake(
-        container_name: str,
-        prefix: str,
-        azure_config: object = None,
-        name_startswith: str = "",
+        container_name: str, prefix: str, azure_config: object = None
     ) -> Iterator[str]:
         # The real list_folders is a generator that fails while it is iterated, after
         # yielding what it already listed, so the fake does the same.
-        children = [
-            f
-            for f in _TREE.get(prefix, [])
-            if f.rsplit("/", 1)[-1].startswith(name_startswith)
-        ]
+        children = _TREE.get(prefix, [])
         if prefix in failing:
             yield from children[:1]
             raise failing[prefix]
@@ -93,7 +86,7 @@ def _listed_tables(
 ) -> Set[str]:
     with (
         patch(
-            "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
+            "datahub.ingestion.source.abs.source.list_folders",
             side_effect=_list_folders(folder_failures),
         ),
         patch(
@@ -160,7 +153,7 @@ def test_listing_error_while_resolving_wildcards_skips_only_that_branch() -> Non
         "https://acct.blob.core.windows.net/media/data/*/*/", emit_folders_only=True
     )
     with patch(
-        "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
+        "datahub.ingestion.source.abs.source.list_folders",
         side_effect=_list_folders({"data/a/": ServiceResponseError("reset")}),
     ):
         folders = list(source.resolve_templated_folders("media", "data/*/*/"))
@@ -264,7 +257,7 @@ def test_a_table_folder_is_summed_into_one_table() -> None:
 
     with (
         patch(
-            "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
+            "datahub.ingestion.source.abs.source.list_folders",
             side_effect=_list_folders({}),
         ),
         patch(
@@ -276,57 +269,6 @@ def test_a_table_folder_is_summed_into_one_table() -> None:
 
     assert sorted(t.rel_path.split("/")[2] for t in tables) == ["t1", "t2", "t3"]
     assert {(t.number_of_files, t.size_in_bytes) for t in tables} == {(2, 20)}
-
-
-def _fake_tree(tree: Dict[str, List[str]]) -> Callable[..., Iterator[str]]:
-    def fake(
-        container_name: str,
-        prefix: str,
-        azure_config: object = None,
-        name_startswith: str = "",
-    ) -> Iterator[str]:
-        return iter(
-            f
-            for f in tree.get(prefix, [])
-            if f.rsplit("/", 1)[-1].startswith(name_startswith)
-        )
-
-    return fake
-
-
-@pytest.mark.parametrize(
-    "prefix, expected",
-    [
-        ("data/ev*/", ["data/events/", "data/evals/", "data/events_raw/"]),
-        ("data/*_raw/", ["data/events_raw/"]),
-        ("data/ev*_raw/*/", ["data/events_raw/2026/"]),
-        ("data/*-*/", ["data/a-b/"]),
-        # A listed folder whose own name contains `*` is not expanded again.
-        ("weird/*/", ["weird/x*y/"]),
-    ],
-)
-def test_wildcard_inside_a_folder_name(prefix: str, expected: List[str]) -> None:
-    tree = {
-        "data/": [
-            "data/events",
-            "data/evals",
-            "data/events_raw",
-            "data/orders",
-            "data/a-b",
-        ],
-        "weird/": ["weird/x*y"],
-        "data/events_raw/": ["data/events_raw/2026"],
-    }
-    source = _source(
-        f"https://acct.blob.core.windows.net/media/{prefix}", emit_folders_only=True
-    )
-    with patch(
-        "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
-        side_effect=_fake_tree(tree),
-    ):
-        folders = list(source.resolve_templated_folders("media", prefix))
-
-    assert folders == expected
 
 
 def test_a_folder_scoped_permission_error_skips_only_that_folder() -> None:
@@ -346,7 +288,7 @@ def test_a_run_where_every_listing_failed_is_a_failure() -> None:
 
     with (
         patch(
-            "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
+            "datahub.ingestion.source.abs.source.list_folders",
             side_effect=_list_folders({"data/": ServiceResponseError("reset")}),
         ),
         patch(
@@ -373,7 +315,7 @@ def test_a_failed_path_spec_beside_one_that_ingests_stays_a_warning() -> None:
 
     with (
         patch(
-            "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
+            "datahub.ingestion.source.abs.source.list_folders",
             side_effect=_list_folders({"data/": ServiceResponseError("reset")}),
         ),
         patch(

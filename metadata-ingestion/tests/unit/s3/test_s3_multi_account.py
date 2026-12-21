@@ -318,7 +318,7 @@ def test_listing_error_in_one_bucket_skips_only_that_bucket(s3: Session) -> None
         return list_folders_path(path, *args, **kwargs)
 
     with patch(
-        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
         side_effect=drop_bucket_a1,
     ):
         containers = _containers_by_name(
@@ -352,7 +352,7 @@ def test_account_where_every_listing_failed_is_failed(s3: Session) -> None:
         return list_folders_path(path, *args, **kwargs)
 
     with patch(
-        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
         side_effect=drop_every_bucket,
     ):
         list(source.get_workunits_internal())
@@ -371,7 +371,7 @@ def test_account_whose_bucket_list_fails_is_failed(s3: Session) -> None:
     )
 
     with patch(
-        "datahub.ingestion.source.aws.s3_listing.list_folders_path",
+        "datahub.ingestion.source.data_lake_common.path_listing.list_folders_path",
         side_effect=ClientError({"Error": {"Code": "AccessDenied"}}, "ListBuckets"),
     ):
         list(source.get_workunits_internal())
