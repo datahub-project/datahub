@@ -48,12 +48,24 @@ class _AccountIdentity:
     hosts: List[str] = field(default_factory=list)
 
 
+# Snowflake error codes for a function the account does not have and for a missing
+# privilege. The cursor raises ProgrammingError for every failed query, a cancelled or
+# timed-out one too, so the class alone says nothing about the next run.
+_UNKNOWN_FUNCTION = 2140
+_INSUFFICIENT_PRIVILEGES = 3001
+
+
 def _fails_every_run(error: Exception) -> bool:
     """A missing privilege or a function the account does not have fails the same way
     on every run. Such a run is still complete: marking it incomplete would stop the
     recipe from ever releasing an alias it no longer connects with. Anything else, such
-    as a dropped connection, may succeed next time."""
-    return isinstance(error, (SnowflakePermissionError, ProgrammingError))
+    as a dropped connection or a timeout, may succeed next time."""
+    if isinstance(error, SnowflakePermissionError):
+        return True
+    return isinstance(error, ProgrammingError) and error.errno in (
+        _UNKNOWN_FUNCTION,
+        _INSUFFICIENT_PRIVILEGES,
+    )
 
 
 def _read_account_identity(

@@ -123,7 +123,9 @@ def _failing_identity(error: Exception) -> MagicMock:
     [
         SnowflakePermissionError("Insufficient privileges to operate on account"),
         ProgrammingError(
-            "SQL compilation error: Unknown function CURRENT_ORGANIZATION_NAME"
+            "SQL compilation error: Unknown function CURRENT_ORGANIZATION_NAME",
+            errno=2140,
+            sqlstate="42601",
         ),
     ],
     ids=["no-privilege", "unknown-function"],
@@ -143,13 +145,26 @@ def test_an_identity_the_role_can_never_read_leaves_the_run_complete(
     assert report.claims_incomplete is None
 
 
-def test_an_identity_read_that_may_succeed_next_time_marks_the_run_incomplete() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationalError("connection reset"),
+        # The cursor raises ProgrammingError for any failed query, a timeout included.
+        ProgrammingError(
+            "Statement reached its statement or warehouse timeout",
+            errno=630,
+            sqlstate="57014",
+        ),
+    ],
+    ids=["connection-reset", "timeout"],
+)
+def test_an_identity_read_that_may_succeed_next_time_marks_the_run_incomplete(
+    error: Exception,
+) -> None:
     report = ConnectionClaimReport()
 
     build_snowflake_connection_claims(
-        make_v2_config(account_id="acme_prod"),
-        _failing_identity(OperationalError("connection reset")),
-        report,
+        make_v2_config(account_id="acme_prod"), _failing_identity(error), report
     )
 
     assert report.claims_incomplete is not None

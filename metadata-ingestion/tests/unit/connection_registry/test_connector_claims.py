@@ -452,6 +452,33 @@ def test_kafka_claims_nothing_after_a_seed_longer_than_the_client_reads() -> Non
 
 
 @pytest.mark.parametrize(
+    ("last_label", "claimed"),
+    [("d" * 58, True), ("d" * 59, False)],
+    ids=["255-bytes-with-default-port", "256-bytes-with-default-port"],
+)
+def test_kafka_counts_the_default_port_against_the_client_limit(
+    last_label: str, claimed: bool
+) -> None:
+    # A seed with no port reaches librdkafka as host:9092, and that is what it cuts at
+    # 255 bytes; a 251-byte host would connect on port 909.
+    host = ".".join(["a" * 63, "b" * 63, "c" * 63, last_label])
+    report = ConnectionClaimReport()
+    config = _kafka_config_with({"bootstrap.servers": f"good.internal:9092,{host}"})
+
+    claims = build_kafka_connection_claims(config, _cluster("Xk2qLmN0"), report)
+
+    namespaces = sorted(c.key.namespace for c in claims)
+    if claimed:
+        assert namespaces == sorted(
+            ["kafka://good.internal:9092", f"kafka://{host}:9092"]
+        )
+        assert report.claims_incomplete is None
+    else:
+        assert namespaces == ["kafka://good.internal:9092"]
+        assert report.claims_incomplete is not None
+
+
+@pytest.mark.parametrize(
     "setting",
     [
         {"client.dns.lookup": "resolve_canonical_bootstrap_servers_only"},
