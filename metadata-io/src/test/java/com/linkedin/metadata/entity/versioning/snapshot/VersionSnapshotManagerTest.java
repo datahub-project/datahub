@@ -1164,6 +1164,50 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testValuesOfSoftDeletedPropertiesAreNotCopied() {
+    final Urn kept = structuredProperty("owner_team", "string");
+    final Urn withdrawn = structuredProperty("retired", "string");
+    softDelete(withdrawn);
+    // A definition that is gone altogether (hard-deleted) keeps its values.
+    final Urn missing = UrnUtils.getUrn("urn:li:structuredProperty:gone");
+    final DataMap headProperties = new DataMap();
+    headProperties.put(
+        "properties",
+        new DataList(
+            List.of(
+                valueAssignment(kept, "a"),
+                valueAssignment(withdrawn, "b"),
+                valueAssignment(missing, "c"))));
+    final Urn column = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",id)");
+    final DataMap columnProperties = new DataMap();
+    columnProperties.put("properties", new DataList(List.of(valueAssignment(withdrawn, "d"))));
+    entityResponses.put(
+        HEAD,
+        response(
+            HEAD,
+            "dataset",
+            Map.of(
+                "schemaMetadata",
+                schemaMetadata("id"),
+                STRUCTURED_PROPERTIES_ASPECT_NAME,
+                headProperties)));
+    entityResponses.put(
+        column,
+        response(
+            column, "schemaField", Map.of(STRUCTURED_PROPERTIES_ASPECT_NAME, columnProperties)));
+    existing.add(column);
+
+    final VersionSnapshotResult result = create(server("HEAD"));
+
+    assertEquals(
+        written(result.snapshotUrn(), STRUCTURED_PROPERTIES_ASPECT_NAME).getDataList("properties"),
+        new DataList(List.of(valueAssignment(kept, "a"), valueAssignment(missing, "c"))));
+    final Urn columnCopy = UrnUtils.getUrn("urn:li:schemaField:(" + result.snapshotUrn() + ",id)");
+    assertTrue(
+        written(columnCopy, STRUCTURED_PROPERTIES_ASPECT_NAME).getDataList("properties").isEmpty());
+  }
+
+  @Test
   public void testUrnValuedStructuredPropertyValuesArePinned() {
     final Urn baseDatasets = structuredProperty("etl.baseDatasets", "urn");
     final Urn note = structuredProperty("note", "string");
@@ -1378,6 +1422,47 @@ public class VersionSnapshotManagerTest {
     assertTrue(service.snapshotAsOfTimestamp(HEAD).isEmpty());
   }
 
+  private void softDelete(Urn urn) {
+    stored
+        .computeIfAbsent(urn, k -> new HashMap<>())
+        .put(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data()));
+  }
+
+  @Test
+  public void testResolveNeverReturnsASoftDeletedUnversionedEntity() {
+    softDelete(HEAD);
+
+    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
+    assertNull(manager.resolveVersion(userContext, HEAD, "latest").entityUrn());
+  }
+
+  @Test
+  public void testResolveNeverReturnsASoftDeletedHead() {
+    final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
+    headInSet(snapshot, 1L, SERVER);
+    softDelete(HEAD);
+
+    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
+    // The snapshots stay reachable through HEAD.
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), snapshot);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshot);
+  }
+
+  @Test
+  public void testResolveLatestOfASoftDeletedSnapshotIsNotFound() {
+    addSnapshot("1", "AAAAAAAB", SERVER);
+    final Urn newest = addSnapshot("2", "AAAAAAAC", SERVER);
+    headInSet(newest, 2L, SERVER);
+    softDelete(newest);
+
+    // No fallback to HEAD or the older snapshot: the stored latest pointer is repaired elsewhere.
+    final ResolvedVersion latest = manager.resolveVersion(userContext, HEAD, "latest");
+    assertEquals(latest.label(), "2");
+    assertNull(latest.entityUrn());
+    assertNull(manager.resolveVersion(userContext, HEAD, "2").entityUrn());
+    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshotUrn("1"));
+  }
+
   @Test
   public void testResolveLatestOfSetWithoutSnapshotIsHead() {
     headInSet(HEAD, null, SERVER);
@@ -1423,47 +1508,6 @@ public class VersionSnapshotManagerTest {
     assertNotNull(results.get(0).resolved());
     assertEquals(results.get(1).errorCode(), Code.NOT_LIVE);
     assertEquals(results.get(2).resolved().entityUrn(), snapshot);
-  }
-
-  private void softDelete(Urn urn) {
-    stored
-        .computeIfAbsent(urn, k -> new HashMap<>())
-        .put(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data()));
-  }
-
-  @Test
-  public void testResolveNeverReturnsASoftDeletedUnversionedEntity() {
-    softDelete(HEAD);
-
-    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
-    assertNull(manager.resolveVersion(userContext, HEAD, "latest").entityUrn());
-  }
-
-  @Test
-  public void testResolveNeverReturnsASoftDeletedHead() {
-    final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
-    headInSet(snapshot, 1L, SERVER);
-    softDelete(HEAD);
-
-    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
-    // The snapshots stay reachable through HEAD.
-    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), snapshot);
-    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshot);
-  }
-
-  @Test
-  public void testResolveLatestOfASoftDeletedSnapshotIsNotFound() {
-    addSnapshot("1", "AAAAAAAB", SERVER);
-    final Urn newest = addSnapshot("2", "AAAAAAAC", SERVER);
-    headInSet(newest, 2L, SERVER);
-    softDelete(newest);
-
-    // No fallback to HEAD or the older snapshot: the stored latest pointer is repaired elsewhere.
-    final ResolvedVersion latest = manager.resolveVersion(userContext, HEAD, "latest");
-    assertEquals(latest.label(), "2");
-    assertNull(latest.entityUrn());
-    assertNull(manager.resolveVersion(userContext, HEAD, "2").entityUrn());
-    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshotUrn("1"));
   }
 
   @Test

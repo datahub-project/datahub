@@ -612,7 +612,10 @@ final class VersionSnapshotCreator {
     }
   }
 
-  /** Collects every URN the copies reference and plans the rewrites in one batched read. */
+  /**
+   * Drops values of soft-deleted structured properties from the copies, then collects every URN the
+   * copies reference and plans the rewrites in one batched read.
+   */
   @Nonnull
   private ReferencePinner.Plan planReferences(
       @Nonnull OperationContext primary,
@@ -623,7 +626,8 @@ final class VersionSnapshotCreator {
     final List<EntityResponse> copied = new ArrayList<>();
     copied.add(head.entity());
     copied.addAll(head.columns().values());
-    final Set<String> urnValuedProperties = StructuredPropertyReferences.urnValued(primary, copied);
+    final Set<String> urnValuedProperties =
+        StructuredPropertyReferences.dropRemovedAndFindUrnValued(primary, copied);
     final Set<String> referenced = new HashSet<>();
     collectReferences(spec, head.entity(), urnValuedProperties, referenced);
     final EntitySpec columnSpec = SnapshotColumns.spec(support);
