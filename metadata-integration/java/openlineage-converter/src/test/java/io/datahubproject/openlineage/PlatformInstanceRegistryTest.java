@@ -306,6 +306,38 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testGlueSymlinkInAnotherPartitionKeepsItsUrnWithoutAResolvingClaim() {
+    // The registry is on, but nothing claims this catalog for the sender: the URN stays the one
+    // the job emitted before the registry.
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    "arn:aws-us-gov:glue:us-gov-west-1:123456789012",
+                                    "table/sales/orders",
+                                    "TABLE"))))
+                    .build())
+            .build();
+    DatahubOpenlineageConfig config =
+        DatahubOpenlineageConfig.builder()
+            .platformInstanceRegistry(
+                registry(
+                    "arn:aws-us-gov:glue:us-gov-west-1:999999999999", new Claim("other", null)))
+            .build();
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(dataset, config).get();
+
+    assertEquals(urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)");
+  }
+
+  @Test
   public void testGlueSymlinkInAnotherPartitionKeepsItsUrnWithoutTheRegistry() {
     // Before the registry only the commercial partition's ARN was read as Glue; a job that does
     // not use the registry keeps the URNs it already emits.
@@ -540,6 +572,61 @@ public class PlatformInstanceRegistryTest {
     assertEquals(
         registry.lookup("kafka://b2.internal:9092,b3.internal:9092", "kafka"),
         Optional.of(cluster));
+  }
+
+  @Test
+  public void anEventNamingABrokerListResolvesThroughItsClaimedBrokers() {
+    // Events reach the registry through PlatformInstanceResolution, not lookup().
+    Claim cluster = new Claim("kafka_core", "PROD");
+    PlatformInstanceRegistry registry =
+        brokers(Map.of("kafka://b1.internal:9092", cluster, "kafka://b2.internal:9092", cluster));
+
+    PlatformInstanceResolution.Result result =
+        PlatformInstanceResolution.resolve(
+            registry,
+            "kafka://b1.internal:9092,b2.internal:9092",
+            "kafka",
+            null,
+            new PlatformInstanceResolution.ResolvedEnv("PROD", false),
+            "t");
+
+    assertEquals(result.platformInstance(), "kafka_core");
+  }
+
+  @Test
+  public void aBrokerListWithAConflictedBrokerDoesNotResolve() {
+    Claim cluster = new Claim("kafka_core", "PROD");
+    SnapshotPlatformInstanceRegistry claimed = brokers(Map.of("kafka://b1.internal:9092", cluster));
+    String conflictedBroker =
+        ConnectionKeys.connectionKey("kafka://b2.internal:9092", "kafka").id();
+    PlatformInstanceRegistry registry =
+        new PlatformInstanceRegistry() {
+          @Override
+          public Claim get(String platform, String connectionId) {
+            return claimed.get(platform, connectionId);
+          }
+
+          @Override
+          public String conflict(String platform, String connectionId) {
+            return connectionId.equals(conflictedBroker)
+                ? "recipes disagree on its platform instance"
+                : null;
+          }
+        };
+    String list = "kafka://b1.internal:9092,b2.internal:9092";
+
+    // Recipes disagree on b2, so the cluster's instance is not settled.
+    assertTrue(registry.lookup(list, "kafka").isEmpty());
+    assertEquals(
+        PlatformInstanceResolution.resolve(
+                registry,
+                list,
+                "kafka",
+                null,
+                new PlatformInstanceResolution.ResolvedEnv("PROD", false),
+                "t")
+            .outcome(),
+        PlatformInstanceResolution.Outcome.CONFLICTED);
   }
 
   @Test

@@ -2,6 +2,8 @@ package io.datahubproject.openlineage.registry;
 
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys.ConnectionKey;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -50,40 +52,61 @@ public interface PlatformInstanceRegistry {
   @Nonnull
   default Optional<Claim> lookup(@Nonnull String namespace, @Nullable String platform) {
     ConnectionKey key = ConnectionKeys.connectionKey(namespace, platform);
-    if (key == null) {
-      return Optional.empty();
-    }
-    Claim claim = get(key.platform(), key.id());
-    if (claim != null) {
-      return Optional.of(claim);
-    }
-    return lookupEachServer(key);
+    return key == null ? Optional.empty() : Optional.ofNullable(claimFor(key));
   }
 
   /**
-   * A server list names one cluster, but its connector may have claimed each server on its own (a
-   * Kafka source claims every broker it bootstraps from). Resolves when the servers that are
-   * claimed all carry the same claim; servers nobody claimed say nothing, and a disagreement
-   * resolves nothing.
+   * The claim a connection resolves through: its own, or for a server list, the one its claimed
+   * servers agree on. A list names one cluster, but its connector may have claimed each server on
+   * its own (a Kafka source claims every broker it bootstraps from). Servers nobody claimed say
+   * nothing; servers that disagree, or one recipes disagree on, resolve nothing.
    */
-  private Optional<Claim> lookupEachServer(ConnectionKey key) {
+  @Nullable
+  default Claim claimFor(@Nonnull ConnectionKey key) {
+    Claim claim = get(key.platform(), key.id());
+    List<String> servers = serverIds(key);
+    if (claim != null || servers.isEmpty() || conflict(key.platform(), key.id()) != null) {
+      return claim;
+    }
+    Claim agreed = null;
+    for (String server : servers) {
+      if (conflict(key.platform(), server) != null) {
+        return null;
+      }
+      Claim serverClaim = get(key.platform(), server);
+      if (serverClaim == null) {
+        continue;
+      }
+      if (agreed != null && !agreed.equals(serverClaim)) {
+        return null;
+      }
+      agreed = serverClaim;
+    }
+    return agreed;
+  }
+
+  /** Why a connection does not resolve when recipes disagree: on it, or on a server it lists. */
+  @Nullable
+  default String conflictFor(@Nonnull ConnectionKey key) {
+    String conflict = conflict(key.platform(), key.id());
+    for (String server : serverIds(key)) {
+      if (conflict != null) {
+        break;
+      }
+      conflict = conflict(key.platform(), server);
+    }
+    return conflict;
+  }
+
+  /** The connection ids of the servers a list names; empty for a single server. */
+  private static List<String> serverIds(ConnectionKey key) {
     String prefix = key.platform() + "://";
     String authority = key.namespace().substring(prefix.length());
     if (authority.indexOf(',') < 0) {
-      return Optional.empty();
+      return List.of();
     }
-    Claim agreed = null;
-    for (String server : authority.split(",")) {
-      Claim claim =
-          get(key.platform(), ConnectionKeys.connectionId(key.platform(), prefix + server));
-      if (claim == null) {
-        continue;
-      }
-      if (agreed != null && !agreed.equals(claim)) {
-        return Optional.empty();
-      }
-      agreed = claim;
-    }
-    return Optional.ofNullable(agreed);
+    return Arrays.stream(authority.split(","))
+        .map(server -> ConnectionKeys.connectionId(key.platform(), prefix + server))
+        .toList();
   }
 }

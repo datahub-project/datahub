@@ -105,9 +105,8 @@ public final class PlatformInstanceResolution {
       if (key == null || (platform != null && !key.platform().equalsIgnoreCase(platform))) {
         return Optional.empty();
       }
-      PlatformInstanceRegistry.Claim claim = registry.get(key.platform(), key.id());
-      String conflict =
-          claim == null && askConflict ? registry.conflict(key.platform(), key.id()) : null;
+      PlatformInstanceRegistry.Claim claim = registry.claimFor(key);
+      String conflict = claim == null && askConflict ? registry.conflictFor(key) : null;
       return Optional.of(new Found(key.id(), claim, conflict));
     } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds an instance; failing to read it must not fail the dataset. A
