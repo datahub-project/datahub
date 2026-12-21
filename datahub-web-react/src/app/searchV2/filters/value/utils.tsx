@@ -69,6 +69,14 @@ export const mergeFilterOptionsInAllowedValuesOrder = (
     return [...orderedFromDefinition, ...remainingOptions];
 };
 
+/**
+ * The sub-type options that belong to one entity type. A sub-type's value is its type, the delimiter,
+ * then the sub-type, so the type has to match as a whole: ML_MODEL must not pick up the sub-types of
+ * ML_MODEL_GROUP.
+ */
+export const getSubTypeOptionsOfType = (typeValue: string, options: FilterValueOption[]) =>
+    options.filter((option) => option.value.startsWith(`${typeValue}${FILTER_DELIMITER}`));
+
 export const mapFilterCountsToZero = (options: FilterValueOption[]) => {
     return options.map((option) => {
         return {

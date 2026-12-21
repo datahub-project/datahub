@@ -7,6 +7,7 @@ import { FilterField, FilterValue, FilterValueOption } from '@app/searchV2/filte
 import { OptionList } from '@app/searchV2/filters/value/styledComponents';
 import {
     deduplicateOptions,
+    getSubTypeOptionsOfType,
     useFilterOptionsBySearchQuery,
     useLoadAggregationOptions,
 } from '@app/searchV2/filters/value/utils';
@@ -61,12 +62,10 @@ export default function EntityTypeMenu({
         .filter((option) => !option.value.includes(FILTER_DELIMITER))
         .map((option) => {
             const nestedOptions = includeSubTypes
-                ? aggOptions
-                      .filter(
-                          (aggOption) =>
-                              aggOption.value.includes(FILTER_DELIMITER) && aggOption.value.includes(option.value),
-                      )
-                      .map((aggOption) => ({ field: ENTITY_SUB_TYPE_FILTER_NAME, ...aggOption }))
+                ? getSubTypeOptionsOfType(option.value, aggOptions).map((aggOption) => ({
+                      field: ENTITY_SUB_TYPE_FILTER_NAME,
+                      ...aggOption,
+                  }))
                 : undefined;
             return mapFilterOption({
                 filterOption: {

@@ -5,6 +5,7 @@ import {
     deduplicateOptions,
     getDefaultFieldOperatorType,
     getEntityTypeFilterValueDisplayName,
+    getSubTypeOptionsOfType,
     mapFilterCountsToZero,
     mergeFilterOptionsInAllowedValuesOrder,
     useLoadAggregationOptions,
@@ -585,5 +586,30 @@ describe('getDefaultFieldOperatorType', () => {
         expect(getDefaultFieldOperatorType(domainsField)).toBe(FilterOperatorType.WITHIN);
         expect(getDefaultFieldOperatorType(containerField)).toBe(FilterOperatorType.WITHIN);
         expect(getDefaultFieldOperatorType(parentDocumentField)).toBe(FilterOperatorType.WITHIN);
+    });
+});
+
+describe('getSubTypeOptionsOfType', () => {
+    const subType = (type: string, name: string): FilterValueOption => ({
+        value: `${type}${FILTER_DELIMITER}${name}`,
+        count: 1,
+    });
+    const options = [
+        { value: 'ML_MODEL', count: 3 },
+        subType('ML_MODEL', 'Classifier'),
+        subType('ML_MODEL_GROUP', 'Registry'),
+        subType('DATASET', 'Table'),
+    ];
+
+    it("returns a type's own sub-types", () => {
+        expect(getSubTypeOptionsOfType('DATASET', options)).toEqual([subType('DATASET', 'Table')]);
+    });
+
+    it('leaves out the sub-types of a type whose name only starts the same way', () => {
+        expect(getSubTypeOptionsOfType('ML_MODEL', options)).toEqual([subType('ML_MODEL', 'Classifier')]);
+    });
+
+    it('returns nothing for a type without sub-types', () => {
+        expect(getSubTypeOptionsOfType('DASHBOARD', options)).toEqual([]);
     });
 });
