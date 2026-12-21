@@ -814,7 +814,7 @@ One exception applies whatever `include_pipelines` says: when an AutoML job conf
 
 **Action:** none. Expect new links on pipeline task runs and model versions. Read the model links of a task run from its lineage, not from the "used by" list of a model version or model group.
 
-### Vertex AI experiment runs link to model versions ([#PR_B](https://github.com/datahub-project/datahub/pull/PR_B))
+### Vertex AI experiment runs link to model versions ([#22383](https://github.com/datahub-project/datahub/pull/22383))
 
 This applies only when `include_experiments` is on (the default). The model links also need the models of the project to be ingested.
 
