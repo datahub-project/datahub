@@ -2082,6 +2082,43 @@ def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
     ] == ["Glue table parameter uses a reserved key"]
 
 
+def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
+    # Without the drop, these parameters alone would make an ordinary table look like a shared copy.
+    databases_response = copy.deepcopy(get_databases_response_with_resource_link)
+    database = databases_response["DatabaseList"][0]
+    del database["TargetDatabase"]
+    database["Name"] = "test-database"
+    database["CatalogId"] = "432143214321"
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["Parameters"] = {
+        "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,other.table,PROD)",
+        "shared_copy_origin_table": "orders",
+        "classification": "parquet",
+    }
+    source, _, wus = _ingest_database_resource_link(
+        {}, tables_response, databases_response
+    )
+
+    table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    custom_properties = _aspect_of(
+        wus, table_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert not any(key.startswith("shared_copy_origin_") for key in custom_properties)
+    assert custom_properties["classification"] == "parquet"
+    assert (
+        "Shared Copy" not in _aspect_of(wus, table_urn, models.SubTypesClass).typeNames
+    )
+    assert source.report.num_tables_with_reserved_parameters == 1
+    assert [
+        w.title
+        for w in source.report.warnings
+        if w.title == "Glue table parameter uses a reserved key"
+    ] == ["Glue table parameter uses a reserved key"]
+
+
 def test_resource_link_with_unmapped_owner_omits_target_urn() -> None:
     # The owner resolves to the link's own URN, so pointing at it would be a self-link; the raw
     # identifiers still say which catalog the table is shared from.

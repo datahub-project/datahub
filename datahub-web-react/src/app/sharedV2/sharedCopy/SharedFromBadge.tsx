@@ -58,7 +58,11 @@ function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
             {origin.account && (
                 <SecondaryText>{t('sharedCopy.sourceAccount', { account: origin.account })}</SecondaryText>
             )}
-            {!origin.urn && <SecondaryText>{t('sharedCopy.originNotLinked')}</SecondaryText>}
+            {!origin.urn && (
+                <SecondaryText data-testid="shared-copy-origin-not-linked">
+                    {t('sharedCopy.originNotLinked')}
+                </SecondaryText>
+            )}
         </OriginDetails>
     );
 }

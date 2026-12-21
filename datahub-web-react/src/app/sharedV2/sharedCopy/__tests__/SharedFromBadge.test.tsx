@@ -29,7 +29,7 @@ function renderBadge(
 
 describe('SharedFromBadge', () => {
     it('shows the origin, linked, and its account on hover', async () => {
-        const { getByTestId, findByTestId, getAllByRole } = renderBadge(
+        const { getByTestId, findByTestId, getAllByRole, queryByTestId } = renderBadge(
             properties({
                 shared_copy_origin_urn: ORIGIN_URN,
                 shared_copy_origin_account: '111122223333',
@@ -52,6 +52,7 @@ describe('SharedFromBadge', () => {
         const links = getAllByRole('link');
         expect(links).toHaveLength(1);
         expect(details).toContainElement(links[0]);
+        expect(queryByTestId('shared-copy-origin-not-linked')).toBeNull();
     });
 
     it('names the origin without a link when its URN is unresolved', async () => {
@@ -64,6 +65,7 @@ describe('SharedFromBadge', () => {
 
         expect(details).toHaveTextContent('orders');
         expect(details.querySelector('a')).toBeNull();
+        expect(details).toContainElement(getByTestId('shared-copy-origin-not-linked'));
     });
 
     it('names the origin by its account when the table name is missing', async () => {
