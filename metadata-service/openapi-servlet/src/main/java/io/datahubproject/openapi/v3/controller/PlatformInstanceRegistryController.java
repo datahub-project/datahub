@@ -95,7 +95,7 @@ public class PlatformInstanceRegistryController {
                 PlatformInstanceSnapshots.toConflicted(visible.claims(), null),
                 visible.complete());
     String etag = "\"" + snapshot.getVersion() + "\"";
-    if (etag.equals(ifNoneMatch)) {
+    if (matchesAny(ifNoneMatch, etag)) {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
     }
     return ResponseEntity.ok().eTag(etag).body(snapshot);
@@ -294,6 +294,23 @@ public class PlatformInstanceRegistryController {
         authorizationChain,
         authentication,
         true);
+  }
+
+  /**
+   * If-None-Match compares weakly and may list several tags: a compressing proxy turns {@code "v"}
+   * into {@code W/"v"}, which an exact match would answer with the full snapshot every time.
+   */
+  static boolean matchesAny(@Nullable String ifNoneMatch, @Nonnull String etag) {
+    if (ifNoneMatch == null) {
+      return false;
+    }
+    for (String sent : ifNoneMatch.split(",")) {
+      String tag = sent.trim();
+      if (tag.equals("*") || (tag.startsWith("W/") ? tag.substring(2) : tag).equals(etag)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Nullable

@@ -290,6 +290,34 @@ public class PlatformInstanceRegistryControllerTest {
   }
 
   @Test
+  public void testAWeakOrListedETagStillGetsNotModified() {
+    PlatformInstanceRegistryController controller =
+        controller(
+            TestOperationContexts.TEST_SYSTEM_AUTH.getActor().getId(),
+            resource -> false,
+            new ArrayList<>(),
+            Set.of(),
+            CLAIM_A,
+            CLAIM_B);
+    AuthorizerChain chain =
+        (AuthorizerChain) ReflectionTestUtils.getField(controller, "authorizationChain");
+    when(chain.isDefaultAuthorizerEnabled()).thenReturn(true);
+    String etag =
+        controller.getSnapshot(new MockHttpServletRequest(), null, null).getHeaders().getETag();
+
+    // A compressing proxy weakens the tag it passes on, and a client may send several.
+    for (String sent : List.of("W/" + etag, "\"other\", " + etag, "*")) {
+      assertEquals(
+          controller.getSnapshot(new MockHttpServletRequest(), null, sent).getStatusCode(),
+          HttpStatus.NOT_MODIFIED,
+          sent);
+    }
+    assertEquals(
+        controller.getSnapshot(new MockHttpServletRequest(), null, "\"other\"").getStatusCode(),
+        HttpStatus.OK);
+  }
+
+  @Test
   public void testOnlyAGrantOnEveryConnectionCoversEveryConnection() {
     DataHubPolicyInfo owners = readPolicy(null);
     owners.setActors(new DataHubActorFilter().setResourceOwners(true));
