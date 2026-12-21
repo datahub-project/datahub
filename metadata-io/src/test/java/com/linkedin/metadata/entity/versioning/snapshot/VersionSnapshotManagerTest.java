@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
@@ -29,6 +30,7 @@ import com.datahub.authentication.ActorType;
 import com.datahub.authentication.Authentication;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
@@ -1423,6 +1425,47 @@ public class VersionSnapshotManagerTest {
     assertEquals(results.get(2).resolved().entityUrn(), snapshot);
   }
 
+  private void softDelete(Urn urn) {
+    stored
+        .computeIfAbsent(urn, k -> new HashMap<>())
+        .put(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data()));
+  }
+
+  @Test
+  public void testResolveNeverReturnsASoftDeletedUnversionedEntity() {
+    softDelete(HEAD);
+
+    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
+    assertNull(manager.resolveVersion(userContext, HEAD, "latest").entityUrn());
+  }
+
+  @Test
+  public void testResolveNeverReturnsASoftDeletedHead() {
+    final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
+    headInSet(snapshot, 1L, SERVER);
+    softDelete(HEAD);
+
+    assertNull(manager.resolveVersion(userContext, HEAD, "HEAD").entityUrn());
+    // The snapshots stay reachable through HEAD.
+    assertEquals(manager.resolveVersion(userContext, HEAD, "latest").entityUrn(), snapshot);
+    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshot);
+  }
+
+  @Test
+  public void testResolveLatestOfASoftDeletedSnapshotIsNotFound() {
+    addSnapshot("1", "AAAAAAAB", SERVER);
+    final Urn newest = addSnapshot("2", "AAAAAAAC", SERVER);
+    headInSet(newest, 2L, SERVER);
+    softDelete(newest);
+
+    // No fallback to HEAD or the older snapshot: the stored latest pointer is repaired elsewhere.
+    final ResolvedVersion latest = manager.resolveVersion(userContext, HEAD, "latest");
+    assertEquals(latest.label(), "2");
+    assertNull(latest.entityUrn());
+    assertNull(manager.resolveVersion(userContext, HEAD, "2").entityUrn());
+    assertEquals(manager.resolveVersion(userContext, HEAD, "1").entityUrn(), snapshotUrn("1"));
+  }
+
   @Test
   public void testBatchResolveOfMixedTypesReadsEachType() {
     final Urn column = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",id)");
@@ -1532,11 +1575,11 @@ public class VersionSnapshotManagerTest {
       final Object actual = result.errorCode() != null ? result.errorCode() : result.resolved();
       assertEquals(actual, expected.get(i), "item " + i + " " + items.get(i));
     }
-    // Key and versionProperties (one read per entity type: datasets and columns), existence, sets,
+    // Key, versionProperties and status (one read per entity type: datasets and columns), sets,
     // then the versions compared against.
     verify(aspectRetriever, times(2))
         .getLatestSystemAspects(any(OperationFingerprint.class), any());
-    verify(aspectRetriever, times(1)).entityExists(any(OperationFingerprint.class), anySet());
+    verify(aspectRetriever, never()).entityExists(any(OperationFingerprint.class), anySet());
     verify(aspectRetriever, times(2))
         .getLatestAspectObjects(any(OperationFingerprint.class), anySet(), anySet());
     verify(aspectRetriever, never())

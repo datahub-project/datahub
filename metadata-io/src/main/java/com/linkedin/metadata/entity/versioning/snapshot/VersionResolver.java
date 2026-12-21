@@ -1,12 +1,16 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_LABEL_FIELD_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_FIELD_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.DataMap;
+import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.versioning.BatchResolveItem;
@@ -28,17 +32,24 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
  * Resolves entities at versions (HEAD, latest or a label), many at a time. Primary storage is read
- * in at most four calls whatever the number of items: the live entities' key and versionProperties,
- * the existence of unversioned ones, the version sets, then the versions to compare against (latest
- * members and labelled snapshot candidates). Only a label in an append-only set needs a search per
- * item; it runs as the caller, so the caller's view restrictions apply.
+ * in at most three calls whatever the number of items (the first one per entity type): the live
+ * entities' key, versionProperties and status, the version sets, then the versionProperties and
+ * status of the versions to compare against (latest members and labelled snapshot candidates). Only
+ * a label in an append-only set needs a search per item; it runs as the caller, so the caller's
+ * view restrictions apply.
+ *
+ * <p>A version never resolves to a soft-deleted entity (status.removed): it resolves as not found.
+ * There is no fallback: when the latest snapshot is soft-deleted, latest is not found until the
+ * set's stored latest pointer is moved, which is not done here.
  */
 final class VersionResolver {
 
@@ -84,6 +95,7 @@ final class VersionResolver {
     @Nullable VersionSetProperties set;
     boolean inSnapshotSet;
     @Nullable Urn toCompare;
+    private final Set<Urn> removed = new HashSet<>();
     @Nullable private ResolvedVersion resolved;
     @Nullable private VersionSnapshotException failure;
 
@@ -100,8 +112,14 @@ final class VersionResolver {
       return resolved == null && failure == null;
     }
 
+    void markRemoved(@Nonnull Urn urn) {
+      removed.add(urn);
+    }
+
+    /** Settles on {@code entityUrn}, or on not found when that entity is soft-deleted. */
     void settle(@Nullable String label, @Nullable Urn entityUrn) {
-      resolved = new ResolvedVersion(item.liveUrn(), label, entityUrn);
+      final boolean softDeleted = entityUrn != null && removed.contains(entityUrn);
+      resolved = new ResolvedVersion(item.liveUrn(), label, softDeleted ? null : entityUrn);
     }
 
     void fail(@Nonnull VersionSnapshotException e) {
@@ -169,7 +187,7 @@ final class VersionResolver {
     final OperationContext primary = support.primary();
     final List<Resolve> resolves = items.stream().map(this::start).toList();
     readLiveEntities(primary, open(resolves));
-    resolveUnversioned(primary, open(resolves));
+    resolveUnversioned(open(resolves));
     readSetsAndPlan(callerContext, primary, open(resolves));
     compareVersions(primary, open(resolves));
     return resolves;
@@ -192,10 +210,10 @@ final class VersionResolver {
   }
 
   /**
-   * Read 1 (one read per entity type): the key of every live entity, with its versionProperties
-   * when the type is versioned. A missing key means the entity doesn't exist; a key with the
-   * snapshot marker is NOT_LIVE. Every type's key is read: a snapshot's column copies are
-   * schemaField entities, which carry the marker but have no versionProperties.
+   * Read 1 (one read per entity type): the key and status of every live entity, with its
+   * versionProperties when the type is versioned. A missing key means the entity doesn't exist; a
+   * key with the snapshot marker is NOT_LIVE. Every type's key is read: a snapshot's column copies
+   * are schemaField entities, which carry the marker but have no versionProperties.
    */
   private void readLiveEntities(@Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
     if (open.isEmpty()) {
@@ -219,15 +237,25 @@ final class VersionResolver {
 
   @Nonnull
   private static Set<String> aspectsToRead(@Nonnull EntitySpec spec) {
-    return spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME)
-        ? Set.of(spec.getKeyAspectName(), VERSION_PROPERTIES_ASPECT_NAME)
-        : Set.of(spec.getKeyAspectName());
+    final Set<String> names = new HashSet<>();
+    names.add(spec.getKeyAspectName());
+    if (spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME)) {
+      names.add(VERSION_PROPERTIES_ASPECT_NAME);
+    }
+    if (spec.hasAspect(STATUS_ASPECT_NAME)) {
+      names.add(STATUS_ASPECT_NAME);
+    }
+    return names;
   }
 
   private static void applyLiveEntity(
       @Nonnull Resolve resolve, @Nonnull Map<String, SystemAspect> aspects) {
     final SystemAspect key = aspects.get(resolve.spec.getKeyAspectName());
     final SystemAspect vpAspect = aspects.get(VERSION_PROPERTIES_ASPECT_NAME);
+    final SystemAspect status = aspects.get(STATUS_ASPECT_NAME);
+    if (status != null && isRemoved(status.getRecordTemplate().data())) {
+      resolve.markRemoved(resolve.liveUrn());
+    }
     if (key == null) {
       resolve.settle(null, null);
     } else if (VersionSnapshotSupport.isSnapshotKey(key)) {
@@ -239,29 +267,22 @@ final class VersionResolver {
     }
   }
 
-  /**
-   * Read 2: entities with no versions (an unversioned type, or no versionProperties). HEAD and
-   * latest are the entity itself, when it exists and is not soft-deleted.
-   */
-  private static void resolveUnversioned(
-      @Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
-    final List<Resolve> unversioned = open.stream().filter(r -> r.properties == null).toList();
-    if (unversioned.isEmpty()) {
-      return;
-    }
-    final Set<Urn> urns = new HashSet<>();
-    unversioned.forEach(r -> urns.add(r.liveUrn()));
-    final Map<Urn, Boolean> exists = primary.getAspectRetriever().entityExists(primary, urns);
-    for (Resolve resolve : unversioned) {
-      final boolean itself =
-          Boolean.TRUE.equals(exists.get(resolve.liveUrn()))
-              && resolve.requested != Requested.LABEL;
-      resolve.settle(null, itself ? resolve.liveUrn() : null);
-    }
+  private static boolean isRemoved(@Nonnull DataMap statusData) {
+    return Boolean.TRUE.equals(new Status(statusData).isRemoved());
   }
 
   /**
-   * Read 3: the version sets, then what each item still has to compare against. A HEAD-labelled
+   * Entities with no versions (an unversioned type, or no versionProperties), needing no further
+   * read: read 1 found their key. HEAD and latest are the entity itself unless it is soft-deleted.
+   */
+  private static void resolveUnversioned(@Nonnull List<Resolve> open) {
+    open.stream()
+        .filter(r -> r.properties == null)
+        .forEach(r -> r.settle(null, r.requested == Requested.LABEL ? null : r.liveUrn()));
+  }
+
+  /**
+   * Read 2: the version sets, then what each item still has to compare against. A HEAD-labelled
    * entity always needs its set to tell HEAD of a snapshot set from an ordinary version; a member
    * of an append-only set needs it only for latest.
    */
@@ -401,19 +422,31 @@ final class VersionResolver {
   }
 
   /**
-   * Read 4: versionProperties of the latest members and labelled candidates, then each item's
-   * answer from them.
+   * Read 3: versionProperties and status of the latest members and labelled candidates, then each
+   * item's answer from them. A soft-deleted candidate is not found; HEAD is not used in its place.
    */
   private static void compareVersions(
       @Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
-    final Map<Urn, VersionProperties> versions =
-        VersionSnapshotSupport.readAspects(
-            primary,
-            open.stream().map(r -> r.toCompare).toList(),
-            VERSION_PROPERTIES_ASPECT_NAME,
-            VersionProperties::new);
+    final Set<Urn> candidates =
+        open.stream().map(r -> r.toCompare).filter(Objects::nonNull).collect(Collectors.toSet());
+    final Map<Urn, Map<String, Aspect>> read =
+        candidates.isEmpty()
+            ? Map.of()
+            : primary
+                .getAspectRetriever()
+                .getLatestAspectObjects(
+                    primary,
+                    candidates,
+                    Set.of(VERSION_PROPERTIES_ASPECT_NAME, STATUS_ASPECT_NAME));
     for (Resolve resolve : open) {
-      final VersionProperties compared = versions.get(resolve.toCompare);
+      final Map<String, Aspect> aspects = read.getOrDefault(resolve.toCompare, Map.of());
+      final Aspect status = aspects.get(STATUS_ASPECT_NAME);
+      if (status != null && isRemoved(status.data())) {
+        resolve.markRemoved(resolve.toCompare);
+      }
+      final Aspect vpAspect = aspects.get(VERSION_PROPERTIES_ASPECT_NAME);
+      final VersionProperties compared =
+          vpAspect == null ? null : new VersionProperties(vpAspect.data());
       if (resolve.inSnapshotSet) {
         settleInSnapshotSet(resolve, compared);
       } else {
