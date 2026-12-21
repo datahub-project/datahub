@@ -204,14 +204,7 @@ class SqlQueriesSource(Source):
                 report=self.report.schema_resolver_report,
             )
         else:
-            # Never calls DataHub, but follows the run's resolver version.
-            self.schema_resolver = make_schema_resolver(
-                platform=self.config.platform,
-                platform_instance=self.config.platform_instance,
-                env=self.config.env,
-                graph=self.graph,
-                attach_graph=False,
-            )
+            self.schema_resolver = None
 
         self.aggregator = SqlParsingAggregator(
             platform=self.config.platform,
