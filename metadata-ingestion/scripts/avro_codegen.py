@@ -367,7 +367,7 @@ EntityTypeName = Literal[
 
 
 _MCE_CLASS_DEPRECATION_MESSAGE = (
-    "MetadataChangeEventClass is deprecated and will be removed in a future release. "
+    "MetadataChangeEventClass is deprecated and will be removed no earlier than June 2027. "
     "Use MetadataChangeProposalWrapper instead."
 )
 

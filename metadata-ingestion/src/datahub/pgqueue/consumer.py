@@ -272,7 +272,7 @@ def poll_mcp_messages(
 @deprecated(
     (
         'Reading MetadataChangeEvents from pgQueue (poll_mce_messages or the "mce" payload '
-        "kind) is deprecated and will be removed in a future release. "
+        "kind) is deprecated and will be removed no earlier than June 2027. "
         'Use the "mcp" payload kind and poll_mcp_messages instead.'
     ),
     category=None,

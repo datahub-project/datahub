@@ -16,7 +16,7 @@ from datahub.metadata.schema_classes import (
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
 )
-from datahub.utilities.deprecation import deprecation_message, warn_deprecated
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 from datahub.utilities.urns.urn import Urn, guess_entity_type
 
 log = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ class HandleEndOfStreamTransformer:
 # so the runtime warning is raised by __init_subclass__ instead.
 @deprecated(
     (
-        "LegacyMCETransformer is deprecated and will be removed in a future release. "
+        "LegacyMCETransformer is deprecated and will be removed no earlier than June 2027. "
         "Use SingleAspectTransformer or MultipleAspectTransformer instead."
     ),
     category=None,
@@ -53,7 +53,7 @@ class LegacyMCETransformer(
 ):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        warn_deprecated(deprecation_message(LegacyMCETransformer))
+        warn_deprecated_once(deprecation_message(LegacyMCETransformer))
 
     @abstractmethod
     def transform_one(self, mce: MetadataChangeEventClass) -> MetadataChangeEventClass:

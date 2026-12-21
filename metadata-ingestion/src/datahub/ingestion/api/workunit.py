@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 _MCE_WORKUNIT_DEPRECATION_MESSAGE = (
     "Building a MetadataWorkUnit from a MetadataChangeEvent (MetadataWorkUnit(mce=...), "
     "MetadataWorkUnit.from_metadata or auto_workunit) is deprecated and will be removed "
-    "in a future release. Use MetadataChangeProposalWrapper(...).as_workunit() instead."
+    "no earlier than June 2027. Use MetadataChangeProposalWrapper(...).as_workunit() instead."
 )
 
 T_Aspect = TypeVar("T_Aspect", bound=_Aspect)

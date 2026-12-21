@@ -450,7 +450,7 @@ def validate_ownership_type(ownership_type: str) -> Tuple[str, Optional[str]]:
 
 
 @deprecated(
-    "make_lineage_mce is deprecated and will be removed in a future release. Use "
+    "make_lineage_mce is deprecated and will be removed no earlier than June 2027. Use "
     "MetadataChangeProposalWrapper(entityUrn=downstream_urn, aspect=UpstreamLineageClass(...)) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -556,7 +556,7 @@ def _set_aspect(
 
 
 @deprecated(
-    "can_add_aspect_to_snapshot is deprecated and will be removed in a future release. "
+    "can_add_aspect_to_snapshot is deprecated and will be removed no earlier than June 2027. "
     "Use datahub.emitter.mcp_builder.entity_supports_aspect(entity_type, aspect_type) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -568,7 +568,7 @@ def can_add_aspect_to_snapshot(
 
 
 @deprecated(
-    "can_add_aspect is deprecated and will be removed in a future release. "
+    "can_add_aspect is deprecated and will be removed no earlier than June 2027. "
     "Use datahub.emitter.mcp_builder.entity_supports_aspect(entity_type, aspect_type) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -578,7 +578,7 @@ def can_add_aspect(mce: MetadataChangeEventClass, AspectType: Type[Aspect]) -> b
 
 
 @deprecated(
-    "assert_can_add_aspect is deprecated and will be removed in a future release. "
+    "assert_can_add_aspect is deprecated and will be removed no earlier than June 2027. "
     "Use datahub.emitter.mcp_builder.entity_supports_aspect(entity_type, aspect_type) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -590,7 +590,7 @@ def assert_can_add_aspect(
 
 
 @deprecated(
-    "get_aspect_if_available is deprecated and will be removed in a future release. "
+    "get_aspect_if_available is deprecated and will be removed no earlier than June 2027. "
     "Use MetadataChangeProposalWrapper(entityUrn=..., aspect=...) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -602,7 +602,7 @@ def get_aspect_if_available(
 
 
 @deprecated(
-    "remove_aspect_if_available is deprecated and will be removed in a future release. "
+    "remove_aspect_if_available is deprecated and will be removed no earlier than June 2027. "
     "Use MetadataChangeProposalWrapper(entityUrn=..., aspect=...) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -614,7 +614,7 @@ def remove_aspect_if_available(
 
 
 @deprecated(
-    "get_or_add_aspect is deprecated and will be removed in a future release. "
+    "get_or_add_aspect is deprecated and will be removed no earlier than June 2027. "
     "Use MetadataChangeProposalWrapper(entityUrn=..., aspect=...) instead.",
     category=DataHubDeprecationWarning,
 )
@@ -673,7 +673,7 @@ def make_glossary_terms_aspect_from_urn_list(term_urns: List[str]) -> GlossaryTe
 
 
 @deprecated(
-    "set_aspect is deprecated and will be removed in a future release. "
+    "set_aspect is deprecated and will be removed no earlier than June 2027. "
     "Use MetadataChangeProposalWrapper(entityUrn=..., aspect=...) instead.",
     category=DataHubDeprecationWarning,
 )

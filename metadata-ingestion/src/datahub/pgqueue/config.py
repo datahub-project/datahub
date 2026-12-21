@@ -17,14 +17,14 @@ from datahub.emitter.kafka_emitter import (
     MCP_KEY,
 )
 from datahub.pgqueue.sql import validate_pg_identifier
-from datahub.utilities.deprecation import warn_deprecated
+from datahub.utilities.deprecation import warn_deprecated_once
 from datahub.utilities.str_enum import StrEnum
 
 PayloadRouteKind = Literal["mcp", "mce", "mcl", "pe"]
 
 _MCE_PAYLOAD_KIND_DEPRECATION_MESSAGE = (
     'The "mce" payload kind in PgQueueConsumerConfig.payload_kind_by_route_key is deprecated '
-    'and will be removed in a future release. Use the "mcp" payload kind instead.'
+    'and will be removed no earlier than June 2027. Use the "mcp" payload kind instead.'
 )
 
 
@@ -337,7 +337,7 @@ class PgQueueConsumerConfig(ConfigModel):
         cls, v: Dict[str, PayloadRouteKind]
     ) -> Dict[str, PayloadRouteKind]:
         if "mce" in v.values():
-            warn_deprecated(_MCE_PAYLOAD_KIND_DEPRECATION_MESSAGE)
+            warn_deprecated_once(_MCE_PAYLOAD_KIND_DEPRECATION_MESSAGE)
         return v
 
     @model_validator(mode="after")

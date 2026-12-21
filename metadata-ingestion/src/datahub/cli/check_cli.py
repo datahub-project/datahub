@@ -50,7 +50,7 @@ def check() -> None:
     default=False,
     is_flag=True,
     help="MCEs are always converted into MCPs.",
-    deprecated="It has no effect and will be removed in a future release.",
+    deprecated="It has no effect and will be removed no earlier than June 2027.",
 )
 def metadata_file(json_file: str, rewrite: bool, unpack_mces: bool) -> None:
     """Check the schema of a metadata (MCE or MCP) JSON file."""

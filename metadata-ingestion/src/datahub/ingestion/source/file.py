@@ -62,18 +62,18 @@ from datahub.utilities.deprecation import (
     called_from_datahub,
     deprecation_message,
     log_deprecation_once,
-    warn_deprecated,
+    warn_deprecated_once,
 )
 
 logger = logging.getLogger(__name__)
 
 _ITERATE_GENERIC_FILE_MCE_DEPRECATION_MESSAGE = (
     "Reading MetadataChangeEvents with GenericFileSource.iterate_generic_file is deprecated "
-    "and will be removed in a future release. Use a file of MCPs instead."
+    "and will be removed no earlier than June 2027. Use a file of MCPs instead."
 )
 _READ_MCE_FILE_DEPRECATION_MESSAGE = (
     "Reading MetadataChangeEvents with read_metadata_file is deprecated and will be removed "
-    "in a future release. Use a file of MCPs instead."
+    "no earlier than June 2027. Use a file of MCPs instead."
 )
 
 
@@ -289,7 +289,7 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
                         self.report.warning(
                             title="MetadataChangeEvents are deprecated",
                             message="The file contains MetadataChangeEvents. They are converted to MCPs; "
-                            "reading MetadataChangeEvents will be removed in a future release. "
+                            "reading MetadataChangeEvents will be removed no earlier than June 2027. "
                             "Rewrite the file as MCPs.",
                             context=f.path,
                         )
@@ -388,8 +388,8 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
 
     @deprecated(
         (
-            "GenericFileSource.iterate_mce_file is deprecated and will be removed in a future "
-            "release. Use read_metadata_file on a file of MCPs instead."
+            "GenericFileSource.iterate_mce_file is deprecated and will be removed no earlier than "
+            "June 2027. Use read_metadata_file on a file of MCPs instead."
         ),
         category=DataHubDeprecationWarning,
     )
@@ -440,7 +440,7 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
                 and not called_from_datahub()
             ):
                 warned = True
-                warn_deprecated(_ITERATE_GENERIC_FILE_MCE_DEPRECATION_MESSAGE)
+                warn_deprecated_once(_ITERATE_GENERIC_FILE_MCE_DEPRECATION_MESSAGE)
             yield i, item
 
     @staticmethod
@@ -547,13 +547,12 @@ def read_metadata_file(
         MetadataChangeProposalWrapper,
     ]
 ]:
-    """Read a metadata file; each MetadataChangeEvent with aspects is read as one MCP per aspect."""
+    # This simplified version of the FileSource can be used for testing purposes.
     # Decided here, not in the generator: a generator only sees the frame that iterates it.
-    warn_on_mce = not called_from_datahub()
-    return _read_metadata_file_as_mcps(file, warn_on_mce)
+    return _read_metadata_file(file, warn_on_mce=not called_from_datahub())
 
 
-def _read_metadata_file_as_mcps(
+def _read_metadata_file(
     file: pathlib.Path, warn_on_mce: bool
 ) -> Iterator[
     Union[
@@ -562,45 +561,12 @@ def _read_metadata_file_as_mcps(
         MetadataChangeProposalWrapper,
     ]
 ]:
-    for item in _read_metadata_file_raw(file):
-        if isinstance(item, MetadataChangeEvent):
-            if warn_on_mce:
-                warn_on_mce = False
-                warn_deprecated(_READ_MCE_FILE_DEPRECATION_MESSAGE)
-            yield from _mce_as_mcps(item)
-        else:
-            yield item
-
-
-def _mce_as_mcps(
-    mce: MetadataChangeEvent,
-) -> List[Union[MetadataChangeEvent, MetadataChangeProposalWrapper]]:
-    """Return the MCE's MCPs, or the MCE itself when it has no aspects or cannot be converted."""
-    try:
-        mcps = list(mcps_from_mce(mce))
-    except Exception as e:
-        # Kept as it is so one bad record does not fail the whole file.
-        logger.warning(
-            f"Could not convert the MetadataChangeEvent for {mce.proposedSnapshot.urn} "
-            f"to MCPs; keeping it as it is: {e}"
-        )
-        return [mce]
-    # An MCE without aspects has no MCPs; keep it so it is not silently lost.
-    return [*mcps] if mcps else [mce]
-
-
-def _read_metadata_file_raw(
-    file: pathlib.Path,
-) -> Iterator[
-    Union[
-        MetadataChangeEvent,
-        MetadataChangeProposal,
-        MetadataChangeProposalWrapper,
-    ]
-]:
-    """Read a metadata file as written, MetadataChangeEvents included (for golden-file checks)."""
     with file.open("r") as f:
         for obj in json.load(f):
             item = from_obj_for_file(obj)
-            if item:
-                yield item
+            if not item:
+                continue
+            if warn_on_mce and isinstance(item, MetadataChangeEvent):
+                warn_on_mce = False
+                warn_deprecated_once(_READ_MCE_FILE_DEPRECATION_MESSAGE)
+            yield item

@@ -141,7 +141,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 # the caller.
 @deprecated(
     (
-        "SqlWorkUnit is deprecated and will be removed in a future release. "
+        "SqlWorkUnit is deprecated and will be removed no earlier than June 2027. "
         "Use MetadataWorkUnit instead."
     ),
     category=None,

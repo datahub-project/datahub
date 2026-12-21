@@ -37,7 +37,6 @@ from datahub.cli.check_cli import check
 from datahub.configuration.common import ConfigurationWarning
 from datahub.emitter.composite_emitter import CompositeEmitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.emitter.rest_emitter import DataHubRestEmitter, EmitMode
 from datahub.emitter.synchronized_file_emitter import SynchronizedFileEmitter
 from datahub.errors import DataHubDeprecationWarning
@@ -89,11 +88,11 @@ from datahub.metadata.schema_classes import (
     GlobalTagsClass,
     MetadataChangeEventClass,
     StatusClass,
-    SystemMetadataClass,
 )
 from datahub.pgqueue.config import PgQueueConnectionConfig, PgQueueConsumerConfig
 from datahub.pgqueue.consumer import DatahubPgQueueConsumer, poll_mce_messages
 from datahub.testing import mce_helpers
+from datahub.utilities.dedup_list import deduplicate_list
 from datahub.utilities.deprecation import (
     deprecation_message,
     log_deprecation_once,
@@ -440,7 +439,7 @@ MCE_CALLS: List[Any] = [
         lambda p: list(read_metadata_file(_mce_file(p))), id="read_metadata_file"
     ),
     pytest.param(
-        lambda p: write_metadata_file(p / "out.json", read_metadata_file(_mce_file(p))),
+        lambda p: deduplicate_list(read_metadata_file(_mce_file(p)), key=id),
         id="read_metadata_file-iterated-by-datahub",
     ),
     pytest.param(
@@ -801,42 +800,6 @@ def test_unpack_mces_cli_flag_warns(tmp_path: pathlib.Path) -> None:
     assert "deprecated" not in output
 
 
-def test_converting_paths_write_the_mcps_of_the_mce(tmp_path: pathlib.Path) -> None:
-    expected = _objs(mcps_from_mce(_mce()))
-
-    with pytest.warns(DataHubDeprecationWarning):
-        assert _objs(read_metadata_file(_mce_file(tmp_path))) == expected * 2
-
-    sync_file = tmp_path / "sync.json"
-    SynchronizedFileEmitter(str(sync_file)).emit(_mce())
-    written = [
-        m.to_obj(simplified_structure=True) for m in [*mcps_from_mce(_mce()), _mcp()]
-    ]
-    assert json.loads(sync_file.read_text()) == json.loads(json.dumps(written[:-1]))
-
-    # MCEs already in the file are rewritten as MCPs on the next emit, without a warning.
-    sync_file.write_text(json.dumps([_mce().to_obj()]))
-    assert (
-        _deprecations(
-            lambda p: SynchronizedFileEmitter(str(sync_file)).emit(_mcp()), tmp_path
-        )
-        == []
-    )
-    assert json.loads(sync_file.read_text()) == json.loads(json.dumps(written))
-
-
-def test_converting_paths_keep_an_mce_without_aspects(tmp_path: pathlib.Path) -> None:
-    empty = _quiet_mce([])
-    path = tmp_path / "empty.json"
-    path.write_text(json.dumps([empty.to_obj()]))
-    with pytest.warns(DataHubDeprecationWarning):
-        assert _objs(read_metadata_file(path)) == _objs([empty])
-
-    sync_file = tmp_path / "sync.json"
-    SynchronizedFileEmitter(str(sync_file)).emit(empty)
-    assert json.loads(sync_file.read_text()) == _objs([empty])
-
-
 def test_recipe_mce_warns_once_and_golden_guard_still_fails(
     pytestconfig: pytest.Config, tmp_path: pathlib.Path
 ) -> None:
@@ -930,32 +893,19 @@ def test_iterate_generic_file_warning_is_not_swallowed(tmp_path: pathlib.Path) -
             _iterate_generic_file(_mce_file(tmp_path))
 
 
-def test_converting_paths_keep_an_mce_that_cannot_be_converted(
-    tmp_path: pathlib.Path,
-) -> None:
-    bad = _mce()
-    bad.proposedSnapshot.urn = "not-a-urn"
-    path = tmp_path / "bad.json"
-    path.write_text(json.dumps([bad.to_obj(), _mcp().to_obj()]))
+def test_reading_and_sync_emitting_keep_mces(tmp_path: pathlib.Path) -> None:
+    with pytest.warns(DataHubDeprecationWarning):
+        assert _objs(read_metadata_file(_mce_file(tmp_path))) == _objs([_mce(), _mce()])
+
+    sync_file = tmp_path / "sync.json"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DataHubDeprecationWarning)
-        assert _objs(read_metadata_file(path)) == _objs([bad, _mcp()])
-
-    # The bad MCE stays in the emitter's file and later emits still work.
-    sync_file = tmp_path / "sync.json"
-    SynchronizedFileEmitter(str(sync_file)).emit(bad)
+        SynchronizedFileEmitter(str(sync_file)).emit(_mce())
     SynchronizedFileEmitter(str(sync_file)).emit(_mcp())
-    assert len(json.loads(sync_file.read_text())) == 2
-
-
-def test_converting_paths_keep_system_metadata(tmp_path: pathlib.Path) -> None:
-    mce = _mce()
-    mce.systemMetadata = SystemMetadataClass(runId="run-1", lastObserved=1)
-    sync_file = tmp_path / "sync.json"
-    SynchronizedFileEmitter(str(sync_file)).emit(mce)
-    written = json.loads(sync_file.read_text())
-    assert len(written) == 2
-    assert {m["systemMetadata"]["runId"] for m in written} == {"run-1"}
+    assert json.loads(sync_file.read_text()) == [
+        *_objs([_mce()]),
+        _mcp().to_obj(simplified_structure=True),
+    ]
 
 
 def test_warning_from_custom_models_package_points_at_the_caller(

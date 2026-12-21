@@ -35,8 +35,8 @@ class WorkUnitRecordExtractorConfig(ConfigModel):
     def _warn_on_unpack_mces_into_mcps(self) -> "WorkUnitRecordExtractorConfig":
         if self.unpack_mces_into_mcps:
             message = (
-                "unpack_mces_into_mcps is deprecated and will be removed in a future "
-                "release. Use MetadataChangeProposalWrapper work units in your source instead."
+                "unpack_mces_into_mcps is deprecated and will be removed no earlier than "
+                "June 2027. Use MetadataChangeProposalWrapper work units in your source instead."
             )
             add_global_warning(message)
             warnings.warn(message, ConfigurationWarning, stacklevel=2)

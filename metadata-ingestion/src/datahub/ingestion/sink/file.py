@@ -15,13 +15,13 @@ from datahub.metadata.schema_classes import (
     MetadataChangeProposalClass,
     UsageAggregationClass,
 )
-from datahub.utilities.deprecation import called_from_datahub, warn_deprecated
+from datahub.utilities.deprecation import called_from_datahub, warn_deprecated_once
 
 logger = logging.getLogger(__name__)
 
 _WRITE_MCE_FILE_DEPRECATION_MESSAGE = (
     "Writing MetadataChangeEvents with write_metadata_file is deprecated and will be "
-    "removed in a future release. Use MetadataChangeProposalWrapper instead."
+    "removed no earlier than June 2027. Use MetadataChangeProposalWrapper instead."
 )
 
 
@@ -154,7 +154,7 @@ def write_metadata_file(
         )
         and not called_from_datahub()
     ):
-        warn_deprecated(_WRITE_MCE_FILE_DEPRECATION_MESSAGE)
+        warn_deprecated_once(_WRITE_MCE_FILE_DEPRECATION_MESSAGE)
 
     for i, record in enumerate(record_list):
         if i > 0:

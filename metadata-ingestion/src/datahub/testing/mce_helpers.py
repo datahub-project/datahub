@@ -34,19 +34,19 @@ from datahub.utilities.deprecation import (
     called_from_datahub,
     deprecation_message,
     log_deprecation_once,
-    warn_deprecated,
+    warn_deprecated_once,
 )
 
 logger = logging.getLogger(__name__)
 
 _CHECK_GOLDENS_STREAM_MCE_DEPRECATION_MESSAGE = (
     "Passing MetadataChangeEvents to check_goldens_stream is deprecated and will be removed "
-    "in a future release. Use MetadataChangeProposalWrapper instead."
+    "no earlier than June 2027. Use MetadataChangeProposalWrapper instead."
 )
 _READ_MCE_URNS_DEPRECATION_MESSAGE = (
     "Reading MetadataChangeEvents with get_entity_urns, assert_for_each_entity, "
     "assert_entity_urn_like or assert_entity_urn_not_like is deprecated and will be removed "
-    "in a future release. Use a file of MCPs instead."
+    "no earlier than June 2027. Use a file of MCPs instead."
 )
 # Deprecated (no runtime warning), no replacement: it matches MCE paths only.
 IGNORE_PATH_TIMESTAMPS = [
@@ -136,7 +136,7 @@ def check_goldens_stream(
         or (isinstance(record, dict) and "proposedSnapshot" in record)
         for record in outputs
     ):
-        warn_deprecated(_CHECK_GOLDENS_STREAM_MCE_DEPRECATION_MESSAGE)
+        warn_deprecated_once(_CHECK_GOLDENS_STREAM_MCE_DEPRECATION_MESSAGE)
     with tempfile.NamedTemporaryFile() as f:
         write_metadata_file(pathlib.Path(f.name), outputs)
 
@@ -215,7 +215,7 @@ def _mce_urns(events: List[Dict], entity_type: str) -> Set[str]:
         if _get_filter(mce=True, entity_type=entity_type)(x)
     }
     if urns:
-        warn_deprecated(_READ_MCE_URNS_DEPRECATION_MESSAGE)
+        warn_deprecated_once(_READ_MCE_URNS_DEPRECATION_MESSAGE)
     return urns
 
 
@@ -272,7 +272,7 @@ def _get_mcp_urn_path_spec() -> List[str]:
 
 @deprecated(
     (
-        "assert_mce_entity_urn is deprecated and will be removed in a future release. "
+        "assert_mce_entity_urn is deprecated and will be removed no earlier than June 2027. "
         "Use assert_mcp_entity_urn instead."
     ),
     category=DataHubDeprecationWarning,
@@ -363,7 +363,7 @@ def assert_for_each_entity(
 
 @deprecated(
     (
-        "assert_entity_mce_aspect is deprecated and will be removed in a future release. "
+        "assert_entity_mce_aspect is deprecated and will be removed no earlier than June 2027. "
         "Use assert_entity_mcp_aspect instead."
     ),
     category=DataHubDeprecationWarning,

@@ -582,7 +582,7 @@ continue to expose current values; use the history API for earlier values.
 ### Atomic and conditional writes
 
 Each standalone `write()` is atomic across all aspects in its MCP or MCE and their
-edge updates. MCE support in `write()` is deprecated and will be removed in a future release;
+edge updates. MCE support in `write()` is deprecated and will be removed no earlier than June 2027;
 write MCPs. `with lite.transaction():` groups multiple writes into one commit.
 Reads inside the block see its writes. Any failed write, including an invalid
 write argument, or failed database statement (including reads) makes the block

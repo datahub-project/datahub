@@ -10,14 +10,14 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
 )
-from datahub.utilities.deprecation import deprecation_message, warn_deprecated
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 
 
-# category=None marks it for type checkers only; __init__ warns through warn_deprecated so the
+# category=None marks it for type checkers only; __init__ warns through warn_deprecated_once so the
 # warning points at the caller and is logged once.
 @deprecated(
     (
-        "AutoHelperTransformer is deprecated and will be removed in a future release. "
+        "AutoHelperTransformer is deprecated and will be removed no earlier than June 2027. "
         "Use the helper in the source's get_workunit_processors instead."
     ),
     category=None,
@@ -35,7 +35,7 @@ class AutoHelperTransformer(Transformer):
         self,
         converter: Callable[[Iterable[MetadataWorkUnit]], Iterable[MetadataWorkUnit]],
     ):
-        warn_deprecated(deprecation_message(AutoHelperTransformer))
+        warn_deprecated_once(deprecation_message(AutoHelperTransformer))
         self.converter = converter
 
     def transform(

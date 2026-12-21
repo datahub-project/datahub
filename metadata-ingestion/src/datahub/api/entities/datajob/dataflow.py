@@ -130,7 +130,7 @@ class DataFlow:
 
     @deprecated(
         (
-            "DataFlow.generate_mce is deprecated and will be removed in a future release. "
+            "DataFlow.generate_mce is deprecated and will be removed no earlier than June 2027. "
             "Use DataFlow.generate_mcp instead."
         ),
         category=DataHubDeprecationWarning,
