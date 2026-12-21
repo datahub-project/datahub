@@ -2452,7 +2452,7 @@
         },
         {
           "capability": "TAGS",
-          "description": "Table- and column-level labels from Iceberg REST catalogs (for example, Unity Catalog tags), enabled by default via `extract_catalog_labels`.",
+          "description": "Table- and column-level labels from Iceberg REST catalogs (for example, Unity Catalog tags). Enable with `extract_catalog_labels`.",
           "subtype_modifier": null,
           "supported": true
         },

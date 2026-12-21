@@ -2,7 +2,7 @@ import json
 import logging
 import threading
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from dateutil import parser as dateutil_parser
 from pyiceberg.catalog import Catalog
@@ -43,6 +43,7 @@ from datahub.emitter.mce_builder import (
     make_dataplatform_instance_urn,
     make_dataset_urn_with_platform_instance,
     make_domain_urn,
+    make_global_tag_aspect_with_tag_list,
     make_group_urn,
     make_user_urn,
 )
@@ -75,7 +76,6 @@ from datahub.ingestion.source.iceberg.iceberg_common import (
 from datahub.ingestion.source.iceberg.iceberg_labels import (
     IcebergRestLabels,
     attach_labels_capture,
-    global_tags_from_names,
 )
 from datahub.ingestion.source.iceberg.iceberg_profiler import IcebergProfiler
 from datahub.ingestion.source.state.stateful_ingestion_base import (
@@ -150,7 +150,7 @@ logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(
 @capability(SourceCapability.DESCRIPTIONS, "Enabled by default.")
 @capability(
     SourceCapability.TAGS,
-    "Table- and column-level labels from Iceberg REST catalogs (for example, Unity Catalog tags), enabled by default via `extract_catalog_labels`.",
+    "Table- and column-level labels from Iceberg REST catalogs (for example, Unity Catalog tags). Enable with `extract_catalog_labels`.",
 )
 @capability(
     SourceCapability.OWNERSHIP,
@@ -284,7 +284,7 @@ class IcebergSource(StatefulIngestionSourceBase):
                     )
                     thread_local.stamping_processor = AutoSystemMetadata(self.ctx)
 
-                labels_capture = thread_local.labels_capture
+                labels_capture = getattr(thread_local, "labels_capture", None)
                 if labels_capture:
                     labels_capture.reset()
                 with PerfTimer() as timer:
@@ -500,12 +500,13 @@ class IcebergSource(StatefulIngestionSourceBase):
 
             field_tag_names: Dict[int, List[str]] = {}
             if labels:
-                self.report.tables_with_catalog_labels += 1
                 pattern = self.config.catalog_label_pattern
-                table_tags = global_tags_from_names(labels.table_tag_names(pattern))
-                if table_tags:
-                    yield table_tags
+                table_tag_names = labels.table_tag_names(pattern)
                 field_tag_names = labels.field_tag_names(pattern)
+                if table_tag_names or field_tag_names:
+                    self.report.tables_with_catalog_labels += 1
+                if table_tag_names:
+                    yield make_global_tag_aspect_with_tag_list(table_tag_names)
 
             yield self._create_schema_metadata(dataset_name, table, field_tag_names)
             dpi = self._get_dataplatform_instance_aspect()
@@ -663,13 +664,19 @@ class IcebergSource(StatefulIngestionSourceBase):
         schema: Schema,
         field_tag_names: Optional[Dict[int, List[str]]] = None,
     ) -> List[SchemaField]:
-        avro_schema = visit(schema, ToAvroSchemaIcebergVisitor(field_tag_names))
+        visitor = ToAvroSchemaIcebergVisitor(field_tag_names)
+        avro_schema = visit(schema, visitor)
         schema_fields = schema_util.avro_schema_to_mce_fields(
             json.dumps(avro_schema),
             default_nullable=False,
             schema_tags_field=CATALOG_LABEL_TAGS_PROP,
-            tag_prefix="",
         )
+        if field_tag_names:
+            self.report.catalog_labels_unmatched_field_ids += len(
+                field_tag_names.keys() - visitor.tagged_field_ids
+            )
+            for schema_field in schema_fields:
+                _drop_json_prop(schema_field, CATALOG_LABEL_TAGS_PROP)
         return schema_fields
 
     def get_report(self) -> SourceReport:
@@ -711,11 +718,23 @@ class IcebergSource(StatefulIngestionSourceBase):
         return None
 
 
+def _drop_json_prop(schema_field: SchemaField, prop: str) -> None:
+    # schema_util copies every Avro property it does not know into jsonProps,
+    # including the one this source uses to carry column tags.
+    if not schema_field.jsonProps:
+        return
+    props = json.loads(schema_field.jsonProps)
+    if prop in props:
+        del props[prop]
+        schema_field.jsonProps = json.dumps(props) if props else None
+
+
 class ToAvroSchemaIcebergVisitor(SchemaVisitorPerPrimitiveType[Dict[str, Any]]):
     """Implementation of a visitor to build an Avro schema as a dictionary from an Iceberg schema."""
 
     def __init__(self, field_tag_names: Optional[Dict[int, List[str]]] = None) -> None:
         self._field_tag_names = field_tag_names or {}
+        self.tagged_field_ids: Set[int] = set()
 
     @staticmethod
     def _gen_name(prefix: str) -> str:
@@ -747,6 +766,7 @@ class ToAvroSchemaIcebergVisitor(SchemaVisitorPerPrimitiveType[Dict[str, Any]]):
         if tag_names:
             # schema_util turns this property into the field's globalTags.
             avro_field[CATALOG_LABEL_TAGS_PROP] = tag_names
+            self.tagged_field_ids.add(field.field_id)
         return avro_field
 
     def list(

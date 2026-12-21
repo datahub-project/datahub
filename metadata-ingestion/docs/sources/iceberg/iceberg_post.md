@@ -497,20 +497,26 @@ An Iceberg REST catalog can return labels when it loads a table. Labels are key-
 
 - Table labels become tags on the dataset.
 - Column labels become tags on the schema field with the same Iceberg field ID, including fields nested in structs.
-- A label becomes the tag `key:value`, or `key` when its value is empty. The Unity Catalog connector uses the same format, but it also replaces some characters in tag keys (such as `.`, `-` and `:`). For keys with those characters, the two connectors create different tags.
+- A label becomes the tag `key:value`, or `key` when its value is empty.
 
-Labels are on by default. Set `extract_catalog_labels: false` to turn them off, or use `catalog_label_pattern` to ingest only some label keys:
+Labels are off by default. Set `extract_catalog_labels: true` to turn them on, and use `catalog_label_pattern` to ingest only some label keys:
 
 ```yaml
 source:
   type: iceberg
   config:
+    extract_catalog_labels: true
     catalog_label_pattern:
       deny:
         - "cost_center"
 ```
 
-Only REST catalogs return labels. Labels on list elements and map keys or values are not ingested.
+Before you turn them on, note how tags are written:
+
+- A table with labels gets its full list of dataset tags from the connector. Tags added to that dataset in the DataHub UI are replaced.
+- Removing every label from a table, or filtering them all out with `catalog_label_pattern`, does not remove its tags from DataHub. The connector writes no tags for a table without labels, so the tags from the last run stay. Column tags are rewritten on every run and do not have this problem.
+
+Only REST catalogs return labels. Labels on list elements and map keys or values are not ingested; the ingestion report counts them in `catalog_labels_unmatched_field_ids`.
 
 ### Limitations
 
