@@ -15,6 +15,29 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
+
+Search templates can define named word lists (`lists`) that query synonyms
+(`normalization.synonymLists`), ranking signals (`keywordMatch.valuesList` and
+`excludedValuesList`) and template bodies (`lists` and `listsJson`) read by name. See the
+[Search V3 design](../developers/search-v3-design.md#word-lists). Nothing shipped uses them.
+
+Two things change for custom templates:
+
+- A tag in a template body now reads a value only as a map key, a list or a scalar. A tag that
+  named a Java method or field of a value, such as `{{#query}}{{&trim}}{{/query}}` or
+  `{{names.size}}`, now renders nothing. The shipped templates don't use any.
+- **Rollback:** a release before this one ignores `lists`, `synonymLists` and the `*List`
+  `keywordMatch` fields without an error. A template's synonym lines stop applying, a
+  `normalization` section that set only `synonymLists` is read as empty and drops the
+  parent's normalization settings, and a body that reads `listsJson` renders empty and fails its
+  searches.
+
+**Action:** before rolling back to an earlier release, remove `lists`, `synonymLists` and
+`valuesList`/`excludedValuesList` from your custom templates, or switch them back to inline
+words. If a custom template body names a Java method or field of a value, rewrite it to read
+context values only.
+
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 
 **Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance
@@ -147,6 +170,24 @@ Azure Data Factory or Power BI recipes together.
   carry the platform instance aspect. The recipe still loads, with a warning.
 - **Python SDK:** `MetastoreKey`, `CatalogKeyWithMetastore`, `UnitySchemaKeyWithMetastore` and
   `UnityVolumeKeyWithMetastore` are removed from `datahub.emitter.mcp_builder`.
+
+### Home page Platforms module counts only default search types ([#21385](https://github.com/datahub-project/datahub/pull/21385))
+
+**Before:** the home page Platforms module counted assets of a fixed list of entity types, whether
+or not default search returns them. A platform tile could show assets that the search it opens
+could not find, and assets of types missing from the list, such as repositories or metrics,
+were not counted.
+
+**Now:** the module counts every entity type that has a platform and is in default search
+(`elasticsearch.search.defaultEntityTypes`), so a tile's count matches what clicking it finds. With
+the default configuration this adds API, Metric and Semantic Model assets. Documents are not
+counted yet: search shows only published documents, and the count does not apply that filter.
+Types added with `SEARCH_DEFAULT_ENTITY_TYPES_ADD`, such as `repository` or `aiAgent`, are counted
+too. Types removed with `SEARCH_DEFAULT_ENTITY_TYPES_REMOVE`, such as `container`, no longer count,
+and a platform with only those assets no longer appears.
+
+**Action:** none for the default configuration. If you removed a type from default search and
+want its assets counted in Platforms tiles, keep it in default search.
 
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
@@ -2194,6 +2235,9 @@ Requirements:
 - **(Frontend / `/admin`)** `GET /admin` and `GET /health` on the Play port (9002) are deprecated as health checks. They still return `200 GOOD` (or `503` during graceful shutdown) so existing monitors keep working, but they run on the Play connection table and can time out while the process is up. Use `GET /health/live` and `GET /health/ready` on `MANAGEMENT_SERVER_PORT` (default 4319). **Action:** point Kubernetes liveness and readiness, Docker healthchecks, and any other prober at those management paths. Do not add new checks against `/admin`. The route will be removed in a later release after charts and monitors have moved.
 
 ### Other Notable Changes
+
+- [#20425](https://github.com/datahub-project/datahub/pull/20425) **(Ingestion / Fabric OneLake)** Lakehouse tables that are OneLake shortcuts are now tagged `shortcut` and carry their origin as custom properties. This is on by default (`shortcuts.enabled: true`), so each run now calls the OneLake Shortcuts API once per lakehouse. If the ingestion identity cannot read shortcuts, the run reports a "Failed to List Shortcuts" warning and ingests the tables without the tag. Set `shortcuts.enabled: false` to turn it off.
+  Table listings that fail part-way (access refused on a schemas-enabled lakehouse, or a truncated catalog) are now reported as a "Failed to Process Tables" warning, and that item's tables from the previous run are kept instead of being removed by stale metadata removal. A warehouse with no OneLake catalog (for example a staging warehouse) is reported as information, not a warning. **Action:** none, unless you want to turn shortcut detection off.
 
 - [#19521](https://github.com/datahub-project/datahub/pull/19521) **(Actions / Glossary term propagation)** The OSS `term_propagation` action now propagates glossary terms applied at the **column** level to downstream datasets. Previously a column-level application resolved lineage against the field's `schemaField` URN, matched no dataset-level lineage, and silently propagated nothing (no log line, empty `failed_events.log`). **Term removals now propagate as well**: removing a propagated term from the source removes it from downstream datasets, whereas before removals were a no-op and downstream terms accumulated and went stale. The action is now shipped in the actions image as a **default-off** pipeline, enabled with `DATAHUB_ACTIONS_TERM_PROPAGATION_ENABLED=true`; deployments that do not enable it are unaffected. **Action:** none by default. If you already run `term_propagation`, expect column-level applications and removals to now take effect on downstream datasets. A removal is only propagated once the source no longer carries the term on any field or at the dataset level. Propagated terms are now attributed to the action, and a propagated removal deletes only that attributed entry: a term a user applied directly to a downstream dataset is kept. Terms propagated by earlier versions carry no attribution, so they are treated as user-applied and are not removed.
 

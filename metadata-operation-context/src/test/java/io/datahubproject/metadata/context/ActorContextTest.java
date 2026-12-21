@@ -160,6 +160,51 @@ public class ActorContextTest {
         "Expected differences with ownership type policy");
   }
 
+  /**
+   * Every system-auth session shares one key, and a user with no policies does not share it: the
+   * system sees unrestricted results, which view authorization withholds from that user.
+   */
+  @Test
+  public void systemSessionsShareAKeyNoUserHas() {
+    Authentication system = new Authentication(new Actor(ActorType.USER, "__datahub_system"), "");
+    Authentication other = new Authentication(new Actor(ActorType.USER, "otherSystem"), "");
+    Authentication user = new Authentication(new Actor(ActorType.USER, "USER"), "");
+
+    assertEquals(
+        ActorContext.asSystem(system, true).getCacheKeyComponent(),
+        ActorContext.asSystem(other, false).getCacheKeyComponent());
+    assertNotEquals(
+        ActorContext.asSystem(system, true).getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(user, Set.of(), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+  }
+
+  /** An ownership policy keys on its content and the actor, not on the actor alone. */
+  @Test
+  public void ownershipPoliciesKeyOnTheirContent() {
+    Authentication userAuth = new Authentication(new Actor(ActorType.USER, "USER"), "");
+    Authentication otherAuth = new Authentication(new Actor(ActorType.USER, "OTHER"), "");
+
+    assertNotEquals(
+        ActorContext.asSessionRestricted(userAuth, Set.of(POLICY_D_OWNER), Set.of(), Set.of(), true)
+            .getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(
+                userAuth, Set.of(POLICY_D_OWNER, POLICY_D_OWNER_TYPE), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+    assertNotEquals(
+        ActorContext.asSessionRestricted(userAuth, Set.of(POLICY_D_OWNER), Set.of(), Set.of(), true)
+            .getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(
+                otherAuth, Set.of(POLICY_D_OWNER), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+    // Without an ownership policy, two users with the same policies share results
+    assertEquals(
+        ActorContext.asSessionRestricted(userAuth, Set.of(POLICY_D), Set.of(), Set.of(), true)
+            .getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(otherAuth, Set.of(POLICY_D), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+  }
+
   @Test
   public void indexPoliciesByPrivilegeGroupsPoliciesByPrivilege() {
     Map<String, List<RecordTemplate>> indexed =

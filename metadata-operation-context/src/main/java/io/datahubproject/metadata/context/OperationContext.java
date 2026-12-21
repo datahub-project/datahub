@@ -11,7 +11,7 @@ import com.datahub.context.OperationFingerprint;
 import com.datahub.plugins.auth.authorization.Authorizer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.google.common.collect.ImmutableSet;
+import com.google.common.hash.Hashing;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -32,6 +32,7 @@ import io.datahubproject.metadata.exception.ActorAccessException;
 import io.datahubproject.metadata.exception.OperationContextException;
 import io.datahubproject.metadata.exception.TraceException;
 import io.opentelemetry.context.Scope;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -770,9 +771,9 @@ public class OperationContext implements AuthorizationSession, OperationFingerpr
   }
 
   /**
-   * Return a unique id for this context. Typically useful for building cache keys. We combine the
-   * different context components to create a single string representation of the hashcode across
-   * the contexts.
+   * Return a unique id for this context. Typically useful for building cache keys. It is a SHA-256
+   * digest of the context components' cache key tokens, so two contexts share an id only when every
+   * component's token is equal.
    *
    * <p>The overall context id can be comprised of one or more other contexts depending on the
    * requirements.
@@ -780,92 +781,79 @@ public class OperationContext implements AuthorizationSession, OperationFingerpr
    * @return id representing this context instance's unique identifier
    */
   public String getGlobalContextId() {
-    return String.valueOf(
-            ImmutableSet.<ContextInterface>builder()
-                .add(getOperationContextConfig())
-                .add(getAuthorizationContext())
-                .add(getSessionActorContext())
-                .add(getSearchContext())
-                .add(
-                    getEntityRegistryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getEntityRegistryContext())
-                .add(
-                    getServicesRegistryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getServicesRegistryContext())
-                .add(getRequestContext() == null ? EmptyContext.EMPTY : getRequestContext())
-                .add(getRetrieverContext())
-                .add(getObjectMapperContext())
-                .add(
-                    getSystemTelemetryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getSystemTelemetryContext())
-                .build()
-                .stream()
-                .map(ContextInterface::getCacheKeyComponent)
-                .filter(Optional::isPresent)
-                .mapToInt(Optional::get)
-                .sum())
-        + enrichmentCacheKeySuffix();
+    return contextId(
+        new String[] {
+          "config",
+          "authorization",
+          "actor",
+          "search",
+          "entityRegistry",
+          "servicesRegistry",
+          "request",
+          "retriever",
+          "objectMapper",
+          "telemetry"
+        },
+        getOperationContextConfig(),
+        getAuthorizationContext(),
+        getSessionActorContext(),
+        getSearchContext(),
+        getEntityRegistryContext(),
+        getServicesRegistryContext(),
+        getRequestContext(),
+        getRetrieverContext(),
+        getObjectMapperContext(),
+        getSystemTelemetryContext());
   }
 
   // Context id specific to contexts which impact search responses
   public String getSearchContextId() {
-    return String.valueOf(
-            ImmutableSet.<ContextInterface>builder()
-                .add(getOperationContextConfig())
-                .add(getSessionActorContext())
-                .add(getSearchContext())
-                .add(
-                    getEntityRegistryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getEntityRegistryContext())
-                .add(
-                    getServicesRegistryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getServicesRegistryContext())
-                .add(getRetrieverContext())
-                .build()
-                .stream()
-                .map(ContextInterface::getCacheKeyComponent)
-                .filter(Optional::isPresent)
-                .mapToInt(Optional::get)
-                .sum())
-        + enrichmentCacheKeySuffix();
+    return contextId(
+        new String[] {
+          "config", "actor", "search", "entityRegistry", "servicesRegistry", "retriever"
+        },
+        getOperationContextConfig(),
+        getSessionActorContext(),
+        getSearchContext(),
+        getEntityRegistryContext(),
+        getServicesRegistryContext(),
+        getRetrieverContext());
   }
 
   // Context id specific to entity lookups (not search)
   public String getEntityContextId() {
-    return String.valueOf(
-            ImmutableSet.<ContextInterface>builder()
-                .add(getOperationContextConfig())
-                .add(getSessionActorContext())
-                .add(
-                    getEntityRegistryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getEntityRegistryContext())
-                .add(
-                    getServicesRegistryContext() == null
-                        ? EmptyContext.EMPTY
-                        : getServicesRegistryContext())
-                .add(getPrimaryStorageContext())
-                .build()
-                .stream()
-                .map(ContextInterface::getCacheKeyComponent)
-                .filter(Optional::isPresent)
-                .mapToInt(Optional::get)
-                .sum())
-        + enrichmentCacheKeySuffix();
+    return contextId(
+        new String[] {"config", "actor", "entityRegistry", "servicesRegistry", "primaryStorage"},
+        getOperationContextConfig(),
+        getSessionActorContext(),
+        getEntityRegistryContext(),
+        getServicesRegistryContext(),
+        getPrimaryStorageContext());
+  }
+
+  /**
+   * A SHA-256 digest of the components' tokens, each labeled and in a fixed order, so two different
+   * contexts cannot share an id by their parts' hashes summing or colliding. A missing component
+   * and one that does not change results both read as empty.
+   */
+  @Nonnull
+  private String contextId(@Nonnull String[] labels, @Nonnull ContextInterface... components) {
+    StringBuilder joined = new StringBuilder();
+    for (int i = 0; i < components.length; i++) {
+      String token = components[i] == null ? "" : components[i].getCacheKeyComponent().orElse("");
+      joined.append(labels[i]).append('=').append(token.length()).append(':').append(token);
+      joined.append('\n');
+    }
+    return Hashing.sha256().hashString(joined, StandardCharsets.UTF_8) + enrichmentCacheKeySuffix();
   }
 
   /**
    * Discriminator folded into {@link #getGlobalContextId()}, {@link #getSearchContextId()}, and
    * {@link #getEntityContextId()} for any per-request enrichment (a request-scoped identity), so a
-   * cache keyed on those ids isolates by enrichment. The empty bundle hashes to {@code 0}, so this
-   * is a no-op when no enrichments are present and only starts to discriminate once a deployment
-   * stamps one — discharging the "fold that discriminator into the OperationContext-level cache
-   * key" obligation noted on {@code SearchContext#getCacheKeyComponent}.
+   * cache keyed on those ids isolates by enrichment. The empty bundle adds nothing, so this is a
+   * no-op when no enrichments are present and only starts to discriminate once a deployment stamps
+   * one — discharging the "fold that discriminator into the OperationContext-level cache key"
+   * obligation noted on {@code SearchContext#getCacheKeyComponent}.
    */
   private String enrichmentCacheKeySuffix() {
     // Collision-resistant string token (not the 32-bit hashCode) so two distinct enrichments can

@@ -1631,7 +1631,7 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
     }
     final int fetchSize =
         args.batchSize > 0 ? args.batchSize : RestoreIndicesArgs.DEFAULT_BATCH_SIZE;
-    final int start = args.urnBasedPagination ? 0 : args.start;
+    final int start = (args.urnBasedPagination || args.orderByCreatedOn) ? 0 : args.start;
     if (args.orderByCreatedOn) {
       return exp.orderBy()
           .asc(EbeanAspectV2.CREATED_ON_COLUMN)
