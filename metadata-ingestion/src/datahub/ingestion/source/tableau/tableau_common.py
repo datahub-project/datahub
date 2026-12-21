@@ -895,20 +895,36 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     other host keeps its case, so both paths match the recipe's
     ``database_hostname_to_platform_instance_map`` keys the same way. Raises
     ``ValueError`` (``UnreadableAddress``) for an address that cannot be read."""
+    servers = _split_server_list(server)
+    if len(servers) > 1:
+        # A host list names a cluster, not one server this can split into host and port.
+        raise UnreadableAddress("a host list in a server address")
+    return servers[0] if servers else (None, None)
+
+
+def _split_server_list(
+    server: Optional[str],
+) -> List[Tuple[Optional[str], Optional[int]]]:
+    """The host and port of each server an address names: one, or several for a host
+    list such as a PostgreSQL JDBC failover URL. Empty for an empty address."""
     server = (server or "").strip()
     if not server:
-        return None, None
+        return []
     authority = read_authority(server)
     sql_server_port = re.fullmatch(r"([^,:\[\]]+),([0-9]{1,5})", authority)
     if sql_server_port:
         # SQL Server's own way to give a port, host,port: how Tableau reports a SQL
         # Server on a port other than the default.
         authority = f"{sql_server_port.group(1)}:{sql_server_port.group(2)}"
-    if "," in authority:
-        # A host list names a cluster, not one server this can split into host and port.
-        raise UnreadableAddress("a host list in a server address")
     body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
     lowercase = "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
+    return [_split_authority(part, lowercase) for part in authority.split(",")]
+
+
+def _split_authority(
+    authority: str, lowercase: bool
+) -> Tuple[Optional[str], Optional[int]]:
+    """One server's host and port from its authority."""
     port_text: Optional[str] = None
     if authority.startswith("["):
         end = authority.find("]")
@@ -954,15 +970,26 @@ def _host_of(server: str) -> Optional[str]:
 def database_server_address(
     server: Optional[str], port: Optional[Union[int, str]] = None
 ) -> Optional[str]:
-    """``host:port`` for a registry lookup. ``port`` is used only when ``server``
-    carries none. An IPv6 host is always bracketed: the registry key reads a bare one
-    as host and port. Never log or report it: some addresses cannot be told from
-    credentials (``svc_user:1234;user=x@db.example.com`` has the shape of a server
-    with a user property)."""
-    host, own_port = split_server_address(server)
-    if host is None:
-        return None
-    return server_address(host, own_port if own_port is not None else port)
+    """``host:port`` for a registry lookup, or ``host:port,host:port`` for a host
+    list. ``port`` is used only for a host that carries none. An IPv6 host is always
+    bracketed: the registry key reads a bare one as host and port. Never log or report
+    it: some addresses cannot be told from credentials
+    (``svc_user:1234;user=x@db.example.com`` has the shape of a server with a user
+    property)."""
+    # A host list stays a list: the registry resolves it through the servers in it,
+    # as it does a Kafka bootstrap list.
+    addresses = [
+        server_address(host, own_port if own_port is not None else port)
+        if host
+        else None
+        for host, own_port in _split_server_list(server)
+    ]
+    if len(addresses) <= 1:
+        return addresses[0] if addresses else None
+    readable = [address for address in addresses if address is not None]
+    if len(readable) < len(addresses):
+        raise UnreadableAddress("a host list with an empty entry")
+    return ",".join(readable)
 
 
 @dataclass(frozen=True)

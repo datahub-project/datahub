@@ -1,7 +1,10 @@
 import json
+import logging
 from pathlib import Path
 from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
+
+import pytest
 
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.config import (
@@ -122,7 +125,9 @@ def test_a_conflicted_connection_is_raised_once_as_a_warning() -> None:
     assert resolver.report.conflicted == 2
 
 
-def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves() -> None:
+def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     key = make_connection_key("pg.internal:5432", platform="postgres")
     assert key is not None
     source_report = SourceReport()
@@ -142,6 +147,7 @@ def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves() -> Non
         source_report=source_report,
     )
 
+    caplog.set_level(logging.INFO)
     results = [
         resolver.resolve("postgres", "pg.internal:5432", label=label)
         for label in ("orders view", "invoices view")
@@ -153,6 +159,8 @@ def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves() -> Non
     [note] = list(source_report.infos)
     assert note.title == "Platform instance resolved while recipes disagree"
     assert resolver.report.resolved_disputed == 2
+    # Kept in the report, not logged: a run can note many servers.
+    assert note.title not in caplog.text
 
 
 def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
@@ -503,6 +511,41 @@ def test_a_broker_list_whose_brokers_disagree_does_not_resolve() -> None:
     assert key is not None
 
     assert not resolver.lookup(key).resolved
+
+
+@pytest.mark.parametrize("conflicted", ["kafka://b2.internal:9092", "list"])
+def test_a_broker_list_with_a_conflicted_broker_does_not_resolve(
+    conflicted: str,
+) -> None:
+    # Recipes disagree on one broker, or on the list itself, so the cluster's
+    # instance is not settled; the Java client resolves the same way.
+    namespace = "kafka://b1.internal:9092,b2.internal:9092"
+    conflicted_key = make_connection_key(
+        namespace if conflicted == "list" else conflicted, platform="kafka"
+    )
+    assert conflicted_key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [_entry("kafka", "kafka://b1.internal:9092", "kafka_core")],
+            "conflicted": [
+                {
+                    "platform": "kafka",
+                    "key": conflicted_key.id,
+                    "instance": "kafka_core",
+                    "claimedBy": ["events"],
+                    "conflicts": [{"pipeline": "audit", "instance": "kafka_audit"}],
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    found = resolver.resolve("kafka", namespace, label="orders topic")
+
+    assert not found.resolved
+    assert resolver.report.conflicted == 1
 
 
 class _ConsumerConfig(PlatformInstanceRegistryConsumerConfigMixin):

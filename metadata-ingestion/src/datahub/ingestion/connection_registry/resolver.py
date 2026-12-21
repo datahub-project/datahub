@@ -308,23 +308,44 @@ class PlatformInstanceResolver:
         """A server list names one cluster, but its connector may have claimed each
         server on its own (a Kafka source claims every broker it bootstraps from). The
         servers that are claimed decide when they all carry the same claim; servers
-        nobody claimed say nothing, and a disagreement resolves nothing. The Java
-        client's PlatformInstanceRegistry.lookup does the same."""
-        prefix = f"{key.platform}://"
-        authority = key.namespace[len(prefix) :]
-        if "," not in authority:
+        nobody claimed say nothing, and servers that disagree, or one recipes disagree
+        on, resolve nothing. The Java client's PlatformInstanceRegistry.claimFor does
+        the same."""
+        servers = self._server_keys(key)
+        if not servers or (key.platform, key.id) in self._conflicted:
             return None
         agreed: Optional[RegistryEntry] = None
-        for server in authority.split(","):
-            entry = self._entries.get(
-                (key.platform, ConnectionKey(key.platform, prefix + server).id)
-            )
+        for server in servers:
+            if (server.platform, server.id) in self._conflicted:
+                return None
+            entry = self._entries.get((server.platform, server.id))
             if entry is None:
                 continue
             if agreed is not None and entry != agreed:
                 return None
             agreed = entry
         return agreed
+
+    def _conflict_for(self, key: ConnectionKey) -> Optional[str]:
+        """Why a connection does not resolve when recipes disagree: on it, or on a
+        server it lists."""
+        for candidate in [key, *self._server_keys(key)]:
+            reason = self._conflicted.get((candidate.platform, candidate.id))
+            if reason is not None:
+                return reason
+        return None
+
+    @staticmethod
+    def _server_keys(key: ConnectionKey) -> List[ConnectionKey]:
+        """The keys of the servers a list names; empty for a single server."""
+        prefix = f"{key.platform}://"
+        authority = key.namespace[len(prefix) :]
+        if "," not in authority:
+            return []
+        return [
+            ConnectionKey(key.platform, prefix + server)
+            for server in authority.split(",")
+        ]
 
     def resolve(
         self,
@@ -367,7 +388,7 @@ class PlatformInstanceResolver:
             self.report.resolved_from_registry += 1
             self._note_disputed(key, label, found)
             return found
-        reason = self._conflicted.get((key.platform, key.id)) if key else None
+        reason = self._conflict_for(key) if key else None
         if reason is not None:
             assert key is not None
             self._report_conflict(key, label, reason)
@@ -402,6 +423,7 @@ class PlatformInstanceResolver:
                 "https://docs.datahub.com/docs/platform-instances/"
             ),
             context=f"{label}: {reason}",
+            log=False,
         )
 
     def _report_conflict(self, key: ConnectionKey, label: str, reason: str) -> None:

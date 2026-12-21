@@ -1530,6 +1530,7 @@ class TableauSiteSource:
                 message="A server address is malformed, so its upstream tables are "
                 "not looked up in the platform instance registry.",
                 context=context,
+                log=False,
             )
             return None
 
