@@ -5,6 +5,8 @@ Tests run against a live DataHub instance and verify:
   2. `datahub datapack load` of an isolation pack ingests a dataset test_e2e does not use
   3. `datahub datapack unload` of that pack removes only that dataset
   4. demo-data source with showcase-ecommerce loads rich metadata
+  5. a structured property reloaded after a hard unload is renamed, because
+     the search index keeps the deleted property's field
 """
 
 import json
@@ -17,11 +19,16 @@ import pytest
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.metadata.schema_classes import StatusClass
+from datahub.metadata.schema_classes import (
+    StatusClass,
+    StructuredPropertiesClass,
+    StructuredPropertyDefinitionClass,
+)
 from tests.e2e.utils import (
     execute_graphql,
     materialize_with_unique_name,
     run_datahub_cmd,
+    unique_suffix,
     with_test_retry,
 )
 from utilities.consistency_utils import wait_for_writes_to_sync
@@ -299,3 +306,117 @@ class TestShowcaseData:
             assert total > 0, f"Expected showcase structured properties, got {total}"
 
         _check()
+
+
+def _write_reload_pack(directory: Path, property_id: str, dataset_urn: str) -> Path:
+    """A two-file pack: a structured property definition, then an assignment."""
+    property_urn = f"urn:li:structuredProperty:{property_id}"
+    definitions = [
+        {
+            "entityType": "structuredProperty",
+            "entityUrn": property_urn,
+            "changeType": "UPSERT",
+            "aspectName": "propertyDefinition",
+            "aspect": {
+                "json": {
+                    "qualifiedName": property_id,
+                    "displayName": "Datapack reload probe",
+                    "valueType": "urn:li:dataType:datahub.string",
+                    "cardinality": "SINGLE",
+                    "entityTypes": ["urn:li:entityType:datahub.dataset"],
+                }
+            },
+        }
+    ]
+    data = [
+        {
+            "entityType": "dataset",
+            "entityUrn": dataset_urn,
+            "changeType": "UPSERT",
+            "aspectName": "structuredProperties",
+            "aspect": {
+                "json": {
+                    "properties": [
+                        {"propertyUrn": property_urn, "values": [{"string": "a"}]}
+                    ]
+                }
+            },
+        }
+    ]
+    index = {
+        "files": [
+            {"path": "02-definitions.json", "wait_for_completion": True},
+            "03-data.json",
+        ]
+    }
+    (directory / "02-definitions.json").write_text(json.dumps(definitions))
+    (directory / "03-data.json").write_text(json.dumps(data))
+    index_file = directory / "index.json"
+    index_file.write_text(json.dumps(index))
+    return index_file
+
+
+class TestStructuredPropertyReload:
+    """Pins the loader's rename against the server's real rejection text."""
+
+    def test_reload_after_hard_unload_renames_the_property(
+        self, auth_session, openapi_graph_client, tmp_path
+    ):
+        # Search field names come from the qualified name, so keep it simple.
+        property_id = f"datapacksmoke_reload_{unique_suffix()}"
+        renamed_urn = f"urn:li:structuredProperty:{property_id}_reload1"
+        dataset_urn = (
+            f"urn:li:dataset:(urn:li:dataPlatform:datapacksmoke,{property_id},PROD)"
+        )
+        index_url = _write_reload_pack(tmp_path, property_id, dataset_urn).as_uri()
+        pack_name = f"datapack-smoke-{property_id}"
+        cli_env = _datapack_cli_env(auth_session)
+        load_args = [
+            "datapack",
+            "load",
+            pack_name,
+            "--url",
+            index_url,
+            "--trust-custom",
+            "--no-time-shift",
+            "--no-cache",
+        ]
+
+        def _hard_unload() -> None:
+            result = run_datahub_cmd(
+                ["datapack", "unload", pack_name, "--hard"], env=cli_env
+            )
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+
+        try:
+            result = run_datahub_cmd(load_args, env=cli_env)
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+            # The property's search field must exist before it is deleted.
+            wait_for_writes_to_sync()
+            _hard_unload()
+            wait_for_writes_to_sync()
+
+            result = run_datahub_cmd(load_args, env=cli_env)
+            assert result.exit_code == 0, f"CLI failed: {result.output}"
+            assert f"{property_id}_reload1" in result.output, result.output
+            # 03-data.json is not waited, so its assignment may still be queued.
+            wait_for_writes_to_sync()
+
+            definition = openapi_graph_client.get_aspect(
+                renamed_urn, StructuredPropertyDefinitionClass
+            )
+            assert definition is not None
+            assert definition.qualifiedName == f"{property_id}_reload1"
+            assigned = openapi_graph_client.get_aspect(
+                dataset_urn, StructuredPropertiesClass
+            )
+            assert assigned is not None
+            assert [p.propertyUrn for p in assigned.properties] == [renamed_urn]
+        finally:
+            cleanup = run_datahub_cmd(
+                ["datapack", "unload", pack_name, "--hard"], env=cli_env
+            )
+            if cleanup.exit_code != 0:
+                logger.warning(
+                    "cleanup failed for datapack %s: %s", pack_name, cleanup.output
+                )

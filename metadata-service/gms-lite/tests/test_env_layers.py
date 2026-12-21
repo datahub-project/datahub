@@ -55,6 +55,16 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(env["D"], ("smoke", "smoke-test/env/all.env"))
         self.assertNotIn("D", self.resolve())
 
+    def test_playwright_job_builds_on_the_smoke_layer(self) -> None:
+        self.write("smoke-test/env/gms.env", "A=smoke\nB=smoke\n")
+        self.write("smoke-test/env/ci/gms.env", "C=smoke-ci\n")
+        self.write("e2e-test/ui/playwright/env/gms.env", "B=playwright\n")
+        env = self.resolve(job="playwright", mode="ci")
+        self.assertEqual(env["A"], ("smoke", "smoke-test/env/gms.env"))
+        self.assertEqual(env["B"], ("playwright", "e2e-test/ui/playwright/env/gms.env"))
+        self.assertEqual(env["C"][0], "smoke-ci")
+        self.assertEqual(self.resolve(job="smoke-test")["B"][0], "smoke")
+
     def test_service_files_only_reach_their_services(self) -> None:
         self.write("env/docker-free/gms.env", "G=1\n")
         self.write("env/docker-free/system-update.env", "S=1\n")

@@ -40,6 +40,8 @@ SAFE_PREFIXES = [
     "metadata-ingestion/docs/",
 ]
 
+# Documentation files: ignored anywhere under metadata-ingestion/ and metadata-models/,
+# including connector source directories.
 IGNORED_SOURCE_EXTENSIONS = (".md",)
 
 # Prefix for all metadata-ingestion-relative paths in repo-root form
@@ -339,6 +341,14 @@ def build_import_graph(
     for connector in registry:
         module_prefix = _source_path_to_module(connector.source_dir)
         module_to_source_dir[module_prefix] = connector.source_dir
+    # A connector's extra_source_paths can sit inside a shared dir (powerbi
+    # claims source/common/m_query/). _match_source_files attributes changes
+    # there to that connector only, so importers of those paths must depend on
+    # it too, or they would stop being tested when the shared code changes.
+    for connector in registry:
+        for extra_path in connector.extra_source_paths:
+            extra_module = _source_path_to_module(extra_path.rstrip("/"))
+            module_to_source_dir.setdefault(extra_module, connector.source_dir)
 
     graph: dict[str, set[str]] = {}
 
@@ -523,12 +533,36 @@ def _narrow_ep_tests(
     return narrowed
 
 
+def _dirs_with_changed_extra_paths(
+    source_files: list[str], registry: list[ConnectorEntry]
+) -> set[str]:
+    """Return the source dirs of connectors with a changed file under one of
+    their extra_source_paths."""
+    dirs: set[str] = set()
+    for connector in registry:
+        for extra_path in connector.extra_source_paths:
+            full_path = f"{MI_PREFIX}{extra_path.rstrip('/')}"
+            if any(
+                f == full_path or f.startswith(full_path + "/") for f in source_files
+            ):
+                dirs.add(connector.source_dir)
+    return dirs
+
+
 def _match_source_files(
     source_files: list[str], registry: list[ConnectorEntry]
 ) -> tuple[set[str], list[str]]:
-    """Return (changed_source_dirs, known_source_prefixes) for the given source files."""
-    changed_source_dirs: set[str] = set()
+    """Return (changed_source_dirs, known_source_prefixes) for the given source files.
+
+    A file is attributed only to the connector(s) whose matching path is the
+    longest. A connector's extra_source_paths entry can sit inside another
+    registered dir (e.g. powerbi claims source/common/m_query/, inside
+    source/common/), and that more specific claim must win; otherwise every
+    connector importing source/common/ would be triggered as well.
+    """
     known_source_prefixes: list[str] = []
+    # (match length, source_dir) per changed file, keeping only the longest.
+    best_matches: dict[str, tuple[int, set[str]]] = {}
 
     for connector in registry:
         source_dir = connector.source_dir
@@ -540,15 +574,23 @@ def _match_source_files(
             known_source_prefixes.append(prefix if is_single_file else prefix + "/")
 
         full_paths = [f"{MI_PREFIX}{p.rstrip('/')}" for p in all_source_paths]
-        if is_single_file:
-            matched = any(f in full_paths for f in source_files)
-        else:
-            matched = any(
-                f.startswith(p + "/") for f in source_files for p in full_paths
-            )
-        if matched:
-            changed_source_dirs.add(source_dir)
+        for f in source_files:
+            if is_single_file:
+                lengths = [len(p) for p in full_paths if f == p]
+            else:
+                lengths = [len(p) for p in full_paths if f.startswith(p + "/")]
+            if not lengths:
+                continue
+            length = max(lengths)
+            best_length, dirs = best_matches.get(f, (-1, set()))
+            if length > best_length:
+                best_matches[f] = (length, {source_dir})
+            elif length == best_length:
+                dirs.add(source_dir)
 
+    changed_source_dirs: set[str] = {
+        source_dir for _, dirs in best_matches.values() for source_dir in dirs
+    }
     return changed_source_dirs, known_source_prefixes
 
 
@@ -564,6 +606,8 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
             continue  # handled below (integration test / golden file change)
         if any(f.startswith(p) for p in SAFE_PREFIXES):
             continue  # unit tests, scripts, docs — no integration tests needed
+        if f.endswith(IGNORED_SOURCE_EXTENSIONS):
+            continue  # documentation (e.g. sink_docs/, metadata-models/docs/)
         if f.startswith("metadata-ingestion/") or f.startswith("metadata-models/"):
             return CIDecisions.run_all()
 
@@ -605,7 +649,12 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
     affected_modules: set[str] = set()
     # Any source dir containing entry-point modules is a candidate for narrowing.
     # This includes dirs like source/aws/ where all EPs lack integration tests.
-    narrowable = ep_mapping.ep_source_dirs
+    # A dir whose extra_source_paths also changed is never narrowed: narrowing
+    # only looks at files inside the dir, so it would drop the dir and with it
+    # the import-graph reach of the shared code (powerbi's common/m_query/).
+    narrowable = ep_mapping.ep_source_dirs - _dirs_with_changed_extra_paths(
+        source_files, registry
+    )
     for source_dir in list(changed_source_dirs & narrowable):
         narrowed = _narrow_ep_tests(source_dir, source_files, ep_mapping.ep_modules)
         if narrowed is not None:

@@ -1,3 +1,4 @@
+import copy
 import logging
 from abc import ABCMeta, abstractmethod
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -9,6 +10,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import ControlRecord, EndOfStream, RecordEnvelope
 from datahub.ingestion.api.transform import Transformer
 from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
 )
@@ -58,6 +60,29 @@ class SingleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
         param: aspect: an optional aspect corresponding to the aspect name that the transformer is interested in. Empty if no aspect with this name was produced by the underlying connector
         """
         pass
+
+
+class SourcePatchAwareTransformer(SingleAspectTransformer, metaclass=ABCMeta):
+    """A SingleAspectTransformer whose aspect a source may emit as a PATCH.
+
+    A raw PATCH passes through transformers unchanged. For an entity with no full
+    aspect, a SingleAspectTransformer otherwise writes the full aspect at the end of
+    the run, which replaces what the source patched in. For an entity the source
+    patched, this transformer adds its values by PATCH instead.
+    """
+
+    @abstractmethod
+    def patch_for_patched_entity(
+        self,
+        entity_urn: str,
+        source_patches: Sequence[MetadataChangeProposalClass],
+    ) -> Optional[MetadataChangeProposalClass]:
+        """Return a PATCH that adds this transformer's values to the entity, or
+        None to add nothing.
+
+        source_patches are the source's PATCHes of this aspect for the entity, in
+        the order they arrived.
+        """
 
 
 class MultipleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
@@ -196,6 +221,15 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
             # only record the first mcp seen
             record_entry["seen"]["mcp"] = mcp
         self.entity_map[mcp.entityUrn] = record_entry
+
+    def _record_source_patch(self, mcp: MetadataChangeProposalClass) -> None:
+        assert mcp.entityUrn
+        record_entry = self.entity_map.get(mcp.entityUrn, {"seen": {}})
+        # A processed entity already got this transformer's values in its full
+        # aspect, and the source's later PATCH only changes the source's own values.
+        if "seen" in record_entry:
+            record_entry["seen"].setdefault("source_patches", []).append(mcp)
+            self.entity_map[mcp.entityUrn] = record_entry
 
     def _mark_processed(self, entity_urn: str) -> None:
         self.entity_map[entity_urn] = {"processed": True}
@@ -407,7 +441,28 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
         assert isinstance(self, SingleAspectTransformer)
 
         for urn, state in self.entity_map.items():
-            if "seen" in state:
+            if (
+                "seen" in state
+                and state["seen"].get("source_patches")
+                and isinstance(self, SourcePatchAwareTransformer)
+            ):
+                source_patches = state["seen"]["source_patches"]
+                patch_mcp = self.patch_for_patched_entity(urn, source_patches)
+                if patch_mcp is not None:
+                    # Keep the run's systemMetadata (runId and so on), as the full
+                    # aspect branch below does, so rollback covers these values.
+                    patch_mcp.systemMetadata = copy.deepcopy(
+                        source_patches[0].systemMetadata
+                    )
+                    yield RecordEnvelope(
+                        record=patch_mcp,
+                        metadata=_update_work_unit_id(
+                            envelope=envelope,
+                            aspect_name=self.aspect_name(),
+                            urn=urn,
+                        ),
+                    )
+            elif "seen" in state:
                 last_seen_mcp = state["seen"].get("mcp")
                 last_seen_mce_system_metadata = state["seen"].get("mce")
 
@@ -591,6 +646,13 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                 # Use helper method for MultipleAspectTransformer MCPW processing
                 yield from self._transform_multiple_aspect_mcpw(envelope)
                 continue
+            elif (
+                isinstance(envelope.record, MetadataChangeProposalClass)
+                and isinstance(self, SourcePatchAwareTransformer)
+                and envelope.record.changeType == ChangeTypeClass.PATCH
+                and envelope.record.aspectName == self.aspect_name()
+            ):
+                self._record_source_patch(envelope.record)
             elif isinstance(envelope.record, EndOfStream) and isinstance(
                 self, SingleAspectTransformer
             ):

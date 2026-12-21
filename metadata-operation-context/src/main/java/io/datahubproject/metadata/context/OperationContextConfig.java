@@ -3,6 +3,9 @@ package io.datahubproject.metadata.context;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
 import io.datahubproject.metadata.context.usage.instrumentation.SessionContextEnricher;
 import java.util.Optional;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
+import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -23,12 +26,39 @@ public class OperationContextConfig implements ContextInterface {
   /** Optional usage-metrics instrumentation hook for {@link OperationContext#asSession}. */
   @Builder.Default private final SessionContextEnricher sessionContextEnricher = null;
 
+  /**
+   * The memoized cache key component. The configuration is built once and not changed, and the
+   * token is rebuilt on every context id otherwise. Initialized and final, so the builder cannot
+   * set it.
+   */
+  @EqualsAndHashCode.Exclude
+  @Getter(AccessLevel.NONE)
+  private final AtomicReference<String> cacheKeyToken = new AtomicReference<>();
+
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
-    int hash = viewAuthorizationConfiguration.hashCode();
-    if (sessionContextEnricher != null) {
-      hash = 31 * hash + sessionContextEnricher.getClass().hashCode();
+  public Optional<String> getCacheKeyComponent() {
+    String memoized = cacheKeyToken.get();
+    if (memoized != null) {
+      return Optional.of(memoized);
     }
-    return Optional.of(hash);
+    // String forms, not hash codes: enum and class hash codes differ between JVMs. The resolved
+    // unrestricted types are a set, so they are sorted.
+    ViewAuthorizationConfiguration view = viewAuthorizationConfiguration;
+    String token =
+        view == null
+            ? "view=null"
+            : "view="
+                + view.toBuilder().effectiveUnrestrictedEntityTypes(null).build()
+                + ";unrestricted="
+                + (view.getEffectiveUnrestrictedEntityTypes() == null
+                    ? ""
+                    : new TreeSet<>(view.getEffectiveUnrestrictedEntityTypes()));
+    if (sessionContextEnricher != null) {
+      token += ";enricher=" + sessionContextEnricher.getClass().getName();
+    }
+    // A system session sees unrestricted results only when system authentication is allowed
+    token += ";allowSystemAuthentication=" + allowSystemAuthentication;
+    cacheKeyToken.compareAndSet(null, token);
+    return Optional.of(token);
   }
 }

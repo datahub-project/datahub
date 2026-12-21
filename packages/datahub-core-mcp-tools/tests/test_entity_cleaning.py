@@ -1,5 +1,6 @@
 """entity_cleaning: what an entity read looks like once it is bounded for an LLM."""
 
+from typing import Optional
 from unittest.mock import patch
 
 from datahub_core_mcp_tools import entity_cleaning
@@ -66,6 +67,67 @@ def test_documentation_entries_carry_their_origin() -> None:
         "propagated",
         "ai_generated",
         "unknown",
+    ]
+
+
+def test_documentation_entry_from_a_source_is_declared_by_it() -> None:
+    contract = "urn:li:dataContract:accounts-contract"
+    documentation = {
+        "documentations": [
+            {
+                "documentation": "One row per account.",
+                "attribution": {
+                    "source": {"urn": contract, "type": "DATA_CONTRACT"},
+                    "sourceDetail": [{"key": "contractVersion", "value": "1.2.0"}],
+                },
+            },
+            {
+                # A flag outranks the source: propagation names its action as source.
+                "documentation": "Copied from upstream.",
+                "attribution": {
+                    "source": {"urn": "urn:li:dataHubAction:propagation"},
+                    "sourceDetail": [{"key": "propagated", "value": "true"}],
+                },
+            },
+        ]
+    }
+
+    assert documentation_entries(documentation, max_length=100) == [
+        {"text": "One row per account.", "origin": "declared", "source": contract},
+        {"text": "Copied from upstream.", "origin": "propagated"},
+    ]
+
+
+def test_unflagged_propagation_is_declared_by_its_origin_not_the_action() -> None:
+    # Propagation with omit_attribution_is_propagated, as logical models use it,
+    # names its action as source and sets propagated to "false".
+    logical = "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:logical,accounts,PROD),id)"
+    action = {"urn": "urn:li:dataHubAction:logical-models", "type": "DATAHUB_ACTION"}
+    documentation = {
+        "documentations": [
+            {
+                "documentation": "Account id.",
+                "attribution": {
+                    "source": action,
+                    "sourceDetail": [
+                        {"key": "propagated", "value": "false"},
+                        {"key": "origin", "value": logical},
+                    ],
+                },
+            },
+            {
+                "documentation": "No origin recorded.",
+                "attribution": {
+                    "source": action,
+                    "sourceDetail": [{"key": "propagated", "value": "false"}],
+                },
+            },
+        ]
+    }
+
+    assert documentation_entries(documentation, max_length=100) == [
+        {"text": "Account id.", "origin": "declared", "source": logical},
+        {"text": "No origin recorded.", "origin": "unknown"},
     ]
 
 
@@ -206,3 +268,49 @@ def test_last_modified_stamps_become_dates() -> None:
     )
 
     assert cleaned["properties"]["lastModified"] == "2026-05-20"
+
+
+def test_a_column_read_by_its_urn_keeps_its_structured_properties() -> None:
+    raw = {
+        "urn": f"urn:li:schemaField:({DATASET},user_id)",
+        "structuredProperties": {
+            "properties": [
+                {
+                    "structuredProperty": {
+                        "urn": "urn:li:structuredProperty:retention",
+                        "definition": {"displayName": "Retention"},
+                    },
+                    "values": [{"stringValue": "30 days"}],
+                }
+            ]
+        },
+    }
+
+    cleaned = clean_get_entities_response(raw, include_schema_field_entity_attrs=False)
+
+    assert cleaned["structuredProperties"] == [
+        {"name": "Retention", "values": ["30 days"]}
+    ]
+
+
+def test_contract_members_are_ranked_by_assertion_status_first() -> None:
+    # A member's latest run can pass while DataHub Cloud reports it failing: the
+    # status decides the verdict, so it must survive the cap.
+    def member(i: int, status: Optional[str] = None) -> dict:
+        assertion: dict = {
+            "urn": f"urn:li:assertion:a{i}",
+            "runEvents": {"runEvents": [{"result": {"type": "SUCCESS"}}]},
+        }
+        if status:
+            assertion["assertionStatus"] = status
+        return {"assertion": assertion}
+
+    members = [member(i) for i in range(30)] + [member(30, "FAILING")]
+    properties: dict = {"dataQuality": members}
+
+    entity_cleaning.cap_data_contract_members(
+        {"urn": "urn:li:dataContract:c", "properties": properties}
+    )
+
+    assert properties["dataQuality"][0]["assertion"]["urn"] == "urn:li:assertion:a30"
+    assert properties["dataQualityTotal"] == 31

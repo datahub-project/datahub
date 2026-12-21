@@ -1,12 +1,14 @@
 namespace com.linkedin.structured
 
 import com.linkedin.common.AuditStamp
+import com.linkedin.common.Urn
 
 /**
  * Settings specific to a structured property entity
  */
 @Aspect = {
-   "name": "structuredPropertySettings"
+   "name": "structuredPropertySettings",
+   "schemaVersion": 3
 }
 record StructuredPropertySettings {
   /**
@@ -59,6 +61,27 @@ record StructuredPropertySettings {
     "fieldType": "BOOLEAN"
   }
   showInColumnsTable: boolean = false
+
+  /**
+   * Whether this structured property represents a relationship between entities. URN-valued
+   * assignments of a relationship property are materialized as graph edges, keyed by
+   * relationshipType. Cannot be changed once the property has settings.
+   */
+  @Searchable = {
+    "fieldType": "BOOLEAN"
+  }
+  isRelationship: boolean = false
+
+  /**
+   * The relationship type (predicate) this structured property realizes. Required when
+   * isRelationship is true. The relationship's semantics (direction, transitivity, reverse label,
+   * RDF predicate IRI) live on the relationshipType entity, not here. A relationshipType backs at
+   * most one relationship structured property. Cannot be changed once the property has settings.
+   */
+  @Searchable = {
+    "fieldType": "URN"
+  }
+  relationshipType: optional Urn
 
   /**
     * Last Modified Audit stamp

@@ -26,6 +26,7 @@ export default function CreateDataProductModal({ domain, onCreateDataProduct, on
     const { t: tc } = useTranslation('common.actions');
     const [builderState, updateBuilderState] = useState<DataProductBuilderState>(DEFAULT_STATE);
     const [createDataProductMutation] = useCreateDataProductMutation();
+    const name = builderState.name.trim();
     const { reloadByKeyType } = useReloadableContext();
     const canCreateDataProduct = !!domain.privileges?.canManageDataProducts;
 
@@ -35,7 +36,7 @@ export default function CreateDataProductModal({ domain, onCreateDataProduct, on
                 input: {
                     domainUrn: domain.urn,
                     properties: {
-                        name: builderState.name,
+                        name,
                         description: builderState.description || undefined,
                         parentDataProduct: builderState.parentDataProductUrn || undefined,
                     },
@@ -82,7 +83,7 @@ export default function CreateDataProductModal({ domain, onCreateDataProduct, on
                     text: tc('create'),
                     onClick: createDataProduct,
                     variant: 'filled',
-                    disabled: !builderState.name || !canCreateDataProduct,
+                    disabled: !name || !canCreateDataProduct,
                     tooltip: canCreateDataProduct ? undefined : t('dataProduct.createUnauthorized'),
                     buttonDataTestId: 'submit-button',
                 },

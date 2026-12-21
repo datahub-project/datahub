@@ -7,9 +7,9 @@
  * allowed-values constraint, a common shape in the wild, and the spec measures what a user feels
  * when opening such a term with the sidebar visible:
  *
- *   1. term page painted after navigation                         < 15 s
- *   2. the property's first value shows in the sidebar             < 15 s   (from navigation)
- *   3. GraphQL traffic settles (nothing in flight for 1 s)         < 15 s   (from navigation)
+ *   1. term page painted after navigation                         < 25 s
+ *   2. the property's first value shows in the sidebar             < 25 s   (from navigation)
+ *   3. GraphQL traffic settles (nothing in flight for 1 s)         < 25 s   (from navigation)
  *   4. no single GraphQL response is larger than                    5 MB
  *   5. filtering the sidebar list by name shows the last value     <  3 s   (from typing)
  *
@@ -27,12 +27,12 @@ import {
 import { DomainTag } from '../../utils/test-tags';
 
 const FACTOR = Number(process.env.SCALE_BUDGET_FACTOR ?? 1);
-// Typical CI runs take 5-8 s, but on a slow runner every request is 2-3x slower and the page
-// needs over 10 s; these budgets leave room for that without hiding a real regression.
+// On the shared CI stack the first value and GraphQL settle take 6-21 s (median about 11 s),
+// depending on load from the other workers; these budgets leave room for that spread.
 const BUDGET_MS = {
-  pagePainted: 15_000 * FACTOR,
-  firstValue: 15_000 * FACTOR,
-  settled: 15_000 * FACTOR,
+  pagePainted: 25_000 * FACTOR,
+  firstValue: 25_000 * FACTOR,
+  settled: 25_000 * FACTOR,
   filtered: 3_000 * FACTOR,
 } as const;
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;

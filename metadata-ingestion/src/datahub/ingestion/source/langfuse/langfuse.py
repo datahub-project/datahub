@@ -97,6 +97,7 @@ def _iso_to_millis(iso_timestamp: Optional[str]) -> Optional[int]:
     "and are excluded from stale-entity tracking to avoid incorrectly "
     "soft-deleting entities that simply aged out of the window.",
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class LangfuseSource(StatefulIngestionSourceBase, TestableSource):
     """DataHub source for Langfuse.
 
