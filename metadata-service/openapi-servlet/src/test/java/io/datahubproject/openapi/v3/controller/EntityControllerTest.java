@@ -2018,6 +2018,32 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   }
 
   @Test
+  public void testListCurrentVersionsTakesTheTypeInAnyCaseAndRejectsAnUnknownOne()
+      throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.listCurrentVersions(any(), eq("dataset"), anyInt(), any()))
+        .thenReturn(new CurrentVersionsPage(List.of(), null));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/DATASET")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk());
+          verify(service).listCurrentVersions(any(), eq("dataset"), anyInt(), any());
+
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/notAType")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isBadRequest());
+        });
+  }
+
+  @Test
   public void testResolveVersionChecksReadOnTheLiveEntityBeforeResolving() throws Exception {
     final EntityVersioningService service = mock(EntityVersioningService.class);
 

@@ -755,17 +755,23 @@ public class EntityController
   @Operation(
       summary = "Page through live entities of a type that have snapshots, with their latest",
       description =
-          "Needs read rights on the entity type (403 otherwise). Entities, or latest versions,"
+          "entityType is the registry name in any case (dataset, dataProduct) or the GraphQL"
+              + " EntityType form (DATA_PRODUCT); it must have versionProperties (400 otherwise)."
+              + " Needs read rights on the entity type (403 otherwise). Entities, or latest versions,"
               + " the caller may not view or read are left out, so a page can hold fewer than"
               + " count results, or none; keep paging until scrollId is absent.")
   @ApiResponse(responseCode = "200", description = "A page of results; count is capped at 1000")
+  @ApiResponse(responseCode = "400", description = "Unknown or unversioned entity type")
   @ApiResponse(responseCode = "403", description = "Missing read rights on the entity type")
   public ResponseEntity<ListCurrentVersionsResponse> listCurrentVersions(
       HttpServletRequest request,
-      @PathVariable("entityType") String entityType,
+      @PathVariable("entityType") String entityTypeArg,
       @RequestParam(value = "count", required = false) @Nullable Integer count,
       @RequestParam(value = "scrollId", required = false) @Nullable String scrollId) {
     VersionSnapshotApiSupport.requireEnabled(configurationProvider.getFeatureFlags());
+    String entityType =
+        VersionSnapshotApiSupport.snapshottableEntityName(
+            systemOperationContext.getEntityRegistry(), entityTypeArg);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(

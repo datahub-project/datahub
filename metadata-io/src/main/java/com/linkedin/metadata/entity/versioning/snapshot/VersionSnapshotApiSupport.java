@@ -15,6 +15,8 @@ import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -185,6 +187,45 @@ public final class VersionSnapshotApiSupport {
                   r.errorMessage()));
     }
     return out;
+  }
+
+  /**
+   * The registry name of the snapshottable type {@code entityType} names. The name matches in any
+   * case, and the GraphQL {@code EntityType} form ({@code DATA_PRODUCT}) is accepted too, so both
+   * APIs take the same strings. The name as given is tried first; dropping underscores only then
+   * keeps a registry name that has underscores reachable.
+   *
+   * @throws IllegalArgumentException when no type has that name, or the type has no {@code
+   *     versionProperties} aspect; the message lists the snapshottable types
+   */
+  @Nonnull
+  public static String snapshottableEntityName(
+      @Nonnull final EntityRegistry registry, @Nonnull final String entityType) {
+    return registry
+        .findEntitySpec(entityType)
+        .or(() -> registry.findEntitySpec(entityType.replace("_", "")))
+        .filter(VersionSnapshotApiSupport::isSnapshottable)
+        .map(EntitySpec::getName)
+        .orElseThrow(
+            () ->
+                new IllegalArgumentException(
+                    "Unknown or unversioned entity type '"
+                        + entityType
+                        + "'; snapshottable types are "
+                        + snapshottableEntityNames(registry)));
+  }
+
+  private static boolean isSnapshottable(@Nonnull final EntitySpec spec) {
+    return spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME);
+  }
+
+  @Nonnull
+  private static List<String> snapshottableEntityNames(@Nonnull final EntityRegistry registry) {
+    return registry.getEntitySpecs().values().stream()
+        .filter(VersionSnapshotApiSupport::isSnapshottable)
+        .map(EntitySpec::getName)
+        .sorted()
+        .collect(Collectors.toList());
   }
 
   /**

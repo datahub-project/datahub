@@ -18,6 +18,7 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.ActorType;
@@ -48,6 +49,8 @@ import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -458,5 +461,27 @@ public class VersionSnapshotResolversTest {
       current = current.getCause();
     }
     return current;
+  }
+
+  @Test
+  public void testListResolvesTheTypeNameInAnyFormAndRejectsUnknownOrUnversionedTypes() {
+    final EntityRegistry registry =
+        TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry();
+
+    for (String given : List.of("dataset", "DATASET", "Dataset")) {
+      assertEquals(VersionSnapshotApiSupport.snapshottableEntityName(registry, given), "dataset");
+    }
+    assertEquals(
+        VersionSnapshotApiSupport.snapshottableEntityName(registry, EntityType.DATA_PRODUCT.name()),
+        "dataProduct");
+    final IllegalArgumentException unknown =
+        expectThrows(
+            IllegalArgumentException.class,
+            () -> VersionSnapshotApiSupport.snapshottableEntityName(registry, "notAnEntityType"));
+    assertTrue(unknown.getMessage().contains("notAnEntityType"));
+    assertTrue(unknown.getMessage().contains("dataset"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> VersionSnapshotApiSupport.snapshottableEntityName(registry, "corpuser"));
   }
 }

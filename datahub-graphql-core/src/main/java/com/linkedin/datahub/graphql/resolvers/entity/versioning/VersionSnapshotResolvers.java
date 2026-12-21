@@ -28,7 +28,6 @@ import com.linkedin.datahub.graphql.generated.ResolvedVersion;
 import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.datahub.graphql.resolvers.load.EntityTypeResolver;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
-import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
@@ -254,7 +253,9 @@ public final class VersionSnapshotResolvers {
     public CompletableFuture<ListCurrentVersionsResult> get(DataFetchingEnvironment env) {
       VersionSnapshotApiSupport.requireEnabled(featureFlags);
       final QueryContext context = env.getContext();
-      final EntityType entityType = EntityType.valueOf(env.getArgument("entityType"));
+      final String entityName =
+          VersionSnapshotApiSupport.snapshottableEntityName(
+              context.getOperationContext().getEntityRegistry(), env.getArgument("entityType"));
       final Integer count = env.getArgument("count");
       final String scrollId = env.getArgument("scrollId");
       return GraphQLConcurrencyUtils.supplyAsync(
@@ -263,7 +264,7 @@ public final class VersionSnapshotResolvers {
                 VersionSnapshotApiSupport.listCurrentVersions(
                     context.getOperationContext(),
                     entityVersioningService,
-                    EntityTypeMapper.getName(entityType),
+                    entityName,
                     count,
                     scrollId);
             final ListCurrentVersionsResult result = new ListCurrentVersionsResult();

@@ -390,10 +390,15 @@ extend type Query {
   ): [BatchResolveVersionResult!]!
 
   """
-  Page through every versioned live entity of a type, with its latest version
+  Page through every versioned live entity of a type, with its latest version.
   """
   listCurrentVersions(
-    entityType: EntityType!
+    """
+    The entity type to list, by its registry name in any case (dataset, DATASET, dataProduct)
+    or its EntityType form (DATA_PRODUCT), as the REST /versioning/current/{entityType} path
+    takes it. Types a model plugin defines work too. The type must have versionProperties.
+    """
+    entityType: String!
     count: Int
     scrollId: String
   ): ListCurrentVersionsResult!
