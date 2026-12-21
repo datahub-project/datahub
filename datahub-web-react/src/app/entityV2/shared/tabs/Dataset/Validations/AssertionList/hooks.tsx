@@ -47,7 +47,9 @@ const CustomType = styled.div`
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 140px;
+    /* Fill the cell without widening the column, so long values truncate at the cell's width. */
+    width: 0;
+    min-width: 100%;
     font-size: 12px;
 `;
 
