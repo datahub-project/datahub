@@ -1,6 +1,6 @@
 import json
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
-from unittest.mock import MagicMock, patch
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from unittest.mock import patch
 
 import pytest
 import requests
@@ -19,21 +19,11 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
 )
 from datahub.ingestion.graph.client import (
-    ClaimedConnectionUrns,
-    DataHubGraph,
+    PlatformInstanceClaimListing,
+    PlatformInstanceListedClaim,
     PlatformInstanceRunResult,
     PlatformInstanceSnapshot,
-    StoredConnectionClaim,
 )
-from datahub.metadata.schema_classes import (
-    DataPlatformConnectionClaimOriginClass,
-    DataPlatformConnectionClaimStateClass,
-    DataPlatformConnectionInfoClass,
-    DataPlatformConnectionParticipantClass,
-    StatusClass,
-)
-
-T = TypeVar("T")
 
 
 def _key(address: str) -> ConnectionKey:
@@ -42,80 +32,94 @@ def _key(address: str) -> ConnectionKey:
     return key
 
 
-def _info(
+def _claim(
     address: str,
-    instance: str,
-    state: str = DataPlatformConnectionClaimStateClass.ACTIVE,
+    instance: Optional[str],
+    state: str = "ACTIVE",
     claimed_by: Optional[List[str]] = None,
-) -> DataPlatformConnectionInfoClass:
-    instance_urn = (
-        f"urn:li:dataPlatformInstance:(urn:li:dataPlatform:postgres,{instance})"
-    )
-    return DataPlatformConnectionInfoClass(
-        platform="urn:li:dataPlatform:postgres",
-        connectionNamespace=_key(address).namespace,
-        instance=instance_urn,
-        env="PROD",
-        participants=[
-            DataPlatformConnectionParticipantClass(
-                pipeline=pipeline,
-                instance=instance_urn,
-                env="PROD",
-                fingerprints=["postgres:sysid:1"],
-            )
-            for pipeline in (claimed_by if claimed_by is not None else ["pipeline-a"])
+    resolution: str = "RESOLVES",
+    conflicts: Optional[Dict[str, Optional[str]]] = None,
+) -> PlatformInstanceListedClaim:
+    """A claim as GMS lists it: GMS, not the CLI, decides its resolution."""
+    key = _key(address)
+    return {
+        "urn": key.urn,
+        "platform": "postgres",
+        "namespace": key.namespace,
+        "instance": instance,
+        "env": "PROD",
+        "state": state,
+        "origin": "CONNECTOR",
+        "resolution": resolution,
+        "claimedBy": claimed_by if claimed_by is not None else ["pipeline-a"],
+        "conflicts": [
+            {"pipeline": pipeline, "instance": other}
+            for pipeline, other in (conflicts or {}).items()
         ],
-        origin=DataPlatformConnectionClaimOriginClass.CONNECTOR,
-        state=state,
-    )
+        "server": ["postgres:sysid:1"],
+        "normalizerVersion": NORMALIZER_VERSION,
+        "removed": False,
+    }
 
 
 class _FakeGraph:
-    """Claims as stored, and the snapshot consumers download."""
+    """The claim listing and snapshot GMS serves."""
 
     def __init__(self) -> None:
-        self.stored: Dict[str, DataPlatformConnectionInfoClass] = {}
-        self.removed: Dict[str, bool] = {}
+        self.listed: Dict[str, PlatformInstanceListedClaim] = {}
+        self.complete = True
         self.release_error: Optional[requests.HTTPError] = None
         self.snapshot: Optional[PlatformInstanceSnapshot] = {
             "normalizerVersion": NORMALIZER_VERSION,
             "entries": [],
         }
-        # GMS decides a release; a test says what it decided and stored.
+        # GMS decides a release; a test says what it decided and lists afterwards.
         self.releases: List[Tuple[str, Optional[List[str]]]] = []
         self.release_result: Optional[PlatformInstanceRunResult] = None
-        self.after_release: Dict[str, DataPlatformConnectionInfoClass] = {}
+        self.after_release: Dict[str, PlatformInstanceListedClaim] = {}
 
     def add(
         self,
-        info: DataPlatformConnectionInfoClass,
+        claim: PlatformInstanceListedClaim,
         removed: bool = False,
         in_snapshot: bool = True,
     ) -> None:
-        key = _key(info.connectionNamespace)
-        self.stored[key.urn] = info
-        self.removed[key.urn] = removed
+        claim["removed"] = removed
+        self.listed[claim["urn"]] = claim
         if in_snapshot and not removed and self.snapshot is not None:
-            instance = (
-                info.instance.rsplit(",", 1)[1].rstrip(")") if info.instance else None
-            )
             self.snapshot["entries"].append(
                 {
                     "platform": "postgres",
-                    "key": key.id,
-                    "instance": instance,
-                    "env": info.env,
+                    "key": _key(claim["namespace"] or "").id,
+                    "instance": claim["instance"],
+                    "env": claim["env"],
                 }
             )
 
-    def get_aspect(
-        self, entity_urn: str, aspect_type: Type[T], version: int = 0
-    ) -> Optional[T]:
-        if aspect_type is DataPlatformConnectionInfoClass:
-            return self.stored.get(entity_urn)  # type: ignore[return-value]
-        if aspect_type is StatusClass and entity_urn in self.stored:
-            return StatusClass(removed=self.removed[entity_urn])  # type: ignore[return-value]
-        return None
+    def list_platform_instance_claims(
+        self,
+        pipeline: Optional[str] = None,
+        platforms: Optional[Sequence[str]] = None,
+        include_removed: bool = False,
+    ) -> Optional[PlatformInstanceClaimListing]:
+        if self.snapshot is None:
+            return None
+        claims = [
+            claim
+            for claim in self.listed.values()
+            if (include_removed or not claim["removed"])
+            and (not platforms or claim["platform"] in platforms)
+            and (
+                pipeline is None
+                or pipeline in claim["claimedBy"]
+                or pipeline in [c["pipeline"] for c in claim["conflicts"]]
+            )
+        ]
+        return {
+            "claims": claims,
+            "normalizerVersion": NORMALIZER_VERSION,
+            "complete": self.complete,
+        }
 
     def release_platform_instance_pipeline(
         self, pipeline: str, connections: Optional[List[str]] = None
@@ -123,29 +127,13 @@ class _FakeGraph:
         self.releases.append((pipeline, connections))
         if self.release_error is not None:
             raise self.release_error
-        self.stored.update(self.after_release)
+        self.listed.update(self.after_release)
         return self.release_result
 
     def get_platform_instance_snapshot(
         self, platforms: Optional[Sequence[str]] = None
     ) -> Optional[PlatformInstanceSnapshot]:
         return self.snapshot
-
-    def get_claims_listing(
-        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
-    ) -> Optional[ClaimedConnectionUrns]:
-        return None
-
-    def get_platform_instance_claims(
-        self, include_soft_deleted: bool = False
-    ) -> Optional[List[StoredConnectionClaim]]:
-        if self.snapshot is None:
-            return None
-        return [
-            StoredConnectionClaim(urn=urn, info=info, removed=self.removed[urn])
-            for urn, info in self.stored.items()
-            if include_soft_deleted or not self.removed[urn]
-        ]
 
 
 def _run(graph: _FakeGraph, *args: str) -> Any:
@@ -157,7 +145,7 @@ def _run(graph: _FakeGraph, *args: str) -> Any:
 
 def test_resolve_normalizes_a_jdbc_url_and_reports_the_claimed_instance() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg.internal:5432", "orders_prod"))
+    graph.add(_claim("pg.internal:5432", "orders_prod"))
 
     result = _run(
         graph,
@@ -177,7 +165,7 @@ def test_resolve_normalizes_a_jdbc_url_and_reports_the_claimed_instance() -> Non
 
 def test_resolve_explains_a_claim_the_snapshot_does_not_have_yet() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg.internal:5432", "orders_prod"), in_snapshot=False)
+    graph.add(_claim("pg.internal:5432", "orders_prod"), in_snapshot=False)
 
     resolution = json.loads(
         _run(
@@ -198,7 +186,7 @@ def test_resolve_explains_a_claim_the_snapshot_does_not_have_yet() -> None:
 
 def test_resolve_reports_a_soft_deleted_claim() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg.internal:5432", "orders_prod"), removed=True)
+    graph.add(_claim("pg.internal:5432", "orders_prod"), removed=True)
 
     resolution = json.loads(
         _run(
@@ -235,13 +223,13 @@ def test_resolve_warns_when_the_server_normalizes_differently() -> None:
 
 def test_list_filters_by_state_and_pipeline() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg-a.internal:5432", "a_prod", claimed_by=["pipeline-a"]))
-    graph.add(_info("pg-b.internal:5432", "b_prod", claimed_by=["pipeline-b"]))
+    graph.add(_claim("pg-a.internal:5432", "a_prod", claimed_by=["pipeline-a"]))
+    graph.add(_claim("pg-b.internal:5432", "b_prod", claimed_by=["pipeline-b"]))
     graph.add(
-        _info(
+        _claim(
             "pg-old.internal:5432",
             "a_prod",
-            state=DataPlatformConnectionClaimStateClass.RETIRED,
+            state="RETIRED",
             claimed_by=[],
         )
     )
@@ -261,19 +249,21 @@ def test_list_filters_by_state_and_pipeline() -> None:
     assert namespaces("--platform", "snowflake") == []
 
 
-def _conflicted(address: str) -> DataPlatformConnectionInfoClass:
-    info = _info(address, "orders_prod", claimed_by=["pipeline-a"])
-    info.participants.append(
-        DataPlatformConnectionParticipantClass(
-            pipeline="pipeline-adhoc", env="PROD", fingerprints=["postgres:sysid:1"]
-        )
+def _conflicted(
+    address: str, resolution: str = "CONFLICTED"
+) -> PlatformInstanceListedClaim:
+    return _claim(
+        address,
+        "orders_prod",
+        claimed_by=["pipeline-a"],
+        resolution=resolution,
+        conflicts={"pipeline-adhoc": None},
     )
-    return info
 
 
 def test_list_shows_and_filters_servers_recipes_disagree_on() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg-a.internal:5432", "a_prod"))
+    graph.add(_claim("pg-a.internal:5432", "a_prod"))
     graph.add(_conflicted("pg-b.internal:5432"), in_snapshot=False)
 
     [row] = json.loads(_run(graph, "list", "--conflicted", "--format", "json").output)
@@ -291,9 +281,7 @@ def test_list_shows_and_filters_servers_recipes_disagree_on() -> None:
 
 def test_list_shows_a_disputed_claim_that_still_resolves() -> None:
     graph = _FakeGraph()
-    disputed = _conflicted("pg.internal:5432")
-    disputed.established = True
-    graph.add(disputed)
+    graph.add(_conflicted("pg.internal:5432", resolution="RESOLVES_DISPUTED"))
 
     [row] = json.loads(_run(graph, "list", "--conflicted", "--format", "json").output)
     text = _run(graph, "list", "--conflicted").output
@@ -324,12 +312,10 @@ def test_resolve_explains_a_server_recipes_disagree_on() -> None:
 
 def test_resolve_explains_a_withdrawn_claim() -> None:
     graph = _FakeGraph()
-    withdrawn = _info(
-        "pg.internal:5432", "orders_prod", DataPlatformConnectionClaimStateClass.RETIRED
+    graph.add(
+        _claim("pg.internal:5432", None, "WITHDRAWN", resolution="WITHDRAWN"),
+        in_snapshot=False,
     )
-    withdrawn.instance = None
-    withdrawn.participants[0].instance = None
-    graph.add(withdrawn, in_snapshot=False)
 
     resolution = json.loads(
         _run(
@@ -362,16 +348,16 @@ def _release(graph: _FakeGraph, pipeline: str) -> Any:
 def _server_releases(
     graph: _FakeGraph,
     address: str,
-    after: DataPlatformConnectionInfoClass,
+    after: PlatformInstanceListedClaim,
     retired: bool = False,
 ) -> str:
-    """Makes the fake GMS take the pipeline off the claim at ADDRESS, storing AFTER."""
+    """Makes the fake GMS take the pipeline off the claim at ADDRESS, listing AFTER."""
     key = _key(address)
     graph.after_release = {key.urn: after}
     graph.release_result = {
         "claims": [],
-        "released": [] if retired else [key.namespace],
-        "retired": [key.namespace] if retired else [],
+        "released": [] if retired else [{"urn": key.urn, "namespace": key.namespace}],
+        "retired": [{"urn": key.urn, "namespace": key.namespace}] if retired else [],
         "failed": [],
         "unauthorized": [],
     }
@@ -382,7 +368,7 @@ def test_release_of_a_deleted_recipe_lets_the_server_resolve_again() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
     urn = _server_releases(
-        graph, "pg.internal:5432", _info("pg.internal:5432", "orders_prod")
+        graph, "pg.internal:5432", _claim("pg.internal:5432", "orders_prod")
     )
 
     result = _release(graph, "pipeline-adhoc")
@@ -395,9 +381,14 @@ def test_release_of_a_deleted_recipe_lets_the_server_resolve_again() -> None:
 def test_release_of_the_last_claimant_reports_recipes_that_still_disagree() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
-    after = _conflicted("pg.internal:5432")
-    after.participants = [p for p in after.participants if p.pipeline != "pipeline-a"]
-    after.state = DataPlatformConnectionClaimStateClass.RETIRED
+    after = _claim(
+        "pg.internal:5432",
+        "orders_prod",
+        "RETIRED",
+        claimed_by=[],
+        resolution="CONFLICTED",
+        conflicts={"pipeline-adhoc": None},
+    )
     _server_releases(graph, "pg.internal:5432", after, retired=True)
 
     result = _release(graph, "pipeline-a")
@@ -408,7 +399,7 @@ def test_release_of_the_last_claimant_reports_recipes_that_still_disagree() -> N
 
 def test_release_of_a_pipeline_not_on_the_claim_asks_nothing_of_the_server() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg.internal:5432", "orders_prod"))
+    graph.add(_claim("pg.internal:5432", "orders_prod"))
 
     result = _release(graph, "pipeline-other")
 
@@ -423,7 +414,7 @@ def test_a_release_the_server_refuses_is_an_error() -> None:
     urn = _server_releases(graph, "pg.internal:5432", _conflicted("pg.internal:5432"))
     assert graph.release_result is not None
     graph.release_result["released"] = []
-    graph.release_result["unauthorized"] = [urn]
+    graph.release_result["unauthorized"] = [{"urn": urn, "namespace": None}]
 
     result = _release(graph, "pipeline-adhoc")
 
@@ -452,13 +443,25 @@ def test_release_needs_a_server_with_the_registry() -> None:
 
 def test_list_hides_soft_deleted_claims_unless_asked() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg.internal:5432", "orders_prod"), removed=True)
+    graph.add(_claim("pg.internal:5432", "orders_prod"), removed=True)
 
     assert json.loads(_run(graph, "list", "--format", "json").output) == []
     [row] = json.loads(
         _run(graph, "list", "--include-deleted", "--format", "json").output
     )
     assert row["deleted"]
+
+
+def test_list_says_when_the_token_may_not_read_every_claim() -> None:
+    graph = _FakeGraph()
+    graph.add(_claim("pg.internal:5432", "orders_prod"))
+    graph.complete = False
+
+    result = _run(graph, "list", "--format", "json")
+
+    assert result.exit_code == 0, result.output
+    assert "may not read every claim" in result.stderr
+    assert len(json.loads(result.stdout)) == 1
 
 
 def test_list_fails_on_a_server_without_the_registry() -> None:
@@ -468,95 +471,20 @@ def test_list_fails_on_a_server_without_the_registry() -> None:
     assert _run(graph, "list").exit_code == 1
 
 
-def _response(status: int, body: Optional[Dict[str, Any]] = None) -> MagicMock:
-    response = MagicMock()
-    response.status_code = status
-    response.json.return_value = body
-    return response
-
-
-def test_graph_scrolls_every_claim_page_and_reads_soft_deletion() -> None:
-    active = _info("pg-a.internal:5432", "a_prod").to_obj()
-    deleted = _info("pg-b.internal:5432", "b_prod").to_obj()
-    graph = MagicMock()
-    graph._gms_server = "http://gms:8080"
-    graph._session.get.side_effect = [
-        _response(
-            200,
-            {
-                "entities": [
-                    {"urn": "urn:a", "dataPlatformConnectionInfo": {"value": active}}
-                ],
-                "scrollId": "next",
-            },
-        ),
-        _response(
-            200,
-            {
-                "entities": [
-                    {
-                        "urn": "urn:b",
-                        "dataPlatformConnectionInfo": {"value": deleted},
-                        "status": {"value": {"removed": True}},
-                    },
-                    {"urn": "urn:no-info"},
-                ]
-            },
-        ),
-    ]
-
-    claims = DataHubGraph.get_platform_instance_claims(graph, include_soft_deleted=True)
-
-    assert claims is not None
-    assert [(c.urn, c.removed) for c in claims] == [("urn:a", False), ("urn:b", True)]
-    assert claims[0].info.connectionNamespace == "postgres://pg-a.internal:5432"
-    assert graph._session.get.call_args_list[1].kwargs["params"]["scrollId"] == "next"
-
-
-@pytest.mark.parametrize(
-    "status, text",
-    [
-        (404, ""),
-        (
-            400,
-            '{"error":"Failed to find entity with name dataplatformconnection'
-            ' in EntityRegistry"}',
-        ),
-    ],
-)
-def test_graph_returns_none_on_a_server_without_the_registry(
-    status: int, text: str
-) -> None:
-    graph = MagicMock()
-    graph._gms_server = "http://gms:8080"
-    response = _response(status)
-    response.text = text
-    graph._session.get.return_value = response
-
-    assert DataHubGraph.get_platform_instance_claims(graph) is None
-
-
-def test_graph_raises_on_another_bad_request() -> None:
-    graph = MagicMock()
-    graph._gms_server = "http://gms:8080"
-    response = _response(400)
-    response.text = '{"error":"Invalid scrollId"}'
-    response.raise_for_status.side_effect = requests.HTTPError("400")
-    graph._session.get.return_value = response
-
-    with pytest.raises(requests.HTTPError):
-        DataHubGraph.get_platform_instance_claims(graph)
-
-
 # The admin actions called directly, without the CLI.
 
 
 def test_release_returns_the_claim_before_and_after() -> None:
     graph = _FakeGraph()
     graph.add(_conflicted("pg.internal:5432"), in_snapshot=False)
-    after = _conflicted("pg.internal:5432")
-    after.participants = [p for p in after.participants if p.pipeline != "pipeline-a"]
-    after.state = DataPlatformConnectionClaimStateClass.RETIRED
+    after = _claim(
+        "pg.internal:5432",
+        "orders_prod",
+        "RETIRED",
+        claimed_by=[],
+        resolution="CONFLICTED",
+        conflicts={"pipeline-adhoc": None},
+    )
     _server_releases(graph, "pg.internal:5432", after, retired=True)
 
     result = release_pipeline(graph, "pg.internal", "pipeline-a", "postgres")
@@ -564,13 +492,13 @@ def test_release_returns_the_claim_before_and_after() -> None:
     assert result.before.claimed_by == ["pipeline-a"]
     assert result.before.conflicted
     assert result.after.claimed_by == []
-    assert result.after.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert result.after.state == "RETIRED"
     assert result.after.conflicts == {"pipeline-adhoc": None}
 
 
 def test_admin_errors_write_nothing() -> None:
     graph = _FakeGraph()
-    graph.add(_info("pg.internal:5432", "orders_prod"))
+    graph.add(_claim("pg.internal:5432", "orders_prod"))
 
     with pytest.raises(RegistryAdminError, match="pipeline-a"):
         release_pipeline(graph, "pg.internal", "pipeline-other", "postgres")

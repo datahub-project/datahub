@@ -37,7 +37,7 @@ def platform_instance() -> None:
 @click.option("--claimed-by", help="Only claims this pipeline name presents.")
 @click.option(
     "--state",
-    type=click.Choice(["ACTIVE", "RETIRED"], case_sensitive=False),
+    type=click.Choice(["ACTIVE", "RETIRED", "WITHDRAWN"], case_sensitive=False),
     help="Only claims in this state.",
 )
 @click.option(
@@ -69,7 +69,7 @@ def list_command(
     """List the connections connectors claimed, with their instance and state."""
     graph = get_default_graph(ClientMode.CLI)
     try:
-        rows = list_claims(
+        claims = list_claims(
             graph,
             platform=platform,
             claimed_by=claimed_by,
@@ -79,6 +79,13 @@ def list_command(
         )
     except RegistryAdminError as e:
         _fail(e)
+    if not claims.complete:
+        click.secho(
+            "This token may not read every claim, so some may be missing.",
+            fg="yellow",
+            err=True,
+        )
+    rows = claims.rows
     if output_format == "json":
         click.echo(json.dumps([row.to_json() for row in rows], indent=2))
         return
