@@ -1,0 +1,39 @@
+{
+  "customObjectTypes": {
+    "byObjectType": [
+      {
+        "objectTypeId": "2-1234567",
+        "usage": 120
+      }
+    ],
+    "overallLimit": 1000000,
+    "overallPercentage": 0.0,
+    "overallUsage": 120
+  },
+  "hubspotDefinedObjectTypes": [
+    {
+      "limit": 1000000,
+      "objectTypeId": "0-1",
+      "percentage": 1.5,
+      "pluralLabel": "Contacts",
+      "singularLabel": "Contact",
+      "usage": 15230
+    },
+    {
+      "limit": 1000000,
+      "objectTypeId": "0-2",
+      "percentage": 0.2,
+      "pluralLabel": "Companies",
+      "singularLabel": "Company",
+      "usage": 2210
+    },
+    {
+      "limit": 1000000,
+      "objectTypeId": "0-3",
+      "percentage": 0.1,
+      "pluralLabel": "Deals",
+      "singularLabel": "Deal",
+      "usage": 840
+    }
+  ]
+}

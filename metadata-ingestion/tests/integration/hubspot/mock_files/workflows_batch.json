@@ -1,0 +1,170 @@
+{
+  "completedAt": "2024-06-01T12:30:00.000Z",
+  "results": [
+    {
+      "actions": [
+        {
+          "actionId": "1",
+          "actionTypeId": "0-5",
+          "actionTypeVersion": 0,
+          "connection": {
+            "edgeType": "STANDARD",
+            "nextActionId": "2"
+          },
+          "fields": {
+            "propertyName": {
+              "value": {
+                "staticValue": "lifecyclestage",
+                "type": "STATIC_VALUE"
+              }
+            },
+            "value": {
+              "value": {
+                "staticValue": "lead",
+                "type": "STATIC_VALUE"
+              }
+            }
+          },
+          "type": "SINGLE_CONNECTION"
+        },
+        {
+          "actionId": "2",
+          "defaultBranch": {
+            "edgeType": "STANDARD",
+            "nextActionId": "4"
+          },
+          "defaultBranchName": "None",
+          "inputValue": {
+            "propertyName": "preferred_channels",
+            "type": "OBJECT_PROPERTY"
+          },
+          "staticBranches": [
+            {
+              "branchValue": "email",
+              "connection": {
+                "edgeType": "STANDARD",
+                "nextActionId": "3"
+              },
+              "operator": "CONTAINS"
+            }
+          ],
+          "type": "STATIC_BRANCH"
+        },
+        {
+          "actionId": "3",
+          "connection": {
+            "edgeType": "STANDARD",
+            "nextActionId": "5"
+          },
+          "inputFields": [
+            {
+              "name": "email",
+              "value": {
+                "propertyName": "email",
+                "type": "OBJECT_PROPERTY"
+              }
+            }
+          ],
+          "outputFields": [],
+          "runtime": "NODE20X",
+          "secretNames": [
+            "API_KEY"
+          ],
+          "sourceCode": "exports.main = async () => {}",
+          "type": "CUSTOM_CODE"
+        },
+        {
+          "actionId": "4",
+          "actionTypeId": "0-15",
+          "flowId": "302",
+          "type": "ENROLL_IN_FLOW"
+        },
+        {
+          "actionId": "5",
+          "actionTypeId": "1-999",
+          "type": "NEW_ACTION_KIND"
+        }
+      ],
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "Moves new leads through nurturing.",
+      "enrollmentCriteria": {
+        "listFilterBranch": {
+          "filterBranchOperator": "OR",
+          "filterBranchType": "OR",
+          "filterBranches": [
+            {
+              "filterBranchOperator": "AND",
+              "filterBranchType": "AND",
+              "filterBranches": [],
+              "filters": [
+                {
+                  "filterType": "PROPERTY",
+                  "operation": {
+                    "operationType": "ENUMERATION",
+                    "operator": "IS_ANY_OF",
+                    "values": [
+                      "subscriber"
+                    ]
+                  },
+                  "property": "lifecyclestage"
+                },
+                {
+                  "filterType": "IN_LIST",
+                  "listId": "12",
+                  "operation": {
+                    "operator": "IS_IN_LIST"
+                  }
+                }
+              ]
+            }
+          ],
+          "filters": []
+        },
+        "shouldReEnroll": false,
+        "type": "LIST_BASED",
+        "unEnrollObjectsNotMeetingCriteria": false
+      },
+      "flowType": "WORKFLOW",
+      "id": "301",
+      "isEnabled": true,
+      "name": "Lead nurturing",
+      "objectTypeId": "0-1",
+      "revisionId": "7",
+      "startActionId": "1",
+      "suppressionListIds": [],
+      "type": "CONTACT_FLOW",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "actions": [
+        {
+          "actionId": "1",
+          "actionTypeId": "0-3",
+          "fields": {
+            "subject": {
+              "value": {
+                "staticValue": "Welcome call",
+                "type": "STATIC_VALUE"
+              }
+            }
+          },
+          "type": "SINGLE_CONNECTION"
+        }
+      ],
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "enrollmentCriteria": {
+        "type": "MANUAL"
+      },
+      "flowType": "WORKFLOW",
+      "id": "302",
+      "isEnabled": false,
+      "name": "Customer onboarding",
+      "objectTypeId": "0-1",
+      "revisionId": "2",
+      "startActionId": "1",
+      "type": "CONTACT_FLOW",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ],
+  "status": "COMPLETE"
+}

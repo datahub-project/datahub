@@ -1,0 +1,93 @@
+{
+  "results": [
+    {
+      "allowChildTables": false,
+      "allowPublicApiAccess": true,
+      "columnCount": 4,
+      "columns": [
+        {
+          "deleted": false,
+          "description": "",
+          "id": "1",
+          "label": "City",
+          "name": "city",
+          "type": "TEXT"
+        },
+        {
+          "deleted": false,
+          "description": "People based in the office.",
+          "id": "2",
+          "label": "Headcount",
+          "name": "headcount",
+          "type": "NUMBER"
+        },
+        {
+          "deleted": false,
+          "description": "",
+          "foreignColumnId": 1,
+          "foreignTableId": 6002,
+          "id": "3",
+          "label": "Region",
+          "name": "region",
+          "type": "FOREIGN_ID"
+        },
+        {
+          "deleted": false,
+          "description": "",
+          "id": "4",
+          "label": "Opened on",
+          "name": "opened_on",
+          "type": "DATE"
+        }
+      ],
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "createdBy": {
+        "email": "alex.admin@example.com",
+        "firstName": "Alex",
+        "id": "1001",
+        "lastName": "Admin"
+      },
+      "deleted": false,
+      "deletedAt": "2024-01-15T10:00:00.000Z",
+      "dynamicMetaTags": {},
+      "enableChildTablePages": false,
+      "id": "6001",
+      "label": "Office locations",
+      "name": "office_locations",
+      "published": true,
+      "publishedAt": "2024-06-01T12:30:00.000Z",
+      "rowCount": 12,
+      "updatedAt": "2024-06-01T12:30:00.000Z",
+      "useForPages": true
+    },
+    {
+      "allowChildTables": false,
+      "allowPublicApiAccess": false,
+      "columnCount": 1,
+      "columns": [
+        {
+          "deleted": false,
+          "description": "",
+          "id": "1",
+          "label": "Region name",
+          "name": "region_name",
+          "type": "TEXT"
+        }
+      ],
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "deleted": false,
+      "deletedAt": "2024-01-15T10:00:00.000Z",
+      "dynamicMetaTags": {},
+      "enableChildTablePages": false,
+      "id": "6002",
+      "label": "Regions",
+      "name": "regions",
+      "published": false,
+      "publishedAt": "2024-06-01T12:30:00.000Z",
+      "rowCount": 3,
+      "updatedAt": "2024-06-01T12:30:00.000Z",
+      "useForPages": false
+    }
+  ],
+  "total": 2
+}

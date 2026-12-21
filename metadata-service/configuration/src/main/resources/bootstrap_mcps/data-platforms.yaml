@@ -1108,6 +1108,16 @@
     displayName: Hightouch
     type: OTHERS
     logoUrl: "assets/platforms/hightouchlogo.png"
+- entityUrn: urn:li:dataPlatform:hubspot
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: hubspot
+    displayName: HubSpot
+    type: OTHERS
+    logoUrl: "assets/platforms/logo-hubspot.svg"
 - entityUrn: urn:li:dataPlatform:grafana
   entityType: dataPlatform
   aspectName: dataPlatformInfo

@@ -1,0 +1,97 @@
+{
+  "results": [
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The unique ID for this record.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "number",
+      "formField": false,
+      "groupName": "companyinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Record ID",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "hs_object_id",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The name of the company",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "companyinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Name",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "name",
+      "options": [],
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The domain name of the company",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "companyinformation",
+      "hasUniqueValue": true,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Company Domain Name",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "domain",
+      "options": [],
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The actual or estimated annual revenue of the company",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "number",
+      "formField": false,
+      "groupName": "companyinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Annual Revenue",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "annualrevenue",
+      "numberDisplayHint": "currency",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

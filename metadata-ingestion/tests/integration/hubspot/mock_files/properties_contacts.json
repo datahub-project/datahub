@@ -1,0 +1,246 @@
+{
+  "results": [
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The unique ID for this record.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "number",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Record ID",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "hs_object_id",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "A contact's email address",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": true,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Email",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "email",
+      "options": [],
+      "textDisplayHint": "email",
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "A contact's first name",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "First Name",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "firstname",
+      "options": [],
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The qualification of contacts to sales readiness.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "radio",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Lifecycle Stage",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "lifecyclestage",
+      "options": [
+        {
+          "displayOrder": 0,
+          "hidden": false,
+          "label": "Subscriber",
+          "value": "subscriber"
+        },
+        {
+          "displayOrder": 1,
+          "hidden": false,
+          "label": "Lead",
+          "value": "lead"
+        },
+        {
+          "displayOrder": 2,
+          "hidden": false,
+          "label": "Customer",
+          "value": "customer"
+        }
+      ],
+      "type": "enumeration",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "createdUserId": "1001",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "checkbox",
+      "formField": false,
+      "groupName": "contact_preferences",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Preferred channels",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "preferred_channels",
+      "options": [
+        {
+          "displayOrder": 0,
+          "hidden": false,
+          "label": "Email",
+          "value": "email"
+        },
+        {
+          "displayOrder": 1,
+          "hidden": false,
+          "label": "Phone",
+          "value": "phone"
+        }
+      ],
+      "type": "enumeration",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": true,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "Count of days elapsed between creation and being closed as a customer.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "calculation_equation",
+      "formField": false,
+      "groupName": "deal_information",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Days To Close",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "days_to_close",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": true,
+      "calculationFormula": "engagement_score + fit_score",
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "calculation_equation",
+      "formField": false,
+      "groupName": "contact_activity",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Lead score total",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "lead_score_total",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": false,
+      "hidden": true,
+      "hubspotDefined": true,
+      "label": "Internal location",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "internal_location",
+      "options": [],
+      "type": "object_coordinates",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Legacy flag",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "hs_legacy_flag",
+      "options": [],
+      "type": "unsupported_type",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

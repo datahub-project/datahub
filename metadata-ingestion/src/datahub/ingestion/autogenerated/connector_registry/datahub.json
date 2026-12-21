@@ -2418,6 +2418,89 @@
       "platform_name": "Hive Metastore",
       "support_status": "GA"
     },
+    "hubspot": {
+      "capabilities": [
+        {
+          "capability": "LINEAGE_FINE",
+          "description": "Form fields to properties, filter properties to segments, workflow property reads and writes",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "DATA_PROFILING",
+          "description": "Record counts, enabled via `profiling.enabled`",
+          "subtype_modifier": [
+            "CRM Object",
+            "Custom CRM Object",
+            "HubDB Table"
+          ],
+          "supported": true
+        },
+        {
+          "capability": "DESCRIPTIONS",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "DELETION_DETECTION",
+          "description": "Enabled via stateful ingestion",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "DOMAINS",
+          "description": "Supported via the `domain` config field",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "OWNERSHIP",
+          "description": "Enabled by default via `include_ownership`",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "TAGS",
+          "description": "Property groups and data sensitivity, via `ingest_tags`",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "PLATFORM_INSTANCE",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "SCHEMA_METADATA",
+          "description": "Properties of CRM objects, form fields and HubDB columns",
+          "subtype_modifier": [
+            "CRM Object",
+            "Custom CRM Object",
+            "Form",
+            "HubDB Table"
+          ],
+          "supported": true
+        },
+        {
+          "capability": "LINEAGE_COARSE",
+          "description": "Forms to objects, segments to objects, forms and segments, workflows to objects",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "TEST_CONNECTION",
+          "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        }
+      ],
+      "classname": "datahub.ingestion.source.hubspot.source.HubSpotSource",
+      "platform_id": "hubspot",
+      "platform_name": "HubSpot",
+      "support_status": "ALPHA"
+    },
     "iceberg": {
       "capabilities": [
         {

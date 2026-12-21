@@ -1,0 +1,4138 @@
+[
+{
+    "entityType": "corpGroup",
+    "entityUrn": "urn:li:corpGroup:hubspot.team.501",
+    "changeType": "UPSERT",
+    "aspectName": "corpGroupInfo",
+    "aspect": {
+        "json": {
+            "displayName": "Revenue Operations",
+            "admins": [],
+            "members": [],
+            "groups": [],
+            "description": "HubSpot team"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpGroup",
+    "entityUrn": "urn:li:corpGroup:hubspot.team.502",
+    "changeType": "UPSERT",
+    "aspectName": "corpGroupInfo",
+    "aspect": {
+        "json": {
+            "displayName": "Sales",
+            "admins": [],
+            "members": [],
+            "groups": [],
+            "description": "HubSpot team"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:alex.admin@example.com",
+    "changeType": "UPSERT",
+    "aspectName": "corpUserInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "active": true,
+            "displayName": "Alex Admin",
+            "email": "alex.admin@example.com",
+            "firstName": "Alex",
+            "lastName": "Admin",
+            "fullName": "Alex Admin",
+            "system": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:alex.admin@example.com",
+    "changeType": "UPSERT",
+    "aspectName": "groupMembership",
+    "aspect": {
+        "json": {
+            "groups": [
+                "urn:li:corpGroup:hubspot.team.501"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:sam.seller@example.com",
+    "changeType": "UPSERT",
+    "aspectName": "corpUserInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "active": true,
+            "displayName": "Sam Seller",
+            "email": "sam.seller@example.com",
+            "firstName": "Sam",
+            "lastName": "Seller",
+            "fullName": "Sam Seller",
+            "system": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:sam.seller@example.com",
+    "changeType": "UPSERT",
+    "aspectName": "groupMembership",
+    "aspect": {
+        "json": {
+            "groups": [
+                "urn:li:corpGroup:hubspot.team.501",
+                "urn:li:corpGroup:hubspot.team.502"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "forms.f1a2b3c4-0000-0000-0000-000000000001",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "annualrevenue",
+                    "nullable": true,
+                    "label": "Annual revenue",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number",
+                    "recursive": false,
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"hidden\": false, \"objectTypeId\": \"0-2\"}"
+                },
+                {
+                    "fieldPath": "email",
+                    "nullable": false,
+                    "label": "Email",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "email",
+                    "recursive": false,
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"hidden\": false, \"objectTypeId\": \"0-1\"}"
+                },
+                {
+                    "fieldPath": "firstname",
+                    "nullable": true,
+                    "label": "First name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "single_line_text",
+                    "recursive": false,
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"hidden\": false, \"objectTypeId\": \"0-1\"}"
+                },
+                {
+                    "fieldPath": "how_did_you_hear",
+                    "nullable": true,
+                    "label": "How did you hear about us?",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "single_line_text",
+                    "recursive": false,
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"hidden\": false, \"objectTypeId\": \"0-1\"}"
+                },
+                {
+                    "fieldPath": "name",
+                    "nullable": true,
+                    "label": "Company name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "single_line_text",
+                    "recursive": false,
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"hidden\": false, \"objectTypeId\": \"0-2\"}"
+                },
+                {
+                    "fieldPath": "preferred_channels",
+                    "nullable": true,
+                    "label": "Preferred channels",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.ArrayType": {
+                                "nestedType": [
+                                    "string"
+                                ]
+                            }
+                        }
+                    },
+                    "nativeDataType": "multiple_checkboxes",
+                    "recursive": false,
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"hidden\": false, \"objectTypeId\": \"0-1\"}"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "form_id": "f1a2b3c4-0000-0000-0000-000000000001",
+                "form_type": "hubspot"
+            },
+            "externalUrl": "https://app.hubspot.com/forms/12345678/editor/f1a2b3c4-0000-0000-0000-000000000001/edit/form",
+            "name": "Contact us",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Form"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "forms.f1a2b3c4-0000-0000-0000-000000000002",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "form_id": "f1a2b3c4-0000-0000-0000-000000000002",
+                "form_type": "hubspot"
+            },
+            "externalUrl": "https://app.hubspot.com/forms/12345678/editor/f1a2b3c4-0000-0000-0000-000000000002/edit/form",
+            "name": "Internal test form",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Form"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProfile",
+    "aspect": {
+        "json": {
+            "timestampMillis": 1719835200000,
+            "partitionSpec": {
+                "partition": "FULL_TABLE_SNAPSHOT",
+                "type": "FULL_TABLE"
+            },
+            "rowCount": 2210,
+            "columnCount": 4
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "companies",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "annualrevenue",
+                    "nullable": true,
+                    "description": "The actual or estimated annual revenue of the company",
+                    "label": "Annual Revenue",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:companyinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"companyinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "domain",
+                    "nullable": true,
+                    "description": "The domain name of the company",
+                    "label": "Company Domain Name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:companyinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"companyinformation\", \"hasUniqueValue\": true, \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "hs_object_id",
+                    "nullable": false,
+                    "description": "The unique ID for this record.",
+                    "label": "Record ID",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:companyinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": true,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"companyinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "name",
+                    "nullable": true,
+                    "description": "The name of the company",
+                    "label": "Name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:companyinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"companyinformation\", \"hubspotDefined\": true}"
+                }
+            ],
+            "foreignKeys": [
+                {
+                    "name": "Billing contact",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+                },
+                {
+                    "name": "contacts_to_companies",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD),name)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),name)"
+                    ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD),annualrevenue)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),annualrevenue)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type_id": "0-2"
+            },
+            "externalUrl": "https://app.hubspot.com/contacts/12345678/objects/0-2/views/all/list",
+            "name": "Companies",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "CRM Object"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProfile",
+    "aspect": {
+        "json": {
+            "timestampMillis": 1719835200000,
+            "partitionSpec": {
+                "partition": "FULL_TABLE_SNAPSHOT",
+                "type": "FULL_TABLE"
+            },
+            "rowCount": 15230,
+            "columnCount": 10
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "contacts",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "date_of_birth",
+                    "nullable": true,
+                    "label": "Date of birth",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.DateType": {}
+                        }
+                    },
+                    "nativeDataType": "date/date",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            },
+                            {
+                                "tag": "urn:li:tag:hubspot_sensitive"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"dataSensitivity\": \"sensitive\", \"fieldType\": \"date\", \"groupName\": \"contactinformation\", \"sensitiveDataCategories\": [\"PERSONAL_IDENTIFIER\"]}"
+                },
+                {
+                    "fieldPath": "days_to_close",
+                    "nullable": true,
+                    "description": "Count of days elapsed between creation and being closed as a customer.\n\nCalculated by HubSpot.",
+                    "label": "Days To Close",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/calculation_equation",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:deal_information"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"calculated\": true, \"fieldType\": \"calculation_equation\", \"groupName\": \"deal_information\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "email",
+                    "nullable": true,
+                    "description": "A contact's email address",
+                    "label": "Email",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"contactinformation\", \"hasUniqueValue\": true, \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "firstname",
+                    "nullable": true,
+                    "description": "A contact's first name",
+                    "label": "First Name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"contactinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "hs_legacy_flag",
+                    "nullable": true,
+                    "label": "Legacy flag",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NullType": {}
+                        }
+                    },
+                    "nativeDataType": "unsupported_type/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"contactinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "hs_object_id",
+                    "nullable": false,
+                    "description": "The unique ID for this record.",
+                    "label": "Record ID",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": true,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"contactinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "internal_location",
+                    "nullable": true,
+                    "label": "Internal location",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "object_coordinates/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"contactinformation\", \"hidden\": true, \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "lead_score_total",
+                    "nullable": true,
+                    "description": "Calculated: `engagement_score + fit_score`",
+                    "label": "Lead score total",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/calculation_equation",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contact_activity"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"calculated\": true, \"fieldType\": \"calculation_equation\", \"groupName\": \"contact_activity\"}"
+                },
+                {
+                    "fieldPath": "lifecyclestage",
+                    "nullable": true,
+                    "description": "The qualification of contacts to sales readiness.\n\nAllowed values:\n- `subscriber`: Subscriber\n- `lead`: Lead\n- `customer`: Customer",
+                    "label": "Lifecycle Stage",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.EnumType": {}
+                        }
+                    },
+                    "nativeDataType": "enumeration/radio",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"radio\", \"groupName\": \"contactinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "preferred_channels",
+                    "nullable": true,
+                    "description": "Allowed values:\n- `email`: Email\n- `phone`: Phone",
+                    "label": "Preferred channels",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.ArrayType": {
+                                "nestedType": [
+                                    "string"
+                                ]
+                            }
+                        }
+                    },
+                    "nativeDataType": "enumeration/checkbox",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contact_preferences"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"createdUserId\": \"1001\", \"fieldType\": \"checkbox\", \"groupName\": \"contact_preferences\"}"
+                }
+            ],
+            "foreignKeys": [
+                {
+                    "name": "Billing contact",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)"
+                },
+                {
+                    "name": "Driver",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)"
+                },
+                {
+                    "name": "contacts_to_companies",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)"
+                },
+                {
+                    "name": "contacts_to_deals",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD),email)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),email)"
+                    ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD),firstname)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),firstname)"
+                    ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD),preferred_channels)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),preferred_channels)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type_id": "0-1"
+            },
+            "externalUrl": "https://app.hubspot.com/contacts/12345678/objects/0-1/views/all/list",
+            "name": "Contacts",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "CRM Object"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProfile",
+    "aspect": {
+        "json": {
+            "timestampMillis": 1719835200000,
+            "partitionSpec": {
+                "partition": "FULL_TABLE_SNAPSHOT",
+                "type": "FULL_TABLE"
+            },
+            "rowCount": 840,
+            "columnCount": 7
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "deals",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "amount",
+                    "nullable": true,
+                    "description": "The total amount of the deal",
+                    "label": "Amount",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "closedate",
+                    "nullable": true,
+                    "description": "Date the deal was closed.",
+                    "label": "Close Date",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.TimeType": {}
+                        }
+                    },
+                    "nativeDataType": "datetime/date",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"date\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "dealname",
+                    "nullable": true,
+                    "description": "The name given to this deal.",
+                    "label": "Deal Name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "dealstage",
+                    "nullable": true,
+                    "description": "The stage of the deal.\n\nStages by pipeline:\n- Sales Pipeline:\n  - `appointmentscheduled`: Appointment Scheduled\n  - `closedwon`: Closed Won",
+                    "label": "Deal Stage",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.EnumType": {}
+                        }
+                    },
+                    "nativeDataType": "enumeration/radio",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"radio\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "hs_object_id",
+                    "nullable": false,
+                    "description": "The unique ID for this record.",
+                    "label": "Record ID",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": true,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "is_renewal",
+                    "nullable": true,
+                    "description": "Allowed values:\n- `true`: Yes\n- `false`: No",
+                    "label": "Is renewal",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.BooleanType": {}
+                        }
+                    },
+                    "nativeDataType": "bool/booleancheckbox",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"booleancheckbox\", \"groupName\": \"dealinformation\"}"
+                },
+                {
+                    "fieldPath": "pipeline",
+                    "nullable": true,
+                    "description": "The pipeline the deal is in.\n\nPipelines:\n- `default`: Sales Pipeline",
+                    "label": "Pipeline",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.EnumType": {}
+                        }
+                    },
+                    "nativeDataType": "enumeration/select",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:dealinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"select\", \"groupName\": \"dealinformation\", \"hubspotDefined\": true}"
+                }
+            ],
+            "foreignKeys": [
+                {
+                    "name": "contacts_to_deals",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [],
+            "fineGrainedLineages": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type_id": "0-3",
+                "pipelines": "Sales Pipeline (2 stages)"
+            },
+            "externalUrl": "https://app.hubspot.com/contacts/12345678/objects/0-3/views/all/list",
+            "name": "Deals",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "CRM Object"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "domains",
+    "aspect": {
+        "json": {
+            "domains": [
+                "urn:li:domain:sales"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProfile",
+    "aspect": {
+        "json": {
+            "timestampMillis": 1719835200000,
+            "partitionSpec": {
+                "partition": "FULL_TABLE_SNAPSHOT",
+                "type": "FULL_TABLE"
+            },
+            "rowCount": 120,
+            "columnCount": 4
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "vehicles",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "hs_object_id",
+                    "nullable": false,
+                    "description": "The unique ID for this record.",
+                    "label": "Record ID",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:vehicle_information"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": true,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"vehicle_information\", \"hubspotDefined\": true}"
+                },
+                {
+                    "fieldPath": "lease_details",
+                    "nullable": true,
+                    "label": "Lease details",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.RecordType": {}
+                        }
+                    },
+                    "nativeDataType": "json/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:vehicle_information"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"vehicle_information\"}"
+                },
+                {
+                    "fieldPath": "vehicle_name",
+                    "nullable": true,
+                    "label": "Vehicle name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:vehicle_information"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"vehicle_information\"}"
+                },
+                {
+                    "fieldPath": "vin",
+                    "nullable": true,
+                    "description": "Vehicle identification number.",
+                    "label": "VIN",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "string/text",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:vehicle_information"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": false,
+                    "jsonProps": "{\"fieldType\": \"text\", \"groupName\": \"vehicle_information\", \"hasUniqueValue\": true}"
+                }
+            ],
+            "foreignKeys": [
+                {
+                    "name": "Driver",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD),hs_object_id)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [],
+            "fineGrainedLineages": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "object_type_id": "2-1234567",
+                "fully_qualified_name": "p12345678_vehicles",
+                "primary_display_property": "vehicle_name",
+                "secondary_display_properties": "vin",
+                "searchable_properties": "vehicle_name, vin",
+                "required_properties": "vehicle_name"
+            },
+            "externalUrl": "https://app.hubspot.com/contacts/12345678/objects/2-1234567/views/all/list",
+            "name": "Vehicles",
+            "description": "Vehicles leased to customers.",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Custom CRM Object"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "owners": [
+                {
+                    "owner": "urn:li:corpuser:alex.admin@example.com",
+                    "type": "TECHNICAL_OWNER"
+                }
+            ],
+            "ownerTypes": {},
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "segments.11",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "hs_object_id",
+                    "nullable": false,
+                    "description": "The unique ID for this record.",
+                    "label": "Record ID",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": true,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"contactinformation\", \"hubspotDefined\": true}"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+                    "type": "TRANSFORMED"
+                },
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+                    "type": "TRANSFORMED"
+                },
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD),hs_object_id)"
+                    ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD),annualrevenue)",
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),lifecyclestage)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD),hs_object_id)"
+                    ],
+                    "transformOperation": "FILTER",
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "list_id": "11",
+                "object_type_id": "0-1",
+                "processing_type": "DYNAMIC",
+                "processing_status": "COMPLETE",
+                "size": "420"
+            },
+            "externalUrl": "https://app.hubspot.com/contacts/12345678/objectLists/11",
+            "name": "Marketing qualified leads",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "{\n  \"filterBranchOperator\": \"OR\",\n  \"filterBranchType\": \"OR\",\n  \"filterBranches\": [\n    {\n      \"filterBranchOperator\": \"AND\",\n      \"filterBranchType\": \"AND\",\n      \"filterBranches\": [\n        {\n          \"associationCategory\": \"HUBSPOT_DEFINED\",\n          \"associationTypeId\": 1,\n          \"filterBranchOperator\": \"AND\",\n          \"filterBranchType\": \"ASSOCIATION\",\n          \"filterBranches\": [],\n          \"filters\": [\n            {\n              \"filterType\": \"PROPERTY\",\n              \"operation\": {\n                \"operationType\": \"NUMBER\",\n                \"operator\": \"IS_GREATER_THAN\",\n                \"value\": 1000000\n              },\n              \"property\": \"annualrevenue\"\n            }\n          ],\n          \"objectTypeId\": \"0-2\",\n          \"operator\": \"IN_LIST\"\n        }\n      ],\n      \"filters\": [\n        {\n          \"filterType\": \"PROPERTY\",\n          \"operation\": {\n            \"operationType\": \"ENUMERATION\",\n            \"operator\": \"IS_ANY_OF\",\n            \"values\": [\n              \"lead\"\n            ]\n          },\n          \"property\": \"lifecyclestage\"\n        },\n        {\n          \"filterType\": \"FORM_SUBMISSION\",\n          \"formId\": \"f1a2b3c4-0000-0000-0000-000000000001\",\n          \"operator\": \"FILLED_OUT\"\n        }\n      ]\n    }\n  ],\n  \"filters\": []\n}",
+            "viewLanguage": "HubSpot Filter"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Segment"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "owners": [
+                {
+                    "owner": "urn:li:corpuser:sam.seller@example.com",
+                    "type": "TECHNICAL_OWNER"
+                }
+            ],
+            "ownerTypes": {},
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "segments.12",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "hs_object_id",
+                    "nullable": false,
+                    "description": "The unique ID for this record.",
+                    "label": "Record ID",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "number/number",
+                    "recursive": false,
+                    "globalTags": {
+                        "tags": [
+                            {
+                                "tag": "urn:li:tag:hubspot_property_group:contactinformation"
+                            }
+                        ]
+                    },
+                    "isPartOfKey": true,
+                    "jsonProps": "{\"fieldType\": \"number\", \"groupName\": \"contactinformation\", \"hubspotDefined\": true}"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+                    "type": "TRANSFORMED"
+                },
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD),hs_object_id)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD),hs_object_id)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "list_id": "12",
+                "object_type_id": "0-1",
+                "processing_type": "MANUAL",
+                "processing_status": "COMPLETE",
+                "size": "35"
+            },
+            "externalUrl": "https://app.hubspot.com/contacts/12345678/objectLists/12",
+            "name": "Event follow-up",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "viewProperties",
+    "aspect": {
+        "json": {
+            "materialized": false,
+            "viewLogic": "{\n  \"filterBranchOperator\": \"OR\",\n  \"filterBranchType\": \"OR\",\n  \"filterBranches\": [\n    {\n      \"filterBranchOperator\": \"AND\",\n      \"filterBranchType\": \"AND\",\n      \"filterBranches\": [],\n      \"filters\": [\n        {\n          \"filterType\": \"IN_LIST\",\n          \"listId\": \"11\",\n          \"operation\": {\n            \"operator\": \"IS_IN_LIST\"\n          }\n        }\n      ]\n    }\n  ],\n  \"filters\": []\n}",
+            "viewLanguage": "HubSpot Filter"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Segment"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataFlowInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "workflow_id": "301",
+                "enabled": "true",
+                "object_type_id": "0-1",
+                "flow_type": "WORKFLOW",
+                "revision_id": "7"
+            },
+            "externalUrl": "https://app.hubspot.com/workflows/12345678/platform/flow/301/edit",
+            "name": "Lead nurturing",
+            "description": "Moves new leads through nurturing.",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [
+                "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)"
+            ],
+            "outputDatasets": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "enrollmentType": "LIST_BASED"
+            },
+            "name": "Enrollment trigger",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Enrollment Trigger"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,301,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [],
+            "outputDatasets": [
+                "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+            ],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "type": "SINGLE_CONNECTION",
+                "actionTypeId": "0-5",
+                "actionTypeVersion": "0",
+                "fields": "{\"propertyName\": {\"value\": {\"staticValue\": \"lifecyclestage\", \"type\": \"STATIC_VALUE\"}}, \"value\": {\"value\": {\"staticValue\": \"lead\", \"type\": \"STATIC_VALUE\"}}}",
+                "action_id": "1"
+            },
+            "name": "Edit record",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow Action"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,301,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [
+                "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+            ],
+            "outputDatasets": [],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "type": "STATIC_BRANCH",
+                "action_id": "2"
+            },
+            "name": "Static branch",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow Action"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,301,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [
+                "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)"
+            ],
+            "outputDatasets": [],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "type": "CUSTOM_CODE",
+                "runtime": "NODE20X",
+                "action_id": "3"
+            },
+            "name": "Custom code",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow Action"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,301,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [],
+            "outputDatasets": [],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "type": "ENROLL_IN_FLOW",
+                "actionTypeId": "0-15",
+                "action_id": "4",
+                "enrolls_workflow_id": "302"
+            },
+            "name": "Enroll in workflow",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow Action"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,301,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [],
+            "outputDatasets": [],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "type": "NEW_ACTION_KIND",
+                "actionTypeId": "1-999",
+                "action_id": "5"
+            },
+            "name": "New action kind",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow Action"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,301,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,301,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataFlowInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "workflow_id": "302",
+                "enabled": "false",
+                "object_type_id": "0-1",
+                "flow_type": "WORKFLOW",
+                "revision_id": "2"
+            },
+            "externalUrl": "https://app.hubspot.com/workflows/12345678/platform/flow/302/edit",
+            "name": "Customer onboarding",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [],
+            "outputDatasets": [],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "enrollmentType": "MANUAL"
+            },
+            "name": "Enrollment trigger",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Enrollment Trigger"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,302,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,302,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInputOutput",
+    "aspect": {
+        "json": {
+            "inputDatasets": [],
+            "outputDatasets": [],
+            "inputDatajobs": [
+                "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "dataJobInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "type": "SINGLE_CONNECTION",
+                "actionTypeId": "0-3",
+                "fields": "{\"subject\": {\"value\": {\"staticValue\": \"Welcome call\", \"type\": \"STATIC_VALUE\"}}}",
+                "action_id": "1"
+            },
+            "name": "Create task",
+            "type": {
+                "string": "COMMAND"
+            },
+            "flowUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Workflow Action"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:dataFlow:(hubspot,302,PROD)",
+                    "urn": "urn:li:dataFlow:(hubspot,302,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProfile",
+    "aspect": {
+        "json": {
+            "timestampMillis": 1719835200000,
+            "partitionSpec": {
+                "partition": "FULL_TABLE_SNAPSHOT",
+                "type": "FULL_TABLE"
+            },
+            "rowCount": 12,
+            "columnCount": 4
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "hubdb.office_locations",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "city",
+                    "nullable": true,
+                    "label": "City",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "TEXT",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "headcount",
+                    "nullable": true,
+                    "description": "People based in the office.",
+                    "label": "Headcount",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "NUMBER",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "opened_on",
+                    "nullable": true,
+                    "label": "Opened on",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.DateType": {}
+                        }
+                    },
+                    "nativeDataType": "DATE",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "region",
+                    "nullable": true,
+                    "label": "Region",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.ArrayType": {
+                                "nestedType": [
+                                    "string"
+                                ]
+                            }
+                        }
+                    },
+                    "nativeDataType": "FOREIGN_ID",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ],
+            "foreignKeys": [
+                {
+                    "name": "region",
+                    "foreignFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD),region_name)"
+                    ],
+                    "sourceFields": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD),region)"
+                    ],
+                    "foreignDataset": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "table_id": "6001",
+                "published": "true",
+                "use_for_pages": "true",
+                "allow_public_api_access": "true"
+            },
+            "externalUrl": "https://app.hubspot.com/hubdb/12345678/table/6001",
+            "name": "Office locations",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "HubDB Table"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "owners": [
+                {
+                    "owner": "urn:li:corpuser:alex.admin@example.com",
+                    "type": "TECHNICAL_OWNER"
+                }
+            ],
+            "ownerTypes": {},
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProfile",
+    "aspect": {
+        "json": {
+            "timestampMillis": 1719835200000,
+            "partitionSpec": {
+                "partition": "FULL_TABLE_SNAPSHOT",
+                "type": "FULL_TABLE"
+            },
+            "rowCount": 3,
+            "columnCount": 1
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "hubdb.regions",
+            "platform": "urn:li:dataPlatform:hubspot",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.OtherSchema": {
+                    "rawSchema": ""
+                }
+            },
+            "fields": [
+                {
+                    "fieldPath": "region_name",
+                    "nullable": true,
+                    "label": "Region name",
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.StringType": {}
+                        }
+                    },
+                    "nativeDataType": "TEXT",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "table_id": "6002",
+                "published": "false",
+                "use_for_pages": "false",
+                "allow_public_api_access": "false"
+            },
+            "externalUrl": "https://app.hubspot.com/hubdb/12345678/table/6002",
+            "name": "Regions",
+            "created": {
+                "time": 1705312800000
+            },
+            "lastModified": {
+                "time": 1717245000000
+            },
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "HubDB Table"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "chartInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "report_id": "7001"
+            },
+            "title": "Deals closed by month",
+            "description": "Closed-won deal amount per month.",
+            "lastModified": {
+                "created": {
+                    "time": 1705312800000,
+                    "actor": "urn:li:corpuser:unknown"
+                },
+                "lastModified": {
+                    "time": 1717245000000,
+                    "actor": "urn:li:corpuser:unknown"
+                }
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Report"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "owners": [
+                {
+                    "owner": "urn:li:corpuser:sam.seller@example.com",
+                    "type": "TECHNICAL_OWNER"
+                },
+                {
+                    "owner": "urn:li:corpuser:alex.admin@example.com",
+                    "type": "TECHNICAL_OWNER"
+                }
+            ],
+            "ownerTypes": {},
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "globalTags",
+    "aspect": {
+        "json": {
+            "tags": [
+                {
+                    "tag": "urn:li:tag:Sales"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:hubspot"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "dashboardInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "dashboard_id": "8001"
+            },
+            "title": "Sales overview",
+            "description": "Weekly sales review.",
+            "charts": [],
+            "chartEdges": [
+                {
+                    "destinationUrn": "urn:li:chart:(hubspot,7001)"
+                }
+            ],
+            "datasets": [],
+            "dashboards": [],
+            "lastModified": {
+                "created": {
+                    "time": 1705312800000,
+                    "actor": "urn:li:corpuser:unknown"
+                },
+                "lastModified": {
+                    "time": 1717245000000,
+                    "actor": "urn:li:corpuser:unknown"
+                }
+            },
+            "dashboardUrl": "https://app.hubspot.com/reports-dashboard/12345678/view/8001"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Dashboard"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "owners": [
+                {
+                    "owner": "urn:li:corpuser:sam.seller@example.com",
+                    "type": "TECHNICAL_OWNER"
+                }
+            ],
+            "ownerTypes": {},
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(hubspot,7001)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpGroup",
+    "entityUrn": "urn:li:corpGroup:hubspot.team.501",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "corpGroup",
+    "entityUrn": "urn:li:corpGroup:hubspot.team.502",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(hubspot,8001)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,301,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataFlow",
+    "entityUrn": "urn:li:dataFlow:(hubspot,302,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_2)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_3)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_4)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),action_5)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,301,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),action_1)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataJob",
+    "entityUrn": "urn:li:dataJob:(urn:li:dataFlow:(hubspot,302,PROD),enrollment_trigger)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,companies,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,contacts,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,deals,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000001,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,forms.f1a2b3c4-0000-0000-0000-000000000002,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.office_locations,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,hubdb.regions,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.11,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,segments.12,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hubspot,vehicles,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:Sales",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "Sales"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:companyinformation",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:companyinformation"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:contact_activity",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:contact_activity"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:contact_preferences",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:contact_preferences"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:contactinformation",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:contactinformation"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:deal_information",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:deal_information"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:dealinformation",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:dealinformation"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_property_group:vehicle_information",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_property_group:vehicle_information"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:hubspot_sensitive",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "hubspot_sensitive"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719835200000,
+        "runId": "hubspot-test",
+        "lastRunId": "no-run-id-provided"
+    }
+}
+]

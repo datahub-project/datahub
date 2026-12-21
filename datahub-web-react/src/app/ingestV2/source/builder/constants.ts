@@ -44,6 +44,7 @@ import hanaLogo from '@images/hanalogo.png';
 import hexLogo from '@images/hex.png';
 import hightouchLogo from '@images/hightouchlogo.png';
 import hiveLogo from '@images/hivelogo.png';
+import hubspotLogo from '@images/logo-hubspot.svg';
 import icebergLogo from '@images/iceberglogo.png';
 import informaticaLogo from '@images/informaticalogo.png';
 import informixLogo from '@images/informixlogo.png';
@@ -151,6 +152,8 @@ const GLUE = 'glue';
 const GLUE_URN = `urn:li:dataPlatform:${GLUE}`;
 const HEX = 'hex';
 const HEX_URN = `urn:li:dataPlatform:${HEX}`;
+const HUBSPOT = 'hubspot';
+const HUBSPOT_URN = `urn:li:dataPlatform:${HUBSPOT}`;
 const HIVE = 'hive';
 const HIVE_URN = `urn:li:dataPlatform:${HIVE}`;
 const ICEBERG = 'iceberg';
@@ -358,6 +361,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [GOOGLE_DRIVE_URN]: googleDocsLogo,
     [HEX_URN]: hexLogo,
     [HIVE_URN]: hiveLogo,
+    [HUBSPOT_URN]: hubspotLogo,
     [ICEBERG_URN]: icebergLogo,
     [INFORMIX_URN]: informixLogo,
     [KAFKA_URN]: kafkaLogo,

@@ -1,0 +1,31 @@
+{
+  "results": [
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "dataSensitivity": "sensitive",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "date",
+      "formField": false,
+      "groupName": "contactinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Date of birth",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "date_of_birth",
+      "options": [],
+      "sensitiveDataCategories": [
+        "PERSONAL_IDENTIFIER"
+      ],
+      "type": "date",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

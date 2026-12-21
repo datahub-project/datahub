@@ -1,0 +1,26 @@
+{
+  "results": [
+    {
+      "email": "Alex.Admin@example.com",
+      "firstName": "Alex",
+      "id": "1001",
+      "lastName": "Admin",
+      "primaryTeamId": "501",
+      "roleIds": [],
+      "secondaryTeamIds": [],
+      "superAdmin": true
+    },
+    {
+      "email": "sam.seller@example.com",
+      "firstName": "Sam",
+      "id": "1002",
+      "lastName": "Seller",
+      "primaryTeamId": "502",
+      "roleIds": [],
+      "secondaryTeamIds": [
+        "501"
+      ],
+      "superAdmin": false
+    }
+  ]
+}
