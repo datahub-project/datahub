@@ -4,9 +4,13 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
+from snowflake.connector.errors import OperationalError, ProgrammingError
 
 from datahub.ingestion.connection_registry.claim_report import (
     ConnectionClaimReport,
+)
+from datahub.ingestion.source.snowflake.snowflake_connection import (
+    SnowflakePermissionError,
 )
 from datahub.ingestion.source.snowflake.snowflake_connection_claims import (
     build_snowflake_connection_claims,
@@ -100,4 +104,52 @@ def test_identity_failure_claims_without_fingerprints() -> None:
     assert claims[0].instance is None
     assert claims[0].fingerprints == []
     # The aliases it could not read must not look abandoned to the release step.
+    assert report.claims_incomplete is not None
+
+
+def _failing_identity(error: Exception) -> MagicMock:
+    def query(sql: str) -> List[Dict[str, str]]:
+        if "ALLOWLIST" in sql:
+            return [{"ALLOWLIST": "[]"}]
+        raise error
+
+    connection = MagicMock()
+    connection.query.side_effect = query
+    return connection
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SnowflakePermissionError("Insufficient privileges to operate on account"),
+        ProgrammingError(
+            "SQL compilation error: Unknown function CURRENT_ORGANIZATION_NAME"
+        ),
+    ],
+    ids=["no-privilege", "unknown-function"],
+)
+def test_an_identity_the_role_can_never_read_leaves_the_run_complete(
+    error: Exception,
+) -> None:
+    # The same error comes back on every run, so marking the run incomplete would stop
+    # this recipe from ever releasing an account alias it no longer connects with.
+    report = ConnectionClaimReport()
+
+    claims = build_snowflake_connection_claims(
+        make_v2_config(account_id="acme_prod"), _failing_identity(error), report
+    )
+
+    assert [c.key.namespace for c in claims] == ["snowflake://acme-prod"]
+    assert report.claims_incomplete is None
+
+
+def test_an_identity_read_that_may_succeed_next_time_marks_the_run_incomplete() -> None:
+    report = ConnectionClaimReport()
+
+    build_snowflake_connection_claims(
+        make_v2_config(account_id="acme_prod"),
+        _failing_identity(OperationalError("connection reset")),
+        report,
+    )
+
     assert report.claims_incomplete is not None
