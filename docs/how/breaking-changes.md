@@ -362,49 +362,6 @@ Pattern datasets an earlier run created are then soft-deleted only with stateful
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
 
-### S3, GCS and Azure Blob Storage: a wildcard inside a folder name matches whole folder names ([#22230](https://github.com/datahub-project/datahub/pull/22230))
-
-A wildcard that covers only part of a folder name, such as `data/*_raw/` or
-`data/{dept}_raw/`, now matches whole folder names on all three sources:
-
-| Path spec     | S3 and GCS before          | Azure Blob Storage before     | Now                                                 |
-| ------------- | -------------------------- | ----------------------------- | --------------------------------------------------- |
-| `data/*_raw/` | usually nothing            | usually nothing               | folders ending in `_raw`, such as `data/sales_raw/` |
-| `data/ev*/`   | folders starting with `ev` | the folders inside `data/ev/` | folders starting with `ev`, such as `data/events/`  |
-
-The same applies to a bucket name on S3 and GCS: `s3://data-*-prod/{table}/` used to
-resolve to nothing, and now lists the buckets whose names match, so it starts producing
-datasets. A folder whose own name contains `*` is matched as a name and not expanded again.
-
-On S3 and GCS the old walk listed `data/<folder>/_raw/`, which the path spec then rejected,
-so such a path spec matched nothing in most recipes.
-
-**Action:** None for most recipes. If a path spec was meant to read `data/<folder>/_raw/`,
-write it as `data/*/_raw/`. On Azure Blob Storage,
-if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`. Rewrite such
-a path spec before the first run on the new version: with stale-metadata removal enabled,
-that run soft-deletes the datasets the old reading found and the new one does not.
-
-### Azure Blob Storage: a missing container fails the run ([#22229](https://github.com/datahub-project/datahub/pull/22229))
-
-When the container a recipe names does not exist in the storage account, the run now
-fails with `Missing container`, and nothing is soft-deleted. Before, the run stopped with
-an unhandled `ResourceNotFoundError`.
-
-**Action:** If you deleted the container on purpose, remove the recipe or point it at
-another container; until then every run fails.
-
-### S3 and GCS: a missing bucket's datasets are soft-deleted, and a recipe that can read none of its buckets fails ([#22228](https://github.com/datahub-project/datahub/pull/22228))
-
-A bucket that a path spec names but that no longer exists is now skipped with the
-warning `Missing bucket`, and stale-metadata removal soft-deletes its datasets. If no
-bucket the path specs name can be read, because each one is missing or its listings failed
-before returning anything, the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
-That usually means the endpoint, region or credentials point at a different store.
-
-**Action:** If you deleted a bucket that is the only one a recipe names, remove it from
-the recipe; until then every run fails.
-
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run

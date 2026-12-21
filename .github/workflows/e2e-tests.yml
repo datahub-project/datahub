@@ -1,10 +1,25 @@
-# Parent of the end-to-end test lanes. Owns the pull_request and push
-# triggers, classifies the PR once for smart testing, and calls each lane as a
-# reusable workflow: docker (docker-unified.yml) and docker-free
-# (docker-free-e2e.yml). Release and manual runs still start docker-unified.yml
-# directly; manual runs of the Docker-free lane start docker-free-e2e.yml.
+# Parent of the end-to-end test lanes. Owns the pull_request, push, release, schedule
+# and dispatch triggers, classifies the PR once for smart testing, and calls each lane
+# as a reusable workflow: docker (docker-unified.yml) and docker-free
+# (docker-free-e2e.yml). Dispatch docker-unified.yml or docker-free-e2e.yml directly
+# to run one lane with its own tuning inputs.
 name: E2E Tests
 on:
+  # Both lanes. docker-unified sees the release event, so it publishes the release images.
+  release:
+    types: [published]
+  # Docker-free lane only, full suite: the post-merge signal for that stack and the runs
+  # update-test-weights.yml harvests. 08:00 IST, off the minute-0 queue.
+  schedule:
+    - cron: "30 2 * * *"
+  # Full suites on the chosen lanes. The Docker lane does not publish images here.
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: "Lanes to run"
+        type: choice
+        options: [both, docker, docker-free]
+        default: both
   push:
     branches:
       - master
@@ -313,14 +328,16 @@ jobs:
           path: /tmp/smart-testing-log.txt
           retention-days: 7
 
-  # Runs on push and when classify_pr is skipped or fails: the lane treats
-  # empty classifier inputs as smart testing off.
+  # Runs on push, release and dispatch, and when classify_pr is skipped or fails: the
+  # lane treats empty classifier inputs as smart testing off. Not on the schedule.
   docker:
     needs: [classify_pr]
     # Adding docker-free:pytests or docker-free:playwright restarts the whole run (it shares
     # the PR's concurrency group), so this lane runs again too; other labels run nothing.
     if: >-
       ${{ !cancelled()
+        && github.event_name != 'schedule'
+        && (github.event_name != 'workflow_dispatch' || inputs.lane != 'docker-free')
         && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests'
           || github.event.label.name == 'docker-free:playwright') }}
     # A called workflow cannot raise its caller's permissions: this is the
@@ -332,6 +349,7 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/docker-unified.yml
     with:
+      no_publish: ${{ github.event_name == 'workflow_dispatch' }}
       playwright_mode: ${{ needs.classify_pr.outputs.playwright_mode }}
       smart_tags: ${{ needs.classify_pr.outputs.smart_tags }}
       confidence: ${{ needs.classify_pr.outputs.confidence }}
@@ -343,22 +361,26 @@ jobs:
       classifier_duration_s: ${{ needs.classify_pr.outputs.classifier_duration_s }}
     secrets: inherit
 
-  # The Docker-free lane runs on every push to master for now, to build up a record of
-  # stable runs before it runs on every pull request. PRs opt in with the
-  # docker-free:pytests label (adding it starts a run), at the PR's tier and smart-testing
-  # selection, as the Docker lane, and to the Playwright suite with docker-free:playwright.
-  # Running pytest on every PR means replacing its label check with
-  # `needs.setup.outputs.run_pytest == 'true'`. Fork PRs fall back to GitHub-hosted
-  # runners, no Depot cache, smart testing off and no sticky comment.
+  # The Docker-free lane runs both suites, full tier and smart testing off, on the daily
+  # schedule, on release and on dispatch (lane docker-free or both). Not on push. PRs into
+  # the default branch or a releases/ branch opt in with the docker-free:pytests label
+  # (adding it starts a run), at the PR's tier and smart-testing selection, as the Docker
+  # lane, and to the Playwright suite with docker-free:playwright. Running pytest on every
+  # PR means replacing its label check with `needs.setup.outputs.run_pytest == 'true'`.
+  # Fork PRs fall back to GitHub-hosted runners, no Depot cache, smart testing off and no
+  # sticky comment.
   docker_free:
     # Prefix of the lane's job names: docker-free / <job>.
     name: docker-free
     needs: [setup, classify_pr]
     if: >-
       ${{ !cancelled()
-        && ((github.event_name == 'push' && github.ref == 'refs/heads/master')
+        && (github.event_name == 'schedule' || github.event_name == 'release'
+          || (github.event_name == 'workflow_dispatch' && inputs.lane != 'docker')
           || (github.event_name == 'pull_request'
             && needs.setup.result == 'success'
+            && (github.base_ref == github.event.repository.default_branch
+              || startsWith(github.base_ref, 'releases/'))
             && (contains(github.event.pull_request.labels.*.name, 'docker-free:pytests')
               || contains(github.event.pull_request.labels.*.name, 'docker-free:playwright')))) }}
     permissions:
@@ -369,11 +391,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/docker-free-e2e.yml
     with:
-      # Pushes run both suites; pull requests run each suite only with its label. Playwright
-      # runs on push so its runtimes can be compared with the Docker lane's before it runs on
-      # pull requests by default.
-      run_pytest: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'docker-free:pytests') }}
-      run_playwright: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'docker-free:playwright') }}
+      # Pull requests run each suite only with its label; every other event runs both.
+      run_pytest: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'docker-free:pytests') }}
+      run_playwright: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'docker-free:playwright') }}
       playwright_mode: ${{ needs.classify_pr.outputs.playwright_mode }}
       smart_tags: ${{ needs.classify_pr.outputs.smart_tags }}
       confidence: ${{ needs.classify_pr.outputs.confidence }}
