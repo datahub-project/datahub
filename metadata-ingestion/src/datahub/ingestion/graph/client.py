@@ -1360,8 +1360,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             yield entity["urn"]
 
     def get_dataset_urns_ignoring_case(self, lowercased_urn: str) -> List[str]:
-        """Every stored casing of the dataset whose key is `lowercased_urn`, as
-        `dataset_key_filters` describes it."""
+        """Every stored casing of the dataset whose key is `lowercased_urn`."""
         or_filters = dataset_key_filters(lowercased_urn)
         # Deduped: matching under both fields would otherwise read as a casing collision.
         return list(

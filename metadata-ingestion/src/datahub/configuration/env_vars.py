@@ -1,7 +1,6 @@
 # ABOUTME: Central registry for all environment variables used in metadata-ingestion.
 # ABOUTME: All environment variable reads should go through this module for discoverability and maintainability.
 
-import functools
 import logging
 import os
 from typing import Literal, Optional
@@ -513,27 +512,19 @@ LookupVersion = Literal["v1", "v2", "shadow"]
 
 
 def get_configured_lookup_version() -> LookupVersion:
-    """The SchemaResolver lookup version DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 asks for:
-    "true" is v2, "shadow" is shadow, "false" or unset is v1. Any other value is v1
-    with a warning."""
+    """SchemaResolver lookup version set by DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2; v1 by default."""
     value = os.getenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", "").strip().lower()
     if value == "true":
         return "v2"
     if value == "shadow":
         return "shadow"
     if value not in ("", "false"):
-        _warn_unrecognized_lookup_version(value)
+        logger.warning(
+            "Unrecognized DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2=%r; running SchemaResolver "
+            "lookup v1. Accepted values: true, false, shadow.",
+            value,
+        )
     return "v1"
-
-
-@functools.lru_cache(maxsize=None)
-def _warn_unrecognized_lookup_version(value: str) -> None:
-    logger.warning(
-        "Unrecognized DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2=%r; running SchemaResolver "
-        "lookup v1. "
-        "Accepted values: true, false, shadow.",
-        value,
-    )
 
 
 def get_sql_agg_skip_joins() -> bool:
