@@ -32,9 +32,10 @@ const RightColumn = styled.div`
  * Component used for rendering the Data Contract Tab on the Assertions parent tab.
  */
 export const DataContractTab = () => {
-    const { urn, entityData } = useEntityData();
+    const { urn, entityData, loading } = useEntityData();
     const { t } = useTranslation('entity.profile.validations');
-    const canEditContract = !!entityData?.privileges?.canEditDataContract;
+    // Privileges are unknown while the entity loads, so don't show "no permission" yet. Save still checks it.
+    const canEditContract = loading || !!entityData?.privileges?.canEditDataContract;
     const noPermissionMessage = canEditContract ? undefined : t('contractBuilder.noEditPermission');
 
     const { data, refetch } = useGetDatasetContractQuery({
