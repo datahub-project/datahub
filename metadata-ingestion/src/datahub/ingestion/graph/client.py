@@ -7,7 +7,6 @@ import operator
 import random
 import textwrap
 import time
-from dataclasses import dataclass
 from datetime import datetime
 from json.decoder import JSONDecodeError
 from typing import (
@@ -263,13 +262,6 @@ def _parse_graphql_errors(value: object) -> Tuple[GraphQLErrorDetail, ...]:
     return tuple(details)
 
 
-@dataclass(frozen=True)
-class ClaimedConnectionUrns:
-    urns: List[str]
-    # False when this token may not read every claim, so claims can be missing.
-    complete: bool
-
-
 class PlatformInstanceSnapshotConflict(TypedDict, total=False):
     pipeline: str
     # The instance this pipeline uses; None for no instance.
@@ -311,6 +303,39 @@ class PlatformInstanceSnapshot(TypedDict, total=False):
     entries: List[PlatformInstanceSnapshotEntry]
     # Claims left out of entries because recipes disagree on their instance.
     conflicted: List[PlatformInstanceSnapshotConflicted]
+
+
+class PlatformInstanceListedClaim(TypedDict, total=False):
+    """One claim as GMS decides it, for operators."""
+
+    urn: str
+    platform: str
+    namespace: Optional[str]
+    # None when the claim says no instance.
+    instance: Optional[str]
+    env: Optional[str]
+    # ACTIVE, RETIRED or WITHDRAWN.
+    state: str
+    # CONNECTOR or MANUAL.
+    origin: str
+    # RESOLVES, RESOLVES_DISPUTED, CONFLICTED or WITHDRAWN.
+    resolution: str
+    claimedBy: List[str]
+    conflicts: List[PlatformInstanceSnapshotConflict]
+    # Fingerprints of the server the claim names.
+    server: List[str]
+    normalizerVersion: Optional[int]
+    # Soft-deleted: the registry does not serve it.
+    removed: bool
+
+
+class PlatformInstanceClaimListing(TypedDict, total=False):
+    """The body of GET /openapi/v3/platform-instances/claims."""
+
+    claims: List[PlatformInstanceListedClaim]
+    normalizerVersion: int
+    # False when this token may not read every claim, so claims can be missing.
+    complete: bool
 
 
 class PlatformInstanceClaimNotice(TypedDict):
@@ -2356,27 +2381,29 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         response.raise_for_status()
         return response.json()
 
-    def get_claims_listing(
-        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
-    ) -> Optional["ClaimedConnectionUrns"]:
-        """URNs of the platform instance claims that list this pipeline, holding them or
-        disagreeing with them.
-        Returns None when the server predates the lookup.
-        """
+    def list_platform_instance_claims(
+        self,
+        pipeline: Optional[str] = None,
+        platforms: Optional[Sequence[str]] = None,
+        include_removed: bool = False,
+    ) -> Optional[PlatformInstanceClaimListing]:
+        """The platform instance claims this token may read, each with what consumers do
+        with it. ``pipeline`` keeps the claims that list it, holding or disagreeing;
+        ``include_removed`` adds soft-deleted claims. Returns None when the server
+        predates the registry."""
         url = f"{self._gms_server}/openapi/v3/platform-instances/claims"
-        params = {"pipeline": pipeline_name}
+        params: Dict[str, str] = {}
+        if pipeline is not None:
+            params["pipeline"] = pipeline
         if platforms:
             params["platforms"] = ",".join(platforms)
+        if include_removed:
+            params["includeRemoved"] = "true"
         response = self._session.get(url, params=params)
         if response.status_code == 404:
             return None
         response.raise_for_status()
-        body = response.json()
-        return ClaimedConnectionUrns(
-            urns=[c["urn"] for c in body["connections"]],
-            # A server that predates the flag served every claim.
-            complete=body.get("complete", True),
-        )
+        return response.json()
 
     def _assertion_result_shared(self) -> str:
         fragment: str = """

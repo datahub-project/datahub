@@ -55,10 +55,10 @@ import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
-import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnection;
-import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimListing;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ConflictedEntry;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Entry;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ListedClaim;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
 import io.datahubproject.openapi.platforminstance.RunReport;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -106,13 +106,31 @@ public class PlatformInstanceRegistryControllerTest {
     assertEquals(snapshotKeys(controller), List.of("a".repeat(64)));
     assertEquals(
         controller
-            .getClaimedConnections(new MockHttpServletRequest(), "pipeline", null)
+            .listClaims(new MockHttpServletRequest(), "pipeline", null, false)
             .getBody()
-            .getConnections()
+            .getClaims()
             .stream()
-            .map(ClaimedConnection::getUrn)
+            .map(ListedClaim::getUrn)
             .toList(),
         List.of(CLAIM_A.getUrn().toString()));
+  }
+
+  @Test
+  public void testTheListingSaysWhatConsumersDoWithEachClaim() {
+    PlatformInstanceRegistryController controller = controller("lists", resource -> true);
+
+    List<ListedClaim> live =
+        controller
+            .listClaims(new MockHttpServletRequest(), null, null, false)
+            .getBody()
+            .getClaims();
+    List<ListedClaim> all =
+        controller.listClaims(new MockHttpServletRequest(), null, null, true).getBody().getClaims();
+
+    assertEquals(
+        live.stream().map(c -> c.getPlatform() + " " + c.getResolution()).toList(),
+        List.of("snowflake RESOLVES", "postgres RESOLVES"));
+    assertEquals(all.stream().filter(ListedClaim::isRemoved).count(), 1L);
   }
 
   @Test
@@ -131,9 +149,9 @@ public class PlatformInstanceRegistryControllerTest {
     controller("snapshot-for-snowflake", byUrn, checked)
         .getSnapshot(new MockHttpServletRequest(), "snowflake", null);
     controller("claims-on-postgres", byUrn, checked)
-        .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres");
+        .listClaims(new MockHttpServletRequest(), "pipeline", "postgres", false);
     controller("claims-of-other-pipeline", byUrn, checked)
-        .getClaimedConnections(new MockHttpServletRequest(), "other", null);
+        .listClaims(new MockHttpServletRequest(), "other", null, false);
 
     assertEquals(checked, List.of(CLAIM_A.getUrn().toString(), CLAIM_B.getUrn().toString()));
   }
@@ -148,19 +166,17 @@ public class PlatformInstanceRegistryControllerTest {
     Snapshot hidden =
         controller.getSnapshot(new MockHttpServletRequest(), "postgres", null).getBody();
     Snapshot none = controller.getSnapshot(new MockHttpServletRequest(), "mysql", null).getBody();
-    ClaimedConnections hiddenClaims =
+    ClaimListing hiddenClaims =
         controller
-            .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres")
+            .listClaims(new MockHttpServletRequest(), "pipeline", "postgres", false)
             .getBody();
-    ClaimedConnections noClaims =
-        controller
-            .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "mysql")
-            .getBody();
+    ClaimListing noClaims =
+        controller.listClaims(new MockHttpServletRequest(), "pipeline", "mysql", false).getBody();
 
     assertEquals(hidden, none);
     assertEquals(hiddenClaims, noClaims);
     assertFalse(hidden.isComplete());
-    assertEquals(hiddenClaims.getConnections(), List.of());
+    assertEquals(hiddenClaims.getClaims(), List.of());
   }
 
   @Test
@@ -217,7 +233,7 @@ public class PlatformInstanceRegistryControllerTest {
           controller.getSnapshot(new MockHttpServletRequest(), null, null).getBody().isComplete());
       assertTrue(
           controller
-              .getClaimedConnections(new MockHttpServletRequest(), "pipeline", "postgres")
+              .listClaims(new MockHttpServletRequest(), "pipeline", "postgres", false)
               .getBody()
               .isComplete());
     }
@@ -765,8 +781,8 @@ public class PlatformInstanceRegistryControllerTest {
     List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), conflicted);
 
     List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, null);
-    List<ClaimedConnection> adhoc =
-        PlatformInstanceSnapshots.listing(claims, "pg-adhoc", null, true).getConnections();
+    List<ListedClaim> adhoc =
+        PlatformInstanceSnapshots.listing(claims, "pg-adhoc", null, true).getClaims();
 
     assertEquals(entries.stream().map(Entry::getKey).toList(), List.of("b".repeat(64)));
     // Listed apart, so a consumer can say why the connection did not resolve.
@@ -782,7 +798,7 @@ public class PlatformInstanceRegistryControllerTest {
     assertNotEquals(with.getVersion(), without.getVersion());
     // The disagreeing pipeline still finds it, so it can leave the conflict when it stops.
     assertEquals(
-        adhoc.stream().map(ClaimedConnection::getUrn).toList(),
+        adhoc.stream().map(ListedClaim::getUrn).toList(),
         List.of("urn:li:dataPlatformConnection:" + "c".repeat(64)));
   }
 
@@ -899,14 +915,12 @@ public class PlatformInstanceRegistryControllerTest {
             claim("mysql", 'b', List.of("mysql-replica")),
             claim("postgres", 'c', List.of("mysql-core")));
 
-    List<ClaimedConnection> all =
-        PlatformInstanceSnapshots.listing(claims, "mysql-core", null, true).getConnections();
-    List<ClaimedConnection> mysqlOnly =
-        PlatformInstanceSnapshots.listing(claims, "mysql-core", Set.of("mysql"), true)
-            .getConnections();
+    List<ListedClaim> all =
+        PlatformInstanceSnapshots.listing(claims, "mysql-core", null, true).getClaims();
+    List<ListedClaim> mysqlOnly =
+        PlatformInstanceSnapshots.listing(claims, "mysql-core", Set.of("mysql"), true).getClaims();
 
-    assertEquals(
-        all.stream().map(ClaimedConnection::getPlatform).toList(), List.of("mysql", "postgres"));
+    assertEquals(all.stream().map(ListedClaim::getPlatform).toList(), List.of("mysql", "postgres"));
     assertEquals(mysqlOnly.size(), 1);
     assertEquals(mysqlOnly.get(0).getUrn(), "urn:li:dataPlatformConnection:" + "a".repeat(64));
   }
@@ -972,6 +986,13 @@ public class PlatformInstanceRegistryControllerTest {
         .thenReturn(policies);
     when(authorizer.getActorPolicies(any(Urn.class), any(), any())).thenReturn(policies);
     when(cache.getClaims()).thenReturn(List.of(claims));
+    when(cache.loadIncludingRemoved())
+        .thenReturn(
+            java.util.stream.Stream.concat(
+                    java.util.Arrays.stream(claims),
+                    java.util.stream.Stream.of(
+                        claim("mysql", 'd', List.of("pipeline")).toBuilder().removed(true).build()))
+                .toList());
 
     PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();
     ReflectionTestUtils.setField(controller, "registryCache", cache);

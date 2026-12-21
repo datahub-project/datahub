@@ -7,6 +7,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimOrigin;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
@@ -182,6 +183,20 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   @VisibleForTesting
   @Nonnull
   List<Claim> load() {
+    return load(false);
+  }
+
+  /**
+   * Every stored claim, soft-deleted ones included and marked {@link Claim#isRemoved()}, read from
+   * storage now: for operators listing claims, never for resolving.
+   */
+  @Nonnull
+  public List<Claim> loadIncludingRemoved() {
+    return load(true);
+  }
+
+  @Nonnull
+  private List<Claim> load(boolean includeRemoved) {
     // Keyed by URN: offset paging can return a connection twice when a write lands mid-refresh.
     Map<Urn, Claim> loaded = new LinkedHashMap<>();
     int start = 0;
@@ -206,7 +221,10 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
       // resolving. RETIRED claims stay: a retired alias still resolves by design.
       Set<Urn> live = entityService.exists(systemOperationContext, urns, false);
       Map<Urn, List<EnvelopedAspect>> aspects =
-          latest(urns.stream().filter(live::contains).collect(Collectors.toSet()));
+          latest(
+              urns.stream()
+                  .filter(urn -> includeRemoved || live.contains(urn))
+                  .collect(Collectors.toSet()));
       for (Urn urn : urns) {
         for (EnvelopedAspect aspect : aspects.getOrDefault(urn, List.of())) {
           if (!DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME.equals(aspect.getName())) {
@@ -222,7 +240,8 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
                   : null;
           if (!expired(info, written)) {
             try {
-              loaded.put(urn, toClaim(urn, info));
+              Claim claim = toClaim(urn, info);
+              loaded.put(urn, live.contains(urn) ? claim : claim.toBuilder().removed(true).build());
             } catch (RuntimeException e) {
               // A claim written before the validator checked its shape must not keep every
               // other claim from loading.
@@ -267,6 +286,13 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
     return Claim.builder()
         .urn(connectionUrn)
         .platform(info.getPlatform().getId())
+        .namespace(info.getConnectionNamespace())
+        .origin(info.getOrigin().name())
+        // The server the claim names: what an operator stated, or what its holders read.
+        .server(
+            info.getOrigin() == DataPlatformConnectionClaimOrigin.MANUAL
+                ? List.copyOf(info.getFingerprints())
+                : ClaimParticipants.identity(info).stream().sorted().toList())
         .instance(instance)
         .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
@@ -351,6 +377,18 @@ public class PlatformInstanceRegistryCache implements AutoCloseable {
   public static class Claim {
     Urn urn;
     String platform;
+
+    /** The canonical connection namespace the key was built from. */
+    @Nullable String namespace;
+
+    /** CONNECTOR or MANUAL. */
+    @Builder.Default String origin = "CONNECTOR";
+
+    /** Fingerprints of the server the claim names. */
+    @Builder.Default List<String> server = List.of();
+
+    /** Soft-deleted; only set on claims read for an operator's listing. */
+    @Builder.Default boolean removed = false;
 
     /** Instance id, or null when the connection is claimed with no instance. */
     @Nullable String instance;

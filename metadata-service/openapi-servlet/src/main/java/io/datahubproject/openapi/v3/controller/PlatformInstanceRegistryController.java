@@ -16,7 +16,7 @@ import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
-import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimedConnections;
+import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimListing;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
 import io.datahubproject.openapi.platforminstance.RunReport;
 import io.swagger.v3.oas.annotations.Operation;
@@ -104,17 +104,20 @@ public class PlatformInstanceRegistryController {
   @GetMapping(value = "/claims", produces = MediaType.APPLICATION_JSON_VALUE)
   @Operation(
       summary =
-          "Connections whose claim lists the given pipeline, holding it or disagreeing with it. An "
-              + "ingestion run uses it to find the claims it no longer presents.")
-  public ResponseEntity<ClaimedConnections> getClaimedConnections(
+          "The claims the caller may read, each with what consumers do with it, for operators. "
+              + "Filters by pipeline (holding or disagreeing) and platform; includeRemoved also "
+              + "lists soft-deleted claims, read from storage at once.")
+  public ResponseEntity<ClaimListing> listClaims(
       HttpServletRequest request,
-      @RequestParam(value = "pipeline") String pipeline,
-      @RequestParam(value = "platforms", required = false) String platforms) {
+      @RequestParam(value = "pipeline", required = false) String pipeline,
+      @RequestParam(value = "platforms", required = false) String platforms,
+      @RequestParam(value = "includeRemoved", defaultValue = "false") boolean includeRemoved) {
     Set<String> platformFilter = parsePlatforms(platforms);
-    List<Claim> candidates =
-        PlatformInstanceSnapshots.candidates(registryCache.getClaims(), pipeline, platformFilter);
+    List<Claim> stored =
+        includeRemoved ? registryCache.loadIncludingRemoved() : registryCache.getClaims();
+    List<Claim> candidates = PlatformInstanceSnapshots.candidates(stored, pipeline, platformFilter);
     ConnectionReadAccess.Readable visible =
-        readable(request, "getPlatformInstanceClaims", candidates);
+        readable(request, "listPlatformInstanceClaims", candidates);
     return ResponseEntity.ok(
         PlatformInstanceSnapshots.listing(
             visible.claims(), pipeline, platformFilter, visible.complete()));

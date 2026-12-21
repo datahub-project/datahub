@@ -825,6 +825,23 @@ class TestPlatformInstanceClaims:
         with pytest.raises(HTTPError, match="needs a pipeline name"):
             _graph(session).report_platform_instance_claims("p", [], complete=True)
 
+    def test_the_claim_listing_is_read_with_its_filters(self) -> None:
+        session = MagicMock()
+        listing = {"claims": [], "normalizerVersion": 1, "complete": True}
+        session.get.return_value = self._response(200, listing)
+
+        result = _graph(session).list_platform_instance_claims(
+            pipeline="pg_recipe", platforms=["postgres"], include_removed=True
+        )
+
+        assert result == listing
+        assert session.get.call_args.args[0].endswith("/platform-instances/claims")
+        assert session.get.call_args.kwargs["params"] == {
+            "pipeline": "pg_recipe",
+            "platforms": "postgres",
+            "includeRemoved": "true",
+        }
+
     def test_a_server_without_the_run_endpoint_answers_none(self) -> None:
         session = MagicMock()
         session.post.return_value = self._response(404)

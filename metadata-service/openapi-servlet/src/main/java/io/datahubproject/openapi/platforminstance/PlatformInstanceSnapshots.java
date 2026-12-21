@@ -120,18 +120,39 @@ public class PlatformInstanceSnapshots {
         .toList();
   }
 
-  public static ClaimedConnections listing(
+  /**
+   * The claims an operator lists, each as GMS decides it, so no client keeps its own copy of the
+   * resolution rules. {@code pipeline} keeps the claims that list it, holding or disagreeing.
+   */
+  public static ClaimListing listing(
       @Nonnull List<Claim> claims,
-      @Nonnull String pipeline,
+      @Nullable String pipeline,
       @Nullable Set<String> platforms,
       boolean complete) {
-    return new ClaimedConnections(
+    return new ClaimListing(
         claims.stream()
-            .filter(c -> c.isListing(pipeline))
+            .filter(c -> pipeline == null || c.isListing(pipeline))
             .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
-            .map(c -> new ClaimedConnection(c.getUrn().toString(), c.getPlatform(), c.getState()))
-            .sorted(Comparator.comparing(ClaimedConnection::getUrn))
+            .map(
+                c ->
+                    ListedClaim.builder()
+                        .urn(c.getUrn().toString())
+                        .platform(c.getPlatform())
+                        .namespace(c.getNamespace())
+                        .instance(c.getInstance())
+                        .env(c.getEnv())
+                        .state(c.getState())
+                        .origin(c.getOrigin())
+                        .resolution(c.getResolution().name())
+                        .claimedBy(c.getClaimedBy())
+                        .conflicts(c.getConflicts())
+                        .server(c.getServer())
+                        .normalizerVersion(c.getNormalizerVersion())
+                        .removed(c.isRemoved())
+                        .build())
+            .sorted(Comparator.comparing(ListedClaim::getUrn))
             .toList(),
+        NORMALIZER_VERSION,
         complete);
   }
 
@@ -200,18 +221,50 @@ public class PlatformInstanceSnapshots {
   }
 
   @Value
-  public static class ClaimedConnections {
-    List<ClaimedConnection> connections;
+  public static class ClaimListing {
+    List<ListedClaim> claims;
+
+    /** The key rules version this server builds connection keys with. */
+    int normalizerVersion;
 
     /** False unless the caller may read every claim, so claims may be missing. */
     boolean complete;
   }
 
   @Value
-  public static class ClaimedConnection {
+  @Builder
+  public static class ListedClaim {
     String urn;
     String platform;
+    @Nullable String namespace;
+
+    /** Instance id, or null when the claim says no instance. */
+    @Nullable String instance;
+
+    @Nullable String env;
+
+    /** ACTIVE, RETIRED or WITHDRAWN. */
     String state;
+
+    /** CONNECTOR or MANUAL. */
+    String origin;
+
+    /** What consumers do with the claim: RESOLVES, RESOLVES_DISPUTED, CONFLICTED or WITHDRAWN. */
+    String resolution;
+
+    /** Pipelines that hold the claim. */
+    List<String> claimedBy;
+
+    /** Pipelines that reach the connection with another instance, or with none. */
+    List<PlatformInstanceRegistryCache.Conflict> conflicts;
+
+    /** Fingerprints of the server the claim names. */
+    List<String> server;
+
+    @Nullable Integer normalizerVersion;
+
+    /** Soft-deleted: the registry does not serve it. */
+    boolean removed;
   }
 
   @Value

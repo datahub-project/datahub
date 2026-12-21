@@ -135,6 +135,50 @@ public class PlatformInstanceRegistryCacheTest {
     assertEquals(claim.getEnv(), "PROD");
     assertEquals(claim.getClaimedBy(), List.of("snowflake-prod"));
     assertEquals(claim.getNormalizerVersion(), Integer.valueOf(1));
+    assertEquals(claim.getNamespace(), "snowflake://myorg-acct1");
+    assertEquals(claim.getOrigin(), "CONNECTOR");
+    assertFalse(claim.isRemoved());
+  }
+
+  @Test
+  public void testAManualClaimNamesTheServerItWasStatedWith() {
+    Urn prodA =
+        UrnUtils.getUrn("urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)");
+    DataPlatformConnectionInfo manual =
+        info()
+            .setOrigin(DataPlatformConnectionClaimOrigin.MANUAL)
+            .setInstance(prodA)
+            .setFingerprints(new com.linkedin.data.template.StringArray(List.of("stated")));
+    DataPlatformConnectionInfo connector =
+        info().setInstance(prodA).setParticipants(participants(participant("p", prodA)));
+    connector
+        .getParticipants()
+        .get(0)
+        .setFingerprints(new com.linkedin.data.template.StringArray(List.of("read")));
+
+    assertEquals(
+        PlatformInstanceRegistryCache.toClaim(LIVE, manual).getServer(), List.of("stated"));
+    assertEquals(
+        PlatformInstanceRegistryCache.toClaim(LIVE, connector).getServer(), List.of("read"));
+  }
+
+  @Test
+  public void testAnAdminReadListsSoftDeletedClaimsAsRemoved() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = storeWith(opContext);
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), eq(Set.of(LIVE, REMOVED)), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(Map.of(LIVE, stored(info()), REMOVED, stored(info())));
+    try (PlatformInstanceRegistryCache cache =
+        new PlatformInstanceRegistryCache(entityService, opContext, 0, 0, Clock.systemUTC())) {
+      List<Claim> all = cache.loadIncludingRemoved();
+
+      assertEquals(
+          all.stream().map(c -> c.getUrn() + " " + c.isRemoved()).toList(),
+          List.of(LIVE + " false", REMOVED + " true"));
+      // The registry itself still leaves it out.
+      assertEquals(cache.getClaims().stream().map(Claim::getUrn).toList(), List.of(LIVE));
+    }
   }
 
   @Test
