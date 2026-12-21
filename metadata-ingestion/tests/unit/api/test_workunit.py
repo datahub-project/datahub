@@ -152,7 +152,7 @@ def test_decompose_mce_into_mcps_keeps_is_primary_source():
     assert all(not decomposed.is_primary_source for decomposed in result)
 
 
-def test_derive_copies_both_flags():
+def test_as_workunit_copies_both_flags():
     urn = "urn:li:dataset:(urn:li:dataPlatform:databricks,catalog.schema.table,PROD)"
     wu = MetadataChangeProposalWrapper(
         entityUrn=urn, aspect=StatusClass(removed=False)
@@ -164,7 +164,7 @@ def test_derive_copies_both_flags():
         aspectName=UpstreamLineageClass.ASPECT_NAME,
     )
 
-    derived = wu.derive(mcp)
+    derived = wu.as_workunit(mcp)
 
     assert derived.metadata is mcp
     assert derived.id == f"{urn}-upstreamLineage"

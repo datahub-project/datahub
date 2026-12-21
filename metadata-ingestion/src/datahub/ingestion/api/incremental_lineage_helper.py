@@ -3,9 +3,11 @@ from dataclasses import dataclass
 from typing import Any, Callable, List, Optional
 
 from pydantic.fields import Field
+from typing_extensions import deprecated
 
 from datahub.configuration.common import ConfigModel
 from datahub.emitter.mce_builder import datahub_guid
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.metadata.schema_classes import (
     ChartInfoClass,
     DashboardInfoClass,
@@ -31,7 +33,7 @@ def upstream_lineage_patch_builder(
     system_metadata: Optional[SystemMetadataClass],
 ) -> DatasetPatchBuilder:
     """A patch adding the aspect's lineage, for callers that emit it as
-    workunits themselves (``as_workunits``) rather than deriving from an
+    workunits themselves (``as_workunits``) rather than building from an
     original workunit."""
     patch_builder = DatasetPatchBuilder(urn, system_metadata)
     for upstream in aspect.upstreams:
@@ -41,7 +43,7 @@ def upstream_lineage_patch_builder(
     return patch_builder
 
 
-def convert_upstream_lineage_to_patch(
+def convert_upstream_lineage_to_patch_mcp(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
@@ -50,6 +52,20 @@ def convert_upstream_lineage_to_patch(
     return next(
         iter(upstream_lineage_patch_builder(urn, aspect, system_metadata).build())
     )
+
+
+@deprecated(
+    "Use convert_upstream_lineage_to_patch_mcp instead, and build the "
+    "workunit from the original with MetadataWorkUnit.as_workunit so its "
+    "flags are preserved."
+)
+def convert_upstream_lineage_to_patch(
+    urn: str,
+    aspect: UpstreamLineageClass,
+    system_metadata: Optional[SystemMetadataClass],
+) -> MetadataWorkUnit:
+    mcp = convert_upstream_lineage_to_patch_mcp(urn, aspect, system_metadata)
+    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
 
 
 def datajob_lineage_is_empty(aspect: DataJobInputOutputClass) -> bool:
@@ -82,15 +98,24 @@ class DataJobLineagePatch:
     caller surfaces it, and only the caller has somewhere to put it.
     """
 
+    workunits: List[MetadataWorkUnit]
+    skipped: List[str]
+
+
+@dataclass
+class DataJobLineagePatchMcps:
+    """The MCP form of ``DataJobLineagePatch``, for callers that build the
+    workunits from the original workunit so its flags are preserved."""
+
     mcps: List[MetadataChangeProposalClass]
     skipped: List[str]
 
 
-def convert_datajob_input_output_to_patch(
+def convert_datajob_input_output_to_patch_mcps(
     urn: str,
     aspect: DataJobInputOutputClass,
     system_metadata: Optional[SystemMetadataClass],
-) -> DataJobLineagePatch:
+) -> DataJobLineagePatchMcps:
     """Convert a full dataJobInputOutput aspect into additive patches.
 
     An upsert replaces the `*Edges` fields, which is where DataHub stores lineage
@@ -151,10 +176,30 @@ def convert_datajob_input_output_to_patch(
                 f"column lineage with {len(fine_upstream.downstreams or [])} downstreams"
             )
 
-    return DataJobLineagePatch(mcps=patch_builder.build(), skipped=skipped)
+    return DataJobLineagePatchMcps(mcps=patch_builder.build(), skipped=skipped)
 
 
-def convert_chart_info_to_patch(
+@deprecated(
+    "Use convert_datajob_input_output_to_patch_mcps instead, and build the "
+    "workunits from the original with MetadataWorkUnit.as_workunit so its "
+    "flags are preserved."
+)
+def convert_datajob_input_output_to_patch(
+    urn: str,
+    aspect: DataJobInputOutputClass,
+    system_metadata: Optional[SystemMetadataClass],
+) -> DataJobLineagePatch:
+    patch = convert_datajob_input_output_to_patch_mcps(urn, aspect, system_metadata)
+    return DataJobLineagePatch(
+        workunits=[
+            MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+            for mcp in patch.mcps
+        ],
+        skipped=patch.skipped,
+    )
+
+
+def convert_chart_info_to_patch_mcp(
     urn: str,
     aspect: ChartInfoClass,
     system_metadata: Optional[SystemMetadataClass],
@@ -183,6 +228,20 @@ def convert_chart_info_to_patch(
     if values:
         return next(iter(values))
     return None
+
+
+@deprecated(
+    "Use convert_chart_info_to_patch_mcp instead, and build the workunit "
+    "from the original with MetadataWorkUnit.as_workunit so its flags are "
+    "preserved."
+)
+def convert_chart_info_to_patch(
+    urn: str, aspect: ChartInfoClass, system_metadata: Optional[SystemMetadataClass]
+) -> Optional[MetadataWorkUnit]:
+    mcp = convert_chart_info_to_patch_mcp(urn, aspect, system_metadata)
+    if mcp is None:
+        return None
+    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
 
 
 def dashboard_info_patch_builder(
@@ -237,7 +296,7 @@ def dashboard_info_patch_builder(
     return patch_builder
 
 
-def convert_dashboard_info_to_patch(
+def convert_dashboard_info_to_patch_mcp(
     urn: str,
     aspect: DashboardInfoClass,
     system_metadata: Optional[SystemMetadataClass],
@@ -248,6 +307,20 @@ def convert_dashboard_info_to_patch(
         logger.debug(f"Generating patch DashboardInfo MCP for dashboard {aspect.title}")
         return next(iter(values))
     return None
+
+
+@deprecated(
+    "Use convert_dashboard_info_to_patch_mcp instead, and build the "
+    "workunit from the original with MetadataWorkUnit.as_workunit so its "
+    "flags are preserved."
+)
+def convert_dashboard_info_to_patch(
+    urn: str, aspect: DashboardInfoClass, system_metadata: Optional[SystemMetadataClass]
+) -> Optional[MetadataWorkUnit]:
+    mcp = convert_dashboard_info_to_patch_mcp(urn, aspect, system_metadata)
+    if mcp is None:
+        return None
+    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
 
 
 def get_fine_grained_lineage_key(fine_upstream: FineGrainedLineageClass) -> str:

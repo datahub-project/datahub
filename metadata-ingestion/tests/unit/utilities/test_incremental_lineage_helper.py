@@ -1,6 +1,8 @@
 from typing import Optional
 
-from datahub.ingestion.api.incremental_lineage_helper import convert_chart_info_to_patch
+from datahub.ingestion.api.incremental_lineage_helper import (
+    convert_chart_info_to_patch_mcp,
+)
 from datahub.metadata.schema_classes import (
     ChangeAuditStampsClass,
     ChartInfoClass,
@@ -8,7 +10,7 @@ from datahub.metadata.schema_classes import (
 )
 
 
-def test_convert_chart_info_to_patch():
+def test_convert_chart_info_to_patch_mcp():
     chart_info_class: ChartInfoClass = ChartInfoClass(
         title="foo",
         description="Checking patch",
@@ -19,7 +21,7 @@ def test_convert_chart_info_to_patch():
         lastModified=ChangeAuditStampsClass(),
     )
 
-    mw: Optional[MetadataChangeProposalClass] = convert_chart_info_to_patch(
+    mw: Optional[MetadataChangeProposalClass] = convert_chart_info_to_patch_mcp(
         urn="urn:li:chart:(looker,dashboard_elements.1)",
         aspect=chart_info_class,
         system_metadata=None,

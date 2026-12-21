@@ -15,7 +15,7 @@ from datahub.emitter.mce_builder import (
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_dashboard_info_to_patch,
+    convert_dashboard_info_to_patch_mcp,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
@@ -516,11 +516,11 @@ class Mapper:
         )
 
         if dashboard_info_aspect and self._patch_metadata:
-            mcp = convert_dashboard_info_to_patch(
+            mcp = convert_dashboard_info_to_patch_mcp(
                 wu.get_urn(),
                 dashboard_info_aspect,
                 wu.metadata.systemMetadata,
             )
-            return wu.derive(mcp) if mcp is not None else None
+            return wu.as_workunit(mcp) if mcp is not None else None
         else:
             return wu

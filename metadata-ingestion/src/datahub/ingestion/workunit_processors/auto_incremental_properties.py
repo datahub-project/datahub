@@ -4,7 +4,7 @@ from typing import Iterable
 from datahub.emitter.mce_builder import set_aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_properties_helper import (
-    convert_dataset_properties_to_patch,
+    convert_dataset_properties_to_patch_mcp,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
@@ -45,8 +45,8 @@ class AutoIncrementalPropertiesProcessor(
                     yield wu
 
                 if properties_aspect:
-                    yield wu.derive(
-                        convert_dataset_properties_to_patch(
+                    yield wu.as_workunit(
+                        convert_dataset_properties_to_patch_mcp(
                             urn,
                             properties_aspect,
                             wu.metadata.systemMetadata,
@@ -57,8 +57,8 @@ class AutoIncrementalPropertiesProcessor(
             ):
                 properties_aspect = wu.metadata.aspect
                 if properties_aspect:
-                    yield wu.derive(
-                        convert_dataset_properties_to_patch(
+                    yield wu.as_workunit(
+                        convert_dataset_properties_to_patch_mcp(
                             urn,
                             properties_aspect,
                             wu.metadata.systemMetadata,

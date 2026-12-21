@@ -91,13 +91,13 @@ class MetadataWorkUnit(WorkUnit):
         elif mcp and not mce:
             self.metadata = mcp
 
-    def derive(self, mcp: MetadataChangeProposal) -> "MetadataWorkUnit":
+    def as_workunit(self, mcp: MetadataChangeProposal) -> "MetadataWorkUnit":
         """A new workunit for ``mcp`` carrying this workunit's flags.
 
         Rebuilding a workunit by hand (e.g. when a processor converts an
         aspect to a patch) drops ``is_primary_source`` and
         ``treat_errors_as_warnings`` unless every call site remembers to
-        copy them; deriving from the original keeps them by construction.
+        copy them; building from the original keeps them by construction.
         """
         return MetadataWorkUnit(
             id=self.generate_workunit_id(mcp),

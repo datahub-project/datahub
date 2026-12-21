@@ -10,7 +10,7 @@ import datahub.metadata.schema_classes as models
 from datahub.emitter.mce_builder import make_dataset_urn, make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_dashboard_info_to_patch,
+    convert_dashboard_info_to_patch_mcp,
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -225,8 +225,8 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
         aspect: models.GenericAspectClass = mcp.aspect
         assert aspect.value == expected_aspect_value
 
-    def test_convert_dashboard_info_to_patch_with_no_additional_values(self):
-        result = convert_dashboard_info_to_patch(
+    def test_convert_dashboard_info_to_patch_mcp_with_no_additional_values(self):
+        result = convert_dashboard_info_to_patch_mcp(
             self.urn, self.aspect, self.system_metadata
         )
         self._validate_dashboard_info_patch(
@@ -234,12 +234,12 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
             expected_aspect_value=b'[{"op": "add", "path": "/title", "value": "Test Dashboard"}, {"op": "add", "path": "/description", "value": "This is a test dashboard"}, {"op": "add", "path": "/lastModified", "value": {"created": {"time": 0, "actor": "urn:li:corpuser:unknown"}, "lastModified": {"time": 0, "actor": "urn:li:corpuser:unknown"}}}]',
         )
 
-    def test_convert_dashboard_info_to_patch_with_custom_properties(self):
+    def test_convert_dashboard_info_to_patch_mcp_with_custom_properties(self):
         self.aspect.customProperties = {
             "key1": "value1",
             "key2": "value2",
         }
-        result = convert_dashboard_info_to_patch(
+        result = convert_dashboard_info_to_patch_mcp(
             self.urn, self.aspect, self.system_metadata
         )
         self._validate_dashboard_info_patch(
@@ -247,7 +247,7 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
             expected_aspect_value=b'[{"op": "add", "path": "/customProperties/key1", "value": "value1"}, {"op": "add", "path": "/customProperties/key2", "value": "value2"}, {"op": "add", "path": "/title", "value": "Test Dashboard"}, {"op": "add", "path": "/description", "value": "This is a test dashboard"}, {"op": "add", "path": "/lastModified", "value": {"created": {"time": 0, "actor": "urn:li:corpuser:unknown"}, "lastModified": {"time": 0, "actor": "urn:li:corpuser:unknown"}}}]',
         )
 
-    def test_convert_dashboard_info_to_patch_with_chart_edges(self):
+    def test_convert_dashboard_info_to_patch_mcp_with_chart_edges(self):
         self.aspect.chartEdges = [
             models.EdgeClass(
                 destinationUrn=builder.make_chart_urn(
@@ -257,7 +257,7 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
                 ),
             )
         ]
-        result = convert_dashboard_info_to_patch(
+        result = convert_dashboard_info_to_patch_mcp(
             self.urn, self.aspect, self.system_metadata
         )
         self._validate_dashboard_info_patch(
@@ -265,7 +265,7 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
             b'[{"op": "add", "path": "/chartEdges/urn:li:chart:(platform,instance.target-test)", "value": {"destinationUrn": "urn:li:chart:(platform,instance.target-test)"}}, {"op": "add", "path": "/title", "value": "Test Dashboard"}, {"op": "add", "path": "/description", "value": "This is a test dashboard"}, {"op": "add", "path": "/lastModified", "value": {"created": {"time": 0, "actor": "urn:li:corpuser:unknown"}, "lastModified": {"time": 0, "actor": "urn:li:corpuser:unknown"}}}]',
         )
 
-    def test_convert_dashboard_info_to_patch_with_chart_edges_no_chart(self):
+    def test_convert_dashboard_info_to_patch_mcp_with_chart_edges_no_chart(self):
         self.aspect.chartEdges = [
             models.EdgeClass(
                 destinationUrn=builder.make_dashboard_urn(
@@ -281,9 +281,11 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
                 "add_chart_edge: urn:li:dashboard:(platform,instance.target-test) is not of type chart"
             ),
         ):
-            convert_dashboard_info_to_patch(self.urn, self.aspect, self.system_metadata)
+            convert_dashboard_info_to_patch_mcp(
+                self.urn, self.aspect, self.system_metadata
+            )
 
-    def test_convert_dashboard_info_to_patch_with_dashboards(self):
+    def test_convert_dashboard_info_to_patch_mcp_with_dashboards(self):
         self.aspect.dashboards = [
             models.EdgeClass(
                 destinationUrn=builder.make_dashboard_urn(
@@ -293,7 +295,7 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
                 ),
             )
         ]
-        result = convert_dashboard_info_to_patch(
+        result = convert_dashboard_info_to_patch_mcp(
             self.urn, self.aspect, self.system_metadata
         )
         self._validate_dashboard_info_patch(
@@ -301,7 +303,7 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
             b'[{"op": "add", "path": "/title", "value": "Test Dashboard"}, {"op": "add", "path": "/description", "value": "This is a test dashboard"}, {"op": "add", "path": "/dashboards/urn:li:dashboard:(platform,instance.target-test)", "value": {"destinationUrn": "urn:li:dashboard:(platform,instance.target-test)"}}, {"op": "add", "path": "/lastModified", "value": {"created": {"time": 0, "actor": "urn:li:corpuser:unknown"}, "lastModified": {"time": 0, "actor": "urn:li:corpuser:unknown"}}}]',
         )
 
-    def test_convert_dashboard_info_to_patch_with_dashboards_no_dashboard(self):
+    def test_convert_dashboard_info_to_patch_mcp_with_dashboards_no_dashboard(self):
         self.aspect.dashboards = [
             models.EdgeClass(
                 destinationUrn=builder.make_chart_urn(
@@ -317,7 +319,9 @@ class TestConvertDashboardInfoToPatch(unittest.TestCase):
                 "add_dashboard: urn:li:chart:(platform,instance.target-test) is not of type dashboard"
             ),
         ):
-            convert_dashboard_info_to_patch(self.urn, self.aspect, self.system_metadata)
+            convert_dashboard_info_to_patch_mcp(
+                self.urn, self.aspect, self.system_metadata
+            )
 
 
 def test_non_primary_lineage_keeps_flag_after_patch_conversion():

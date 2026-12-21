@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_datajob_input_output_to_patch,
+    convert_datajob_input_output_to_patch_mcps,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sql.mssql.alias_filter import MSSQLAliasFilter
@@ -718,7 +718,9 @@ class TestColumnLineageFiltering:
             cll.upstreams == [f"urn:li:schemaField:({real_a},col1)"]
             for cll in aspect.fineGrainedLineages or []
         )
-        assert not convert_datajob_input_output_to_patch(job_urn, aspect, None).skipped
+        assert not convert_datajob_input_output_to_patch_mcps(
+            job_urn, aspect, None
+        ).skipped
 
 
 class TestProcedureCallLineagePreserved:
@@ -1524,7 +1526,7 @@ class TestUpsertDropsManualEdges:
         ).as_workunit()
 
         with patch(
-            "datahub.ingestion.source.sql.mssql.source.convert_datajob_input_output_to_patch",
+            "datahub.ingestion.source.sql.mssql.source.convert_datajob_input_output_to_patch_mcps",
             side_effect=RuntimeError("builder blew up"),
         ):
             out = list(
@@ -1569,7 +1571,7 @@ class TestUpsertDropsManualEdges:
         already_a_patch = MetadataWorkUnit.from_metadata(
             next(
                 iter(
-                    convert_datajob_input_output_to_patch(
+                    convert_datajob_input_output_to_patch_mcps(
                         self.JOB,
                         DataJobInputOutputClass(
                             inputDatasets=[self.UPSTREAM],
@@ -1712,7 +1714,7 @@ class TestPatchConverterUrnErrors:
     def test_malformed_urns_are_skipped_not_raised(self):
         # add_input_dataset raises ValueError on a prefix mismatch but InvalidUrnError
         # on an unparseable URN, and the field adders raise only the latter.
-        patch = convert_datajob_input_output_to_patch(
+        patch = convert_datajob_input_output_to_patch_mcps(
             self.JOB,
             DataJobInputOutputClass(
                 inputDatasets=[self.GOOD, "not-a-urn", "urn:li:dataset:(broken"],
@@ -1735,7 +1737,7 @@ class TestPatchConverterUrnErrors:
         # The source doesn't populate these today, but a caller that does must not
         # have its lineage silently dropped.
         other = "urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.dbo.u,PROD)"
-        patch = convert_datajob_input_output_to_patch(
+        patch = convert_datajob_input_output_to_patch_mcps(
             self.JOB,
             DataJobInputOutputClass(
                 inputDatasets=[],
@@ -1757,7 +1759,7 @@ class TestPatchConverterUrnErrors:
     def test_a_skipped_edge_is_reported_by_its_destination(self):
         # The report line names every skipped edge, so it carries the destination
         # rather than an Edge repr full of audit stamps nobody reads there.
-        patch = convert_datajob_input_output_to_patch(
+        patch = convert_datajob_input_output_to_patch_mcps(
             self.JOB,
             DataJobInputOutputClass(
                 inputDatasets=[],
