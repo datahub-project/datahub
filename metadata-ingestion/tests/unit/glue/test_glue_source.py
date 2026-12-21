@@ -2074,7 +2074,7 @@ def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["classification"] == "parquet"
-    assert source.report.num_table_reserved_parameters_dropped == 1
+    assert source.report.num_tables_with_reserved_parameters == 1
     assert [
         w.title
         for w in source.report.warnings

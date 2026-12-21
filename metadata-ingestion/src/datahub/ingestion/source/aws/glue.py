@@ -821,7 +821,7 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
     num_resource_link_origin_unlinked: int = 0
-    num_table_reserved_parameters_dropped: int = 0
+    num_tables_with_reserved_parameters: int = 0
     # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
     num_storage_lineage_folded: int = 0
     num_storage_lineage_raw_location: int = 0
@@ -3280,7 +3280,7 @@ class GlueSource(StatefulIngestionSourceBase):
             return
         for key in reserved:
             del custom_properties[key]
-        self.report.num_table_reserved_parameters_dropped += 1
+        self.report.num_tables_with_reserved_parameters += 1
         self.report.warning(
             title="Glue table parameter uses a reserved key",
             message=f"A Glue table parameter starts with '{SHARED_COPY_ORIGIN_PROP_PREFIX}', "
