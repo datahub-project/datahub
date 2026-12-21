@@ -53,6 +53,37 @@ public interface PlatformInstanceRegistry {
     if (key == null) {
       return Optional.empty();
     }
-    return Optional.ofNullable(get(key.platform(), key.id()));
+    Claim claim = get(key.platform(), key.id());
+    if (claim != null) {
+      return Optional.of(claim);
+    }
+    return lookupEachServer(key);
+  }
+
+  /**
+   * A server list names one cluster, but its connector may have claimed each server on its own (a
+   * Kafka source claims every broker it bootstraps from). Resolves when the servers that are
+   * claimed all carry the same claim; servers nobody claimed say nothing, and a disagreement
+   * resolves nothing.
+   */
+  private Optional<Claim> lookupEachServer(ConnectionKey key) {
+    String prefix = key.platform() + "://";
+    String authority = key.namespace().substring(prefix.length());
+    if (authority.indexOf(',') < 0) {
+      return Optional.empty();
+    }
+    Claim agreed = null;
+    for (String server : authority.split(",")) {
+      Claim claim =
+          get(key.platform(), ConnectionKeys.connectionId(key.platform(), prefix + server));
+      if (claim == null) {
+        continue;
+      }
+      if (agreed != null && !agreed.equals(claim)) {
+        return Optional.empty();
+      }
+      agreed = claim;
+    }
+    return Optional.ofNullable(agreed);
   }
 }

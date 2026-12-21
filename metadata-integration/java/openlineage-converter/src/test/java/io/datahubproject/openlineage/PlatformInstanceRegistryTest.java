@@ -519,4 +519,37 @@ public class PlatformInstanceRegistryTest {
       default -> throw new IllegalArgumentException("Unknown outcome " + name);
     };
   }
+
+  private static SnapshotPlatformInstanceRegistry brokers(Map<String, Claim> claims) {
+    Map<String, Claim> indexed = new java.util.HashMap<>();
+    claims.forEach(
+        (namespace, claim) -> {
+          ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, "kafka");
+          indexed.put(SnapshotPlatformInstanceRegistry.index(key.platform(), key.id()), claim);
+        });
+    return new SnapshotPlatformInstanceRegistry(indexed);
+  }
+
+  @Test
+  public void aBrokerListResolvesThroughTheBrokersItsClusterClaimed() {
+    // The Kafka source claims each broker it bootstraps from, not the list a client names.
+    Claim cluster = new Claim("kafka_core", "PROD");
+    PlatformInstanceRegistry registry =
+        brokers(Map.of("kafka://b1.internal:9092", cluster, "kafka://b2.internal:9092", cluster));
+
+    assertEquals(
+        registry.lookup("kafka://b2.internal:9092,b3.internal:9092", "kafka"),
+        Optional.of(cluster));
+  }
+
+  @Test
+  public void aBrokerListWhoseBrokersDisagreeDoesNotResolve() {
+    PlatformInstanceRegistry registry =
+        brokers(
+            Map.of(
+                "kafka://b1.internal:9092", new Claim("kafka_core", "PROD"),
+                "kafka://b2.internal:9092", new Claim("kafka_edge", "PROD")));
+
+    assertTrue(registry.lookup("kafka://b1.internal:9092,b2.internal:9092", "kafka").isEmpty());
+  }
 }
