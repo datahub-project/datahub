@@ -42,10 +42,10 @@ _SITE_PAGE_ODATA_TYPE = "#microsoft.graph.sitePage"
 # Page layouts that link elsewhere and have no canvas to read. newsLink and
 # videoNewsLink are evolvable enum members: Graph v1.0 returns them as
 # unknownFutureValue unless the request opts in with this Prefer header. With it
-# sent, unknownFutureValue means a layout newer than this client, which is ingested
-# with its title rather than failing every run on a canvas it may not have.
+# sent, unknownFutureValue means a layout newer than this client: its canvas is
+# read, because storing only the title would replace the page's earlier text.
 _PREFER_HEADER = "include-unknown-enum-members"
-_NO_CANVAS_PAGE_LAYOUTS = frozenset(["newsLink", "videoNewsLink", "unknownFutureValue"])
+_NO_CANVAS_PAGE_LAYOUTS = frozenset(["newsLink", "videoNewsLink"])
 _PEM_CERTIFICATE_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )

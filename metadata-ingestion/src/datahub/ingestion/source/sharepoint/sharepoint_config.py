@@ -232,8 +232,8 @@ class SharePointSourceConfig(
             "Largest file, in MB, to download for schema inference or text "
             "extraction. Larger files are still ingested as Datasets without a "
             "schema in data_lake mode, and are skipped with a warning in document "
-            "mode, where stale-entity removal deletes a Document ingested from the "
-            "file in an earlier run. Each file is held in memory while it is read."
+            "mode, so stale-entity removal, when enabled, treats a Document "
+            "ingested from the file in an earlier run as removed. Each file is held in memory while it is read."
         ),
     )
     ingest_pages: bool = Field(

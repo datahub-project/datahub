@@ -678,6 +678,11 @@ def test_page_without_canvas_detected_from_listing() -> None:
     ).has_canvas
     assert not SharePointPage.from_graph({**base, "pageLayout": "newsLink"}).has_canvas
     assert not SharePointPage.from_graph(
+        {**base, "pageLayout": "videoNewsLink"}
+    ).has_canvas
+    # With the Prefer header sent this is a layout newer than the client, not a
+    # news link: its canvas is read so the page's stored text is not replaced.
+    assert SharePointPage.from_graph(
         {**base, "pageLayout": "unknownFutureValue"}
     ).has_canvas
     assert not SharePointPage.from_graph(
