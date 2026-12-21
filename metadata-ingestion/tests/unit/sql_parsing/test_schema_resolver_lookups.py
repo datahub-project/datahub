@@ -123,7 +123,8 @@ def _v2_resolver(
     platform_instance: Optional[str] = None,
 ) -> SchemaResolver:
     """`lazy` searches GMS; `preloaded` is graph-less, with every stored dataset
-    registered the way the provider's bulk load does."""
+    registered up front, including those without a schema, which the provider's
+    bulk load skips."""
     if mode == "lazy":
         return SchemaResolver(
             platform=platform,
