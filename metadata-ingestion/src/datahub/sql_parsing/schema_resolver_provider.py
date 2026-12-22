@@ -3,6 +3,8 @@ import logging
 import weakref
 from typing import TYPE_CHECKING, List, Optional, Type
 
+from avro.errors import AvroException
+
 from datahub.configuration.common import GraphError
 from datahub.configuration.env_vars import (
     LookupVersion,
@@ -11,7 +13,7 @@ from datahub.configuration.env_vars import (
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
 from datahub.sql_parsing.schema_resolver import (
-    _GMS_LOOKUP_ERRORS,
+    GMS_LOOKUP_ERRORS,
     SchemaResolver,
     SchemaResolverReport,
 )
@@ -30,12 +32,15 @@ _lookup_versions: "weakref.WeakKeyDictionary[DataHubGraph, LookupVersion]" = (
     weakref.WeakKeyDictionary()
 )
 
+_MARKER_READ_ERRORS = (*GMS_LOOKUP_ERRORS, AvroException)
+
 
 def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
     """The configured version, or v1 while the aliases backfill on `graph` has not succeeded.
 
     Without a graph nothing is searched, so the backfill does not apply. An unreadable
-    marker raises under v2 and runs v1 under shadow."""
+    marker raises under v2 and runs v1 under shadow. Decided once per graph: a graph kept
+    for a process's lifetime, such as `get_default_graph()`, keeps its first answer."""
     if graph is None:
         return get_configured_lookup_version()
     if graph not in _lookup_versions:
@@ -49,7 +54,7 @@ def _decide_lookup_version(graph: "DataHubGraph") -> LookupVersion:
         return configured_version
     try:
         backfilled = dataset_aliases_backfilled(graph)
-    except Exception as e:
+    except _MARKER_READ_ERRORS as e:
         if configured_version == "shadow":
             logger.warning(
                 "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is shadow, but the dataset aliases "
@@ -58,8 +63,6 @@ def _decide_lookup_version(graph: "DataHubGraph") -> LookupVersion:
                 exc_info=True,
             )
             return "v1"
-        if not isinstance(e, _GMS_LOOKUP_ERRORS):
-            raise
         raise GraphError(
             "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset aliases backfill "
             f"marker could not be read from DataHub: {e}. Check that DataHub is "

@@ -44,7 +44,7 @@ SchemaInfo = Dict[str, str]
 # Errors a GMS lookup can raise that a resolver records as a failed lookup
 # instead of failing the run.
 # OSError covers timeouts, connection and HTTP errors; ValueError covers JSON errors.
-_GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
+GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 
 
 @dataclass

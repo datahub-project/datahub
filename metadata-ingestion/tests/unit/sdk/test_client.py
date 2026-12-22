@@ -158,7 +158,6 @@ def test_get_dataset_urns_ignoring_case_asks_under_both_fields() -> None:
 
 
 def test_get_dataset_urns_ignoring_case_dedupes() -> None:
-    # A urn matching under both fields would otherwise read as two stored casings.
     graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
 
     with patch.object(
