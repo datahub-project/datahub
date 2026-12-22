@@ -668,7 +668,7 @@ avg by (hook) (
 
 The hook latency metric leverages the trace ID embedded in the system metadata of each request:
 
-1. Trace ID Generation: Each request generates a unique trace ID with an embedded timestamp
+1. Trace ID Generation: Each request generates a unique trace ID with an embedded timestamp. A trace ID without a DataHub timestamp, which only occurs with `TRACE_INGRESS_PARENT_MODE=honor` and a `traceparent` from outside DataHub, is skipped
 1. Propagation: The trace ID flows through the entire processing pipeline via system metadata
 1. Measurement: When an MCL hook executes, the metric calculates the time difference between the current time and the trace ID timestamp
 1. Recording: The latency is recorded as a timer metric with the hook name as a tag
@@ -1142,7 +1142,7 @@ GMS aggregates API usage in-memory (`datahub.usage.aggregation`), flushes on a s
 
 | Tag / metric              | Source                                   | Meaning                                                                          |
 | ------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------- |
-| `agent_class`             | User-Agent parsing (`AgentClass`)        | Client type: browser, CLI, ingestion, SDK, etc.                                  |
+| `agent_class`             | User-Agent parsing (`AgentClass`)        | Client type: browser, CLI, ingestion, SDK, MCP, etc.                             |
 | `actor_class`             | `UsageActorClassResolver` at record time | Usage bucket: `regular`, `system`, or `support` (support users and admin actors) |
 | Legacy JMX `userCategory` | `UsageActorClass.fromActorUrn()`         | URN-only classification; support users remain `regular` on this path             |
 

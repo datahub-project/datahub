@@ -10,7 +10,7 @@
 
 import { test, expect } from '../../fixtures/base-test';
 import { EntityDocumentationPage } from '../../pages/entity-documentation.page';
-import { DomainTag, TestTag } from '../../utils/test-tags';
+import { DomainTag, Requires, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'mutations-v2' });
 
@@ -30,7 +30,7 @@ function getSampleUrl(path?: string): string {
 // Tests are serial because they mutate the same dataset's documentation/links.
 test.describe.configure({ mode: 'serial' });
 
-test.describe('edit documentation and link to dataset', { tag: [TestTag.P0] }, () => {
+test.describe('edit documentation and link to dataset', { tag: [TestTag.P0, Requires.DockerFreeInvestigation] }, () => {
   let docPage: EntityDocumentationPage;
 
   test.beforeEach(async ({ page, logger, logDir, apiMock }) => {
@@ -95,8 +95,6 @@ test.describe('edit documentation and link to dataset', { tag: [TestTag.P0] }, (
 
       // Verify link is visible in entity header from the search page too
       await page.goto(`/search?query=${SAMPLE_DATASET_NAME}`);
-      // eslint-disable-next-line playwright/no-wait-for-timeout
-      await page.waitForTimeout(3000);
       await expect(page.getByText(SAMPLE_DATASET_NAME).first()).toBeVisible({ timeout: 30000 });
       await docPage.expectLinkInEntityHeader(sample);
 

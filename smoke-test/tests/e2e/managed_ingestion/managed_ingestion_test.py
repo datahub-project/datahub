@@ -159,8 +159,7 @@ def _ensure_ingestion_source_absent(auth_session, ingestion_source_urn: str) -> 
     assert res_data["data"]["ingestionSource"] is None
 
 
-@with_test_retry()
-def _ensure_secret_increased(auth_session, before_count):
+def _list_secrets_request(count: int):
     query = """query listSecrets($input: ListSecretsInput!) {\n
             listSecrets(input: $input) {\n
               start\n
@@ -172,7 +171,22 @@ def _ensure_secret_increased(auth_session, before_count):
               }\n
             }\n
         }"""
-    variables: Dict[str, Any] = {"input": {"start": 0, "count": 20}}
+    variables: Dict[str, Any] = {"input": {"start": 0, "count": count}}
+    return query, variables
+
+
+def _delete_secret(auth_session, secret_urn):
+    query = """mutation deleteSecret($urn: String!) {\n
+            deleteSecret(urn: $urn)
+        }"""
+    variables = {"urn": secret_urn}
+    res_data = execute_graphql(auth_session, query, variables)
+    assert res_data["data"]["deleteSecret"] is not None
+
+
+@with_test_retry()
+def _ensure_secret_increased(auth_session, before_count):
+    query, variables = _list_secrets_request(count=20)
     res_data = execute_graphql(auth_session, query, variables)
     assert res_data["data"]["listSecrets"]["total"] is not None
 
@@ -255,18 +269,7 @@ def _ensure_execution_request_present(auth_session, execution_request_urn):
 @pytest.mark.p0
 def test_create_list_get_remove_secret(auth_session):
     # Get count of existing secrets
-    query = """query listSecrets($input: ListSecretsInput!) {\n
-            listSecrets(input: $input) {\n
-              start\n
-              count\n
-              total\n
-              secrets {\n
-                urn\n
-                name\n
-              }\n
-            }\n
-        }"""
-    variables: Dict[str, Any] = {"input": {"start": 0, "count": 100}}
+    query, variables = _list_secrets_request(count=100)
     res_data = execute_graphql(auth_session, query, variables)
     assert res_data["data"]["listSecrets"]["total"] is not None
 
@@ -280,7 +283,6 @@ def test_create_list_get_remove_secret(auth_session):
                 }""",
                 {"urn": s["urn"]},
             )
-            wait_for_writes_to_sync()
 
     # Re-fetch to get accurate baseline count after any cleanup
     res_data = execute_graphql(auth_session, query, variables)
@@ -341,12 +343,7 @@ def test_create_list_get_remove_secret(auth_session):
         user_pat_session.destroy()
 
     # Now cleanup and remove the secret
-    query = """mutation deleteSecret($urn: String!) {\n
-            deleteSecret(urn: $urn)
-        }"""
-    variables = {"urn": secret_urn}
-    res_data = execute_graphql(auth_session, query, variables)
-    assert res_data["data"]["deleteSecret"] is not None
+    _delete_secret(auth_session, secret_urn)
 
     # Re-fetch the secret values and see that they are not there.
     _ensure_secret_not_present(auth_session)
@@ -413,12 +410,7 @@ def test_secret_roundtrip_preserves_json_credentials_with_newlines_and_slashes(
     res_data = execute_graphql(auth_session, query, variables)
     assert res_data["data"]["updateSecret"] is not None
 
-    query = """mutation deleteSecret($urn: String!) {\n
-            deleteSecret(urn: $urn)
-        }"""
-    variables = {"urn": secret_urn}
-    res_data = execute_graphql(auth_session, query, variables)
-    assert res_data["data"]["deleteSecret"] is not None
+    _delete_secret(auth_session, secret_urn)
 
 
 def test_secret_roundtrip_preserves_passwords_and_connection_strings_with_special_chars(
@@ -489,12 +481,7 @@ EOF"""
     res_data = execute_graphql(auth_session, query, variables)
     assert res_data["data"]["updateSecret"] is not None
 
-    query = """mutation deleteSecret($urn: String!) {\n
-            deleteSecret(urn: $urn)
-        }"""
-    variables = {"urn": secret_urn}
-    res_data = execute_graphql(auth_session, query, variables)
-    assert res_data["data"]["deleteSecret"] is not None
+    _delete_secret(auth_session, secret_urn)
 
 
 @pytest.mark.dependency()

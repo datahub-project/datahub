@@ -84,23 +84,18 @@ def test_postgres_navigation_resolves_database_qualified_urn() -> None:
     ]
 
 
-def test_databricks_single_step_navigation_with_metastore_prefix() -> None:
+def test_databricks_single_step_navigation() -> None:
     """Power BI Desktop can emit catalog, schema and table in one navigation
-    record; a configured Unity Catalog metastore is prepended to the URN."""
+    record."""
     lineages, _ = m_query_lineages(
         'let\n Source = DatabricksMultiCloud.Catalogs("abc.cloud.databricks.com", '
         '"/sql/abc", [Catalog="data_analysis", Database="summary"]),\n'
         ' committee = Source{[Item="committee_data",Schema="summary",Catalog="data_analysis"]}[Data]\n'
         "in\n committee",
-        config_overrides={
-            "server_to_platform_instance": {
-                "abc.cloud.databricks.com": {"metastore": "primary_metastore"}
-            }
-        },
     )
     assert upstream_urns(lineages) == [
         "urn:li:dataset:(urn:li:dataPlatform:databricks,"
-        "primary_metastore.data_analysis.summary.committee_data,PROD)"
+        "data_analysis.summary.committee_data,PROD)"
     ]
 
 
@@ -430,14 +425,13 @@ def test_odbc_datasource_without_table_step_warns() -> None:
         ' db = Source{[Name="employees",Kind="Database"]}[Data]\nin\n db'
     )
     assert lineages == []
-    assert any(
-        w.title == "Can not determine qualified table name" for w in reporter.warnings
-    )
+    assert any(w.title == "ODBC navigation has no table" for w in reporter.warnings)
 
 
 def test_odbc_query_applies_dsn_database_and_schema_defaults() -> None:
-    """The platform comes from the ODBC driver string while the database and
-    schema an unqualified table lives in come from the DSN mapping."""
+    """The platform comes from the ODBC driver string while the database an
+    unqualified table lives in comes from the DSN mapping. MySQL names tables
+    database.table, so the schema part is not used, as in navigation."""
     lineages, _ = m_query_lineages(
         f'let\n Source = Odbc.Query("{_MYSQL_ODBC}", '
         '"SELECT transaction_id FROM transaction")\nin\n Source',
@@ -447,7 +441,7 @@ def test_odbc_query_applies_dsn_database_and_schema_defaults() -> None:
         },
     )
     assert upstream_urns(lineages) == [
-        "urn:li:dataset:(urn:li:dataPlatform:mysql,bank_demo.ledger.transaction,PROD)"
+        "urn:li:dataset:(urn:li:dataPlatform:mysql,bank_demo.transaction,PROD)"
     ]
 
 

@@ -1,15 +1,16 @@
 import { toast } from '@components';
-import { act, renderHook } from '@testing-library/react-hooks';
+import { act } from '@testing-library/react';
 import { useHistory, useLocation } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-    copyTextToClipboard,
     useAssertionURNCopyLink,
     useDeleteAssertionMutationWithCache,
     useOpenAssertionDetailModal,
 } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/hooks';
 import { getQueryParams } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
+import { copyTextToClipboard } from '@app/utils/copyTextToClipboard';
+import { renderHook } from '@utils/test-utils/renderHook';
 
 import { useDeleteAssertionMutation } from '@graphql/assertion.generated';
 
@@ -99,6 +100,7 @@ describe('copyTextToClipboard', () => {
     const originalExecCommand = document.execCommand;
 
     afterEach(() => {
+        document.body.replaceChildren();
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard, writable: true });
         Object.defineProperty(document, 'execCommand', {
             configurable: true,
@@ -112,10 +114,16 @@ describe('copyTextToClipboard', () => {
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
         Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
 
+        const copyControl = document.createElement('button');
+        document.body.appendChild(copyControl);
+        copyControl.focus();
+
         await copyTextToClipboard('urn:li:assertion:test');
 
         expect(execCommand).toHaveBeenCalledWith('copy');
         expect(document.querySelector('textarea')).toBeNull();
+        // Focus goes back to the control the user copied from.
+        expect(document.activeElement).toBe(copyControl);
     });
 });
 

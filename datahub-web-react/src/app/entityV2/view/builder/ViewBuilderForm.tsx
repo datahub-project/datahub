@@ -1,11 +1,14 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { useUserContext } from '@app/context/useUserContext';
+import SearchTemplateSelect from '@app/entityV2/view/builder/SearchTemplateSelect';
 import { ViewDefinitionBuilder } from '@app/entityV2/view/builder/ViewDefinitionBuilder';
 import { ViewBuilderMode } from '@app/entityV2/view/builder/types';
 import { ViewBuilderState } from '@app/entityV2/view/types';
+import { useAppConfig } from '@app/useAppConfig';
 import { Input, SimpleSelect, TextArea } from '@src/alchemy-components';
 
 import { DataHubViewType } from '@types';
@@ -22,6 +25,10 @@ const FormSection = styled.div`
     flex-shrink: 0;
 `;
 
+const HelpText = styled(Text)`
+    margin-top: 4px;
+`;
+
 type Props = {
     urn?: string;
     mode: ViewBuilderMode;
@@ -32,6 +39,8 @@ type Props = {
 export const ViewBuilderForm = ({ urn, mode, state, updateState }: Props) => {
     const { t } = useTranslation('entity.views');
     const userContext = useUserContext();
+    const { config } = useAppConfig();
+    const searchTemplatesEnabled = config?.searchFlagsConfig?.searchTemplatesEnabled || false;
 
     const VIEW_TYPE_OPTIONS = [
         { value: DataHubViewType.Personal, label: t('typePrivate'), description: t('typePrivateTooltip') },
@@ -56,6 +65,13 @@ export const ViewBuilderForm = ({ urn, mode, state, updateState }: Props) => {
         if (selectedValues.length > 0) {
             updateState({ ...state, viewType: selectedValues[0] as DataHubViewType });
         }
+    };
+
+    const setSearchTemplate = (searchTemplate: string | undefined) => {
+        updateState({
+            ...state,
+            searchTemplate,
+        });
     };
 
     const canManageGlobalViews = userContext?.platformPrivileges?.manageGlobalViews || false;
@@ -99,6 +115,20 @@ export const ViewBuilderForm = ({ urn, mode, state, updateState }: Props) => {
                     position="start"
                 />
             </FormSection>
+            {searchTemplatesEnabled && (
+                <FormSection>
+                    <SearchTemplateSelect
+                        label={t('viewForm.searchTemplateLabel')}
+                        value={state.searchTemplate || undefined}
+                        viewType={state.viewType ?? DataHubViewType.Personal}
+                        onChange={setSearchTemplate}
+                        isDisabled={isDisabled}
+                    />
+                    <HelpText size="sm" color="gray">
+                        {t('viewForm.searchTemplateHelp')}
+                    </HelpText>
+                </FormSection>
+            )}
             <ViewDefinitionBuilder mode={mode} state={state} updateState={updateState} />
         </FormContainer>
     );

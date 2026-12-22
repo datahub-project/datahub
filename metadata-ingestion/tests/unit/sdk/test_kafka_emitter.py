@@ -1,16 +1,18 @@
+import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from confluent_kafka.schema_registry.error import SchemaRegistryError
 
-from datahub.configuration.common import ConfigurationWarning
+from datahub.configuration.common import ConfigurationError, ConfigurationWarning
+from datahub.emitter.generic_emitter import warn_mce_deprecated
 from datahub.emitter.kafka_emitter import (
     DEFAULT_MCP_KAFKA_TOPIC,
     MCE_KEY,
     MCP_KEY,
     DatahubKafkaEmitter,
     KafkaEmitterConfig,
-    _warn_mce_deprecated,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import DataHubDeprecationWarning
@@ -27,8 +29,8 @@ from datahub.metadata.schema_classes import (
 
 class KafkaEmitterTest(unittest.TestCase):
     def setUp(self):
-        _warn_mce_deprecated.cache_clear()
-        self.addCleanup(_warn_mce_deprecated.cache_clear)
+        warn_mce_deprecated.cache_clear()
+        self.addCleanup(warn_mce_deprecated.cache_clear)
 
     def test_kafka_emitter_config(self):
         with self.assertNoLogs("datahub.emitter.kafka_emitter", "WARNING"):
@@ -68,7 +70,8 @@ class KafkaEmitterTest(unittest.TestCase):
         ownership = OwnershipClass(owners=[])
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123", aspects=[status, ownership]
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
+                aspects=[status, ownership],
             )
         )
 
@@ -82,7 +85,9 @@ class KafkaEmitterTest(unittest.TestCase):
         values = [c.kwargs["value"] for c in produce_calls]
         assert all(isinstance(v, MetadataChangeProposalWrapper) for v in values)
         assert [v.aspect for v in values] == [status, ownership]
-        assert {c.kwargs["key"] for c in produce_calls} == {"urn:li:dataset:123"}
+        assert {c.kwargs["key"] for c in produce_calls} == {
+            "urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)"
+        }
 
         # One callback per MCE, fired once every aspect is delivered.
         for c in produce_calls:
@@ -99,7 +104,7 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123",
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
                 aspects=[StatusClass(removed=False), OwnershipClass(owners=[])],
             )
         )
@@ -121,7 +126,7 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123",
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
                 aspects=[StatusClass(removed=False), OwnershipClass(owners=[])],
             )
         )
@@ -145,7 +150,9 @@ class KafkaEmitterTest(unittest.TestCase):
             )
         )
         mce = MetadataChangeEvent(
-            proposedSnapshot=DatasetSnapshotClass(urn="urn:li:dataset:123", aspects=[])
+            proposedSnapshot=DatasetSnapshotClass(
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)", aspects=[]
+            )
         )
         results = []
 
@@ -164,13 +171,14 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123", aspects=[StatusClass(removed=False)]
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
+                aspects=[StatusClass(removed=False)],
             )
         )
 
         with (
             pytest.warns(DataHubDeprecationWarning) as warned,
-            self.assertLogs("datahub.emitter.kafka_emitter", "WARNING") as logs,
+            self.assertLogs("datahub.emitter.generic_emitter", "WARNING") as logs,
         ):
             emitter.emit(mce, callback=lambda err, msg: None)
             emitter.emit(mce, callback=lambda err, msg: None)
@@ -256,3 +264,71 @@ class KafkaEmitterTest(unittest.TestCase):
 
         # Verify poll() was NOT called during initialization (no OAuth)
         mock_producer_instance.poll.assert_not_called()
+
+
+@patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
+@patch("datahub.emitter.kafka_emitter.AvroSerializer", autospec=True)
+@patch("datahub.emitter.kafka_emitter.SchemaRegistryClient", autospec=True)
+def test_auto_register_schemas_enabled_by_default(
+    mock_sr_client: MagicMock, mock_serializer: MagicMock, mock_producer: MagicMock
+) -> None:
+    with patch.dict(os.environ, clear=True):
+        DatahubKafkaEmitter(
+            KafkaEmitterConfig.model_validate(
+                {"connection": {"bootstrap": "foobar:9092"}}
+            )
+        )
+
+    assert mock_serializer.call_count == 1
+    for c in mock_serializer.call_args_list:
+        assert c.kwargs["conf"] == {}
+    mock_sr_client.return_value.lookup_schema.assert_not_called()
+
+
+@patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
+@patch("datahub.emitter.kafka_emitter.AvroSerializer", autospec=True)
+@patch("datahub.emitter.kafka_emitter.SchemaRegistryClient", autospec=True)
+def test_auto_register_schemas_disabled_verifies_routed_subjects(
+    mock_sr_client: MagicMock, mock_serializer: MagicMock, mock_producer: MagicMock
+) -> None:
+    DatahubKafkaEmitter(
+        KafkaEmitterConfig.model_validate(
+            {
+                "connection": {
+                    "bootstrap": "foobar:9092",
+                    "auto_register_schemas": False,
+                },
+                "topic_routes": {MCP_KEY: "custom-mcp"},
+            }
+        )
+    )
+
+    assert mock_serializer.call_count == 1
+    for c in mock_serializer.call_args_list:
+        assert c.kwargs["conf"] == {"auto.register.schemas": False}
+    # The MCE topic isn't routed, so only the MCP subject must be pre-registered.
+    lookups = mock_sr_client.return_value.lookup_schema.call_args_list
+    assert [c.args[0] for c in lookups] == ["custom-mcp-value"]
+
+
+@patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
+@patch("datahub.emitter.kafka_emitter.SchemaRegistryClient", autospec=True)
+def test_auto_register_schemas_disabled_missing_subject_fails_fast(
+    mock_sr_client: MagicMock, mock_producer: MagicMock
+) -> None:
+    mock_sr_client.return_value.lookup_schema.side_effect = SchemaRegistryError(
+        http_status_code=404, error_code=40401, error_message="Subject not found"
+    )
+
+    with pytest.raises(ConfigurationError, match=f"{DEFAULT_MCP_KAFKA_TOPIC}-value"):
+        DatahubKafkaEmitter(
+            KafkaEmitterConfig.model_validate(
+                {
+                    "connection": {
+                        "bootstrap": "foobar:9092",
+                        "auto_register_schemas": False,
+                    }
+                }
+            )
+        )
+    mock_producer.assert_not_called()

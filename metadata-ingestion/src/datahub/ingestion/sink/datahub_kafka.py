@@ -13,7 +13,7 @@ from datahub.emitter.kafka_emitter import (
     MessageTooLargeError,
     _AggregatingKafkaCallback,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, validate_emitted_mce
 from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.emitter.rest_emitter import DataHubRestEmitter, EmitMode
 from datahub.ingestion.api.common import RecordEnvelope, WorkUnit
@@ -27,6 +27,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeProposal,
 )
 from datahub.metadata.schema_classes import ChangeTypeClass
+from datahub.utilities.urns.error import InvalidUrnError
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -61,9 +62,18 @@ class KafkaSinkConfig(KafkaEmitterConfig):
     )
 
 
-def _enhance_schema_registry_error(error_str: str) -> str:
+def _enhance_schema_registry_error(
+    error_str: str, auto_register_schemas: bool = True
+) -> str:
     """Enhance schema registry 404 errors with actionable guidance."""
     if "Schema Registry" in error_str and "404" in error_str:
+        if not auto_register_schemas:
+            return (
+                f"{error_str}\n"
+                "HINT: auto_register_schemas is disabled, so the MCE/MCP schemas must "
+                "be pre-registered under the '<topic>-value' subjects for the topics "
+                "in 'topic_routes'."
+            )
         return (
             f"{error_str}\n"
             "HINT: Topic names may not match schema registry. "
@@ -72,9 +82,9 @@ def _enhance_schema_registry_error(error_str: str) -> str:
     return error_str
 
 
-def _log_enhanced_error(error_str: str) -> None:
+def _log_enhanced_error(error_str: str, auto_register_schemas: bool = True) -> None:
     """Log enhanced error message if applicable."""
-    enhanced_error = _enhance_schema_registry_error(error_str)
+    enhanced_error = _enhance_schema_registry_error(error_str, auto_register_schemas)
     if enhanced_error != error_str:
         logger.error(enhanced_error)
 
@@ -89,6 +99,8 @@ class _KafkaCallback:
     # async write failed in the same run. Invoked from librdkafka's background
     # thread, so a threading.Event (thread-safe) is used.
     failure_signal: Optional[threading.Event] = None
+    # Selects the right hint for schema registry 404s (see _enhance_schema_registry_error).
+    auto_register_schemas: bool = True
 
     def kafka_callback(self, err: Any, msg: Any) -> None:
         """
@@ -100,7 +112,7 @@ class _KafkaCallback:
         """
         if err is not None:
             error_str = str(err)
-            _log_enhanced_error(error_str)
+            _log_enhanced_error(error_str, self.auto_register_schemas)
 
             if self.failure_signal is not None:
                 self.failure_signal.set()
@@ -124,9 +136,11 @@ class _KafkaCallback:
         This is separate from kafka_callback which handles delivery failures.
         """
         error_str = str(err)
-        _log_enhanced_error(error_str)
+        _log_enhanced_error(error_str, self.auto_register_schemas)
 
-        if self.failure_signal is not None:
+        # A record rejected for its urn was never produced, so it says nothing
+        # about whether earlier Kafka writes landed.
+        if self.failure_signal is not None and not isinstance(err, InvalidUrnError):
             self.failure_signal.set()
         self.reporter.report_failure(err)
         self.write_callback.on_failure(
@@ -252,6 +266,7 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
             record_envelope,
             write_callback,
             failure_signal=self._delivery_failed,
+            auto_register_schemas=self.config.connection.auto_register_schemas,
         )
         try:
             record = record_envelope.record
@@ -329,6 +344,7 @@ class DatahubKafkaSink(Sink[KafkaSinkConfig, KafkaSinkReport]):
             # behavior and ensures all aspects are processed by the always-enabled
             # MCP consumer (the MCE consumer is disabled by default).
             if isinstance(record, MetadataChangeEvent):
+                validate_emitted_mce(record)
                 logger.debug(
                     f"Unpacking MCE for {record.proposedSnapshot.urn} into individual MCPs"
                 )

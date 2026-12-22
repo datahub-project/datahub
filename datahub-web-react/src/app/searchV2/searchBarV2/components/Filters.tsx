@@ -73,6 +73,8 @@ export default function Filters({ query, appliedFilters, updateFieldAppliedFilte
             fieldToFacetStateMap={fieldToFacetStateMap}
             shouldUpdateFacetsForFieldsWithAppliedFilters
             shouldUpdateFacetsForFieldsWithoutAppliedFilters={fieldToFacetStateMap === undefined}
+            // An empty facets list means the search bar is hiding filters (e.g. for a short query).
+            shouldUpdateEntityTypeFacets={facets === undefined || facets.length > 0}
         />
     );
 }

@@ -304,9 +304,12 @@ public class DataProductService {
       final UrnArray newDomains = new UrnArray();
       newDomains.add(domainUrn);
       domains.setDomains(newDomains);
+      // Synchronous so the write passes the graph cache sync gate: domain Within filters that
+      // include data product assets read the domainDataProduct graph, which a plain MCP would
+      // leave stale until its population interval.
       _entityClient.ingestProposal(
           opContext,
-          AspectUtils.buildMetadataChangeProposal(
+          AspectUtils.buildSynchronousMetadataChangeProposal(
               dataProductUrn, Constants.DOMAINS_ASPECT_NAME, domains),
           false);
     } catch (Exception e) {
@@ -329,10 +332,10 @@ public class DataProductService {
   public void deleteDataProduct(@Nonnull OperationContext opContext, @Nonnull Urn dataProductUrn) {
     try {
       final var references =
-          _entityClient.deleteEntityThenReferences(
+          _entityClient.deleteReferencesThenEntity(
               opContext, Objects.requireNonNull(dataProductUrn, "dataProductUrn must not be null"));
 
-      // Asynchronously Delete all references to the entity (to return quickly)
+      // The entity is already gone. This removes the remaining references.
       CompletableFuture.runAsync(
           () -> {
             try {

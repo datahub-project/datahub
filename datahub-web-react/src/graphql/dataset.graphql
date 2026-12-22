@@ -225,6 +225,9 @@ fragment nonSiblingDatasetFields on Dataset {
     institutionalMemory {
         ...institutionalMemoryFields
     }
+    documentation {
+        ...documentationFields
+    }
     ...notes
     ...entityProfileVersionProperties
     settings {
@@ -376,6 +379,9 @@ query getDatasetRuns($urn: String!, $start: Int!, $count: Int!, $direction: Rela
 fragment datasetSchema on Dataset {
     schemaMetadata(version: 0) {
         ...schemaMetadataFields
+    }
+    editablePrimaryKeys {
+        primaryKeys
     }
     editableSchemaMetadata {
         editableSchemaFieldInfo {

@@ -63,11 +63,13 @@ public class RealSchemaAspectMappingTest {
     "module.graphql",
     "patch.graphql",
     "settings.graphql",
+    "mcp.graphql",
     "files.graphql",
     "documents.graphql",
     "metrics.graphql",
     "runs.graphql",
     "lifecycle.graphql",
+    "customFabricType.graphql",
     "dataProduct.graphql",
     "api.graphql",
     "repository.graphql"

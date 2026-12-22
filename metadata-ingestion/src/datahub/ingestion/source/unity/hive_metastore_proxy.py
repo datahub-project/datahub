@@ -15,7 +15,6 @@ from datahub.ingestion.source.unity.proxy_types import (
     ColumnProfile,
     CustomCatalogType,
     HiveTableType,
-    Metastore,
     Schema,
     Table,
     TableProfile,
@@ -83,12 +82,11 @@ class HiveMetastoreProxy(Closeable):
         engine = create_engine(sqlalchemy_url, **options)
         return inspect(engine.connect())
 
-    def hive_metastore_catalog(self, metastore: Optional[Metastore]) -> Catalog:
+    def hive_metastore_catalog(self) -> Catalog:
         return Catalog(
-            id=f"{metastore.id}.{HIVE_METASTORE}" if metastore else HIVE_METASTORE,
+            id=HIVE_METASTORE,
             name=HIVE_METASTORE,
             comment=None,
-            metastore=metastore,
             owner=None,
             type=CustomCatalogType.HIVE_METASTORE_CATALOG,
         )

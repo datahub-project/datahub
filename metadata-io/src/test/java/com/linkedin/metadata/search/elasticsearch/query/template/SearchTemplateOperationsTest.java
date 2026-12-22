@@ -66,7 +66,8 @@ public class SearchTemplateOperationsTest {
             null,
             harness.loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     opContext = opContext.withSearchTemplateRuntime(coordinator);
   }
 
@@ -191,7 +192,8 @@ public class SearchTemplateOperationsTest {
             null,
             harness.loader,
             ForkJoinPool.commonPool(),
-            SearchTemplateComponentRegistry.empty());
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
     assertFalse(disabled.active());
     assertNull(disabled.bind(opContext, "orders").getSearchContext().getResolvedSearchTemplate());
 
@@ -207,7 +209,8 @@ public class SearchTemplateOperationsTest {
                 null,
                 harness.loader,
                 ForkJoinPool.commonPool(),
-                SearchTemplateComponentRegistry.empty())
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none())
             .active());
     assertTrue(
         new SearchTemplateCoordinator(
@@ -215,8 +218,16 @@ public class SearchTemplateOperationsTest {
                 null,
                 harness.loader,
                 ForkJoinPool.commonPool(),
-                SearchTemplateComponentRegistry.empty())
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none())
             .active());
+
+    // The static form, which app config uses, follows the same switch
+    assertTrue(SearchTemplateCoordinator.active(harness.elastic()));
+    assertFalse(SearchTemplateCoordinator.active(keywordOff));
+    ElasticSearchConfiguration noTemplates = harness.elastic();
+    noTemplates.getSearch().getV3().setTemplates(null);
+    assertFalse(SearchTemplateCoordinator.active(noTemplates));
   }
 
   @Test
@@ -238,10 +249,10 @@ public class SearchTemplateOperationsTest {
               executor,
               LIGHT,
               new SearchTemplateWalk.Request(
-                  "orders", null, null, 10, SearchTemplateWalk.identity()),
-              urn ->
+                  "orders", null, null, 10, List.of("dataset"), SearchTemplateWalk.identity()),
+              (urn, assigned) ->
                   SearchTemplateWalk.AttemptResult.ok(
-                      urn, 1, List.of(), List.of(), false, null, null),
+                      urn, 1, List.of(), List.of(), false, null, null, false),
               (first, entities, total) -> first);
       assertEquals(served.urn(), FULL);
     } finally {

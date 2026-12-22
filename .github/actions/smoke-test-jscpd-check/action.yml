@@ -1,0 +1,22 @@
+name: Smoke test duplication report
+description: Annotate new Python clones relative to the PR merge base tree
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        TARGET_REPO: ${{ github.repository }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        REPORT_DIR: ${{ runner.temp }}/jscpd-report
+      run: bash "$GITHUB_ACTION_PATH/check.sh"
+
+    # The step summary lists locations only; the HTML report shows the code of every pair.
+    - name: Upload duplication report
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: smoke-test-duplication-report
+        path: ${{ runner.temp }}/jscpd-report/jscpd-report.html
+        if-no-files-found: ignore
+        retention-days: 7
