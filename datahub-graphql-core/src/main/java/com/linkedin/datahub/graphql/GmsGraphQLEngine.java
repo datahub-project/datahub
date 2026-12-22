@@ -472,6 +472,7 @@ import org.apache.commons.io.IOUtils;
 import org.dataloader.BatchLoaderContextProvider;
 import org.dataloader.CacheKey;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderOptions;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
@@ -4394,7 +4395,8 @@ public class GmsGraphQLEngine {
     DataLoaderOptions loaderOptions =
         DataLoaderOptions.newOptions()
             .setBatchLoaderContextProvider(contextProvider)
-            .setCacheKeyFunction(aspectAwareCacheKey);
+            .setCacheKeyFunction(aspectAwareCacheKey)
+            .build();
 
     // Capture the OTel context at DataLoader creation time. LazyDataLoaderRegistry makes the OTel
     // operation context current before calling this method (via setOtelContext /
@@ -4404,7 +4406,7 @@ public class GmsGraphQLEngine {
     // batch.
     final Context batchContext = Context.current();
 
-    return DataLoader.newDataLoader(
+    return DataLoaderFactory.newDataLoader(
         (keys, context) ->
             GraphQLConcurrencyUtils.supplyAsync(
                 () -> {

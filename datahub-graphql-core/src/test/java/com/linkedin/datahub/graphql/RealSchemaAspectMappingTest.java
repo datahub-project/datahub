@@ -101,6 +101,7 @@ public class RealSchemaAspectMappingTest {
 
     RuntimeWiring wiring =
         RuntimeWiring.newRuntimeWiring()
+            .strictMode(false)
             .scalar(longScalar)
             .scalar(Scalars.GraphQLString)
             // Provide permissive resolvers so interface/union types build without executor wiring.

@@ -1,6 +1,6 @@
 package com.linkedin.datahub.graphql.resolvers.load;
 
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -65,7 +65,7 @@ public class UnloadedEntityTypeTest {
     loadedDataset.setUrn(DATASET);
     loadedDataset.setType(EntityType.DATASET);
     final DataLoader datasetLoader = mock(DataLoader.class);
-    when(datasetLoader.loadMany(any()))
+    when(datasetLoader.loadMany(anyList()))
         .thenReturn(CompletableFuture.completedFuture(List.of(loadedDataset)));
     final DataLoaderRegistry loaders = mock(DataLoaderRegistry.class);
     when(loaders.getDataLoader("Dataset")).thenReturn(datasetLoader);

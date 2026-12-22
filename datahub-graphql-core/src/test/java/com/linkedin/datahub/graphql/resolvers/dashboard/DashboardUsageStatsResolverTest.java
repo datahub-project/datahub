@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderRegistry;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -187,7 +188,7 @@ public class DashboardUsageStatsResolverTest {
     // Stub timeseries loader returning the supplied docs per key, proving the resolver routes the
     // doc fetch through the loader rather than the direct per-URN service call.
     DataLoader<TimeseriesAspectBatchLoader.Key, List<EnvelopedAspect>> tsLoader =
-        DataLoader.newDataLoader(
+        DataLoaderFactory.newDataLoader(
             keys -> CompletableFuture.completedFuture(Collections.nCopies(keys.size(), docs)));
 
     DataLoaderRegistry registry = new DataLoaderRegistry();
@@ -201,7 +202,7 @@ public class DashboardUsageStatsResolverTest {
     // the daily buckets from the loader rather than the per-URN getAggregatedStats call.
     DataLoader<DashboardUsageBucketsBatchLoader.Key, List<DashboardUsageAggregation>>
         bucketsLoader =
-            DataLoader.newDataLoader(
+            DataLoaderFactory.newDataLoader(
                 keys ->
                     CompletableFuture.completedFuture(Collections.nCopies(keys.size(), buckets)));
 

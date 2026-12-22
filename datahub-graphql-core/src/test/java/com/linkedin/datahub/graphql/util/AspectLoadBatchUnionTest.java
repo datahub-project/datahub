@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import org.dataloader.BatchLoaderContextProvider;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderOptions;
 import org.dataloader.DataLoaderRegistry;
 import org.mockito.ArgumentCaptor;
@@ -191,9 +192,9 @@ public class AspectLoadBatchUnionTest {
         new com.linkedin.datahub.graphql.types.corpuser.CorpUserType(entityClient, null);
     BatchLoaderContextProvider provider = () -> context;
     DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
     DataLoader<String, Object> loader =
-        DataLoader.newDataLoader(
+        DataLoaderFactory.newDataLoader(
             (keys, env) -> {
               AspectLoadContext fromKeys = AspectUtils.unionKeyContexts(env.getKeyContextsList());
               if (fromKeys != null) {
@@ -222,7 +223,7 @@ public class AspectLoadBatchUnionTest {
             List.of(corpUserType), e -> stub);
 
     CompletableFuture<Object> future = resolver.get(env);
-    loader.dispatch();
+    registry.dispatchAll();
     future.get();
 
     ArgumentCaptor<Set<String>> aspectsCaptor = ArgumentCaptor.forClass(Set.class);
@@ -255,9 +256,9 @@ public class AspectLoadBatchUnionTest {
     DatasetType datasetType = new DatasetType(entityClient);
     BatchLoaderContextProvider provider = () -> context;
     DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
     DataLoader<String, DataFetcherResult<Dataset>> loader =
-        DataLoader.newDataLoader(
+        DataLoaderFactory.newDataLoader(
             (keys, env) -> {
               AspectLoadContext fromKeys = AspectUtils.unionKeyContexts(env.getKeyContextsList());
               if (fromKeys != null) {
@@ -284,7 +285,7 @@ public class AspectLoadBatchUnionTest {
 
     CompletableFuture<?> futureA = resolverA.get(envA);
     CompletableFuture<?> futureB = resolverB.get(envB);
-    loader.dispatch();
+    registry.dispatchAll();
     futureA.get();
     futureB.get();
 
@@ -320,9 +321,9 @@ public class AspectLoadBatchUnionTest {
     DatasetType datasetType = new DatasetType(entityClient);
     BatchLoaderContextProvider provider = () -> context;
     DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
     DataLoader<String, DataFetcherResult<Dataset>> loader =
-        DataLoader.newDataLoader(
+        DataLoaderFactory.newDataLoader(
             (keys, env) -> {
               AspectLoadContext fromKeys = AspectUtils.unionKeyContexts(env.getKeyContextsList());
               if (fromKeys != null) {
@@ -354,7 +355,7 @@ public class AspectLoadBatchUnionTest {
 
     CompletableFuture<?> futureA = resolver.get(envA);
     CompletableFuture<?> futureB = resolver.get(envB);
-    loader.dispatch();
+    registry.dispatchAll();
     futureA.get();
     futureB.get();
 

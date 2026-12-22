@@ -1,6 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.load;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
@@ -101,9 +102,9 @@ public class OwnerTypeBatchResolverTest {
     CorpGroup mockGroup = new CorpGroup();
     mockGroup.setUrn("urn:li:corpGroup:1");
 
-    when(userLoader.loadMany(any()))
+    when(userLoader.loadMany(anyList()))
         .thenReturn(CompletableFuture.completedFuture(ImmutableList.of(mockUser)));
-    when(groupLoader.loadMany(any()))
+    when(groupLoader.loadMany(anyList()))
         .thenReturn(CompletableFuture.completedFuture(ImmutableList.of(mockGroup)));
 
     OwnerTypeBatchResolver resolver =
@@ -132,7 +133,7 @@ public class OwnerTypeBatchResolverTest {
     CorpUser mockUser = new CorpUser();
     mockUser.setUrn("urn:li:corpuser:1");
 
-    when(userLoader.loadMany(any()))
+    when(userLoader.loadMany(anyList()))
         .thenReturn(CompletableFuture.completedFuture(ImmutableList.of(mockUser, mockUser)));
 
     OwnerTypeBatchResolver resolver =

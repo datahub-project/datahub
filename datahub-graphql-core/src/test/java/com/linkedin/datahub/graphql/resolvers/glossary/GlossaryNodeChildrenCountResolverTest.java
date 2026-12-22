@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderRegistry;
 import org.mockito.Mockito;
 import org.testng.annotations.BeforeMethod;
@@ -36,7 +37,7 @@ public class GlossaryNodeChildrenCountResolverTest {
 
     _observedBatches = new ArrayList<>();
     final DataLoader<String, GlossaryNodeChildrenCount> loader =
-        DataLoader.newDataLoader(
+        DataLoaderFactory.newDataLoader(
             keys -> {
               _observedBatches.add(new ArrayList<>(keys));
               return CompletableFuture.completedFuture(

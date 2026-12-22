@@ -130,6 +130,7 @@ public class MapperReadsCoveredByAnnotationsTest {
             .build();
     RuntimeWiring wiring =
         RuntimeWiring.newRuntimeWiring()
+            .strictMode(false)
             .scalar(longScalar)
             .scalar(Scalars.GraphQLString)
             .wiringFactory(new PermissiveWiringFactory())

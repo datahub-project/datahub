@@ -1,6 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.load;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
@@ -90,7 +91,7 @@ public class BatchGetEntitiesResolverTest {
     CompletableFuture mockFuture =
         CompletableFuture.completedFuture(
             ImmutableList.of(mockResponseEntity2, mockResponseEntity1));
-    when(mockDataLoader.loadMany(any())).thenReturn(mockFuture);
+    when(mockDataLoader.loadMany(anyList())).thenReturn(mockFuture);
     when(_entityService.exists(any(), any(List.class), eq(true)))
         .thenAnswer(args -> Set.of(args.getArgument(0)));
     List<Entity> batchGetResponse = resolver.get(_dataFetchingEnvironment).join();
@@ -120,7 +121,7 @@ public class BatchGetEntitiesResolverTest {
 
     CompletableFuture mockFuture =
         CompletableFuture.completedFuture(ImmutableList.of(mockResponseEntity));
-    when(mockDataLoader.loadMany(any())).thenReturn(mockFuture);
+    when(mockDataLoader.loadMany(anyList())).thenReturn(mockFuture);
     when(_entityService.exists(any(), any(List.class), eq(true)))
         .thenAnswer(args -> Set.of(args.getArgument(0)));
     List<Entity> batchGetResponse = resolver.get(_dataFetchingEnvironment).join();
@@ -155,7 +156,7 @@ public class BatchGetEntitiesResolverTest {
     loaded1.setUrn("urn:li:dataset:1");
     Dataset loaded2 = new Dataset();
     loaded2.setUrn("urn:li:dataset:2");
-    when(mockDataLoader.loadMany(any()))
+    when(mockDataLoader.loadMany(anyList()))
         .thenReturn(CompletableFuture.completedFuture(ImmutableList.of(loaded1, loaded2)));
 
     List<Entity> batchGetResponse = resolver.get(_dataFetchingEnvironment).join();
