@@ -43,8 +43,8 @@ class ServiceFeature(Enum):
     SEMANTIC_MODEL_ENTITIES = "semantic_model_entities"
     # Server's entity registry has the assertionNote aspect; older servers reject it.
     ASSERTION_NOTE_ASPECT = "assertion_note_aspect"
-    # Server indexes dataset aliases and has backfilled them, so a case-insensitive
-    # dataset search finds every stored casing.
+    # Server version ships dataset aliases and their backfill; whether the backfill
+    # finished is not checked.
     DATASET_ALIASES = "dataset_aliases"
     # Add more features as needed
 

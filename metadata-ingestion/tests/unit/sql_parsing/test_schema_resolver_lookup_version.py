@@ -86,6 +86,7 @@ def test_gms_with_dataset_aliases_runs_the_configured_version(
     graph = _graph(version, server_env)
     resolver = make_schema_resolver(platform="snowflake", graph=graph)
     assert lookup_version_for(graph) == resolver.lookup_version == expected
+    assert resolver.graph is graph
 
 
 @pytest.mark.parametrize("mode", ["", "false", "off"])
