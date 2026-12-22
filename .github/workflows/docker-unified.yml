@@ -17,10 +17,16 @@ on:
         required: false
         default: "nomic-embed-text"
         type: string
-  # PRs and pushes reach this workflow through e2e-tests.yml, which classifies
-  # the PR once (smart testing) and passes the classifier's outputs here.
+  # PRs, pushes, releases and the parent's dispatch reach this workflow through
+  # e2e-tests.yml, which classifies the PR once (smart testing) and passes the
+  # classifier's outputs here. github.event_name stays the caller's event.
   workflow_call:
     inputs:
+      # The parent's dispatch: build without publishing. A direct dispatch of this
+      # workflow on master still publishes.
+      no_publish:
+        type: boolean
+        default: false
       playwright_mode:
         type: string
         default: ""
@@ -48,8 +54,6 @@ on:
       classifier_duration_s:
         type: string
         default: ""
-  release:
-    types: [published]
 
 # No concurrency group: e2e-tests.yml owns PR cancellation, and release and
 # dispatch runs were never grouped. Inside a called workflow github.workflow is
@@ -228,6 +232,7 @@ jobs:
           ENABLE_PUBLISH: >-
             ${{
                (github.event_name == 'release' || ((github.event_name == 'workflow_dispatch' || github.event_name == 'push')  && github.ref == 'refs/heads/master'))
+               && !inputs.no_publish
                && ( secrets.ACRYL_DOCKER_USERNAME != '' && secrets.ACRYL_DOCKER_PASSWORD != '' )
             }}
         run: |
@@ -2037,26 +2042,3 @@ jobs:
             echo "Tagging $image as $quickstartImage"
             docker buildx imagetools create -t "$quickstartImage" "$image"
           done
-
-  deploy_datahub_head:
-    name: Deploy to Datahub HEAD
-    runs-on: ubuntu-24.04
-    needs:
-      [
-        setup,
-        java_integration_tests,
-        pytest_tests,
-        playwright_test,
-        publish_images,
-      ]
-    if: ${{ needs.publish_images.result == 'success' && github.repository_owner == 'datahub-project' && needs.setup.outputs.repository_name == 'datahub' }}
-    steps:
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
-        with:
-          aws-access-key-id: ${{ secrets.AWS_SQS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SQS_ACCESS_KEY }}
-          aws-region: us-west-2
-      - uses: isbang/sqs-action@7cdb8b5d1328c6af489ef4614fbafb364bf096ea # v0.2.0
-        with:
-          sqs-url: ${{ secrets.DATAHUB_HEAD_SYNC_QUEUE }}
-          message: '{ "command": "git-sync", "args" : {"repoName": "${{ needs.setup.outputs.repository_name }}", "repoOrg": "${{ github.repository_owner }}", "repoBranch": "${{ needs.setup.outputs.branch_name }}", "repoShaShort": "${{ needs.setup.outputs.short_sha }}", "repoShaTag": "${{ needs.setup.outputs.tag }}" }}'

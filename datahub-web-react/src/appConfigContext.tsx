@@ -64,6 +64,7 @@ export const DEFAULT_APP_CONFIG = {
     },
     searchFlagsConfig: {
         defaultSkipHighlighting: false,
+        searchTemplatesEnabled: false,
     },
     homePageConfig: {
         firstInPersonalSidebar: PersonalSidebarSection.YourAssets,
@@ -118,6 +119,7 @@ export const DEFAULT_APP_CONFIG = {
         documentationFileUploadV1: false,
         contextDocumentsEnabled: false,
         documentExplicitSaveEnabled: false,
+        entitySnapshottingEnabled: false,
         hideLineageInSearchCards: false,
         dataProductLineageEnabled: false,
         glossaryBasedPoliciesEnabled: false,

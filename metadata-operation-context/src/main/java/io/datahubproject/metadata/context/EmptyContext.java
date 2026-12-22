@@ -6,7 +6,7 @@ public class EmptyContext implements ContextInterface {
   public static final EmptyContext EMPTY = new EmptyContext();
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     return Optional.empty();
   }
 }

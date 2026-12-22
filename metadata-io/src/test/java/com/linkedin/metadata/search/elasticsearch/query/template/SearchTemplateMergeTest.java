@@ -19,7 +19,13 @@ import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchFieldConfig;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.SignalRescoreCompiler;
 import com.linkedin.search.template.HighlightFieldOverrides;
+import com.linkedin.search.template.RankingNormalization;
+import com.linkedin.search.template.RankingNormalizationType;
+import com.linkedin.search.template.RankingSignal;
+import com.linkedin.search.template.RankingSignalArray;
+import com.linkedin.search.template.RankingSignalKind;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
@@ -29,6 +35,7 @@ import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateSearchType;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
@@ -36,6 +43,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ForkJoinPool;
+import javax.annotation.Nullable;
 import org.testng.annotations.Test;
 
 public class SearchTemplateMergeTest extends SearchTemplateFixture {
@@ -203,7 +211,7 @@ public class SearchTemplateMergeTest extends SearchTemplateFixture {
     assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(knnSort, 1024));
 
     SearchTemplateProperties sortedRescore = body("Sorted", "{ \"match_all\": {} }", null);
-    sortedRescore.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    sortedRescore.setSort("[ { \"urn\": { \"order\": \"asc\" } } ]");
     sortedRescore.setRescore(
         "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }");
     assertThrows(
@@ -606,5 +614,773 @@ public class SearchTemplateMergeTest extends SearchTemplateFixture {
     MergedSearchTemplate merged =
         loader.preview(opContext, retriever, "urn:li:searchTemplate:childBoosts", child);
     assertNull(merged.getBoosts());
+  }
+
+  private static final String RAW_RESCORE =
+      "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
+
+  @Test
+  public void testRankingRescoreInheritsDropsReplacesAndPatches() {
+    String parent = "urn:li:searchTemplate:engineParent";
+    store(
+        parent,
+        engineStaged(
+            "Parent",
+            new SearchTemplateRankingRescore()
+                .setWindow(50)
+                .setTailWeight(1e-4)
+                .setSignals(signals(flag("hasDescription", 1.0), flag("hasOwners", 1.0)))));
+
+    MergedSearchTemplate inherited = engineChild(parent, null);
+    assertEquals(engineSignals(inherited), List.of("hasDescription", "hasOwners"));
+    assertEquals(inherited.getRanking().getRescore().getWindow(), Integer.valueOf(50));
+
+    assertNull(engineChild(parent, new SearchTemplateRankingRescore()).getRanking());
+
+    MergedSearchTemplate replaced =
+        engineChild(
+            parent, new SearchTemplateRankingRescore().setSignals(signals(flag("hasDomain", 1.0))));
+    assertEquals(engineSignals(replaced), List.of("hasDomain"));
+    assertEquals(replaced.getRanking().getRescore().getWindow(), Integer.valueOf(50));
+    assertEquals(replaced.getRanking().getRescore().getTailWeight(), 1e-4);
+
+    MergedSearchTemplate patched =
+        engineChild(
+            parent,
+            new SearchTemplateRankingRescore()
+                .setRemove(new StringArray("hasDescription"))
+                .setAdd(signals(flag("hasOwners", 2.0), flag("hasDomain", 1.0))));
+    SearchTemplateRankingRescore patchedStage = patched.getRanking().getRescore();
+    assertEquals(engineSignals(patched), List.of("hasOwners", "hasDomain"));
+    assertEquals(patchedStage.getSignals().get(0).getBoost(), 2.0);
+    assertFalse(patchedStage.hasAdd());
+    assertFalse(patchedStage.hasRemove());
+
+    MergedSearchTemplate emptied =
+        engineChild(
+            parent, new SearchTemplateRankingRescore().setSignals(new RankingSignalArray()));
+    assertFalse(emptied.getRanking().getRescore().hasSignals());
+    assertEquals(emptied.getRanking().getRescore().getWindow(), Integer.valueOf(50));
+
+    expectThrows(
+        SearchTemplateException.class,
+        () ->
+            engineChild(
+                parent, new SearchTemplateRankingRescore().setRemove(new StringArray("hasTags"))));
+  }
+
+  /** A patch that changes what a formula's signal is re-checks the formula's shape after merge. */
+  @Test
+  public void testRankingRescoreFormulaIsCheckedAfterPatches() {
+    String parent = "urn:li:searchTemplate:engineFormulaParent";
+    store(
+        parent,
+        engineStaged(
+            "Parent",
+            new SearchTemplateRankingRescore()
+                .setSignals(signals(flag("hasOwners", 1.0), flag("hasDomain", 1.0)))
+                .setFormula("hasOwners * hasDomain + hasOwners")));
+    assertEquals(
+        engineChild(parent, null).getRanking().getRescore().getFormula(),
+        "hasOwners * hasDomain + hasOwners");
+
+    RankingSignal score = new RankingSignal();
+    score.setName("hasDomain");
+    score.setKind(RankingSignalKind.SCORE);
+    score.setNormalization(new RankingNormalization().setType(RankingNormalizationType.NONE));
+    // A SCORE signal must be in every monomial with the same exponent.
+    expectThrows(
+        SearchTemplateException.class,
+        () -> engineChild(parent, new SearchTemplateRankingRescore().setAdd(signals(score))));
+  }
+
+  @Test
+  public void testRankingRescoreBesideAReferenceMergesOntoTheReferencedEngineStage() {
+    String library = "urn:li:searchTemplate:engineLibrary";
+    SearchTemplateProperties shared = body("Library", "{ \"match_all\": {} }", null);
+    shared.setCapabilities(
+        new StringArray(List.of("rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE)));
+    shared.setRanking(
+        new SearchTemplateRanking()
+            .setSignals(signals(flag("isCurated", 1.0)))
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setWindow(40)
+                    .setSignals(signals(flag("hasDescription", 1.0)))));
+    store(library, shared);
+
+    MergedSearchTemplate both = referencing(library, null);
+    assertEquals(windowSignals(both), List.of("isCurated"));
+    assertEquals(engineSignals(both), List.of("hasDescription"));
+    assertTrue(both.getChain().contains(library));
+
+    MergedSearchTemplate patched =
+        referencing(
+            library,
+            new SearchTemplateRankingRescore()
+                .setWindow(80)
+                .setAdd(signals(flag("hasOwners", 1.0))));
+    assertEquals(windowSignals(patched), List.of("isCurated"));
+    assertEquals(engineSignals(patched), List.of("hasDescription", "hasOwners"));
+    assertEquals(patched.getRanking().getRescore().getWindow(), Integer.valueOf(80));
+
+    MergedSearchTemplate dropped = referencing(library, new SearchTemplateRankingRescore());
+    assertEquals(windowSignals(dropped), List.of("isCurated"));
+    assertFalse(dropped.getRanking().hasRescore());
+  }
+
+  @Test
+  public void testTheEngineStageNearerTheServedTemplateWins() {
+    String raw = "urn:li:searchTemplate:engineRaw";
+    SearchTemplateProperties rawParent = body("Raw", "{ \"match_all\": {} }", null);
+    rawParent.setRescore(RAW_RESCORE);
+    store(raw, rawParent);
+    MergedSearchTemplate overRaw =
+        engineChild(
+            raw,
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasDescription", 1.0))));
+    assertNull(overRaw.getRescore());
+    assertEquals(engineSignals(overRaw), List.of("hasDescription"));
+
+    String engine = "urn:li:searchTemplate:engineOverRaw";
+    SearchTemplateProperties engineParent = parentOf("Engine", raw);
+    engineParent.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    engineParent.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(signals(flag("hasDescription", 1.0)))));
+    store(engine, engineParent);
+    SearchTemplateProperties rawChild = parentOf("RawChild", engine);
+    rawChild.setRescore(RAW_RESCORE);
+    MergedSearchTemplate overEngine = preview("engineRawChild", rawChild);
+    assertEquals(overEngine.getRescore(), RAW_RESCORE);
+    assertNull(overEngine.getRanking());
+
+    // An empty engine stage drops the inherited one and does not bring back the raw one above it
+    MergedSearchTemplate neither = engineChild(engine, new SearchTemplateRankingRescore());
+    assertNull(neither.getRescore());
+    assertNull(neither.getRanking());
+
+    // A reference brings its target's engine stage in at the template that sets the reference
+    String library = "urn:li:searchTemplate:engineNearLibrary";
+    store(
+        library,
+        engineStaged(
+            "Library",
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)))));
+    SearchTemplateProperties referencing = parentOf("Referencing", raw);
+    referencing.setRanking(new SearchTemplateRanking().setTemplate(library));
+    MergedSearchTemplate referenced = preview("engineReferencingRaw", referencing);
+    assertNull(referenced.getRescore());
+    assertEquals(engineSignals(referenced), List.of("hasOwners"));
+
+    SearchTemplateProperties both =
+        engineStaged(
+            "Both", new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0))));
+    both.setRescore(RAW_RESCORE);
+    expectThrows(SearchTemplateException.class, () -> preview("engineBoth", both));
+  }
+
+  @Test
+  public void testTheEngineStageCapabilityIsReadAtTheTemplateThatSetIt() {
+    String parent = "urn:li:searchTemplate:engineCapable";
+    store(
+        parent,
+        engineStaged(
+            "Capable",
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasDescription", 1.0)))));
+
+    SearchTemplateProperties custom = parentOf("Custom", parent);
+    custom.setCapabilities(new StringArray("keyword"));
+    MergedSearchTemplate loaded = preview("engineCustom", custom);
+    assertEquals(engineSignals(loaded), List.of("hasDescription"));
+    assertFalse(loaded.getCapabilities().contains(SearchTemplateCapabilities.RANKING_RESCORE));
+    SearchTemplateChecks.checkMerged(loaded, 1024);
+
+    SearchTemplateProperties referencing = body("Referencing", "{ \"match_all\": {} }", null);
+    referencing.setCapabilities(new StringArray("keyword"));
+    referencing.setRanking(new SearchTemplateRanking().setTemplate(parent));
+    assertEquals(
+        engineSignals(preview("engineCustomReference", referencing)), List.of("hasDescription"));
+
+    SearchTemplateProperties adds = parentOf("Adds", parent);
+    adds.setCapabilities(new StringArray("keyword"));
+    adds.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore().setAdd(signals(flag("hasOwners", 1.0)))));
+    expectThrows(SearchTemplateException.class, () -> preview("engineAdds", adds));
+
+    SearchTemplateProperties formula = parentOf("Formula", parent);
+    formula.setCapabilities(new StringArray("keyword"));
+    formula.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setFormula("hasDescription")));
+    expectThrows(SearchTemplateException.class, () -> preview("engineFormula", formula));
+
+    // A section that sets only the window still needs the capability, so an older build fails
+    SearchTemplateProperties window = parentOf("Window", parent);
+    window.setCapabilities(new StringArray("keyword"));
+    window.setRanking(
+        new SearchTemplateRanking().setRescore(new SearchTemplateRankingRescore().setWindow(50)));
+    expectThrows(SearchTemplateException.class, () -> preview("engineWindow", window));
+  }
+
+  /**
+   * An engine stage that resolves to no signal compiles to nothing, so it cannot replace a raw
+   * rescore. A child's own section is rejected. A referenced one leaves the raw rescore in place on
+   * a load, so a target edit cannot fail the referring template, and its write is rejected. An
+   * explicit empty one drops both.
+   */
+  @Test
+  public void testAnEngineStageThatScoresNothingCannotReplaceARawRescore() {
+    String raw = "urn:li:searchTemplate:scoresNothingRaw";
+    SearchTemplateProperties rawParent = body("Raw", "{ \"match_all\": {} }", null);
+    rawParent.setRescore(RAW_RESCORE);
+    store(raw, rawParent);
+
+    expectThrows(
+        SearchTemplateException.class,
+        () -> engineChild(raw, new SearchTemplateRankingRescore().setWindow(50)));
+    expectThrows(
+        SearchTemplateException.class,
+        () ->
+            engineChild(
+                raw,
+                new SearchTemplateRankingRescore().setWindowSizer("fixed").setTailWeight(1e-4)));
+
+    String library = "urn:li:searchTemplate:scoresNothingLibrary";
+    store(library, engineStaged("Library", new SearchTemplateRankingRescore().setWindow(30)));
+    SearchTemplateProperties referencing = parentOf("Referencing", raw);
+    referencing.setRanking(new SearchTemplateRanking().setTemplate(library));
+    MergedSearchTemplate kept = preview("scoresNothingReferencing", referencing);
+    assertEquals(kept.getRescore(), RAW_RESCORE);
+    assertNull(kept.getRanking());
+    expectThrows(
+        SearchTemplateException.class, () -> previewWrite("scoresNothingReferencing", referencing));
+
+    MergedSearchTemplate dropped = engineChild(raw, new SearchTemplateRankingRescore());
+    assertNull(dropped.getRescore());
+    assertNull(dropped.getRanking());
+
+    // A window beside signals scores them, so it replaces the raw rescore
+    MergedSearchTemplate scored =
+        engineChild(
+            raw,
+            new SearchTemplateRankingRescore()
+                .setWindow(50)
+                .setSignals(signals(flag("hasDescription", 1.0))));
+    assertNull(scored.getRescore());
+    assertEquals(engineSignals(scored), List.of("hasDescription"));
+  }
+
+  /**
+   * A raw rescore beside a reference would drop the engine stage the reference brings on the same
+   * template, so a write of that pair is rejected. A load keeps the raw rescore and the target's
+   * window stage, so a target that gains an engine stage cannot fail it. A target with only a
+   * window stage keeps the raw rescore.
+   */
+  @Test
+  public void testARawRescoreBesideAReferenceToAnEngineStageIsRejectedOnWrite() {
+    String engineLibrary = "urn:li:searchTemplate:rawBesideEngineLibrary";
+    store(
+        engineLibrary,
+        engineStaged(
+            "Engine library",
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)))));
+    SearchTemplateProperties engineReference =
+        body("Engine reference", "{ \"match_all\": {} }", null);
+    engineReference.setCapabilities(new StringArray("rankingSignals"));
+    engineReference.setRescore(RAW_RESCORE);
+    engineReference.setRanking(new SearchTemplateRanking().setTemplate(engineLibrary));
+    expectThrows(
+        SearchTemplateException.class, () -> previewWrite("rawBesideEngine", engineReference));
+    MergedSearchTemplate loaded = preview("rawBesideEngine", engineReference);
+    assertEquals(loaded.getRescore(), RAW_RESCORE);
+    assertNull(loaded.getRanking());
+
+    String windowLibrary = "urn:li:searchTemplate:rawBesideWindowLibrary";
+    SearchTemplateProperties window = body("Window library", "{ \"match_all\": {} }", null);
+    window.setCapabilities(new StringArray("rankingSignals"));
+    window.setRanking(new SearchTemplateRanking().setSignals(signals(flag("isCurated", 1.0))));
+    store(windowLibrary, window);
+    SearchTemplateProperties windowReference =
+        body("Window reference", "{ \"match_all\": {} }", null);
+    windowReference.setCapabilities(new StringArray("rankingSignals"));
+    windowReference.setRescore(RAW_RESCORE);
+    windowReference.setRanking(new SearchTemplateRanking().setTemplate(windowLibrary));
+    MergedSearchTemplate kept = preview("rawBesideWindow", windowReference);
+    assertEquals(kept.getRescore(), RAW_RESCORE);
+    assertEquals(windowSignals(kept), List.of("isCurated"));
+    assertEquals(previewWrite("rawBesideWindow", windowReference).getRescore(), RAW_RESCORE);
+  }
+
+  /** A template's own sort would replace its own engine stage, unless it is only the score. */
+  @Test
+  public void testAnEngineStageBesideItsOwnSortIsRejectedUnlessTheSortIsTheScore() {
+    SearchTemplateRankingRescore stage =
+        new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)));
+    SearchTemplateProperties sorted = engineStaged("Sorted", stage);
+    sorted.setSort("[ { \"urn\": { \"order\": \"asc\" } } ]");
+    expectThrows(SearchTemplateException.class, () -> preview("engineSorted", sorted));
+
+    SearchTemplateProperties byScore = engineStaged("By score", stage);
+    byScore.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    assertEquals(engineSignals(preview("engineByScore", byScore)), List.of("hasOwners"));
+
+    // A child's sort under a ranked parent is its own choice and drops the inherited stage
+    String parent = "urn:li:searchTemplate:engineSortedParent";
+    store(parent, engineStaged("Parent", stage));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setSort("[ { \"urn\": { \"order\": \"asc\" } } ]");
+    MergedSearchTemplate sortedChild = preview("engineSortedChild", child);
+    assertNull(sortedChild.getRanking());
+    assertEquals(sortedChild.getSort(), "[ { \"urn\": { \"order\": \"asc\" } } ]");
+  }
+
+  /**
+   * Set at different templates, a sort that orders by more than the score and an engine stage of
+   * either kind do not merge: the one nearer the served template wins. A score-only sort keeps the
+   * engine stage.
+   */
+  @Test
+  public void testTheNearerOfASortAndAnEngineStageWins() {
+    String sort = "[ { \"urn\": { \"order\": \"asc\" } } ]";
+    SearchTemplateRankingRescore stage =
+        new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)));
+    String sorted = "urn:li:searchTemplate:nearestSorted";
+    SearchTemplateProperties sortedParent = body("Sorted", "{ \"match_all\": {} }", null);
+    sortedParent.setSort(sort);
+    store(sorted, sortedParent);
+
+    MergedSearchTemplate engineOverSort = engineChild(sorted, stage);
+    assertEquals(engineSignals(engineOverSort), List.of("hasOwners"));
+    assertNull(engineOverSort.getSort());
+
+    SearchTemplateProperties rawChild = parentOf("Raw child", sorted);
+    rawChild.setRescore(RAW_RESCORE);
+    MergedSearchTemplate rawOverSort = preview("nearestRawChild", rawChild);
+    assertEquals(rawOverSort.getRescore(), RAW_RESCORE);
+    assertNull(rawOverSort.getSort());
+    SearchTemplateChecks.checkMerged(rawOverSort, 1024);
+
+    String library = "urn:li:searchTemplate:nearestLibrary";
+    store(library, engineStaged("Library", stage));
+    SearchTemplateProperties referencing = parentOf("Referencing", sorted);
+    referencing.setRanking(new SearchTemplateRanking().setTemplate(library));
+    MergedSearchTemplate referenceOverSort = preview("nearestReferencing", referencing);
+    assertEquals(engineSignals(referenceOverSort), List.of("hasOwners"));
+    assertNull(referenceOverSort.getSort());
+
+    String engine = "urn:li:searchTemplate:nearestEngine";
+    store(engine, engineStaged("Engine", stage));
+    SearchTemplateProperties sortOverEngine = parentOf("Sort over engine", engine);
+    sortOverEngine.setSort(sort);
+    MergedSearchTemplate sortWins = preview("nearestSortOverEngine", sortOverEngine);
+    assertEquals(sortWins.getSort(), sort);
+    assertNull(sortWins.getRanking());
+
+    String raw = "urn:li:searchTemplate:nearestRaw";
+    SearchTemplateProperties rawParent = body("Raw", "{ \"match_all\": {} }", null);
+    rawParent.setRescore(RAW_RESCORE);
+    store(raw, rawParent);
+    SearchTemplateProperties sortOverRaw = parentOf("Sort over raw", raw);
+    sortOverRaw.setSort(sort);
+    MergedSearchTemplate rawDropped = preview("nearestSortOverRaw", sortOverRaw);
+    assertEquals(rawDropped.getSort(), sort);
+    assertNull(rawDropped.getRescore());
+    SearchTemplateChecks.checkMerged(rawDropped, 1024);
+
+    // A sort below a reference drops the engine stage it brings, and a later section starts anew
+    String referenced = "urn:li:searchTemplate:nearestReferenced";
+    SearchTemplateProperties referencedParent = body("Referenced", "{ \"match_all\": {} }", null);
+    referencedParent.setRanking(new SearchTemplateRanking().setTemplate(library));
+    store(referenced, referencedParent);
+    String sortBelowReference = "urn:li:searchTemplate:nearestSortBelowReference";
+    SearchTemplateProperties sortBelow = parentOf("Sort below", referenced);
+    sortBelow.setSort(sort);
+    store(sortBelowReference, sortBelow);
+    assertNull(preview("nearestSortBelow", sortBelow).getRanking());
+    MergedSearchTemplate restarted =
+        engineChild(
+            sortBelowReference,
+            new SearchTemplateRankingRescore().setAdd(signals(flag("hasDomain", 1.0))));
+    assertEquals(engineSignals(restarted), List.of("hasDomain"));
+    assertNull(restarted.getSort());
+
+    String scoreSorted = "urn:li:searchTemplate:nearestScoreSorted";
+    SearchTemplateProperties scoreParent = body("Score sorted", "{ \"match_all\": {} }", null);
+    scoreParent.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    store(scoreSorted, scoreParent);
+    MergedSearchTemplate both = engineChild(scoreSorted, stage);
+    assertEquals(engineSignals(both), List.of("hasOwners"));
+    assertEquals(both.getSort(), "[ { \"_score\": { \"order\": \"desc\" } } ]");
+  }
+
+  /**
+   * A ranking that stops referencing a template drops the engine-stage sections that patched the
+   * reference, whether it clears the reference or sets an inline field.
+   */
+  @Test
+  public void testAnInlineRankingDropsTheEngineStagePatchesOfAnInheritedReference() {
+    String library = "urn:li:searchTemplate:inlineLibrary";
+    store(
+        library,
+        engineStaged(
+            "Library",
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)))));
+
+    String added = "urn:li:searchTemplate:inlineAddParent";
+    store(
+        added,
+        patchedReference(
+            library, new SearchTemplateRankingRescore().setAdd(signals(flag("hasDomain", 1.0)))));
+    MergedSearchTemplate inline =
+        preview("inlineChild", inlineChild(added, new SearchTemplateRanking()));
+    MergedSearchTemplate cleared =
+        preview("clearedChild", inlineChild(added, new SearchTemplateRanking().setTemplate("")));
+    for (MergedSearchTemplate merged : List.of(inline, cleared)) {
+      assertEquals(windowSignals(merged), List.of("isCurated"));
+      assertFalse(merged.getRanking().hasRescore());
+    }
+
+    String removed = "urn:li:searchTemplate:inlineRemoveParent";
+    store(
+        removed,
+        patchedReference(
+            library, new SearchTemplateRankingRescore().setRemove(new StringArray("hasOwners"))));
+    MergedSearchTemplate afterRemove =
+        preview("inlineAfterRemove", inlineChild(removed, new SearchTemplateRanking()));
+    assertEquals(windowSignals(afterRemove), List.of("isCurated"));
+    assertFalse(afterRemove.getRanking().hasRescore());
+  }
+
+  /**
+   * A child that goes inline with a field other than signals also drops the reference, and with it
+   * the window-stage add and remove that patched the target.
+   */
+  @Test
+  public void testAnInlineRankingDropsTheWindowPatchesOfAnInheritedReference() {
+    String library = "urn:li:searchTemplate:windowPatchLibrary";
+    SearchTemplateProperties target = body("Library", "{ \"match_all\": {} }", null);
+    target.setCapabilities(new StringArray("rankingSignals"));
+    target.setRanking(
+        new SearchTemplateRanking()
+            .setSignals(signals(flag("isCurated", 1.0), flag("hasOwners", 1.0))));
+    store(library, target);
+
+    for (SearchTemplateRanking patch :
+        List.of(
+            new SearchTemplateRanking().setAdd(signals(flag("hasDomain", 1.0))),
+            new SearchTemplateRanking().setRemove(new StringArray("hasOwners")))) {
+      String patched = "urn:li:searchTemplate:windowPatchParent";
+      SearchTemplateProperties parent = body("Patched", "{ \"match_all\": {} }", null);
+      parent.setCapabilities(new StringArray("rankingSignals"));
+      parent.setRanking(patch.setTemplate(library));
+      store(patched, parent);
+      assertFalse(windowSignals(preview("windowPatchParent", parent)).isEmpty());
+
+      SearchTemplateProperties child = parentOf("Inline", patched);
+      child.setCapabilities(new StringArray("rankingSignals"));
+      child.setRanking(new SearchTemplateRanking().setWindow(20));
+      SearchTemplateRanking merged = preview("windowPatchChild", child).getRanking();
+      assertEquals(merged.getWindow(), Integer.valueOf(20));
+      assertFalse(merged.hasTemplate());
+      assertTrue(merged.getSignals() == null || merged.getSignals().isEmpty());
+      assertFalse(merged.hasAdd());
+      assertFalse(merged.hasRemove());
+    }
+  }
+
+  /**
+   * A template's own ordering sort beside its reference keeps the sort, so a target that gains an
+   * engine stage cannot reorder it, and the target's window stage still runs. Its write is rejected
+   * while the target has an engine stage.
+   */
+  @Test
+  public void testAnOwnOrderingSortBesideAReferenceKeepsTheSort() {
+    String sort = "[ { \"urn\": { \"order\": \"asc\" } } ]";
+    String library = "urn:li:searchTemplate:sortedReferenceLibrary";
+    SearchTemplateProperties target = body("Library", "{ \"match_all\": {} }", null);
+    target.setCapabilities(new StringArray("rankingSignals"));
+    target.setRanking(new SearchTemplateRanking().setSignals(signals(flag("isCurated", 1.0))));
+    store(library, target);
+    SearchTemplateProperties referencing = body("Referencing", "{ \"match_all\": {} }", null);
+    referencing.setCapabilities(new StringArray("rankingSignals"));
+    referencing.setRanking(new SearchTemplateRanking().setTemplate(library));
+    referencing.setSort(sort);
+
+    MergedSearchTemplate windowOnly = previewWrite("sortedReferencing", referencing);
+    assertEquals(windowOnly.getSort(), sort);
+    assertEquals(windowSignals(windowOnly), List.of("isCurated"));
+
+    target.setCapabilities(
+        new StringArray(List.of("rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE)));
+    target.getRanking().setRescore(engineStage());
+    store(library, target);
+    MergedSearchTemplate loaded = preview("sortedReferencing", referencing);
+    assertEquals(loaded.getSort(), sort);
+    assertEquals(windowSignals(loaded), List.of("isCurated"));
+    assertFalse(loaded.getRanking().hasRescore());
+    expectThrows(
+        SearchTemplateException.class, () -> previewWrite("sortedReferencing", referencing));
+  }
+
+  /**
+   * Under a raw rescore, a section beside a reference that sets no signal of its own relies on the
+   * target's. When the target loses them, a load keeps the raw rescore rather than failing; a write
+   * of that template is rejected.
+   */
+  @Test
+  public void testASignalLessSectionBesideAReferenceKeepsTheRawRescoreOnLoad() {
+    String raw = "urn:li:searchTemplate:patchedRawRoot";
+    SearchTemplateProperties rawRoot = body("Raw", "{ \"match_all\": {} }", null);
+    rawRoot.setRescore(RAW_RESCORE);
+    store(raw, rawRoot);
+    String library = "urn:li:searchTemplate:patchedRawLibrary";
+    store(library, engineStaged("Library", engineStage()));
+    SearchTemplateProperties child = parentOf("Patching", raw);
+    child.setCapabilities(
+        new StringArray(List.of("rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE)));
+    child.setRanking(
+        new SearchTemplateRanking()
+            .setTemplate(library)
+            .setRescore(new SearchTemplateRankingRescore().setWindow(10)));
+
+    MergedSearchTemplate replaced = previewWrite("patchedRawChild", child);
+    assertNull(replaced.getRescore());
+    assertEquals(engineSignals(replaced), List.of("hasOwners"));
+
+    store(library, engineStaged("Library", new SearchTemplateRankingRescore().setWindow(5)));
+    MergedSearchTemplate kept = preview("patchedRawChild", child);
+    assertEquals(kept.getRescore(), RAW_RESCORE);
+    assertTrue(kept.getRanking() == null || !kept.getRanking().hasRescore());
+    expectThrows(SearchTemplateException.class, () -> previewWrite("patchedRawChild", child));
+  }
+
+  private static SearchTemplateProperties patchedReference(
+      String target, SearchTemplateRankingRescore patch) {
+    SearchTemplateProperties properties = body("Patched", "{ \"match_all\": {} }", null);
+    properties.setCapabilities(
+        new StringArray(List.of("rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE)));
+    properties.setRanking(new SearchTemplateRanking().setTemplate(target).setRescore(patch));
+    return properties;
+  }
+
+  /** A child of {@code parent} whose ranking is {@code ranking} with inline window signals. */
+  private static SearchTemplateProperties inlineChild(
+      String parent, SearchTemplateRanking ranking) {
+    SearchTemplateProperties child = parentOf("Inline", parent);
+    child.setCapabilities(new StringArray("rankingSignals"));
+    child.setRanking(ranking.setSignals(signals(flag("isCurated", 1.0))));
+    return child;
+  }
+
+  /**
+   * Dropping the ranking drops the engine stage that replaced a raw rescore, so a later section
+   * that scores no signal replaces nothing. A raw rescore that the dropped ranking never replaced
+   * is still in effect, so that section is rejected.
+   */
+  @Test
+  public void testADroppedRankingEndsTheRawRescoreReplacement() {
+    String raw = "urn:li:searchTemplate:droppedRaw";
+    SearchTemplateProperties rawRoot = body("Raw", "{ \"match_all\": {} }", null);
+    rawRoot.setRescore(RAW_RESCORE);
+    store(raw, rawRoot);
+    String replaced = "urn:li:searchTemplate:droppedReplaced";
+    SearchTemplateProperties replacing = parentOf("Replacing", raw);
+    replacing.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    replacing.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)))));
+    store(replaced, replacing);
+    String dropped = "urn:li:searchTemplate:droppedRanking";
+    SearchTemplateProperties dropping = parentOf("Dropping", replaced);
+    dropping.setRanking(new SearchTemplateRanking());
+    store(dropped, dropping);
+
+    MergedSearchTemplate windowOnly =
+        engineChild(dropped, new SearchTemplateRankingRescore().setWindow(10));
+    assertNull(windowOnly.getRescore());
+    assertEquals(windowOnly.getRanking().getRescore().getWindow(), Integer.valueOf(10));
+
+    String rawKept = "urn:li:searchTemplate:droppedRawKept";
+    SearchTemplateProperties keeping = parentOf("Keeping", raw);
+    keeping.setRanking(new SearchTemplateRanking());
+    store(rawKept, keeping);
+    expectThrows(
+        SearchTemplateException.class,
+        () -> engineChild(rawKept, new SearchTemplateRankingRescore().setWindow(10)));
+  }
+
+  /**
+   * A later release can add a field to the ranking, its engine stage or a signal. This release
+   * fails the template rather than reading the section without it.
+   */
+  @Test
+  public void testARankingFieldThisReleaseDoesNotKnowFailsTheLoad() {
+    SearchTemplateRanking ranking = new SearchTemplateRanking();
+    ranking.data().put("future", "other");
+    SearchTemplateProperties onRanking = engineStaged("On ranking", engineStage());
+    onRanking.setRanking(ranking.setRescore(engineStage()));
+
+    SearchTemplateRankingRescore rescore = engineStage();
+    rescore.data().put("future", "other");
+    SearchTemplateProperties onRescore = engineStaged("On rescore", rescore);
+
+    RankingSignal engineSignal = flag("hasOwners", 1.0);
+    engineSignal.data().put("future", "other");
+    SearchTemplateProperties onEngineSignal =
+        engineStaged(
+            "On engine signal",
+            new SearchTemplateRankingRescore().setSignals(signals(engineSignal)));
+
+    RankingSignal windowSignal = flag("isCurated", 1.0);
+    windowSignal.data().put("future", "other");
+    SearchTemplateProperties onWindowAdd = body("On window add", "{ \"match_all\": {} }", null);
+    onWindowAdd.setCapabilities(new StringArray("rankingSignals"));
+    onWindowAdd.setRanking(new SearchTemplateRanking().setAdd(signals(windowSignal)));
+
+    Map<String, SearchTemplateProperties> futures =
+        Map.of(
+            "futureRanking", onRanking,
+            "futureRescore", onRescore,
+            "futureEngineSignal", onEngineSignal,
+            "futureWindowAdd", onWindowAdd);
+    futures.forEach(
+        (id, properties) -> {
+          String urn = "urn:li:searchTemplate:" + id;
+          store(urn, properties);
+          assertThrows(id, SearchTemplateException.class, () -> loader.load(opContext, urn));
+        });
+  }
+
+  private static SearchTemplateRankingRescore engineStage() {
+    return new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners", 1.0)));
+  }
+
+  @Test
+  public void testAnEngineStageThisBuildCannotCompileFailsSelection() {
+    RankingSignal usage = flag("usage", 1.0);
+    usage.setKind(RankingSignalKind.FIELD_NUMBER);
+    usage.setNormalization(new RankingNormalization().setType(RankingNormalizationType.NONE));
+    MergedSearchTemplate continuous =
+        preview(
+            "engineContinuous",
+            engineStaged(
+                "Continuous",
+                new SearchTemplateRankingRescore()
+                    .setSignals(signals(flag("hasDescription", 1.0), usage))));
+    assertNull(rejectionCode(continuous));
+
+    // An age has no native NONE form.
+    RankingSignal age = flag("lastModifiedAt", 1.0);
+    age.setKind(RankingSignalKind.FIELD_AGE_DAYS);
+    age.setNormalization(new RankingNormalization().setType(RankingNormalizationType.NONE));
+    MergedSearchTemplate rawAge =
+        preview(
+            "engineRawAge",
+            engineStaged(
+                "RawAge",
+                new SearchTemplateRankingRescore()
+                    .setSignals(signals(flag("hasDescription", 1.0), age))));
+    assertEquals(rejectionCode(rawAge), SignalRescoreCompiler.REJECTION_CODE);
+
+    // A formula the compiler can run passes selection.
+    MergedSearchTemplate formula =
+        preview(
+            "engineFormulaStage",
+            engineStaged(
+                "Formula",
+                new SearchTemplateRankingRescore()
+                    .setSignals(signals(flag("hasDescription", 1.0)))
+                    .setFormula("hasDescription")));
+    assertNull(rejectionCode(formula));
+
+    MergedSearchTemplate flags =
+        preview(
+            "engineFlags",
+            engineStaged(
+                "Flags",
+                new SearchTemplateRankingRescore()
+                    .setSignals(signals(flag("hasDescription", 1.0)))));
+    assertNull(rejectionCode(flags));
+  }
+
+  @Nullable
+  private static String rejectionCode(MergedSearchTemplate template) {
+    return SearchTemplateCapabilities.rejectionCode(
+        template,
+        false,
+        false,
+        SearchTemplateComponentRegistry.empty(),
+        SearchTemplateGates.none());
+  }
+
+  private MergedSearchTemplate preview(String id, SearchTemplateProperties properties) {
+    return loader.preview(opContext, retriever, "urn:li:searchTemplate:" + id, properties);
+  }
+
+  private MergedSearchTemplate previewWrite(String id, SearchTemplateProperties properties) {
+    return loader.previewWrite(
+        opContext, retriever, "urn:li:searchTemplate:" + id, properties, Map.of());
+  }
+
+  /** A child of {@code parent} that sets {@code rescore}, or no ranking when it is null. */
+  private MergedSearchTemplate engineChild(
+      String parent, @Nullable SearchTemplateRankingRescore rescore) {
+    SearchTemplateProperties child = parentOf("Child", parent);
+    if (rescore != null) {
+      child.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+      child.setRanking(new SearchTemplateRanking().setRescore(rescore));
+    }
+    return preview("engineChild", child);
+  }
+
+  private MergedSearchTemplate referencing(
+      String target, @Nullable SearchTemplateRankingRescore rescore) {
+    SearchTemplateProperties properties = body("Referencing", "{ \"match_all\": {} }", null);
+    properties.setCapabilities(
+        new StringArray(List.of("rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE)));
+    SearchTemplateRanking ranking = new SearchTemplateRanking().setTemplate(target);
+    if (rescore != null) {
+      ranking.setRescore(rescore);
+    }
+    properties.setRanking(ranking);
+    return preview("engineReferencing", properties);
+  }
+
+  private static SearchTemplateProperties engineStaged(
+      String name, SearchTemplateRankingRescore rescore) {
+    SearchTemplateProperties properties = body(name, "{ \"match_all\": {} }", null);
+    properties.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    properties.setRanking(new SearchTemplateRanking().setRescore(rescore));
+    return properties;
+  }
+
+  private static RankingSignal flag(String field, double boost) {
+    RankingSignal signal = new RankingSignal();
+    signal.setName(field);
+    signal.setKind(RankingSignalKind.FIELD_BOOLEAN);
+    signal.setField(field);
+    signal.setNormalization(new RankingNormalization().setType(RankingNormalizationType.BOOLEAN));
+    signal.setBoost(boost);
+    return signal;
+  }
+
+  private static RankingSignalArray signals(RankingSignal... signals) {
+    return new RankingSignalArray(List.of(signals));
+  }
+
+  private static List<String> engineSignals(MergedSearchTemplate merged) {
+    return merged.getRanking().getRescore().getSignals().stream()
+        .map(RankingSignal::getName)
+        .toList();
+  }
+
+  private static List<String> windowSignals(MergedSearchTemplate merged) {
+    return merged.getRanking().getSignals().stream().map(RankingSignal::getName).toList();
   }
 }

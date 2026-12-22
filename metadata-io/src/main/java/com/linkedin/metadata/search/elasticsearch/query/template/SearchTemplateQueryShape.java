@@ -136,11 +136,15 @@ public final class SearchTemplateQueryShape {
 
   @Nonnull
   public static SearchTemplateQueryShape of(@Nullable String query) {
-    return of(query, 5);
+    return of(query, 5, SearchTemplateSynonyms.Groups.NONE);
   }
 
+  /** {@code synonyms} reads the template's synonym lines besides the synonym files. */
   @Nonnull
-  public static SearchTemplateQueryShape of(@Nullable String query, int wildcardMinimumLength) {
+  public static SearchTemplateQueryShape of(
+      @Nullable String query,
+      int wildcardMinimumLength,
+      @Nonnull SearchTemplateSynonyms.Groups synonymGroups) {
     String raw = query == null ? "" : query.trim();
     String plain = escapeOperators(raw);
     String unsplit = plain.replaceAll("\\s+", " ").trim();
@@ -190,8 +194,8 @@ public final class SearchTemplateQueryShape {
         letterDigit || delimitedIdentifier ? raw.trim() : null,
         letterDigit ? normalized : null,
         fqnQuery,
-        SearchTemplateSynonyms.expansions(raw),
-        SearchTemplateSynonyms.wholeQuery(raw),
+        SearchTemplateSynonyms.expansions(raw, synonymGroups),
+        SearchTemplateSynonyms.wholeQuery(raw, synonymGroups),
         spacelessDotted,
         spacelessDotted ? dottedSegments.get(dottedSegments.size() - 1) : null,
         spacelessDotted
