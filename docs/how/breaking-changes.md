@@ -796,7 +796,7 @@ points at the tables the source ingested instead of at empty placeholder dataset
 - To keep the old behavior, set `resolve_platform_instances_from_registry: false` in
   the Tableau or LookML recipe. To stop a database source from recording its
   instance, set `claim_platform_instance_connections: false` in its recipe.
-- To recognize a server after a host rename, Postgres, MySQL, Oracle and Redshift also
+- To recognize a server after a host rename, Postgres, Oracle and Redshift also
   read the server's own identifier. Without the grant it needs, the source records its
   instance anyway and says so in the run report. The grants are listed in
   [Automatic Platform Instance Resolution](../platform-instances.md#automatic-platform-instance-resolution).
