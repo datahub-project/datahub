@@ -30,7 +30,7 @@ pdl:
 smoke-test-python:
   - ".jscpd.json"
   - ".github/scripts/*smoke_duplicates*"
-  - ".github/actions/jscpd-dup-check/**"
+  - ".github/actions/smoke-test-jscpd-check/**"
   - added|modified: "smoke-test/**/*.py"
   - "smoke-test/pyproject.toml"
   - "smoke-test/requirements.txt"

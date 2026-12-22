@@ -6,7 +6,7 @@ set -euo pipefail
 repo=$(mktemp -d)
 trap 'rm -rf -- "$repo"' EXIT
 mkdir -p "$repo/.github/scripts" "$repo/smoke-test/venv"
-cp .jscpd.json .github/actions/jscpd-dup-check/check.sh "$repo/"
+cp .jscpd.json .github/actions/smoke-test-jscpd-check/check.sh "$repo/"
 cp .github/scripts/{check_smoke_duplicates.sh,report_smoke_duplicates.py} "$repo/.github/scripts/"
 cd "$repo"
 log="$repo/log"

@@ -339,7 +339,7 @@ jobs:
 
       - name: Report new smoke test duplicates
         if: ${{ !cancelled() }}
-        uses: ./.github/actions/jscpd-dup-check
+        uses: ./.github/actions/smoke-test-jscpd-check
 
       - name: Test smoke duplication reporting
         if: ${{ !cancelled() }}
