@@ -16,6 +16,7 @@ record DocumentInfo includes CustomProperties {
      * Optional title for the document. 
      */
     @Searchable = {
+      "entityFieldName": "display_name",
       "fieldType": "WORD_GRAM",
       "enableAutocomplete": true,
       "boostScore": 10.0,

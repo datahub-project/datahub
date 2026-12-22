@@ -28,6 +28,7 @@ record DataHubConnectionDetails {
    * Display name of the connection
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "enableAutocomplete": true,
     "boostScore": 10.0,

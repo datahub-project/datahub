@@ -14,6 +14,7 @@ record FormInfo {
    * Display name of the form
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "boostScore": 10.0,
     "v3": {

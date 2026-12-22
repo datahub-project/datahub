@@ -15,6 +15,7 @@ record OwnershipTypeInfo {
    * Display name of the Ownership Type
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

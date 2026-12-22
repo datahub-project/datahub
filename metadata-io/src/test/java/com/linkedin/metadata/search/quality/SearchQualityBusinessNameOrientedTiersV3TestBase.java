@@ -17,11 +17,13 @@ import org.testng.annotations.Test;
  * The business-name-oriented tier profile ({@code business-name-oriented-tiers}) of the
  * search-quality pack. It checks that a deployment can configure keyword search to rank in fixed
  * tiers by how well a plainly typed query matches an asset's name or alternative name: an exact
- * match, a prefix match, an all-words match, a path match, then any-word matches. The {@code flood}
- * group checks that a flood of weaker matches does not push a stronger one down. Probes name the
- * stored template the pack carries. Default ranking is unchanged: the core tests run here too, on
- * the shipped templates. The template reads only fields and variables the stock mapping and render
- * context have, so the profile holds the probes that such a template passes.
+ * match on the name, an exact match on an alternative name, a prefix match on the name, a prefix
+ * match on an alternative name, an all-words match on the name, an all-words match on an
+ * alternative name, a path match, then any-word matches. The {@code flood} group checks that a
+ * flood of weaker matches does not push a stronger one down. Probes name the stored template the
+ * pack carries. Default ranking is unchanged: the core tests run here too, on the shipped
+ * templates. The template reads {@code display_name}, {@code user_defined_1} and {@code
+ * path_segments}, so the tests turn on the mapping setting that adds them.
  */
 public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
     extends SearchQualityV3TestBase {
@@ -37,26 +39,35 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
     return BUSINESS_NAME_ORIENTED_TIERS;
   }
 
+  /** The profile's template reads the three fields the mapping setting adds. */
+  @Override
+  protected boolean templateFieldsEnabled() {
+    return true;
+  }
+
   @Nonnull
   @Override
   protected Set<String> profileGroups() {
     return Set.of(EXACT_AS_TYPED, BUSINESS_NAME_ORIENTED_TIERS, FLOOD, PAGING, NAME_ORDER);
   }
 
-  /** The headline case: a name typed exactly as it is stored is an exact match and comes first. */
+  /**
+   * The headline case: a name typed exactly as it is stored is an exact match and comes first,
+   * whether the name is in a name aspect or only in the key.
+   */
   @Test
   public void testExactAsTypedProbes() throws Exception {
-    assertProbeGroup(EXACT_AS_TYPED, 3);
+    assertProbeGroup(EXACT_AS_TYPED, 6);
   }
 
   @Test
   public void testBusinessNameOrientedTiersProbes() throws Exception {
-    assertProbeGroup(BUSINESS_NAME_ORIENTED_TIERS, 48);
+    assertProbeGroup(BUSINESS_NAME_ORIENTED_TIERS, 60);
   }
 
   @Test
   public void testFloodProbes() throws Exception {
-    assertProbeGroup(FLOOD, 17);
+    assertProbeGroup(FLOOD, 19);
   }
 
   /**
@@ -113,7 +124,7 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
   public void testTiersHoldAcrossPages() throws Exception {
     List<JsonNode> walks =
         judgments(PAGING).stream().filter(walk -> walk.path("tiers").isArray()).toList();
-    assertEquals(walks.size(), 5, "tier walks loaded");
+    assertEquals(walks.size(), 7, "tier walks loaded");
     List<String> failures = new ArrayList<>();
     for (JsonNode walk : walks) {
       String id = walk.path("id").asText();

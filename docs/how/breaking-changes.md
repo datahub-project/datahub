@@ -15,6 +15,34 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search V3: three optional index fields for stored search templates ([#22409](https://github.com/datahub-project/datahub/pull/22409))
+
+**Before:** a Search V3 entity index had no field holding only an entity's own names (the shared
+`name` field also holds the entity key, which for a dataset is its full path), no field that
+several structured properties could share, and no field holding a dataset key's segments. A stored
+search template therefore could not rank a name match above a path match, needed a set of clauses
+for each structured property it ranked, and could match a dataset known only by its key only weakly.
+
+**Now:** `ELASTICSEARCH_ENTITY_INDEX_V3_TEMPLATE_FIELDS_ENABLED` (default `false`) adds three fields
+that only stored search templates read:
+
+- `display_name`: an entity's names, without its key.
+- `user_defined_1`: filled by any structured property that lists it in `searchConfiguration.copyTo`.
+- `path_segments`: a dataset's key split into its whole segments.
+
+Default search and the shipped search templates read none of them, so results and ranking do not
+change whether the setting is on or off. Search V3 only: Search V2 index mappings and Search V2.5
+ranking are not affected.
+
+**Action:** none on upgrade. With the default (off), the Search V3 mapping is unchanged, nothing is
+reindexed, and storing a search template that reads one of the three fields is rejected.
+
+**Reindex required to turn it on.** Turning the setting on, or off again, changes the mapping of
+every Search V3 entity index, so each one must be reindexed: the next system update rebuilds them,
+which takes longer the larger the catalog. A custom model that adds a field to the `name` search
+label outside its key aspect should also set `"entityFieldName": "display_name"` on it, or a
+template that reads `display_name` will not find that name.
+
 ### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
 
 **Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance

@@ -16,6 +16,7 @@ record DataPlatformInfo {
    */
   @validate.strlen.max = 15
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": false,
     "boostScore": 10.0,
@@ -37,6 +38,7 @@ record DataPlatformInfo {
    * The name that will be used for displaying a platform type.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

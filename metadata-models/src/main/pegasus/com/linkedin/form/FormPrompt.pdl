@@ -20,6 +20,7 @@ record FormPrompt {
    * The title of this prompt
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "queryByDefault": false,
     "v3": {

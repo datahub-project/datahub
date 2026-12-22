@@ -17,6 +17,7 @@ record ContainerProperties includes CustomProperties, ExternalReference {
    * Display name of the Asset Container
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

@@ -50,7 +50,10 @@ import javax.annotation.Nullable;
  *       {@code tags_1}, or the field its {@code entityFieldName} names. A label is the semantic
  *       bucket. Degree 0 is the value on the entity, and a higher degree is a child or related
  *       copy. The entity name is {@code name}. A schema field path or label is that name at degree
- *       1 ({@code name_1});
+ *       1 ({@code name_1}). A field that sets both copies into both, and an unqualified query reads
+ *       only its label: {@code display_name} is fed that way by every field that holds an entity's
+ *       name, so it has the names {@code name} has without the entity keys that also feed {@code
+ *       name};
  *   <li>a string field queried by default in V3 that names none copies into the root field {@code
  *       other}. A field with {@code v3.queryByDefault: false} is excluded even when V2 queries it
  *       by default. {@code v3.copyToOther: true} also copies into {@code other}, including a URN's
@@ -96,9 +99,32 @@ import javax.annotation.Nullable;
 public final class V3SearchFields {
 
   public static final String ENTITY_NAME = "name";
+
+  /**
+   * The names an entity is given in its aspects, such as a dataset's name and edited name or a
+   * dashboard's title, without the key fields that also feed {@link #ENTITY_NAME}. Those fields
+   * name it as their {@code entityFieldName}, so it is not in the default query.
+   */
+  public static final String DISPLAY_NAME = "display_name";
+
   public static final String QUALIFIED_NAME = "qualifiedName";
   public static final String DESCRIPTION = "description";
   public static final String OTHER = "other";
+
+  /**
+   * A general-purpose built-in root with no meaning of its own. Only a structured property that
+   * names it in {@code copyTo} fills it. No model field feeds it and the default query does not
+   * read it. A search template reads it by name, to rank the values of those properties as one
+   * field.
+   */
+  public static final String USER_DEFINED_1 = "user_defined_1";
+
+  /**
+   * A dataset's key, indexed as its whole segments. The key names it as its {@code
+   * entityFieldName}, so it is not in the default query. A search template reads it by name, to
+   * match a whole segment of the key without a wildcard.
+   */
+  public static final String PATH_SEGMENTS = "path_segments";
 
   /**
    * Suffix of the aspect keyword that stores a field's parsed URN name. The field is {@code
@@ -998,6 +1024,7 @@ public final class V3SearchFields {
                     .anyMatch(
                         spec ->
                             landsIn(spec, destination, fallbacks, groupHasLabel)
+                                && !isSecondCopy(spec, destination)
                                 && declaresText(spec)
                                 && isQueriedByDefault(spec))) {
                   queried.add(destination);
@@ -1137,7 +1164,8 @@ public final class V3SearchFields {
   /**
    * Shared fields a structured property's {@code copyTo} writes into for these entities. An entry
    * names a shared field ({@code entityName}) or a root field that feeds one ({@code name}). A name
-   * that is neither is skipped. Only a field full-text search reads is kept.
+   * that is neither is skipped. Only a field full-text search reads is kept, and {@link
+   * #USER_DEFINED_1}, which only a template reads.
    */
   @Nonnull
   public static List<String> copyDestinations(
@@ -1169,7 +1197,7 @@ public final class V3SearchFields {
       }
       final String name =
           entry.startsWith("_search.") ? entry.substring("_search.".length()) : entry;
-      if (fullText.contains(name)) {
+      if (fullText.contains(name) || USER_DEFINED_1.equals(name)) {
         destinations.add(name);
         continue;
       }
@@ -1239,6 +1267,90 @@ public final class V3SearchFields {
     subfields.put(TEXT, textMapping(TEXT_ANALYZER, TEXT_SEARCH_ANALYZER));
     subfields.put(STEMMED, textMapping(STEMMED_ANALYZER, STEMMED_SEARCH_ANALYZER));
     mapping.put(FIELDS, subfields);
+    return mapping;
+  }
+
+  /**
+   * The roots only a stored search template reads. A setting decides whether a mapping has them.
+   */
+  /** The engine's built-in analyzer of that name. No index setting defines it. */
+  private static final String PATTERN_ANALYZER = "pattern";
+
+  public static final Set<String> TEMPLATE_FIELDS =
+      Set.of(DISPLAY_NAME, USER_DEFINED_1, PATH_SEGMENTS);
+
+  /**
+   * A copy of {@code mappings} without the {@link #TEMPLATE_FIELDS} roots and without any {@code
+   * copy_to} into them. A {@code copy_to} left empty is dropped, so the result is the mapping an
+   * index has when the fields were never declared.
+   */
+  @Nonnull
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> withoutTemplateFields(
+      @Nonnull final Map<String, Object> mappings) {
+    final Map<String, Object> copy = (Map<String, Object>) withoutTemplateCopies(mappings);
+    if (copy.get("properties") instanceof Map<?, ?> properties) {
+      final Map<String, Object> kept = new LinkedHashMap<>((Map<String, Object>) properties);
+      kept.keySet().removeAll(TEMPLATE_FIELDS);
+      copy.put("properties", kept);
+    }
+    return copy;
+  }
+
+  private static Object withoutTemplateCopies(final Object node) {
+    if (node instanceof Map<?, ?> map) {
+      final Map<String, Object> copy = new LinkedHashMap<>();
+      map.forEach(
+          (key, value) -> {
+            if (!ESUtils.COPY_TO.equals(key)) {
+              copy.put(String.valueOf(key), withoutTemplateCopies(value));
+              return;
+            }
+            final List<Object> targets =
+                (value instanceof Collection<?> list ? list.stream() : Stream.of(value))
+                    .filter(target -> !TEMPLATE_FIELDS.contains(String.valueOf(target)))
+                    .collect(Collectors.toList());
+            if (!targets.isEmpty()) {
+              copy.put(ESUtils.COPY_TO, targets);
+            }
+          });
+      return copy;
+    }
+    if (node instanceof List<?> list) {
+      return list.stream().map(V3SearchFields::withoutTemplateCopies).collect(Collectors.toList());
+    }
+    return node;
+  }
+
+  /**
+   * The mapping of {@link #USER_DEFINED_1}: a keyword with {@code lowercase}, {@code text} and
+   * {@code stemmed}, so a template can match a copied value whole, by its start, or by its words.
+   */
+  @Nonnull
+  public static Map<String, Object> userDefinedMapping() {
+    final Map<String, Object> mapping = new HashMap<>();
+    mapping.put(TYPE, KEYWORD_FIELD_TYPE);
+    mapping.put(IGNORE_ABOVE, KEYWORD_IGNORE_ABOVE);
+    final Map<String, Object> subfields = new HashMap<>(analyzedSubfields());
+    subfields.put(LOWERCASE, lowercaseKeywordField());
+    mapping.put(FIELDS, subfields);
+    return mapping;
+  }
+
+  /**
+   * The mapping of {@link #PATH_SEGMENTS}: text split by the engine's built-in {@code pattern}
+   * analyzer, which cuts at every character that is not a letter, a digit or an underscore and
+   * lowercases, so each dotted segment of a key is one word. {@code length} counts the segments, so
+   * a template can tell the last one.
+   */
+  @Nonnull
+  public static Map<String, Object> pathSegmentsMapping() {
+    final Map<String, Object> mapping = new HashMap<>();
+    mapping.put(TYPE, TEXT_FIELD_TYPE);
+    mapping.put(ANALYZER, PATTERN_ANALYZER);
+    mapping.put(
+        FIELDS,
+        Map.of("length", Map.of(TYPE, ESUtils.TOKEN_COUNT_FIELD_TYPE, ANALYZER, PATTERN_ANALYZER)));
     return mapping;
   }
 
@@ -1318,6 +1430,22 @@ public final class V3SearchFields {
       return false;
     }
     return destination.equals(entityNameFallbacks.contains(fieldSpec) ? ENTITY_NAME : OTHER);
+  }
+
+  /**
+   * Whether {@code destination} is the root this source's {@code entityFieldName} names while its
+   * {@code searchLabel} names another. An unqualified query matches such a source through its
+   * label. The second root holds the same value again, so it would only match that value twice. A
+   * template or a filter reads it by name, and a source with no label still joins the default query
+   * through its {@code entityFieldName}.
+   */
+  private static boolean isSecondCopy(
+      @Nonnull final SearchableFieldSpec fieldSpec, @Nonnull final String destination) {
+    final SearchableAnnotation resolved = fieldSpec.getSearchableAnnotation().resolvedForV3();
+    final Optional<String> label = resolved.indexedFieldName();
+    return label.isPresent()
+        && !label.get().equals(destination)
+        && resolved.getEntityFieldName().filter(destination::equals).isPresent();
   }
 
   @Nonnull

@@ -23,6 +23,7 @@ record ServiceProperties includes CustomProperties {
    * Display name shown in UI and search results.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

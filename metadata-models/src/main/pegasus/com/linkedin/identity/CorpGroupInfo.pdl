@@ -19,6 +19,7 @@ record CorpGroupInfo {
    * The name of the group.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "queryByDefault": true,
     "enableAutocomplete": true,

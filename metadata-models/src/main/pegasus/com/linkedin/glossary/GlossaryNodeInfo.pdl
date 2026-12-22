@@ -51,6 +51,7 @@ record GlossaryNodeInfo includes CustomProperties {
      * Display name of the node
      */
     @Searchable = {
+      "entityFieldName": "display_name",
       "fieldName": "displayName",
       "fieldType": "WORD_GRAM",
       "enableAutocomplete": true,

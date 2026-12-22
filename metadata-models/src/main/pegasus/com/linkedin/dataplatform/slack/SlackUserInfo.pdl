@@ -39,6 +39,7 @@ record SlackUserInfo {
    * The display name of the Slack member.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldName": "slackDisplayName",
     "fieldType": "WORD_GRAM",
     "boostScore": 10.0,

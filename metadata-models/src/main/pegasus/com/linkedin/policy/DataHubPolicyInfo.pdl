@@ -13,6 +13,7 @@ record DataHubPolicyInfo {
    * Display name of the Policy
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "TEXT_PARTIAL",
     "boostScore": 10.0,
     "v3": {

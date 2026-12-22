@@ -30,6 +30,7 @@ record EntityTypeInfo {
      * The display name for the Entity Type.
      */
     @Searchable = {
+      "entityFieldName": "display_name",
       "fieldType": "WORD_GRAM",
       "boostScore": 10.0,
       "v3": {

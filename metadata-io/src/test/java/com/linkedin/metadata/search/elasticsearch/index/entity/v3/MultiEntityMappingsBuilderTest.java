@@ -676,6 +676,108 @@ public class MultiEntityMappingsBuilderTest {
   }
 
   /**
+   * Off, the shipped value, is the mapping without the two template-only roots and without a copy
+   * into them. On adds exactly those: taking them out of the on mapping gives the off mapping.
+   */
+  @Test
+  public void testTemplateFieldsAreInTheMappingOnlyWhenTheSettingIsOn() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(false);
+    Map<String, Object> off = datasetMappings(registryContext);
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(true);
+    Map<String, Object> on = datasetMappings(registryContext);
+
+    assertFalse(getProperties(off).containsKey("display_name"));
+    assertFalse(getProperties(off).containsKey("user_defined_1"));
+    assertFalse(off.toString().contains("path_segments"), "no path_segments and no copy into it");
+    assertFalse(off.toString().contains("display_name"), "no copy into display_name");
+    assertFalse(off.toString().contains("user_defined_1"), "no copy into user_defined_1");
+    assertTrue(getProperties(on).containsKey("display_name"));
+    assertTrue(getProperties(on).containsKey("user_defined_1"));
+    assertEquals(V3SearchFields.withoutTemplateFields(on), off);
+  }
+
+  private Map<String, Object> datasetMappings(OperationContext registryContext) throws IOException {
+    for (IndexMapping mapping :
+        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            .getIndexMappings(registryContext)) {
+      if ("datasetindex_v3".equals(mapping.getIndexName())) {
+        return mapping.getMappings();
+      }
+    }
+    throw new IllegalStateException("no dataset index mapping");
+  }
+
+  /**
+   * display_name is fed by the fields that hold an entity's name and not by its key, so a template
+   * can tell a dataset named like the query from one whose path holds the words.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testDisplayNameHoldsOwnNamesAndNotTheDatasetKey() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(true);
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Map<String, Object> properties = null;
+    for (IndexMapping mapping :
+        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            .getIndexMappings(registryContext)) {
+      if ("datasetindex_v3".equals(mapping.getIndexName())) {
+        properties = getProperties(mapping.getMappings());
+      }
+    }
+    assertNotNull(properties);
+
+    Map<String, Object> displayName = (Map<String, Object>) properties.get("display_name");
+    assertNotNull(displayName, "display_name is a root field");
+    assertEquals(displayName.get("type"), "keyword");
+    // The same subfields as name, so a template reads either field the same way
+    assertEquals(
+        ((Map<String, Object>) displayName.get("fields")).keySet(),
+        ((Map<String, Object>) ((Map<String, Object>) properties.get("name")).get("fields"))
+            .keySet());
+
+    assertTrue(copyTo(properties, "name").contains("display_name"), "the dataset's name");
+    assertTrue(
+        ((Collection<?>)
+                getAspectFieldMapping(properties, "editableDatasetProperties", "editedName")
+                    .get("copy_to"))
+            .containsAll(List.of("name", "display_name")),
+        "the edited name");
+    assertFalse(
+        ((Collection<?>) getAspectFieldMapping(properties, "datasetKey", "id").get("copy_to"))
+            .contains("display_name"),
+        "the key does not feed display_name");
+  }
+
+  /**
+   * path_segments holds the dataset key split into whole segments by the engine's built-in pattern
+   * analyzer, with a count of them, so a template matches a segment or the last one with no
+   * wildcard.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testPathSegmentsHoldsTheDatasetKeyAsWholeSegments() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    when(mockV3Config.isTemplateFieldsEnabled()).thenReturn(true);
+    Map<String, Object> properties =
+        getProperties(datasetMappings(TestOperationContexts.systemContextNoSearchAuthorization()));
+
+    Map<String, Object> segments = (Map<String, Object>) properties.get("path_segments");
+    assertEquals(segments.get("type"), "text");
+    assertEquals(segments.get("analyzer"), "pattern");
+    assertEquals(
+        ((Map<String, Object>) segments.get("fields")).get("length"),
+        Map.of("type", "token_count", "analyzer", "pattern"));
+    assertEquals(
+        Set.copyOf(
+            (Collection<?>) getAspectFieldMapping(properties, "datasetKey", "id").get("copy_to")),
+        Set.of("name", "path_segments"));
+  }
+
+  /**
    * The base configuration types the root _system object that per-aspect system metadata copies
    * into. Reference fields are mapped at the root, where V2 queries and filters read them, and
    * under their aspect in _aspects, where the projector writes the aspect copy.

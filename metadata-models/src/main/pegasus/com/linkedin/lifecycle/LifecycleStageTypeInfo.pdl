@@ -27,6 +27,7 @@ record LifecycleStageTypeInfo {
    * Display name of the lifecycle stage type.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

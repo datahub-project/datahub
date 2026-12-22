@@ -384,11 +384,19 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
       Collection<Pair<Urn, StructuredPropertyDefinition>> structuredProperties) {
     // The index mapping is shared. Embeddings stay on it when semantic search is enabled; index
     // settings decide which indices turn knn on.
-    return buildMappings(
-        entityRegistry,
-        searchableEntitySpecs(entityRegistry),
-        structuredProperties,
-        PRIMARY_SEARCH_GROUP);
+    final Map<String, Object> mappings =
+        buildMappings(
+            entityRegistry,
+            searchableEntitySpecs(entityRegistry),
+            structuredProperties,
+            PRIMARY_SEARCH_GROUP);
+    // Off, the shipped value, is the mapping an index has had: without the two roots only a
+    // stored search template reads, and without a copy into them.
+    final boolean templateFields =
+        entityIndexConfiguration != null
+            && entityIndexConfiguration.getV3() != null
+            && entityIndexConfiguration.getV3().isTemplateFieldsEnabled();
+    return templateFields ? mappings : V3SearchFields.withoutTemplateFields(mappings);
   }
 
   /**
@@ -1377,7 +1385,10 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     return rootFieldMapping;
   }
 
-  /** Fields whose Search V3 name is this root, including a field copied in by a label. */
+  /**
+   * Fields whose Search V3 name is this root, including a field copied in by a label or by its
+   * {@code entityFieldName}.
+   */
   @Nonnull
   private static List<SearchableFieldSpec> lowercaseContributors(
       @Nonnull String rootFieldName, @Nonnull Collection<EntitySpec> entitySpecs) {
@@ -1397,7 +1408,8 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
             continue;
           }
           String indexed = resolved.indexedFieldName().orElse(resolved.getFieldName());
-          if (rootFieldName.equals(indexed)) {
+          if (rootFieldName.equals(indexed)
+              || resolved.getEntityFieldName().filter(rootFieldName::equals).isPresent()) {
             boolean value = resolved.isV3Lowercase();
             if (lowercase != null && lowercase != value) {
               throw new IllegalArgumentException(

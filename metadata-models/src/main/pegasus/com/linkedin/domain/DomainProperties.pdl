@@ -16,6 +16,7 @@ record DomainProperties includes CustomProperties {
    * Display name of the Domain
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

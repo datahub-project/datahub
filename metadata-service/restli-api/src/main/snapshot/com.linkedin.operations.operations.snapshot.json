@@ -104,6 +104,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "v3" : {
@@ -1301,6 +1302,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "v3" : {
@@ -1501,6 +1503,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "v3" : {
@@ -1615,6 +1618,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "v3" : {
@@ -2104,6 +2108,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "v3" : {
@@ -2382,6 +2387,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldName" : "displayName",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
@@ -2464,6 +2470,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "v3" : {
@@ -2565,6 +2572,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "TEXT_PARTIAL",
         "queryByDefault" : true,
@@ -2746,6 +2754,7 @@
       "optional" : true,
       "Searchable" : {
         "boostScore" : 10.0,
+        "entityFieldName" : "display_name",
         "fieldType" : "WORD_GRAM",
         "queryByDefault" : true,
         "v3" : {
@@ -2843,6 +2852,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldNameAliases" : [ "_entityName" ],
         "fieldType" : "WORD_GRAM",
         "queryByDefault" : true,
@@ -2938,6 +2948,7 @@
       "Searchable" : {
         "boostScore" : 10.0,
         "enableAutocomplete" : true,
+        "entityFieldName" : "display_name",
         "fieldType" : "WORD_GRAM",
         "queryByDefault" : true,
         "v3" : {
@@ -4630,6 +4641,7 @@
         "Searchable" : {
           "boostScore" : 10.0,
           "enableAutocomplete" : true,
+          "entityFieldName" : "display_name",
           "fieldType" : "WORD_GRAM",
           "queryByDefault" : true,
           "v3" : {
@@ -4997,6 +5009,7 @@
         "Searchable" : {
           "boostScore" : 10.0,
           "enableAutocomplete" : true,
+          "entityFieldName" : "display_name",
           "fieldNameAliases" : [ "_entityName" ],
           "fieldType" : "WORD_GRAM",
           "v3" : {

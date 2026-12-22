@@ -8,6 +8,7 @@ import com.linkedin.common.Urn
 
 record SchemaFieldInfo {
     @Searchable = {
+        "entityFieldName": "display_name",
         "fieldType": "KEYWORD",
         "queryByDefault": true,
         "boostScore": 10.0,

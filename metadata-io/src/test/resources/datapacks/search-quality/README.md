@@ -111,14 +111,15 @@ A match is by words, however they are typed and however a name joins them. `big 
 `big_green_dog_walks`, and the same holds for names stored with spaces.
 
 `exact-as-typed` is the headline case. A name typed exactly as it is stored, ignoring case, is an
-exact match and comes first: `big_dog` finds the table named `big_dog` before `big_dog_foo`,
-`8348342_big_dog`, `big_hairy_dog` and a table with a `big_dog` column. A second pair does the
-same for an uppercase name with a dotted key and a wide schema.
+exact match and comes first: `big_dog` finds the table named `big_dog`, and the table known only by
+a key that ends in `big_dog`, before `big_dog_foo`, `8348342_big_dog`, `big_hairy_dog` and a table
+with a `big_dog` column. A second pair does the same for an uppercase name with a dotted key and a
+wide schema.
 
-Several alternative-name properties can hold values on one asset. The `business-name-oriented-tiers`
-group pins that a match is made inside one value: two values that each hold one of the query's
-words are an any-word match, an exact value beside a weaker value makes the asset an exact match,
-and the same value in two properties ranks in the properties' order.
+Several alternative-name properties can hold values on one asset. The `business-name-oriented-tiers` group pins
+that a match is made inside one value: two values that each hold one of the query's words are an
+any-word match, an exact value beside a weaker value makes the asset an exact match, and the
+same value in two properties ranks in the properties' order.
 
 `flood` pins that a flood of weaker matches does not push a stronger match down: popular tables
 that hold the word in a column, hundreds of alternative names that are prefix matches. Those
@@ -149,6 +150,13 @@ name, an exact SKU, a name prefix, a business name prefix, the words next to eac
 name, every word in the name, the words next to each other in the business name, every word in
 the business name, and one word. It is walked the same way, 34 pages at 10 a page.
 
+A third deep flood has every tier of the template in it, for datasets and columns: 336 results
+for `ibex ravine` in 25 tiers. Beside the tiers of the other two floods it has a dataset known
+only by its key, an exact column and a column prefix, the fourth and fifth alternative-name
+properties, a value of a further property or one typed with other separators, a name with a
+plural ending, every word in a column, the path, and a name that starts inside a word. It is
+walked the same way, 34 pages at 10 a page.
+
 The profile does not walk to the deepest page a search can reach. A keyword search pages with
 `from` and `size`, and the engine rejects a page that ends past `index.max_result_window`, which
 DataHub leaves at the engine's default of 10,000: page 1,000 at 10 results a page, and page 500
@@ -159,30 +167,61 @@ checks that hold for any query, read from the names its results matched on: an e
 first, name matches come in tier order, no result matched only through its columns is above a
 name match, the same case comes first among exact matches, and a dotted query brings the asset
 whose path ends with it first. A few more probes pin orders that catalog is known by, such as
-`pet_profiles` first for `pet profiles`.
+`collaborative_actionitems` before `collaborative_actionitems_old`.
 
 The probes do not test a template's syntax. They test whether a deployment can configure Search V3
 to return these tiers, using only what a deployment may change: structured property definitions
-and a stored search template. `12-business-name-oriented-tiers-definitions.json` carries both. Each probe
-names that template in `searchTemplate`, which the test passes as a search flag, so the core
-judgments keep the shipped templates. The template is one constant score per tier inside a
-`dis_max`. It reads only fields the stock mapping builds: the name and its lowercase and text
-subfields, a column's id, and each alternative-name property's own field. It needs no mapping
-file and no analyzer file. It matches the query as typed, in any case, and it also matches by
-words: it reads the `separatedWords` and `separatedPattern` variables, which are always in the
-render context and need no setting and no reindex. The tiers that match by words are `wildcard`
-clauses on a keyword, and every pattern begins with the first word typed: `big?dog` for a name
-that is exactly those words and `big?dog*` for a name that starts with them. The engine reads
-only the names that begin with that word. No pattern begins with a wildcard, which would read
-every distinct name in the index, and a unit test of the pack holds that.
+and a stored search template. `12-business-name-oriented-tiers-definitions.json` carries both. Each probe names
+that template in `searchTemplate`, which the test passes as a search flag, so the core judgments
+keep the shipped templates. The template is one constant score per tier inside a `dis_max`. It
+needs no mapping file and no analyzer file. It matches the query as typed, in any case, and it
+also matches by words: it reads the `separatedWords` and `separatedPattern` variables, which are
+always in the render context. The tiers that match by words are `wildcard` clauses on a lowercase keyword, and
+every pattern begins with the first word typed: `big?dog` for a name that is exactly those words
+and `big?dog*` for a name that starts with them. The engine reads only the names that begin with
+that word. No pattern begins with a wildcard, which would read every distinct name in the index,
+and a unit test of the pack holds that.
 
-The profile holds the probes such a template passes. The stock mapping has no field for an
-asset's names apart from its path, and none for the segments of a dataset key, so the profile
-does not check a dataset that has no name aspect and is known by the last segment of its key,
-the path tier against the tiers beside it, or a name that differs from the query only by a
-plural ending. A property's own field keeps the case its value was written in, so an
-alternative name is matched with other separators only when it is written in lowercase or in
-the case typed.
+The template reads three kinds of field, and the profile's tests turn on
+`ELASTICSEARCH_ENTITY_INDEX_V3_TEMPLATE_FIELDS_ENABLED` for `display_name`, `path_segments` and
+`user_defined_1`. An asset's names come
+from `display_name`, which leaves out the path that `name` also holds, so a table under
+`adopted_db.pet_area` is not a name match for `adopted pet`. The path comes from
+`path_segments`, which holds a dataset key as its whole segments. An alternative name comes
+from its property's own field, or from `user_defined_1`, the general-purpose field a property
+is copied into with `searchConfiguration.copyTo`.
+
+The profile defines 100 alternative-name properties. The first five, in listed order, are read
+on their own fields: each has an exact, a prefix and an all-words tier of its own, so the five
+keep their order among themselves and a match never joins words of two values. Every further
+property shares one tier of each kind, read from `user_defined_1`, below those of the five. The
+shared properties have no order among themselves, and the shared all-words tier is a phrase with
+less slack than the 100 positions between two values, so it also stays inside one value. The
+template is the same size at 5 properties and at 100.
+
+A dataset with no name aspect has no `display_name`; its name is the last segment of its key.
+`path_segments` holds each segment as one word, and its `length` subfield counts them. For each
+depth up to eight the template has one tier: a key of that many segments whose last segment is
+the query's words, however they are joined. `gecko`, `reef tank` and `unnamed otter log` then
+find the dataset whose key ends with those words, one step below a dataset that has the name in
+a name aspect, and a dataset under a schema named like the query is not an exact match. The
+pattern is matched against a segment from its first character, so it
+still begins with the first word typed. The engine's `pattern` analyzer cuts a key at every
+character that is not a letter, a digit or an underscore: a dot, a slash and a hyphen all end a
+segment. An S3 key therefore ranks by the part after its last slash. The `name-order` checks
+grade a dataset with no name aspect the same way: its last key segment can be an exact or a
+prefix match, and a match on any other segment of its key is another match on the name. The
+suite those checks come from graded such a dataset by its whole key.
+
+The path tier reads `path_segments` too, with the query as typed: a table under a schema called
+`kibble` is a path match for `kibble`, and one under `kibble_db` is not. A query typed with a
+space does not reach a segment joined by an underscore there. No pattern that begins with the
+typed text reaches a name that ends with the query, or words next to each other inside a name
+joined by underscores, so the profile has no probe for those. A name that differs from the query only by a plural ending is matched on the stemmed subfield,
+one step below the all-words tier, so `dog breeds` ranks `dog_breed_characteristics` above the
+names that match one word. Across separators an alternative name is matched on `user_defined_1`, so the
+five properties with tiers of their own keep their order for a value typed as stored and share
+one tier for a value typed with other separators.
 
 Until this pack is on `master`, load the checkout instead of the registry name:
 

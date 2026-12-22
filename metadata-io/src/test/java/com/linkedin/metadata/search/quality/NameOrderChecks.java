@@ -41,7 +41,7 @@ final class NameOrderChecks {
 
   static final int WINDOW = 20;
   private static final int PAGE = 10;
-  private static final Set<String> NAME_FIELDS = Set.of("name", "title");
+  private static final Set<String> NAME_FIELDS = Set.of("name", "title", "display_name");
   private static final Set<String> COLUMN_FIELDS =
       Set.of(
           "name_1",
@@ -55,7 +55,7 @@ final class NameOrderChecks {
           "editedFieldGlossaryTerms");
   private static final Pattern SEPARATORS = Pattern.compile("[\\s_.,\\-]+");
 
-  /** A key is cut where the engine's {@code pattern} analyzer cuts text. */
+  /** Where the engine's {@code pattern} analyzer cuts a key, as {@code path_segments} is cut. */
   private static final Pattern KEY_SEPARATORS = Pattern.compile("\\W+");
 
   private static final String DATASET_URN = "urn:li:dataset:(";

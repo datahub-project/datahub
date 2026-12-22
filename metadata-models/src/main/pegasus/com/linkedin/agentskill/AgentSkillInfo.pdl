@@ -18,6 +18,7 @@ record AgentSkillInfo {
    * Display name of the skill.
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,

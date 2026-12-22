@@ -1,6 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.index.entity.v3;
 
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.DESCRIPTION;
+import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.DISPLAY_NAME;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.ENTITY_NAME;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.OTHER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.QUALIFIED_NAME;
@@ -13,10 +14,12 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.TestEntitySpecBuilder;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.SearchableFieldSpec;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
+import com.linkedin.metadata.models.annotation.v3.FieldMapping;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
@@ -239,6 +242,61 @@ public class V3SearchFieldsTest {
     assertFalse(
         V3SearchFields.fullTextFields(List.of(REGISTRY.getEntitySpec("dataFlow")))
             .containsKey("location"));
+  }
+
+  /**
+   * Every field that feeds name from an aspect other than the key also feeds display_name, and no
+   * key field does, so the two fields differ only by the entity keys.
+   */
+  @Test
+  public void testDisplayNameIsFedByEveryOwnNameAndNoKey() {
+    int ownNames = 0;
+    for (EntitySpec entitySpec : REGISTRY.getEntitySpecs().values()) {
+      for (AspectSpec aspectSpec : entitySpec.getAspectSpecs()) {
+        boolean key = aspectSpec.getName().equals(entitySpec.getKeyAspectName());
+        for (SearchableFieldSpec spec : aspectSpec.getSearchableFieldSpecs()) {
+          SearchableAnnotation resolved = spec.getSearchableAnnotation().resolvedForV3();
+          if (!resolved.isV3Searchable()
+              || !ENTITY_NAME.equals(resolved.indexedFieldName().orElse(null))) {
+            continue;
+          }
+          String field = entitySpec.getName() + "." + aspectSpec.getName() + "." + spec.getPath();
+          if (key) {
+            assertFalse(
+                resolved.getEntityFieldName().filter(DISPLAY_NAME::equals).isPresent(), field);
+          } else {
+            assertEquals(resolved.getEntityFieldName().orElse(null), DISPLAY_NAME, field);
+          }
+          ownNames += key ? 0 : 1;
+        }
+      }
+    }
+    assertTrue(ownNames > 0);
+  }
+
+  /** The second copy is mapped like name and is read by name, never by an unqualified query. */
+  @Test
+  public void testDisplayNameStaysOutOfTheDefaultQuery() {
+    List<EntitySpec> every = List.copyOf(REGISTRY.getEntitySpecs().values());
+
+    assertFalse(V3SearchFields.fullTextFields(every).containsKey(DISPLAY_NAME));
+    assertTrue(V3SearchFields.isFed(every, DISPLAY_NAME));
+    assertEquals(
+        V3SearchFields.analyzerSubfields(every).get(DISPLAY_NAME),
+        V3SearchFields.analyzerSubfields(every).get(ENTITY_NAME));
+  }
+
+  /** A field whose only destination is its entityFieldName is still matched through it. */
+  @Test
+  public void testEntityFieldNameAloneJoinsTheDefaultQuery() {
+    SearchableFieldSpec title = fieldSpec(FieldType.TEXT, null, false);
+    SearchableAnnotation annotation = title.getSearchableAnnotation();
+    when(annotation.getEntityFieldName()).thenReturn(Optional.of("headline"));
+    when(annotation.getV3Mappings()).thenReturn(FieldMapping.fallback(FieldType.TEXT, true));
+    EntitySpec entitySpec = mock(EntitySpec.class);
+    when(entitySpec.getSearchableFieldSpecs()).thenReturn(List.of(title));
+
+    assertTrue(V3SearchFields.fullTextFields(List.of(entitySpec)).containsKey("headline"));
   }
 
   @Test

@@ -16,6 +16,7 @@ record DataPlatformInstanceProperties includes CustomProperties, ExternalReferen
    * Display name of the Data Platform Instance
    */
   @Searchable = {
+    "entityFieldName": "display_name",
     "fieldType": "WORD_GRAM",
     "enableAutocomplete": true,
     "boostScore": 10.0,
