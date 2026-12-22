@@ -1,6 +1,20 @@
-import { Locator, Page, expect } from '@playwright/test';
+import { APIRequestContext, Locator, Page, Response, expect } from '@playwright/test';
 import { BaseSettingsPage, type PageOptions } from './base.settings.page';
 import { TOAST_MESSAGES } from './constants';
+import { waitForSeededWritesToSettle } from '../../helpers/seeder-utils';
+import { isDataHubGraphqlUrl } from '../../utils/api-mock';
+import { DEFAULT_TIMEOUT, TIMEOUTS, gmsUrl } from '../../utils/constants';
+
+// Post lists (settings table, home page) read post URNs from the search index, which trails
+// writes and can fall far behind while another suite floods it. Reload until the post shows.
+const INDEX_POLL_INTERVALS = [1000, 2000, 3000, 5000];
+// How long to wait for the consumers to index a new post, behind whatever backlog is queued.
+const INDEX_SETTLE_TIMEOUT_MS = 60_000;
+
+export type HomePagePostsPageOptions = PageOptions & {
+  /** GMS API context with auth, used to wait for a new post to be indexed. */
+  gmsRequest?: APIRequestContext;
+};
 
 export class HomePagePostsPage extends BaseSettingsPage {
   private readonly managePostsContainer: Locator;
@@ -17,9 +31,11 @@ export class HomePagePostsPage extends BaseSettingsPage {
   private readonly menuEditItem: Locator;
   private readonly menuDeleteItem: Locator;
   private readonly v2HomePageAnnouncementsTab: Locator;
+  private readonly gmsRequest?: APIRequestContext;
 
-  constructor(page: Page, options?: PageOptions) {
+  constructor(page: Page, options?: HomePagePostsPageOptions) {
     super(page, options);
+    this.gmsRequest = options?.gmsRequest;
     this.managePostsContainer = page.getByTestId('managePostsV2');
     this.createPostButton = page.getByTestId('posts-create-post-v2');
     this.postTypeAnnouncementTab = page.getByTestId('post-type-announcement');
@@ -86,10 +102,20 @@ export class HomePagePostsPage extends BaseSettingsPage {
   async submitCreate(): Promise<void> {
     await this.submitCreateButton.waitFor({ state: 'visible' });
     await this.submitCreateButton.click();
-    // Wait for the toast first (confirms API call completed)
-    // Then wait for networkidle to ensure page is fully updated
     await this.toast.expectVisibleThenHidden(TOAST_MESSAGES.CREATED_POST);
-    await this.page.waitForLoadState('networkidle');
+    await this.waitForPostIndexed();
+  }
+
+  /**
+   * Wait until the consumers have processed the new post's write, however much is queued ahead
+   * of it. The checks after this still reload until the post shows, for the index refresh.
+   */
+  private async waitForPostIndexed(): Promise<void> {
+    if (!this.gmsRequest) return;
+    const settled = await waitForSeededWritesToSettle(this.gmsRequest, gmsUrl(), {
+      timeoutMs: INDEX_SETTLE_TIMEOUT_MS,
+    });
+    this.logger?.info('post write settled', settled);
   }
 
   async submitUpdate(): Promise<void> {
@@ -116,7 +142,21 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await menuButton.click();
     await this.menuDeleteItem.waitFor({ state: 'visible' });
     await this.menuDeleteItem.click();
+    // Navigating away before the response can cancel the delete request.
+    const deleted = this.waitForMutation('deletePost');
     await this.confirmButton.click();
+    const response = await deleted;
+    expect(response.ok()).toBe(true);
+    expect((await response.json()).errors).toBeUndefined();
+  }
+
+  private waitForMutation(operationName: string): Promise<Response> {
+    return this.page.waitForResponse(
+      (response) =>
+        isDataHubGraphqlUrl(new URL(response.url())) &&
+        response.request().postDataJSON()?.operationName === operationName,
+      { timeout: TIMEOUTS.MEDIUM },
+    );
   }
 
   async navigateToAnnouncements(): Promise<void> {
@@ -135,14 +175,33 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await this.page.keyboard.press('Escape');
   }
 
-  async verifyPostVisible(title: string): Promise<void> {
-    const isOnHomePage = await this.page.evaluate(() => window.location.pathname === '/');
+  async expectPostInSettings(title: string): Promise<void> {
+    await this.retryAfterNavigating(
+      () => this.navigate(),
+      () => expect(this.getPostRow(title)).toBeVisible({ timeout: TIMEOUTS.SHORT }),
+    );
+  }
 
-    if (isOnHomePage) {
-      await expect(this.page.getByText(new RegExp(title, 'i'))).toBeVisible();
-    } else {
-      await expect(this.getPostRow(title)).toBeVisible();
-    }
+  async expectAnnouncementOnHome(title: string): Promise<void> {
+    await this.retryAfterNavigating(
+      () => this.navigateToAnnouncements(),
+      () => expect(this.page.getByText(new RegExp(title, 'i'))).toBeVisible({ timeout: TIMEOUTS.SHORT }),
+    );
+  }
+
+  async expectPinnedLinkOnHome(title: string): Promise<void> {
+    await this.retryAfterNavigating(
+      () => this.navigateToPinnedLinks(),
+      () => expect(this.page.getByText(new RegExp(title, 'i'))).toBeVisible({ timeout: TIMEOUTS.SHORT }),
+    );
+  }
+
+  /** Each navigation loads the post list again, picking up whatever the index now has. */
+  private async retryAfterNavigating(open: () => Promise<void>, assertion: () => Promise<void>): Promise<void> {
+    await expect(async () => {
+      await open();
+      await assertion();
+    }).toPass({ timeout: DEFAULT_TIMEOUT, intervals: INDEX_POLL_INTERVALS });
   }
 
   async verifyPostRemovedFromHome(title: string): Promise<void> {
