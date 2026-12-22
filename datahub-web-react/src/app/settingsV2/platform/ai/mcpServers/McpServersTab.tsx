@@ -108,11 +108,16 @@ type McpServersTabProps = {
     setShowCreateModal: (show: boolean) => void;
 };
 
+// A long connection URL would otherwise widen its column and push Scope, Enabled and Edit out of
+// the table, so the URL is capped and ellipsized (its full text is the title).
+const URL_COLUMN_MAX_WIDTH = '280px';
+
 const UrlCell = styled.div`
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
+    max-width: ${URL_COLUMN_MAX_WIDTH};
     font-family: monospace;
     font-size: 12px;
 `;
@@ -220,6 +225,7 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
         {
             title: t('platform.ai.mcpServers.columnConnectionUrl'),
             key: 'connectionUrl',
+            maxWidth: URL_COLUMN_MAX_WIDTH,
             render: (record) => (
                 <UrlCell>
                     <UrlText title={record.connectionUrl}>
@@ -247,6 +253,7 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                   {
                       title: t('platform.ai.mcpServers.columnView'),
                       key: 'view',
+                      minWidth: '160px',
                       render: (record: McpServerRow) => <McpServerScopePill server={record} />,
                   },
               ]
@@ -359,6 +366,9 @@ export const McpServersTab = ({ showCreateModal, setShowCreateModal }: McpServer
                                 data={rows}
                                 isLoading={loading}
                                 showHeader
+                                // Scrolls sideways on a narrow screen instead of clipping the Enabled
+                                // switch and Edit action off the right edge.
+                                isScrollable
                                 rowKey="id"
                             />
                         </TableSection>

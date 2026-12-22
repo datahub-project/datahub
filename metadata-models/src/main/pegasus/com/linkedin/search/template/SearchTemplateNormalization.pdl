@@ -20,6 +20,18 @@ record SearchTemplateNormalization {
   synonymCap: optional int
 
   /**
+   * Names of template word lists that add query synonyms. Each word of a named list is one
+   * equivalence line in the synonym files' format, such as {@code stg, staging}; a
+   * {@code =>} rule, a line of fewer than two distinct terms, a term with a
+   * {@code simple_query_string} operator, and a term on two lines are rejected. The lines add to the shipped synonym files for the clauses the
+   * service writes from {@code synonyms}, {@code exactSynonyms} and {@code synonymQueries}. They
+   * do not change the index analyzers, which keep the files' synonyms. Unset inherits, an empty
+   * list drops, and a non-empty list replaces. A name the merged template has no list for fails
+   * the template.
+   */
+  synonymLists: optional array[string]
+
+  /**
    * Minimum token length before a fuzzy edit is applied. Unset inherits, or 5
    * when no ancestor sets it.
    */

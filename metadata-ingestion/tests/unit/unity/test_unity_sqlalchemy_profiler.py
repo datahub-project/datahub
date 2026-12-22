@@ -38,12 +38,7 @@ def _table(
     catalog_name: str = "main",
 ) -> Table:
     catalog = Catalog(
-        id=catalog_name,
-        name=catalog_name,
-        comment=None,
-        metastore=None,
-        owner=None,
-        type=None,
+        id=catalog_name, name=catalog_name, comment=None, owner=None, type=None
     )
     schema = Schema(
         id=f"{catalog_name}.sales",

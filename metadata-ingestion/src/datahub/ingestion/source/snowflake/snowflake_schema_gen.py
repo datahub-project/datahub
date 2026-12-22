@@ -80,6 +80,7 @@ from datahub.ingestion.source.snowflake.snowflake_schema import (
 )
 from datahub.ingestion.source.snowflake.snowflake_semantic_model import (
     SnowflakeSemanticModelMapper,
+    fold_column_ref,
 )
 from datahub.ingestion.source.snowflake.snowflake_tag import SnowflakeTagExtractor
 from datahub.ingestion.source.snowflake.snowflake_tag_resolver import (
@@ -2350,37 +2351,14 @@ class SnowflakeSchemaGenerator(SnowflakeStructuredReportMixin):
             # sqlglot.expressions.Column represents a column reference in SQL
             columns = []
             for col_node in parsed.find_all(sqlglot.expressions.Column):
-                # Get the column name
-                col_name = col_node.name
-                if col_name:
-                    # Get table qualifier if present (e.g., "ORDERS" in "ORDERS.ORDER_TOTAL_METRIC")
-                    table_name = col_node.table if hasattr(col_node, "table") else None
-                    # Normalize empty string to None for consistency
-                    # Fold the qualifier the way the column below is folded:
-                    # unquoted resolves up, quoted is already the stored spelling.
-                    table_identifier = col_node.args.get("table")
-                    if table_name:
-                        table_name = (
-                            table_name
-                            if getattr(table_identifier, "quoted", False)
-                            else table_name.upper()
-                        )
-                    else:
-                        table_name = None
-
-                    # Fold the way Snowflake does rather than uppercasing blindly:
-                    # an unquoted reference folds up, a quoted one is already the
-                    # stored spelling. Uppercasing both makes "col" and "COL"
-                    # indistinguishable, so a derived column's lineage points at
-                    # whichever of the pair is found first.
-                    identifier = col_node.this
-                    if getattr(identifier, "quoted", False):
-                        resolved_name = col_name
-                    else:
-                        resolved_name = col_name.upper()
-
-                    # Store as tuple (table, column)
-                    col_ref = (table_name, resolved_name)
+                if col_node.name:
+                    # Fold the way Snowflake does rather than uppercasing blindly,
+                    # with the same helper the metric walks use. Uppercasing both
+                    # makes "col" and "COL" indistinguishable, so a derived
+                    # column's lineage points at whichever of the pair is found
+                    # first.
+                    ref = fold_column_ref(col_node)
+                    col_ref = (ref.table, ref.name)
                     if col_ref not in columns:
                         columns.append(col_ref)
 

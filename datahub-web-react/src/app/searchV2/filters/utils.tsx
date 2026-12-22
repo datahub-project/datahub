@@ -51,6 +51,7 @@ import {
     TYPE_NAMES_FILTER_NAME,
     UNIT_SEPARATOR,
 } from '@app/searchV2/utils/constants';
+import { getEnvironmentLabel } from '@app/sharedV2/customFabricType/customFabricType.utils';
 import getTypeIcon from '@app/sharedV2/icons/getTypeIcon';
 import LogicalPlatformDefaultIcon from '@app/sharedV2/logical/LogicalPlatformDefaultIcon';
 import { stripMarkdown } from '@app/sharedV2/stripMarkdown';
@@ -197,6 +198,11 @@ const SubTypeIcon = styled.span`
     color: ${(props) => props.theme.colors.icon};
 `;
 
+// The label the Type filter shows for a subtype, e.g. "Databases" for "Database".
+export function getSubTypeLabel(subType: string): string | undefined {
+    return capitalizeFirstLetterOnly(i18next.t('search:filters.pluralizedTypeLabel', { type: subType }));
+}
+
 function getEntitySubtypeFilterIconAndLabel(filterValue: string, entityRegistry: EntityRegistry, size?: number) {
     let icon: React.ReactNode;
     let label: string | undefined;
@@ -204,7 +210,7 @@ function getEntitySubtypeFilterIconAndLabel(filterValue: string, entityRegistry:
     // If this includes a delimiter, it is a subType
     if (filterValue.includes(FILTER_DELIMITER)) {
         const [type, subType] = filterValue.split(FILTER_DELIMITER);
-        label = capitalizeFirstLetterOnly(i18next.t('search:filters.pluralizedTypeLabel', { type: subType }));
+        label = getSubTypeLabel(subType);
         icon = <SubTypeIcon>{getTypeIcon(entityRegistry, type as EntityType, subType, false, size || 12)}</SubTypeIcon>;
     } else {
         icon = entityRegistry.getIcon(filterValue as EntityType, size || 12, IconStyleType.ACCENT);
@@ -231,6 +237,8 @@ function getFilterWithEntityIconAndLabel(
         );
         icon = newIcon;
         label = newLabel;
+    } else if (filterEntity.type === EntityType.CustomFabricType) {
+        label = getEnvironmentLabel(filterValue, filterEntity);
     } else if (entityRegistry.hasEntity(filterEntity.type)) {
         icon = entityRegistry.getIcon(filterEntity.type, size || 12, IconStyleType.ACCENT);
         label = entityRegistry.getDisplayName(filterEntity.type, filterEntity);
@@ -265,7 +273,7 @@ export function getFilterIconAndLabel(
         label = newLabel;
     } else if (filterField === TYPE_NAMES_FILTER_NAME) {
         icon = getSubTypeIcon(filterValue);
-        label = capitalizeFirstLetterOnly(i18next.t('search:filters.pluralizedTypeLabel', { type: filterValue }));
+        label = getSubTypeLabel(filterValue);
     } else if (filterField === PLATFORM_FILTER_NAME) {
         const logoUrl = (filterEntity as DataPlatform)?.properties?.logoUrl;
         if (logoUrl) {

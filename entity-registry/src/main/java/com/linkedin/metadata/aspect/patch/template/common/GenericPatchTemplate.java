@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.template.ArrayMergingTemplate;
+import com.linkedin.metadata.aspect.patch.template.TemplateUtil;
+import jakarta.json.JsonPatch;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +52,19 @@ public class GenericPatchTemplate<T extends RecordTemplate> implements ArrayMerg
           transformedMapToArray(transformedNode, composite.getKey(), composite.getValue());
     }
     return transformedNode;
+  }
+
+  /**
+   * Without a template that knows the aspect's arrays, a missing parent is created from the schema,
+   * so the first {@code add /items/-} on an aspect without {@code items} appends to a new array.
+   */
+  @Override
+  public JsonNode populateParents(JsonNode transformed, JsonPatch jsonPatch) {
+    return TemplateUtil.populateTopLevelKeys(
+        transformed,
+        jsonPatch,
+        templateDefault.schema(),
+        genericJsonPatch.getArrayPrimaryKeys().keySet());
   }
 
   public T applyPatch(RecordTemplate recordTemplate) throws IOException {

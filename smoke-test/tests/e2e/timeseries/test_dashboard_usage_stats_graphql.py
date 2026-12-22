@@ -18,13 +18,12 @@ the batch path) end-to-end.
 import logging
 import time
 from typing import Any, Dict, List, Tuple
-from urllib.parse import quote
 
 import pytest
 import requests as _requests
 
+from tests.e2e.timeseries.batch_ingest import encode_urn, post_batch
 from tests.e2e.utils import execute_graphql, with_test_retry
-from utilities.consistency_utils import wait_for_writes_to_sync
 
 logger = logging.getLogger(__name__)
 
@@ -91,28 +90,12 @@ _DASHBOARD_FIXTURES: List[Dict[str, Any]] = [
 ]
 
 
-def _encode(urn: str) -> str:
-    return quote(urn, safe="")
-
-
-def _batch_post(gms_url: str, token: str, items: List[Tuple[str, Dict]]) -> None:
-    """Fire all POSTs in one burst, incurring a single Kafka lag wait for the batch."""
-    auth_header = {"Authorization": f"Bearer {token}"}
-    params = {"createIfNotExists": "false", "async": "false"}
-    for url, payload in items:
-        resp = _requests.post(url, params=params, json=payload, headers=auth_header)
-        assert resp.status_code in (200, 201, 202), (
-            f"Ingest failed {url}: {resp.status_code} {resp.text}"
-        )
-    wait_for_writes_to_sync()
-
-
 def _day_payload(
     urn: str, day_offset: int, views: int, executions: int, users: List[str]
 ) -> Tuple[str, Dict]:
     # One record per (dashboard, day) with the whole day's userCounts array — a single record per
     # day keeps the per-day SUM unambiguous and avoids same-day timeseries doc-id collisions.
-    url = f"{{GMS_URL}}/openapi/v3/entity/dashboard/{_encode(urn)}/dashboardUsageStatistics"
+    url = f"{{GMS_URL}}/openapi/v3/entity/dashboard/{encode_urn(urn)}/dashboardUsageStatistics"
     payload = {
         "value": {
             "timestampMillis": _day_ts(day_offset),
@@ -155,7 +138,7 @@ def ingest_cleanup_data(auth_session: Any):
     token = auth_session.gms_token()
     items = _build_ingest_batch(gms_url)
     logger.info("Batch-ingesting %d dashboardUsageStatistics records", len(items))
-    _batch_post(gms_url, token, items)
+    post_batch(gms_url, token, items)
     logger.info("Batch ingest complete, waiting for indexing to settle")
     time.sleep(3)
     yield
@@ -164,7 +147,7 @@ def ingest_cleanup_data(auth_session: Any):
     auth_header = {"Authorization": f"Bearer {token}"}
     for urn in _DASHBOARD_URNS:
         _requests.delete(
-            f"{gms_url}/openapi/v3/entity/dashboard/{_encode(urn)}",
+            f"{gms_url}/openapi/v3/entity/dashboard/{encode_urn(urn)}",
             headers=auth_header,
         )
 

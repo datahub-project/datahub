@@ -497,14 +497,24 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
     }
 
     // Omit arrayPrimaryKeys so PatchItemImpl applies via the registered DataProductsTemplate.
-    return PatchItemImpl.builder()
-        .urn(assetUrn)
-        .entitySpec(entitySpec)
-        .aspectName(DATA_PRODUCTS_ASPECT_NAME)
-        .aspectSpec(entitySpec.getAspectSpec(DATA_PRODUCTS_ASPECT_NAME))
-        .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
-        .auditStamp(source.getAuditStamp())
-        .systemMetadata(source.getSystemMetadata())
-        .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    final PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .urn(assetUrn)
+            .entitySpec(entitySpec)
+            .aspectName(DATA_PRODUCTS_ASPECT_NAME)
+            .aspectSpec(entitySpec.getAspectSpec(DATA_PRODUCTS_ASPECT_NAME))
+            .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
+            .auditStamp(source.getAuditStamp())
+            .systemMetadata(source.getSystemMetadata())
+            .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    if (operation != PatchOperationType.REMOVE) {
+      return patchItem;
+    }
+
+    // The REMOVE is applied asynchronously and the asset may be hard-deleted by then (a hard delete
+    // leaves it in the product's asset list). Without this header the patch would be applied to
+    // the aspect's default and re-create the asset with a new key aspect.
+    return PatchItemImpl.withIfEntityExists(
+        patchItem, retrieverContext.getAspectRetriever().getEntityRegistry());
   }
 }

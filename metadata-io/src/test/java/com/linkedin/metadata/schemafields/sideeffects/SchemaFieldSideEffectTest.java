@@ -29,6 +29,7 @@ import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
+import com.linkedin.data.DataMap;
 import com.linkedin.domain.Domains;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -605,6 +606,62 @@ public class SchemaFieldSideEffectTest {
                       .build(mockAspectRetriever)));
         }
       }
+    }
+  }
+
+  @Test
+  public void schemaMetadataRemovedFieldWhenThePreviousValueHoldsAnUnknownUnionMember() {
+    // After a rollback, post-commit side effects get a previous value a newer version wrote,
+    // unvalidated: it can hold union members this version doesn't know. The removed field must
+    // still be marked removed.
+    SchemaFieldSideEffect test = new SchemaFieldSideEffect();
+    test.setConfig(TEST_PLUGIN_CONFIG);
+    ChangeItemImpl schemaMetadataChangeItem =
+        ChangeItemImpl.builder()
+            .urn(TEST_URN)
+            .aspectName(SCHEMA_METADATA_ASPECT_NAME)
+            .changeType(ChangeType.UPSERT)
+            .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                TEST_REGISTRY
+                    .getEntitySpec(DATASET_ENTITY_NAME)
+                    .getAspectSpec(SCHEMA_METADATA_ASPECT_NAME))
+            .recordTemplate(getTestSchemaMetadataWithRemovedField())
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(mockAspectRetriever);
+    Urn removedField =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD),user_name)");
+
+    for (String unknownMemberAt : List.of("kept field", "removed field", "platformSchema")) {
+      SchemaMetadata previous = getTestSchemaMetadata();
+      DataMap unknownMember =
+          new DataMap(Map.of("com.linkedin.schema.TypeFromNewerBuild", new DataMap()));
+      switch (unknownMemberAt) {
+        case "kept field" ->
+            previous.getFields().get(0).getType().data().put("type", unknownMember);
+        case "removed field" ->
+            previous.getFields().get(1).getType().data().put("type", unknownMember);
+        default -> previous.data().put("platformSchema", unknownMember);
+      }
+      MCLItem item =
+          MCLItemImpl.builder()
+              .build(schemaMetadataChangeItem, null, null, retrieverContext.getAspectRetriever())
+              .withPreviousRecordTemplate(previous);
+
+      List<MCPItem> testOutput =
+          test.postMCPSideEffect(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
+              .toList();
+
+      assertTrue(
+          testOutput.stream()
+              .anyMatch(
+                  out ->
+                      out.getUrn().equals(removedField)
+                          && STATUS_ASPECT_NAME.equals(out.getAspectName())
+                          && new Status().setRemoved(true).equals(out.getRecordTemplate())),
+          "Removed field not marked removed with an unknown union member in the "
+              + unknownMemberAt);
     }
   }
 
