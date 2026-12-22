@@ -224,7 +224,7 @@ def _resource_link_target(table: Mapping[str, Any]) -> Optional[Dict]:
     return table.get("TargetTable") or None
 
 
-def _is_resource_link(table: Mapping[str, Any]) -> bool:
+def is_resource_link(table: Mapping[str, Any]) -> bool:
     return _resource_link_target(table) is not None
 
 
@@ -2396,7 +2396,7 @@ class GlueSource(StatefulIngestionSourceBase):
             # Database-level filtering in get_all_databases() does not catch these,
             # since they live inside non-resource-link databases.
             if not table_link_verdict(
-                self.source_config, is_resource_link=_is_resource_link(table)
+                self.source_config, is_resource_link=is_resource_link(table)
             ).included:
                 logger.debug(
                     f"Skipping resource link table {database_name}.{table.get('Name')} "
@@ -2414,7 +2414,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 owner_database_name = target_database.get("DatabaseName") or table.get(
                     "DatabaseName"
                 )
-                if not _is_resource_link(table):
+                if not is_resource_link(table):
                     table["TargetTable"] = {
                         "CatalogId": owner_catalog_id,
                         "DatabaseName": owner_database_name,
@@ -2963,7 +2963,7 @@ class GlueSource(StatefulIngestionSourceBase):
         type_names: List[str] = [
             DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE
         ]
-        if _is_resource_link(table):
+        if is_resource_link(table):
             # Appended so the UI keeps showing Table/View as the entity's type; the "Shared copy"
             # badge already marks the link, and this subtype makes it filterable in search.
             type_names.append(DatasetSubTypes.SHARED_COPY)

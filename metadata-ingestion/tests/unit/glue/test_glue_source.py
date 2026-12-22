@@ -43,9 +43,9 @@ from datahub.ingestion.source.aws.glue import (
     GlueSource,
     GlueSourceConfig,
     TargetPlatformConfig,
-    _is_resource_link,
     _redact_secret_fields_in_dataflow_script,
     _sanitize_jdbc_url,
+    is_resource_link,
     simplify_glue_field_path,
 )
 from datahub.ingestion.source.aws.s3_util import make_s3_urn_for_lineage
@@ -529,7 +529,7 @@ def test_is_resource_link_requires_a_non_empty_target(
 ) -> None:
     # The Shared Copy subtype, the shared_copy_origin_* properties and owner lineage all key on
     # this, so a null or empty TargetTable can't get the subtype without the badge.
-    assert _is_resource_link(table) is expected
+    assert is_resource_link(table) is expected
 
 
 def test_database_resource_link_without_owner_catalog_reports_missing_target() -> None:

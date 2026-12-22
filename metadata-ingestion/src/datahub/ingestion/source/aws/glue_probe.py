@@ -46,8 +46,8 @@ from datahub.ingestion.source.aws.glue import (
     GlueSource,
     GlueSourceConfig,
     GlueSourceReport,
-    _is_resource_link,
     glue_catalog_kwargs,
+    is_resource_link,
 )
 from datahub.ingestion.source.aws.glue_selection import (
     CATALOG_ID_FACT,
@@ -223,7 +223,7 @@ def _table_record(
         CATALOG_ID_FACT: table.get("CatalogId") or "",
         # As get_tables_from_database tests it: a missing, null or empty
         # TargetTable is not a link.
-        RESOURCE_LINK_FACT: _is_resource_link(table),
+        RESOURCE_LINK_FACT: is_resource_link(table),
         "column_count": len(descriptor.get("Columns") or [])
         + len(table.get("PartitionKeys") or []),
         # The database's facts, carried on each table: `probe filter` judges a
@@ -519,7 +519,7 @@ class GlueMetadataProbe(ProbeProviderBase):
                 f"tables --database {database}` lists them"
             )
         qualified = f"{database}.{table}"
-        is_link = _is_resource_link(found)
+        is_link = is_resource_link(found)
         if is_link:
             self._warn(
                 f"'{qualified}' is a Lake Formation resource link and has no "
