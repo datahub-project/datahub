@@ -137,8 +137,6 @@ if TYPE_CHECKING:
 logger: logging.Logger = logging.getLogger(__name__)
 
 
-# category=None marks it for type checkers only; __init__ warns once per process, pointing at
-# the caller.
 @deprecated(
     (
         "SqlWorkUnit is deprecated and will be removed no earlier than June 2027. "

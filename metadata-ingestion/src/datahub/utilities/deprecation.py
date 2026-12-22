@@ -86,7 +86,7 @@ def warn_deprecated(message: str) -> None:
 
 
 # For warnings raised once per record: Python's per-location dedupe resets whenever the warnings
-# filters change, which datahub ingest does, so without this a source warns for every record.
+# filters change, for example on every subprocess start.
 @functools.lru_cache(maxsize=None)
 def warn_deprecated_once(message: str) -> None:
     warn_deprecated(message)

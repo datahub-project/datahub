@@ -9,6 +9,7 @@ import json
 import logging
 import pathlib
 import pickle
+import sys
 import threading
 import types
 import warnings
@@ -921,6 +922,9 @@ def test_warning_from_custom_models_package_points_at_the_caller(
     assert [w.filename for w in caught] == [__file__]
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows cannot delete the working directory"
+)
 def test_building_an_mce_works_when_the_working_directory_is_gone(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
