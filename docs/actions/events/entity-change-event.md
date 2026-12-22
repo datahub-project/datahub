@@ -237,9 +237,7 @@ This event is emitted when a Structured Property has been added to an entity on 
   "modifier": "urn:li:structuredProperty:prop1",
   "parameters": {
     "propertyUrn": "urn:li:structuredProperty:prop1",
-    "propertyValues": "[\"value1\"]",
-    "sourceDetails": "{}",
-    "allAttributedValues": "[{\"source\":null,\"value\":\"value1\",\"operation\":\"ADD\"}]"
+    "propertyValues": "[\"value1\"]"
   },
   "version": 0,
   "auditStamp": {
@@ -274,22 +272,6 @@ This event is emitted when a Structured Property has been removed from an entity
 
 This event is emitted when a Structured Property's values have been modified on an entity in DataHub.
 
-Each attribution source (a person in the UI, an automation, an ingestion source) can hold its own
-values for a property, including values that are stored but not applied. The event fires when the
-applied values change, and also when only a stored value that is not applied changes; then
-`propertyValues` is unchanged.
-
-- `propertyValues`: the applied values.
-- `allAttributedValues`: one object per value each source holds, with its `source` (`null` for a
-  value set without one), its `value`, and its `sourceDetails` when it has any. The values this
-  change added or removed also carry an `operation` of `ADD` or `REMOVE`; a removed value is listed
-  with the source that held it.
-- `sourceDetails`: the source details of the source that changed, and empty when several sources
-  changed at once.
-
-The Add and Remove events carry the same parameters; in a Remove event, `propertyValues` holds the
-values that applied before the property was removed.
-
 #### Sample Event
 
 ```json
@@ -301,9 +283,52 @@ values that applied before the property was removed.
   "modifier": "urn:li:structuredProperty:prop1",
   "parameters": {
     "propertyUrn": "urn:li:structuredProperty:prop1",
-    "propertyValues": "[\"value1\"]",
+    "propertyValues": "[\"value1\",\"value2\"]"
+  },
+  "version": 0,
+  "auditStamp": {
+    "actor": "urn:li:corpuser:jdoe",
+    "time": 1649953100653
+  }
+}
+```
+
+### Structured Property By Source Event
+
+Each attribution source (an automation, an ingestion source, or a person in the UI, who has no
+source) can hold its own values for a Structured Property. An entity shows one set of values, and the
+others are stored behind it. The Structured Property events above are emitted only when the values
+that show change. This event is emitted when the values of one source change, whether they show or
+not, once for each property and source:
+
+- `ADD`: the source had no values for the property and now has some.
+- `MODIFY`: the source's values or source details changed. Writing the same values again is not a change.
+- `REMOVE`: the source no longer has values for the property.
+
+The parameters describe that source only:
+
+- `propertyValues`: the source's values after the change, or, for `REMOVE`, the ones it had.
+- `attributionSource`: the source. Left out for values set without one, such as in the UI.
+- `sourceDetails`: the source details stored with the values. If they differ between values, those of the
+  value written last.
+
+For example, a person sets "Retention" to "30 days", then an automation sets "90 days". The entity
+still shows "30 days", so only this event is emitted for the automation's write.
+
+#### Sample Event
+
+```json
+{
+  "entityUrn": "urn:li:dataset:abc",
+  "entityType": "dataset",
+  "category": "STRUCTURED_PROPERTY_BY_SOURCE",
+  "operation": "ADD",
+  "modifier": "urn:li:structuredProperty:retention",
+  "parameters": {
+    "propertyUrn": "urn:li:structuredProperty:retention",
+    "propertyValues": "[\"90 days\"]",
     "sourceDetails": "{}",
-    "allAttributedValues": "[{\"source\":null,\"value\":\"value1\"},{\"source\":\"urn:li:dataHubAction:my_action\",\"value\":\"value2\",\"operation\":\"ADD\"}]"
+    "attributionSource": "urn:li:dataHubAction:my_action"
   },
   "version": 0,
   "auditStamp": {

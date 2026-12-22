@@ -6,32 +6,24 @@ import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.EntityAspect;
-import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.timeline.data.ChangeCategory;
 import com.linkedin.metadata.timeline.data.ChangeEvent;
 import com.linkedin.metadata.timeline.data.ChangeOperation;
 import com.linkedin.metadata.timeline.data.ChangeTransaction;
 import com.linkedin.metadata.timeline.data.SemanticChangeType;
 import com.linkedin.metadata.timeline.data.entity.StructuredPropertyAssignmentChangeEvent;
-import com.linkedin.metadata.timeline.data.entity.StructuredPropertyAssignmentChangeEvent.AttributedValueChange;
-import com.linkedin.structured.AttributedPropertyValue;
-import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
-import com.linkedin.util.Pair;
 import jakarta.json.JsonPatch;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 
 public class StructuredPropertyChangeEventGenerator
     extends EntityChangeEventGenerator<StructuredProperties> {
@@ -120,8 +112,6 @@ public class StructuredPropertyChangeEventGenerator
     for (Urn propertyUrn : allPropertyUrns) {
       StructuredPropertyValueAssignment baseAssignment = baseAssignments.get(propertyUrn);
       StructuredPropertyValueAssignment targetAssignment = targetAssignments.get(propertyUrn);
-      List<AttributedValueChange> attributedValueChanges =
-          attributedValueChanges(baseAssignment, targetAssignment);
 
       if (baseAssignment == null) {
         changeEvents.add(
@@ -129,7 +119,6 @@ public class StructuredPropertyChangeEventGenerator
                 ChangeOperation.ADD,
                 STRUCTURED_PROPERTY_ADDED_FORMAT,
                 targetAssignment,
-                attributedValueChanges,
                 entityUrn,
                 auditStamp));
       } else if (targetAssignment == null) {
@@ -138,18 +127,15 @@ public class StructuredPropertyChangeEventGenerator
                 ChangeOperation.REMOVE,
                 STRUCTURED_PROPERTY_REMOVED_FORMAT,
                 baseAssignment,
-                attributedValueChanges,
                 entityUrn,
                 auditStamp));
       } else if (!new HashSet<>(baseAssignment.getValues())
-              .equals(new HashSet<>(targetAssignment.getValues()))
-          || attributedValueChanges.stream().anyMatch(change -> change.operation() != null)) {
+          .equals(new HashSet<>(targetAssignment.getValues()))) {
         changeEvents.add(
             buildChangeEvent(
                 ChangeOperation.MODIFY,
                 STRUCTURED_PROPERTY_CHANGED_FORMAT,
                 targetAssignment,
-                attributedValueChanges,
                 entityUrn,
                 auditStamp));
       }
@@ -169,51 +155,10 @@ public class StructuredPropertyChangeEventGenerator
     return map;
   }
 
-  /**
-   * Every value each attribution source assigns to the property after the change, the ones the
-   * change added marked ADD, followed by the ones it removed, marked REMOVE.
-   */
-  private static List<AttributedValueChange> attributedValueChanges(
-      @Nullable StructuredPropertyValueAssignment base,
-      @Nullable StructuredPropertyValueAssignment target) {
-    Map<Pair<Optional<Urn>, PrimitivePropertyValue>, AttributedPropertyValue> baseItems =
-        byKey(base);
-    Map<Pair<Optional<Urn>, PrimitivePropertyValue>, AttributedPropertyValue> targetItems =
-        byKey(target);
-
-    List<AttributedValueChange> changes = new ArrayList<>();
-    targetItems.forEach(
-        (key, item) ->
-            changes.add(
-                new AttributedValueChange(
-                    item, baseItems.containsKey(key) ? null : ChangeOperation.ADD)));
-    baseItems.forEach(
-        (key, item) -> {
-          if (!targetItems.containsKey(key)) {
-            changes.add(new AttributedValueChange(item, ChangeOperation.REMOVE));
-          }
-        });
-    return changes;
-  }
-
-  private static Map<Pair<Optional<Urn>, PrimitivePropertyValue>, AttributedPropertyValue> byKey(
-      @Nullable StructuredPropertyValueAssignment assignment) {
-    Map<Pair<Optional<Urn>, PrimitivePropertyValue>, AttributedPropertyValue> byKey =
-        new LinkedHashMap<>();
-    for (AttributedPropertyValue item :
-        StructuredPropertyUtils.getAllAttributedValues(assignment)) {
-      byKey.putIfAbsent(
-          Pair.of(Optional.ofNullable(StructuredPropertyUtils.getSource(item)), item.getValue()),
-          item);
-    }
-    return byKey;
-  }
-
   private static ChangeEvent buildChangeEvent(
       final ChangeOperation operation,
       final String descriptionFormat,
       final StructuredPropertyValueAssignment assignment,
-      final List<AttributedValueChange> attributedValueChanges,
       final String entityUrn,
       final AuditStamp auditStamp) {
     return StructuredPropertyAssignmentChangeEvent
@@ -226,9 +171,7 @@ public class StructuredPropertyChangeEventGenerator
         .description(
             String.format(descriptionFormat, assignment.getPropertyUrn().getId(), entityUrn))
         .auditStamp(auditStamp)
-        .propertyUrn(assignment.getPropertyUrn())
-        .propertyValues(assignment.getValues())
-        .attributedValueChanges(attributedValueChanges)
+        .structuredPropertyValueAssignment(assignment)
         .build();
   }
 }
