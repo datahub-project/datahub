@@ -8,7 +8,7 @@ import requests
 import yaml
 
 from datahub.configuration.config_loader import EnvResolver
-from datahub.ingestion.run.pipeline import Pipeline, PipelineInitError
+from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.sql_queries import (
     SqlQueriesSource,
     SqlQueriesSourceReport,
@@ -139,7 +139,7 @@ def _run_recipe(
 
 # --- SchemaResolver lookup v2 --------------------------------------------------------
 # Each test adds its own expectations to the running MockServer: what GMS stores
-# for the casing search, the batch get and the dataset aliases backfill marker.
+# for the casing search and the batch get, and the version /config reports.
 
 _SEARCH_REQUEST = {
     "method": "POST",
@@ -147,7 +147,6 @@ _SEARCH_REQUEST = {
     "body": {"type": "STRING", "string": "lowercasedUrn", "subString": True},
 }
 _BATCH_GET_REQUEST = {"method": "POST", "path": "/openapi/v3/entity/dataset/batchGet"}
-_MARKER_REQUEST = {"method": "GET", "path": "/aspects/.*dataset-aliases-v1.*"}
 
 
 def _v2_urn(name: str) -> str:
@@ -228,29 +227,10 @@ def _v2_search_results(names: List[str]) -> Dict[str, Any]:
     }
 
 
-def _v2_marker_response(marker: str) -> Dict[str, Any]:
-    if marker == "unreadable":
-        return {"statusCode": 500, "body": "boom"}
-    if marker == "absent":
-        return {"statusCode": 404}
-    state = {"succeeded": "SUCCEEDED", "in_progress": "IN_PROGRESS"}[marker]
-    return _v2_json(
-        {
-            "aspect": {
-                "com.linkedin.upgrade.DataHubUpgradeResult": {
-                    "timestampMs": 0,
-                    "state": state,
-                }
-            }
-        }
-    )
-
-
 @dataclass
 class _GmsCalls:
     batch_gets: int
     searches: int
-    marker_reads: int
 
 
 class _MockGms:
@@ -263,7 +243,7 @@ class _MockGms:
         response.raise_for_status()
         return response
 
-    def store(self, marker: str) -> None:
+    def store(self, gms_version: str) -> None:
         key_searches = [
             {
                 "id": f"v2-search-{key}",
@@ -306,10 +286,16 @@ class _MockGms:
                 ),
             },
             {
-                "id": "v2-marker",
+                "id": "v2-config",
                 "priority": 10,
-                "httpRequest": _MARKER_REQUEST,
-                "httpResponse": _v2_marker_response(marker),
+                "httpRequest": {"method": "GET", "path": "/config"},
+                "httpResponse": _v2_json(
+                    {
+                        "noCode": "true",
+                        "statefulIngestionCapable": True,
+                        "versions": {"acryldata/datahub": {"version": gms_version}},
+                    }
+                ),
             },
         ]
         self._put("expectation", expectations)
@@ -328,7 +314,6 @@ class _MockGms:
         return _GmsCalls(
             batch_gets=self._count(_BATCH_GET_REQUEST),
             searches=self._count(_SEARCH_REQUEST),
-            marker_reads=self._count(_MARKER_REQUEST),
         )
 
 
@@ -353,14 +338,16 @@ _V1_GOLDEN = "golden/schema-resolver-lookup-v2-off.json"
 _V2_GOLDEN = "golden/schema-resolver-lookup-v2-on.json"
 
 
+_GMS_WITH_ALIASES = "v1.8.0"
+
+
 @pytest.mark.parametrize(
-    "mode, marker, golden_file, version",
+    "mode, gms_version, golden_file, version",
     [
-        ("false", "succeeded", _V1_GOLDEN, "v1"),
-        ("true", "succeeded", _V2_GOLDEN, "v2"),
-        # A 404 marker reads as absent; the unit tests cover the other states.
-        ("true", "absent", _V1_GOLDEN, "v1"),
-        ("shadow", "succeeded", _V1_GOLDEN, "shadow"),
+        ("false", _GMS_WITH_ALIASES, _V1_GOLDEN, "v1"),
+        ("true", _GMS_WITH_ALIASES, _V2_GOLDEN, "v2"),
+        ("true", "v1.7.0", _V1_GOLDEN, "v1"),
+        ("shadow", _GMS_WITH_ALIASES, _V1_GOLDEN, "shadow"),
     ],
 )
 def test_schema_resolver_lookup_v2_lineage(
@@ -368,41 +355,17 @@ def test_schema_resolver_lookup_v2_lineage(
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,
     mode: str,
-    marker: str,
+    gms_version: str,
     golden_file: str,
     version: str,
 ) -> None:
-    """The marker decides v1 or v2 when the flag is on; shadow emits v1's lineage."""
-    mock_gms.store(marker)
+    """The GMS version decides v1 or v2 when the flag is on; shadow emits v1's lineage."""
+    mock_gms.store(gms_version)
     pipeline = _run_v2_recipe(pytestconfig, monkeypatch, mode, golden_file)
-    # The pipeline and the source share one graph, so the marker is read once.
-    assert mock_gms.calls().marker_reads == (0 if mode == "false" else 1)
     report = pipeline.source.get_report()
     assert isinstance(report, SqlQueriesSourceReport)
     assert report.schema_resolver_report is not None
     assert report.schema_resolver_report.lookup_version == version
-
-
-def test_schema_resolver_lookup_v2_unreadable_marker_fails_the_run(
-    pytestconfig: pytest.Config,
-    monkeypatch: pytest.MonkeyPatch,
-    mock_gms: _MockGms,
-) -> None:
-    mock_gms.store("unreadable")
-    with pytest.raises(PipelineInitError) as error:
-        _run_v2_recipe(pytestconfig, monkeypatch, "true", golden_file=None)
-    assert "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2" in repr(error.value.__cause__)
-    assert mock_gms.calls().searches == 0
-
-
-def test_schema_resolver_lookup_v2_unreadable_marker_in_shadow_runs_v1(
-    pytestconfig: pytest.Config,
-    monkeypatch: pytest.MonkeyPatch,
-    mock_gms: _MockGms,
-) -> None:
-    mock_gms.store("unreadable")
-    _run_v2_recipe(pytestconfig, monkeypatch, "shadow", _V1_GOLDEN)
-    assert mock_gms.calls().searches == 0
 
 
 def test_schema_resolver_lookup_v2_shadow_gms_calls(
@@ -410,20 +373,18 @@ def test_schema_resolver_lookup_v2_shadow_gms_calls(
     monkeypatch: pytest.MonkeyPatch,
     mock_gms: _MockGms,
 ) -> None:
-    """Shadow adds one search per key and one marker read to v1's calls."""
-    mock_gms.store("succeeded")
+    """Shadow adds one search per key to v1's calls."""
+    mock_gms.store(_GMS_WITH_ALIASES)
     _run_v2_recipe(pytestconfig, monkeypatch, "false", golden_file=None)
     off = mock_gms.calls()
 
-    mock_gms.store("succeeded")
+    mock_gms.store(_GMS_WITH_ALIASES)
     pipeline = _run_v2_recipe(pytestconfig, monkeypatch, "shadow", golden_file=None)
     shadow = mock_gms.calls()
 
-    assert off == _GmsCalls(batch_gets=off.batch_gets, searches=0, marker_reads=0)
+    assert off == _GmsCalls(batch_gets=off.batch_gets, searches=0)
     assert off.batch_gets > 0
-    assert shadow == _GmsCalls(
-        batch_gets=off.batch_gets, searches=len(_V2_KEYS), marker_reads=1
-    )
+    assert shadow == _GmsCalls(batch_gets=off.batch_gets, searches=len(_V2_KEYS))
     assert isinstance(pipeline.source, SqlQueriesSource)
     report = pipeline.source.report.schema_resolver_report
     assert report is not None

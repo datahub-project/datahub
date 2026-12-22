@@ -1,12 +1,7 @@
 import functools
 import logging
-import weakref
 from typing import TYPE_CHECKING, List, Optional, Type
 
-from avro.errors import AvroException
-from requests import HTTPError
-
-from datahub.configuration.common import GraphError
 from datahub.configuration.env_vars import (
     LookupVersion,
     get_configured_lookup_version,
@@ -14,12 +9,11 @@ from datahub.configuration.env_vars import (
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
 from datahub.sql_parsing.schema_resolver import (
-    GMS_LOOKUP_ERRORS,
     SchemaResolver,
     SchemaResolverReport,
 )
 from datahub.utilities.perf_timer import PerfTimer
-from datahub.utilities.urn_aliases.resolver import dataset_aliases_backfilled
+from datahub.utilities.server_config_util import ServiceFeature
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -27,69 +21,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Weak keys, so a closed graph is not kept alive.
-_lookup_versions: "weakref.WeakKeyDictionary[DataHubGraph, LookupVersion]" = (
-    weakref.WeakKeyDictionary()
-)
-
-_MARKER_READ_ERRORS = (*GMS_LOOKUP_ERRORS, AvroException)
-
-
 def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
-    """The configured version, or v1 while the aliases backfill on `graph` has not succeeded.
+    """The configured version, or v1 when `graph`'s GMS predates dataset aliases.
 
-    Without a graph nothing is searched, so the backfill does not apply. An unreadable
-    marker raises under v2 and runs v1 under shadow; a token refused it (403) runs v1.
-    Decided once per graph: a graph kept for a process's lifetime, such as
-    `get_default_graph()`, keeps its first answer."""
-    if graph is None:
-        return get_configured_lookup_version()
-    if graph not in _lookup_versions:
-        _lookup_versions[graph] = _decide_lookup_version(graph)
-    return _lookup_versions[graph]
-
-
-def _decide_lookup_version(graph: "DataHubGraph") -> LookupVersion:
+    Without a graph nothing is searched, so the GMS version does not apply."""
     configured_version = get_configured_lookup_version()
-    if configured_version == "v1":
+    if graph is None or configured_version == "v1":
         return configured_version
+    server_config = graph.server_config
     try:
-        backfilled = dataset_aliases_backfilled(graph)
-    except _MARKER_READ_ERRORS as e:
-        # Ingestion needs no system privilege, so a token refused the marker is
-        # treated like an unfinished backfill rather than failing the run.
-        if (
-            isinstance(e, HTTPError)
-            and e.response is not None
-            and e.response.status_code == 403
-        ):
-            logger.warning(
-                "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but this token may not read "
-                "urn:li:dataHubUpgrade:dataset-aliases-v1 (403; reading it needs the "
-                "Manage System Operations privilege). Running SchemaResolver lookup v1."
-            )
-            return "v1"
-        if configured_version == "shadow":
-            logger.warning(
-                "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is shadow, but the dataset aliases "
-                f"backfill marker could not be read from DataHub ({e}). Running v1 "
-                "alone: this run has no v2 comparison.",
-                exc_info=True,
-            )
-            return "v1"
-        raise GraphError(
-            "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset aliases backfill "
-            f"marker could not be read from DataHub: {e}. Check that DataHub is "
-            "reachable and the token can read urn:li:dataHubUpgrade:dataset-aliases-v1, "
-            "or unset DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 to run v1."
-        ) from e
-    if not backfilled:
-        logger.warning(
-            "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but the dataset-aliases-v1 backfill "
-            "has not succeeded on this DataHub. Running SchemaResolver lookup v1."
-        )
-        return "v1"
-    return configured_version
+        has_aliases = server_config.supports_feature(ServiceFeature.DATASET_ALIASES)
+    except ValueError:
+        # A version that does not parse, such as a git-sha tag, cannot show aliases.
+        has_aliases = False
+    if has_aliases:
+        return configured_version
+    _warn_gms_without_dataset_aliases(server_config.service_version)
+    return "v1"
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_gms_without_dataset_aliases(gms_version: Optional[str]) -> None:
+    logger.warning(
+        "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but DataHub reports version %s, not "
+        "1.8.0 or later (DataHub Cloud 2.2.0), the first with dataset aliases. Running "
+        "SchemaResolver lookup v1.",
+        gms_version,
+    )
 
 
 def make_schema_resolver(
