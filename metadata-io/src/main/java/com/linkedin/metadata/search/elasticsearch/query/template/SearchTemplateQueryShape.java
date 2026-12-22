@@ -3,6 +3,7 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryIntent;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryUnderstanding;
+import com.linkedin.metadata.search.utils.ESUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -22,6 +23,12 @@ public final class SearchTemplateQueryShape {
       Pattern.compile("^urn:li:[a-z][a-z0-9]*[:()].*", Pattern.CASE_INSENSITIVE);
   private static final Pattern LONG_DIGITS = Pattern.compile("\\d{6,}");
   private static final Pattern DELIMITER = Pattern.compile("[_\\-./:]+");
+
+  /**
+   * Whatever stands between two words: a run of characters that are not letters, digits or
+   * combining marks. An underscore is one, although the text analyzers keep it inside a token.
+   */
+  private static final Pattern WORD_SEPARATOR = Pattern.compile("[^\\p{L}\\p{N}\\p{M}]+");
 
   private static final List<String> SPACELESS_DOTTED_KEYS =
       List.of(
@@ -76,6 +83,21 @@ public final class SearchTemplateQueryShape {
   /** Last non-empty dot segment. Set only when {@link #spacelessDotted} is true. */
   public final String terminalSegment;
 
+  /**
+   * The words of the query as {@code keyword_normalizer} folds them, one space apart, or null when
+   * the query has no letter or digit. The separators typed between them are dropped, so {@code
+   * adopted_pet}, {@code adopted.pet} and {@code Adopted Pet} are the same value.
+   */
+  @Nullable public final String separatedWords;
+
+  /**
+   * {@link #separatedWords} with {@code ?} in place of each space: a wildcard pattern for a
+   * lowercase keyword field that matches the words joined by any one character. It needs no
+   * escaping, since {@code *}, {@code ?} and {@code \} are separators and never reach it. Null when
+   * {@link #separatedWords} is.
+   */
+  @Nullable public final String separatedPattern;
+
   /** Dot segments before {@link #terminalSegment}. Empty when {@link #spacelessDotted} is false. */
   public final List<String> qualifierSegments;
 
@@ -105,7 +127,8 @@ public final class SearchTemplateQueryShape {
       List<String> exactSynonyms,
       boolean spacelessDotted,
       String terminalSegment,
-      List<String> qualifierSegments) {
+      List<String> qualifierSegments,
+      String separatedWords) {
     this.raw = raw;
     this.escaped = escaped;
     this.unsplit = unsplit;
@@ -132,6 +155,8 @@ public final class SearchTemplateQueryShape {
     this.spacelessDotted = spacelessDotted;
     this.terminalSegment = terminalSegment;
     this.qualifierSegments = qualifierSegments;
+    this.separatedWords = separatedWords;
+    this.separatedPattern = separatedWords == null ? null : separatedWords.replace(' ', '?');
   }
 
   @Nonnull
@@ -196,7 +221,8 @@ public final class SearchTemplateQueryShape {
         spacelessDotted ? dottedSegments.get(dottedSegments.size() - 1) : null,
         spacelessDotted
             ? List.copyOf(dottedSegments.subList(0, dottedSegments.size() - 1))
-            : List.of());
+            : List.of(),
+        separatedWords(raw));
   }
 
   /**
@@ -246,6 +272,8 @@ public final class SearchTemplateQueryShape {
     flag(context, SearchTemplateContextVariables.OPERATOR_ESCAPED, operatorEscaped);
     flag(context, SearchTemplateContextVariables.SPACELESS_IDENTIFIER, stopOnEmptyLight(raw));
     set(context, SearchTemplateContextVariables.WHOLE_IDENTIFIER, wholeIdentifier);
+    set(context, SearchTemplateContextVariables.SEPARATED_WORDS, separatedWords);
+    set(context, SearchTemplateContextVariables.SEPARATED_PATTERN, separatedPattern);
     flag(context, SearchTemplateContextVariables.LETTER_DIGIT_PARTS, letterDigitQuery != null);
     set(context, SearchTemplateContextVariables.LETTER_DIGIT_QUERY, letterDigitQuery);
     flag(context, SearchTemplateContextVariables.FQN_PARTS, fqnQuery != null);
@@ -353,6 +381,12 @@ public final class SearchTemplateQueryShape {
       }
     }
     return segments.size() >= 2 ? List.copyOf(segments) : List.of();
+  }
+
+  @Nullable
+  private static String separatedWords(@Nonnull String raw) {
+    String words = WORD_SEPARATOR.matcher(ESUtils.keywordNormalize(raw)).replaceAll(" ").trim();
+    return words.isEmpty() ? null : words;
   }
 
   /** Escapes wildcard metacharacters so a segment is matched literally inside a wildcard query. */

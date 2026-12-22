@@ -51,12 +51,12 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
 
   @Test
   public void testBusinessNameOrientedTiersProbes() throws Exception {
-    assertProbeGroup(BUSINESS_NAME_ORIENTED_TIERS, 40);
+    assertProbeGroup(BUSINESS_NAME_ORIENTED_TIERS, 48);
   }
 
   @Test
   public void testFloodProbes() throws Exception {
-    assertProbeGroup(FLOOD, 14);
+    assertProbeGroup(FLOOD, 17);
   }
 
   /**
@@ -66,7 +66,7 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
    */
   @Test
   public void testNameOrderProbes() throws Exception {
-    assertProbeGroup(NAME_ORDER, 34);
+    assertProbeGroup(NAME_ORDER, 35);
     List<String> failures = new ArrayList<>();
     for (JsonNode probe : judgments(NAME_ORDER)) {
       if (!probe.path("nameOrder").isArray()) {
@@ -113,7 +113,7 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
   public void testTiersHoldAcrossPages() throws Exception {
     List<JsonNode> walks =
         judgments(PAGING).stream().filter(walk -> walk.path("tiers").isArray()).toList();
-    assertEquals(walks.size(), 3, "tier walks loaded");
+    assertEquals(walks.size(), 5, "tier walks loaded");
     List<String> failures = new ArrayList<>();
     for (JsonNode walk : walks) {
       String id = walk.path("id").asText();

@@ -30,6 +30,20 @@ public final class SearchTemplateContextVariables {
   public static final String NORMALIZED_KEYWORD = "normalizedKeyword";
   public static final String WILDCARD_TERM = "wildcardTerm";
   public static final String WHOLE_IDENTIFIER = "wholeIdentifier";
+
+  /**
+   * The query's words, keyword-normalized, with one space between them whatever separated them as
+   * typed: {@code adopted_pet}, {@code adopted-pet} and {@code Adopted Pet} are all {@code adopted
+   * pet}.
+   */
+  public static final String SEPARATED_WORDS = "separatedWords";
+
+  /**
+   * {@link #SEPARATED_WORDS} as a wildcard pattern for a lowercase keyword field, with {@code ?}
+   * between two words, so one pattern matches a name however its words are joined.
+   */
+  public static final String SEPARATED_PATTERN = "separatedPattern";
+
   public static final String LETTER_DIGIT_QUERY = "letterDigitQuery";
   public static final String FQN_QUERY = "fqnQuery";
   public static final String DEFAULT_QUERY_FIELDS_JSON = "defaultQueryFieldsJson";
@@ -158,6 +172,8 @@ public final class SearchTemplateContextVariables {
           NORMALIZED_KEYWORD,
           WILDCARD_TERM,
           WHOLE_IDENTIFIER,
+          SEPARATED_WORDS,
+          SEPARATED_PATTERN,
           LETTER_DIGIT_QUERY,
           FQN_QUERY,
           DEFAULT_QUERY_FIELDS_JSON,

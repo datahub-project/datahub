@@ -92,11 +92,23 @@ ranks above a weaker one. Words are the query or a name split on any separator, 
 value of a structured property that an admin has marked as another name for the asset, here the
 business name. Best first:
 
-1. Exact match: the words of the name, or of an alternative name, are the query's words.
-2. Prefix match: the name or an alternative name starts with the query's words and continues.
-3. All-words match: the name or an alternative name has every query word.
-4. Path match: the path has the query's words together, such as a schema named `adopted_pet`.
-5. Any-word match.
+1. Exact match on the name: the name's words are the query's words.
+2. Exact match on an alternative name.
+3. Prefix match on the name: the name starts with the query's words and continues.
+4. Prefix match on an alternative name.
+5. All-words match on the name: the name has every query word.
+6. All-words match on an alternative name.
+7. Path match: the path has the query's words together, such as a schema named `adopted_pet`.
+8. Any-word match.
+
+A name comes before an alternative name that matches equally well. Inside tiers 5 and 6, a name
+stored with spaces or an alternative name with the query's words next to each other ranks above
+one with other words between them: `gecko basking` finds `Evening Gecko Basking Daily Log` before
+`Evening Gecko Heat Basking Log`. A name joined by underscores has no such step.
+
+A match is by words, however they are typed and however a name joins them. `big dog` and
+`big_dog` both find the table named `big_dog`, before `big_dog_walks`, before
+`big_green_dog_walks`, and the same holds for names stored with spaces.
 
 `exact-as-typed` is the headline case. A name typed exactly as it is stored, ignoring case, is an
 exact match and comes first: `big_dog` finds the table named `big_dog` before `big_dog_foo`,
@@ -130,10 +142,17 @@ inside a page and some on a page edge. It is walked to its end at 10 results a p
 34 pages, and again at 20 a page, and every one of the 333 must come back. The `grooming` flood
 is walked for six pages of 10 across its first three tiers.
 
+A second deep flood covers the tiers that match by words: 335 datasets for `tapir meadow`, typed
+with a space, whose names and business names are joined by an underscore or a hyphen. Its
+eleven tiers are an exact name as typed, an exact name with other separators, an exact business
+name, an exact SKU, a name prefix, a business name prefix, the words next to each other in the
+name, every word in the name, the words next to each other in the business name, every word in
+the business name, and one word. It is walked the same way, 34 pages at 10 a page.
+
 The profile does not walk to the deepest page a search can reach. A keyword search pages with
 `from` and `size`, and the engine rejects a page that ends past `index.max_result_window`, which
-DataHub leaves at the engine's default of 10,000: page 1,000 at 10 results a page and page 500 at
-20. A walk that deep needs a flood of 10,000 assets.
+DataHub leaves at the engine's default of 10,000: page 1,000 at 10 results a page, and page 500
+at 20 a page. A walk that deep needs a flood of 10,000 assets.
 
 `name-order` runs the long-tail queries of the core pack under the same template. Each probe lists
 checks that hold for any query, read from the names its results matched on: an exact match comes
@@ -147,17 +166,23 @@ to return these tiers, using only what a deployment may change: structured prope
 and a stored search template. `12-business-name-oriented-tiers-definitions.json` carries both. Each probe
 names that template in `searchTemplate`, which the test passes as a search flag, so the core
 judgments keep the shipped templates. The template is one constant score per tier inside a
-`dis_max`. It reads only fields the stock mapping builds and variables the stock render context
-has: the name and its lowercase and text subfields, a column's id, and each alternative-name
-property's own field. It needs no mapping file and no analyzer file. Its clauses are `term`,
-`prefix`, `match` and `match_phrase`, and one `wildcard` that starts with the query's own text.
-No clause starts with a wildcard, so no clause reads every name in the index.
+`dis_max`. It reads only fields the stock mapping builds: the name and its lowercase and text
+subfields, a column's id, and each alternative-name property's own field. It needs no mapping
+file and no analyzer file. It matches the query as typed, in any case, and it also matches by
+words: it reads the `separatedWords` and `separatedPattern` variables, which are always in the
+render context and need no setting and no reindex. The tiers that match by words are `wildcard`
+clauses on a keyword, and every pattern begins with the first word typed: `big?dog` for a name
+that is exactly those words and `big?dog*` for a name that starts with them. The engine reads
+only the names that begin with that word. No pattern begins with a wildcard, which would read
+every distinct name in the index, and a unit test of the pack holds that.
 
 The profile holds the probes such a template passes. The stock mapping has no field for an
 asset's names apart from its path, and none for the segments of a dataset key, so the profile
-does not check the order between a name and an alternative name that match equally well, a
-dataset that has no name aspect and is known by the last segment of its key, or the path tier
-against the tiers beside it.
+does not check a dataset that has no name aspect and is known by the last segment of its key,
+the path tier against the tiers beside it, or a name that differs from the query only by a
+plural ending. A property's own field keeps the case its value was written in, so an
+alternative name is matched with other separators only when it is written in lowercase or in
+the case typed.
 
 Until this pack is on `master`, load the checkout instead of the registry name:
 
