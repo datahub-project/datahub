@@ -5,6 +5,7 @@ import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
+import java.util.List;
 import org.testng.annotations.Test;
 
 public class ReadAuthorizedPlatformInstanceRegistryTest {
@@ -49,5 +50,35 @@ public class ReadAuthorizedPlatformInstanceRegistryTest {
 
     assertSame(first.reportingScope(), CONFLICTED);
     assertSame(second.reportingScope(), CONFLICTED);
+  }
+
+  @Test
+  public void testASenderMustReadEveryConnectionAnAnswerComesFrom() {
+    PlatformInstanceRegistry twoConnections =
+        new PlatformInstanceRegistry() {
+          @Override
+          public Claim get(String platform, String connectionId) {
+            return new Claim("pg_core", "PROD");
+          }
+
+          @Override
+          public String conflict(String platform, String connectionId) {
+            return "analytics uses pg_core";
+          }
+
+          @Override
+          public List<String> requiredReads(String platform, String connectionId) {
+            return List.of(connectionId, "behind-it");
+          }
+        };
+    PlatformInstanceRegistry onlyTheAddress =
+        new ReadAuthorizedPlatformInstanceRegistry(
+            twoConnections, urn -> !urn.getId().equals("behind-it"));
+    PlatformInstanceRegistry both =
+        new ReadAuthorizedPlatformInstanceRegistry(twoConnections, urn -> true);
+
+    assertNull(onlyTheAddress.get("postgres", "abc"));
+    assertNull(onlyTheAddress.conflict("postgres", "abc"));
+    assertEquals(both.get("postgres", "abc").instance(), "pg_core");
   }
 }

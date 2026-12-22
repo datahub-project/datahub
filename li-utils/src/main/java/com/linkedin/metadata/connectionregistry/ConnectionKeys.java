@@ -327,6 +327,9 @@ public final class ConnectionKeys {
    * one cluster whichever order its hosts are listed in.
    */
   private static String normalizeServers(String platform, String authority) {
+    if (platforms().commaPortPlatforms().contains(platform)) {
+      authority = AddressGrammar.colonPort(authority);
+    }
     List<AddressGrammar.Server> servers = servers(authority);
     if (servers == null) {
       return "";
@@ -443,6 +446,7 @@ public final class ConnectionKeys {
       Map<String, AuthorityKind> authorityKinds,
       Set<String> arnPlatforms,
       Set<String> hostOnlyPlatforms,
+      Set<String> commaPortPlatforms,
       Set<String> noKeyPlatforms) {
 
     private static final String RESOURCE = "connection_platforms.json";
@@ -485,6 +489,7 @@ public final class ConnectionKeys {
             Map.copyOf(kinds),
             textSet(root, "arnPlatforms"),
             textSet(root, "hostOnlyPlatforms"),
+            textSet(root, "commaPortPlatforms"),
             textSet(root, "noKeyPlatforms"));
       } catch (IOException e) {
         throw new UncheckedIOException("Cannot read " + RESOURCE, e);

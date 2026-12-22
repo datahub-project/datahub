@@ -6,9 +6,10 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.connectionregistry.ClaimResolution;
+import com.linkedin.metadata.connectionregistry.ConnectionClaim;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry.Claim;
 import java.util.List;
 import java.util.Optional;
@@ -17,9 +18,9 @@ import org.testng.annotations.Test;
 
 public class CachedPlatformInstanceRegistryTest {
 
-  private static PlatformInstanceRegistryCache.Claim claim(String namespace, String instance) {
+  private static ConnectionClaim claim(String namespace, String instance) {
     String id = ConnectionKeys.connectionKey(namespace, null).id();
-    return PlatformInstanceRegistryCache.Claim.builder()
+    return ConnectionClaim.builder()
         .urn(UrnUtils.getUrn("urn:li:dataPlatformConnection:" + id))
         .platform("postgres")
         .instance(instance)
@@ -31,7 +32,7 @@ public class CachedPlatformInstanceRegistryTest {
   @Test
   public void testLookupFollowsTheCacheAcrossRefreshes() {
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
-    AtomicReference<List<PlatformInstanceRegistryCache.Claim>> current =
+    AtomicReference<List<ConnectionClaim>> current =
         new AtomicReference<>(List.of(claim("postgres://pg.internal:5432", "pg_core")));
     when(cache.getClaims()).thenAnswer(invocation -> current.get());
     CachedPlatformInstanceRegistry registry = new CachedPlatformInstanceRegistry(cache);
@@ -50,13 +51,13 @@ public class CachedPlatformInstanceRegistryTest {
   public void testAWithdrawnClaimResolvesLikeNoClaim() {
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
     String id = ConnectionKeys.connectionKey("postgres://pg.internal:5432", null).id();
-    PlatformInstanceRegistryCache.Claim withdrawn =
-        PlatformInstanceRegistryCache.Claim.builder()
+    ConnectionClaim withdrawn =
+        ConnectionClaim.builder()
             .urn(UrnUtils.getUrn("urn:li:dataPlatformConnection:" + id))
             .platform("postgres")
             .state("RETIRED")
             .claimedBy(List.of())
-            .resolution(Resolution.WITHDRAWN)
+            .resolution(ClaimResolution.WITHDRAWN)
             .build();
     when(cache.getClaims()).thenReturn(List.of(withdrawn));
 
@@ -69,9 +70,9 @@ public class CachedPlatformInstanceRegistryTest {
   @Test
   public void testAConflictedClaimResolvesLikeNoClaim() {
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
-    PlatformInstanceRegistryCache.Claim conflicted =
+    ConnectionClaim conflicted =
         claim("postgres://pg.internal:5432", "pg_core").toBuilder()
-            .resolution(Resolution.CONFLICTED)
+            .resolution(ClaimResolution.CONFLICTED)
             .build();
     when(cache.getClaims()).thenReturn(List.of(conflicted));
 
@@ -84,15 +85,15 @@ public class CachedPlatformInstanceRegistryTest {
   @Test
   public void testTheEndpointSaysWhyAClaimRecipesDisagreeOnDidOrDidNotResolve() {
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
-    PlatformInstanceRegistryCache.Claim off =
+    ConnectionClaim off =
         claim("postgres://pg-off.internal:5432", "pg_core").toBuilder()
             .dispute("analytics uses pg_core; finance uses pg_fin")
-            .resolution(Resolution.CONFLICTED)
+            .resolution(ClaimResolution.CONFLICTED)
             .build();
-    PlatformInstanceRegistryCache.Claim disputed =
+    ConnectionClaim disputed =
         claim("postgres://pg.internal:5432", "pg_core").toBuilder()
             .dispute("finance uses pg_fin")
-            .resolution(Resolution.RESOLVES_DISPUTED)
+            .resolution(ClaimResolution.RESOLVES_DISPUTED)
             .build();
     when(cache.getClaims()).thenReturn(List.of(off, disputed));
     CachedPlatformInstanceRegistry registry = new CachedPlatformInstanceRegistry(cache);

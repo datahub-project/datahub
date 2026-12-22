@@ -12,8 +12,9 @@ import javax.annotation.Nullable;
 
 /**
  * The registry as one OpenLineage sender may use it: a claim applies only when the sender can read
- * its connection. The registry itself is read as the system, so this is the only check. Made per
- * request, so it remembers each decision for the event it maps.
+ * every connection it {@linkplain PlatformInstanceRegistry#requiredReads comes from}. The registry
+ * itself is read as the system, so this is the only check. Made per request, so it remembers each
+ * decision for the event it maps.
  */
 public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformInstanceRegistry {
 
@@ -34,7 +35,7 @@ public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformIns
     if (claim == null) {
       return null;
     }
-    return readable(connectionId) ? claim : null;
+    return readable(platform, connectionId) ? claim : null;
   }
 
   /** A conflict names pipelines and instances, so it is shown only to callers who can read it. */
@@ -42,7 +43,7 @@ public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformIns
   @Override
   public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
     String conflict = registry.conflict(platform, connectionId);
-    return conflict != null && readable(connectionId) ? conflict : null;
+    return conflict != null && readable(platform, connectionId) ? conflict : null;
   }
 
   /** Warnings dedupe under the shared registry: this wrapper lives for one request only. */
@@ -50,6 +51,10 @@ public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformIns
   @Override
   public PlatformInstanceRegistry reportingScope() {
     return registry.reportingScope();
+  }
+
+  private boolean readable(String platform, String connectionId) {
+    return registry.requiredReads(platform, connectionId).stream().allMatch(this::readable);
   }
 
   private boolean readable(String connectionId) {
