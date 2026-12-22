@@ -58,8 +58,10 @@ import com.linkedin.dataset.FineGrainedLineageUpstreamType;
 import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
@@ -93,14 +95,20 @@ import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertySettings;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
+import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.SearchTestUtils;
 import java.net.URISyntaxException;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nonnull;
@@ -1423,6 +1431,62 @@ public class UpdateGraphIndicesServiceTest {
 
     verify(mockGraph, times(1))
         .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  @Test
+  public void testSnapshotDrawsStructuredPropertyEdgesOnlyToSnapshots() {
+    Urn relationshipType = UrnUtils.getUrn("urn:li:relationshipType:governedBy");
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getEntityRegistry()).thenReturn(TEST_OP_CONTEXT.getEntityRegistry());
+    when(retriever.getLatestAspectObjects(any(), any(), any()))
+        .thenReturn(
+            Map.of(
+                RELATIONSHIP_PROPERTY_URN,
+                Map.of(
+                    Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+                    new Aspect(urnDefinition().data()),
+                    Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+                    new Aspect(
+                        new StructuredPropertySettings()
+                            .setIsRelationship(true)
+                            .setRelationshipType(relationshipType)
+                            .data()))));
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(retriever);
+    GraphService mockGraph = mock(GraphService.class);
+    StructuredPropertyValueAssignment assignment =
+        new StructuredPropertyValueAssignment()
+            .setPropertyUrn(RELATIONSHIP_PROPERTY_URN)
+            .setValues(
+                new PrimitivePropertyValueArray(
+                    PrimitivePropertyValue.create(LIVE_DATASET.toString()),
+                    PrimitivePropertyValue.create(DATASET_SNAPSHOT.toString())));
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      new UpdateGraphIndicesService(
+              mockGraph,
+              true,
+              true,
+              true,
+              List.of(),
+              rulesKeeping("dataset", Set.of(relationshipType.toString())))
+          .handleChangeEvent(
+              opContext,
+              snapshotMcl(SNAPSHOT_URN, Constants.STRUCTURED_PROPERTIES_ASPECT_NAME)
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(
+                          new StructuredProperties()
+                              .setProperties(
+                                  new StructuredPropertyValueAssignmentArray(assignment)))));
+
+      ArgumentCaptor<Edge> added = ArgumentCaptor.forClass(Edge.class);
+      verify(mockGraph, atLeastOnce()).addEdge(eq(opContext), added.capture());
+      assertEquals(
+          added.getAllValues().stream().map(Edge::getDestination).toList(),
+          List.of(DATASET_SNAPSHOT));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
   }
 
   /** An upsert change log on {@code snapshotUrn}, carrying its own snapshot marker. */
