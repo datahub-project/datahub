@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 import static com.linkedin.metadata.models.StructuredPropertyUtils.getLogicalValueType;
 import static com.linkedin.metadata.models.StructuredPropertyUtils.getValueTypeId;
 import static com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionValidator.softDeleteCheck;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -319,6 +320,9 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       entityPlatformUrns = Collections.emptyMap();
     }
 
+    // Stored structuredProperties per asset, read only for assignments whose value type is unknown.
+    Map<Urn, Optional<StructuredProperties>> storedProperties = new HashMap<>();
+
     // Validate assignments
     for (BatchItem i : exceptions.successful(mcpItems)) {
       StructuredProperties structuredProperties = i.getAspect(StructuredProperties.class);
@@ -380,6 +384,20 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
 
         log.debug(
             "Retrieved property definition for {}. {}", propertyUrn, structuredPropertyDefinition);
+        // A value type only a newer version defines can't be checked here; an assignment the
+        // write leaves as it was is kept.
+        if (handling().toleratesUnknownEntityAspect()
+            && getLogicalValueType(structuredPropertyDefinition.getValueType())
+                == LogicalValueType.UNKNOWN
+            && isUnchangedFromStored(
+                operationContext,
+                i,
+                propertyUrn,
+                structuredPropertyValueAssignment,
+                aspectRetriever,
+                storedProperties)) {
+          continue;
+        }
         PrimitivePropertyValueArray values = structuredPropertyValueAssignment.getValues();
         // Check cardinality
         if (structuredPropertyDefinition.getCardinality() == PropertyCardinality.SINGLE) {
@@ -734,6 +752,39 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
           ImmutableSet.of(
               Constants.STATUS_ASPECT_NAME, STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME));
     }
+  }
+
+  /**
+   * Whether the asset already stores {@code newAssignment} as it is. Values are validated when the
+   * write is proposed, before the item carries its previous value, so the stored aspect is read
+   * through the retriever (once per asset) unless the item already has it.
+   */
+  private static boolean isUnchangedFromStored(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull BatchItem item,
+      @Nonnull Urn propertyUrn,
+      @Nonnull StructuredPropertyValueAssignment newAssignment,
+      @Nonnull AspectRetriever aspectRetriever,
+      @Nonnull Map<Urn, Optional<StructuredProperties>> storedProperties) {
+    final Optional<StructuredProperties> storedAspect =
+        item instanceof ChangeMCP && ((ChangeMCP) item).getPreviousRecordTemplate() != null
+            ? Optional.ofNullable(((ChangeMCP) item).getPreviousAspect(StructuredProperties.class))
+            : storedProperties.computeIfAbsent(
+                item.getUrn(),
+                urn ->
+                    Optional.ofNullable(
+                            aspectRetriever.getLatestAspectObject(
+                                operationContext, urn, STRUCTURED_PROPERTIES_ASPECT_NAME))
+                        .map(aspect -> new StructuredProperties(aspect.data())));
+    return storedAspect
+        .filter(StructuredProperties::hasProperties)
+        .flatMap(
+            stored ->
+                stored.getProperties().stream()
+                    .filter(a -> a.getPropertyUrn().equals(propertyUrn))
+                    .findFirst())
+        .map(storedAssignment -> storedAssignment.equals(newAssignment))
+        .orElse(false);
   }
 
   @Nullable
