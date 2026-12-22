@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -13,8 +14,12 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.config.MaeConsumerConfiguration;
 import com.linkedin.metadata.config.MetadataChangeLogConfig;
 import com.linkedin.metadata.config.kafka.ConsumerConfiguration;
@@ -32,6 +37,7 @@ import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueReceivedMessage;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.mxe.Topics;
 import io.datahubproject.metadata.context.OperationContext;
 import java.time.Duration;
@@ -157,11 +163,48 @@ public class PgQueueMaePollerSourcesConfigurationTest {
 
   @Test
   public void pgQueueMclHookSources_batchFlushHandlerInvokesHooks() throws Exception {
+    MetadataChangeLogHook hook = enabledHook();
+
+    BatchFlush flushed = flushOneThroughBatchHandler(hook, mock(MetadataChangeLog.class));
+
+    verify(hook).invokeBatch(any(OperationContext.class), any());
+    verify(flushed.store())
+        .commitForGroup(eq("mae-batch"), eq(List.of(flushed.msg().handle())), eq(true));
+  }
+
+  @Test
+  public void pgQueueMclHookSources_batchFlushHandlerKeepsSnapshotEventsFromHooksThatDoNotOptIn()
+      throws Exception {
+    MetadataChangeLogHook hook = enabledHook();
+    Urn snapshotUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
+    MetadataChangeLog mcl =
+        new MetadataChangeLog()
+            .setEntityType("dataset")
+            .setEntityUrn(snapshotUrn)
+            .setAspectName("datasetProperties")
+            .setChangeType(ChangeType.UPSERT)
+            .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
+
+    BatchFlush flushed = flushOneThroughBatchHandler(hook, mcl);
+
+    verify(hook, never()).invokeBatch(any(OperationContext.class), any());
+    verify(flushed.store())
+        .commitForGroup(eq("mae-batch"), eq(List.of(flushed.msg().handle())), eq(true));
+  }
+
+  private static MetadataChangeLogHook enabledHook() {
     MetadataChangeLogHook hook = mock(MetadataChangeLogHook.class);
     when(hook.isEnabled()).thenReturn(true);
     when(hook.getConsumerGroupSuffix()).thenReturn("");
     when(hook.executionOrder()).thenReturn(0);
+    return hook;
+  }
 
+  private record BatchFlush(MetadataQueueStore store, QueueReceivedMessage msg) {}
+
+  /** Registers {@code hook} in batch mode and flushes one message that decodes to {@code mcl}. */
+  private BatchFlush flushOneThroughBatchHandler(MetadataChangeLogHook hook, MetadataChangeLog mcl)
+      throws Exception {
     MetadataChangeLogConfig.BatchConfig batch =
         MetadataChangeLogConfig.BatchConfig.builder()
             .enabled(true)
@@ -191,18 +234,14 @@ public class PgQueueMaePollerSourcesConfigurationTest {
             .findFirst()
             .orElseThrow();
 
-    MetadataChangeLog mcl = mock(MetadataChangeLog.class);
     QueueReceivedMessage msg = sampleMessage();
     PgQueuePollContext ctx =
         new PgQueuePollContext(store, "mae-batch", Duration.ofSeconds(30), deserializer);
-
     try (var eventUtils = mockStatic(EventUtils.class)) {
       eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(mcl);
       reg.flushHandler().flush(Topics.METADATA_CHANGE_LOG_VERSIONED, List.of(msg), ctx);
     }
-
-    verify(hook).invokeBatch(any(OperationContext.class), any());
-    verify(store).commitForGroup(eq("mae-batch"), eq(List.of(msg.handle())), eq(true));
+    return new BatchFlush(store, msg);
   }
 
   @Test

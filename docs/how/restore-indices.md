@@ -38,9 +38,21 @@ When running the `RestoreIndices` job, you can pass additional arguments to cust
 | `startingOffset`     | Starting offset for offset-based pagination.                                |
 | `lastUrn`            | Resume from this URN (used with URN pagination).                            |
 | `lastAspect`         | Resume from this aspect name (used with `lastUrn`).                         |
+| `orderByCreatedOn`   | Page by createdOn, urn, aspect. Best with time filters; runs sequentially.  |
+| `lastCreatedOn`      | Resume cursor for `orderByCreatedOn` (ISO-8601 or epoch ms).                |
 | `numThreads`         | Number of concurrent threads for reindexing.                                |
 | `batchSize`          | Number of records per batch.                                                |
 | `batchDelayMs`       | Delay in milliseconds between each batch (throttling).                      |
+
+`orderByCreatedOn` takes precedence over `urnBasedPagination`. To resume an interrupted
+`orderByCreatedOn` run, pass `lastCreatedOn`, `lastUrn` and `lastAspect` together, as printed by the
+job's "Getting next batch" log lines. The job fails fast if only some of them are set. Use the
+ISO-8601 form of `lastCreatedOn` from the log to keep sub-millisecond precision.
+
+If a batch fails (for example a row with a malformed URN or an aspect the registry rejects), the job
+stops with FAILED instead of skipping it. In `orderByCreatedOn` mode the log also prints the cursor
+the failed batch starts after. Resuming from a cursor hits the same batch, so fix or exclude the
+offending row first, or narrow the run with `aspectNames`, `urnLike` or the time filters.
 
 ### 📅 Time Filtering
 

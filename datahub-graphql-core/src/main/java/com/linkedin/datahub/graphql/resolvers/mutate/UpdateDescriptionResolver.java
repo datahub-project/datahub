@@ -86,6 +86,8 @@ public class UpdateDescriptionResolver implements DataFetcher<CompletableFuture<
             ApiProperties::setDescription);
       case Constants.DOCUMENT_ENTITY_NAME:
         return updateDocumentDescription(targetUrn, input, context);
+      case Constants.QUERY_ENTITY_NAME:
+        return updateQueryDescription(targetUrn, input, context);
       default:
         throw new RuntimeException(
             String.format(
@@ -707,6 +709,35 @@ public class UpdateDescriptionResolver implements DataFetcher<CompletableFuture<
         },
         this.getClass().getSimpleName(),
         "updateBusinessAttributeDescription");
+  }
+
+  private CompletableFuture<Boolean> updateQueryDescription(
+      Urn targetUrn, DescriptionUpdateInput input, QueryContext context) {
+    return GraphQLConcurrencyUtils.supplyAsync(
+        () -> {
+          if (!DescriptionUtils.isAuthorizedToUpdateQueryDescription(context, targetUrn)) {
+            throw new AuthorizationException(
+                "Unauthorized to perform this action. Please contact your DataHub administrator.");
+          }
+
+          try {
+            Urn actor = CorpuserUrn.createFromString(context.getActorUrn());
+            DescriptionUtils.updateQueryDescription(
+                context.getOperationContext(),
+                input.getDescription(),
+                targetUrn,
+                actor,
+                _entityService);
+            return true;
+          } catch (Exception e) {
+            log.error(
+                "Failed to perform update against input {}, {}", input.toString(), e.getMessage());
+            throw new RuntimeException(
+                String.format("Failed to perform update against input %s", input.toString()), e);
+          }
+        },
+        this.getClass().getSimpleName(),
+        "updateQueryDescription");
   }
 
   private CompletableFuture<Boolean> updateDocumentDescription(
