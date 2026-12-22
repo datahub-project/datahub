@@ -36,16 +36,56 @@ public final class UnknownFieldMerger {
    * Puts the fields of {@code stored} that the schema doesn't define, and that {@code request}
    * lacks, into {@code request}, in place.
    *
+   * <p>Validation drops such fields from what a client sends, so any the request holds were put
+   * back by an earlier merge of the same request: a write retried after another writer stored a new
+   * row. They are removed first, so the request gets the latest row's fields.
+   *
    * @param stored the stored aspect as written, before validation dropped fields; null if none
    * @return how many fields were put back
    */
   public static int merge(
       @Nonnull final RecordTemplate request, @Nullable final RecordTemplate stored) {
-    // Most writes have nothing to keep: one read-only walk instead of the merge's copies.
+    // Most writes have nothing to remove or keep: read-only walks instead of copies.
+    if (holdsUnknownFields(request.data(), request.schema())) {
+      removeUnknownFields(request.data(), request.schema());
+    }
     if (stored == null || !holdsUnknownFields(stored.data(), request.schema())) {
       return 0;
     }
     return mergeValue(request.data(), stored.data(), request.schema());
+  }
+
+  /** Removes, in place and at any depth, the record fields {@code schema} doesn't define. */
+  private static void removeUnknownFields(
+      @Nullable final Object value, @Nonnull DataSchema schema) {
+    schema = schema.getDereferencedDataSchema();
+    if (schema instanceof RecordDataSchema record && value instanceof DataMap map) {
+      final List<String> unknown = new ArrayList<>();
+      for (String key : map.keySet()) {
+        if (record.getField(key) == null) {
+          unknown.add(key);
+        }
+      }
+      unknown.forEach(map::remove);
+      for (RecordDataSchema.Field field : record.getFields()) {
+        removeUnknownFields(map.get(field.getName()), field.getType());
+      }
+    } else if (schema instanceof UnionDataSchema union && value instanceof DataMap member) {
+      for (Map.Entry<String, Object> entry : member.entrySet()) {
+        final DataSchema memberSchema = union.getTypeByMemberKey(entry.getKey());
+        if (memberSchema != null) {
+          removeUnknownFields(entry.getValue(), memberSchema);
+        }
+      }
+    } else if (schema instanceof ArrayDataSchema array && value instanceof DataList list) {
+      for (Object element : list) {
+        removeUnknownFields(element, array.getItems());
+      }
+    } else if (schema instanceof MapDataSchema map && value instanceof DataMap values) {
+      for (Object element : values.values()) {
+        removeUnknownFields(element, map.getValues());
+      }
+    }
   }
 
   private static int mergeValue(

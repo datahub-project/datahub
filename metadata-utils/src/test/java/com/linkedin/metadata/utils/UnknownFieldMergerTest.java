@@ -166,6 +166,39 @@ public class UnknownFieldMergerTest {
   }
 
   @Test
+  public void testMergingAgainTakesTheLatestStoredRow() {
+    // A retried write merges into the same request again, against the row another writer stored
+    // in between: its values replace the ones put back before, and fields it no longer holds go.
+    StructuredPropertySettings request =
+        new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false);
+    StructuredPropertySettings first =
+        new StructuredPropertySettings().setShowInSearchFilters(true).setIsHidden(false);
+    first.data().put("badgeColorFromN", "#E5484D");
+    UnknownFieldMerger.merge(request, first);
+
+    StructuredPropertySettings second =
+        new StructuredPropertySettings().setShowInSearchFilters(true).setIsHidden(false);
+    second.data().put("badgeColorFromN", "#000000");
+    assertEquals(UnknownFieldMerger.merge(request, second), 1);
+    assertEquals(request.data().get("badgeColorFromN"), "#000000");
+
+    assertEquals(UnknownFieldMerger.merge(request, null), 0);
+    assertNull(request.data().get("badgeColorFromN"));
+    assertFalse(request.isShowInSearchFilters());
+  }
+
+  @Test
+  public void testMergingAgainDropsElementFieldsTheLatestRowLacks() {
+    StructuredPropertyValueAssignment storedA = assignment(PROPERTY_A, "x");
+    storedA.data().put("provenanceFromN", "n");
+    StructuredProperties request = properties(assignment(PROPERTY_A, "x"));
+    UnknownFieldMerger.merge(request, properties(storedA));
+
+    assertEquals(UnknownFieldMerger.merge(request, properties(assignment(PROPERTY_A, "x"))), 0);
+    assertNull(request.getProperties().get(0).data().get("provenanceFromN"));
+  }
+
+  @Test
   public void testNullStoredReturnsZero() {
     StructuredPropertySettings request = new StructuredPropertySettings().setIsHidden(true);
 
