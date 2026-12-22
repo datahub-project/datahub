@@ -14,6 +14,8 @@ export const SHARED_COPY_ORIGIN_TABLE_KEY = 'shared_copy_origin_table';
 // metadata-ingestion/src/datahub/ingestion/source/common/subtypes.py.
 export const SHARED_COPY_SUBTYPE = 'Shared Copy';
 
+const DATASET_URN_PREFIX = 'urn:li:dataset:';
+
 export type SharedCopyOrigin = {
     urn?: string;
     account?: string;
@@ -32,7 +34,9 @@ export function getSharedCopyOrigin(
     }
     const getValue = (key: string) => customProperties?.find((entry) => entry.key === key)?.value || undefined;
 
-    const urn = getValue(SHARED_COPY_ORIGIN_URN_KEY);
+    // The popover links to the URN as a dataset, so anything else would be a broken link.
+    const rawUrn = getValue(SHARED_COPY_ORIGIN_URN_KEY);
+    const urn = rawUrn?.startsWith(DATASET_URN_PREFIX) ? rawUrn : undefined;
     const account = getValue(SHARED_COPY_ORIGIN_ACCOUNT_KEY);
     const database = getValue(SHARED_COPY_ORIGIN_DATABASE_KEY);
     const table = getValue(SHARED_COPY_ORIGIN_TABLE_KEY);

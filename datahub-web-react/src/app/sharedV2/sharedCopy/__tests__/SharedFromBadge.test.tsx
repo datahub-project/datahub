@@ -74,6 +74,8 @@ describe('SharedFromBadge', () => {
         fireEvent.mouseEnter(getByTestId('shared-from-badge'));
         const details = await findByTestId('shared-copy-origin');
         expect(details.firstElementChild).toHaveTextContent('111122223333');
+        // Named once: no separate account line repeating it.
+        expect(details.textContent?.match(/111122223333/g)).toHaveLength(1);
     });
 
     it('still marks a shared copy whose owning account is unknown', async () => {

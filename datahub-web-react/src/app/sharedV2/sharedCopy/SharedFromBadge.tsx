@@ -32,7 +32,6 @@ const OriginLink = styled(Link)`
 type Props = {
     customProperties?: Maybe<CustomPropertiesEntry[]>;
     subTypes?: Maybe<SubTypes>;
-    className?: string;
 };
 
 function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
@@ -55,7 +54,8 @@ function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
                     t('sharedCopy.copyOfUnlinked', { origin: origin.displayName })
                 )}
             </span>
-            {origin.account && (
+            {/* When the account is all we know, it is already the name above. */}
+            {origin.account && origin.account !== origin.displayName && (
                 <SecondaryText>{t('sharedCopy.sourceAccount', { account: origin.account })}</SecondaryText>
             )}
             {!origin.urn && (
@@ -67,7 +67,7 @@ function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
     );
 }
 
-export default function SharedFromBadge({ customProperties, subTypes, className }: Props) {
+export default function SharedFromBadge({ customProperties, subTypes }: Props) {
     const { t } = useTranslation('entity.shared.components');
     const origin = getSharedCopyOrigin(customProperties, subTypes);
 
@@ -86,7 +86,6 @@ export default function SharedFromBadge({ customProperties, subTypes, className 
                     color="primary"
                     clickable={false}
                     dataTestId="shared-from-badge"
-                    className={className}
                 />
             </span>
         </Popover>

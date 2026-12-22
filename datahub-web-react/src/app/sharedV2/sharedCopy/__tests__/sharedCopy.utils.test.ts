@@ -66,4 +66,12 @@ describe('getSharedCopyOrigin', () => {
         expect(getSharedCopyOrigin(origin, { typeNames: ['Table'] })).toBeUndefined();
         expect(getSharedCopyOrigin(origin)).toBeUndefined();
     });
+
+    it('drops an origin URN that is not a dataset URN', () => {
+        const origin = getSharedCopyOrigin(
+            properties({ [SHARED_COPY_ORIGIN_URN_KEY]: 'not-a-urn', [SHARED_COPY_ORIGIN_TABLE_KEY]: 'orders' }),
+            SHARED_COPY,
+        );
+        expect(origin).toEqual({ urn: undefined, account: undefined, displayName: 'orders' });
+    });
 });
