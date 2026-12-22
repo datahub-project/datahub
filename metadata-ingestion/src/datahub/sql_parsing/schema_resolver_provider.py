@@ -132,7 +132,7 @@ class SchemaResolverProvider:
     """Creates and bulk-initializes SchemaResolver instances from DataHub.
 
     Separates SchemaResolver lifecycle management from DataHubGraph, which is
-    responsible only for fetching raw schema data via _bulk_fetch_schema_info_by_filter().
+    responsible only for fetching raw schema data via _bulk_fetch_dataset_schemas().
     """
 
     def __init__(
@@ -182,14 +182,7 @@ class SchemaResolverProvider:
         count = 0
         schemaless = 0
         with PerfTimer() as timer:
-            # v2 also registers datasets without a schema, as casings, outside the
-            # schema cache.
-            fetch = (
-                self._graph._bulk_fetch_dataset_schemas
-                if resolver.lookup_version != "v1"
-                else self._graph._bulk_fetch_schema_info_by_filter
-            )
-            for urn, schema_info in fetch(
+            for urn, schema_info in self._graph._bulk_fetch_dataset_schemas(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=env,

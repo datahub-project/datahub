@@ -75,21 +75,14 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
             if ready
             else None,
         ),
-        patch.object(
-            graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)
-        ) as every_dataset,
-        patch.object(
-            graph, "_bulk_fetch_schema_info_by_filter", return_value=iter([customers])
-        ) as with_schema,
+        patch.object(graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)),
     ):
         resolver = SchemaResolverProvider(graph=graph).get(
             platform="snowflake", platform_instance=None, env="PROD"
         )
 
-    assert every_dataset.called is ready
-    assert with_schema.called is not ready
     assert resolver.graph is None
-    # v1 never saw the schemaless ORDERS, so it answers with the miss URN.
+    # v1 ignores the schemaless ORDERS, so it answers with the miss URN.
     expected = _urn("db.s.ORDERS") if ready else _urn("db.s.orders")
     assert resolver.resolve_table(_table("db.s.Orders")) == (expected, None)
     assert resolver.resolve_table(_table("db.s.customers")) == (
@@ -151,7 +144,7 @@ def test_provider_fails_when_the_marker_is_unreadable(
     graph = _graph()
     with (
         patch.object(graph, "get_aspect", side_effect=_http_error(500)),
-        patch.object(graph, "_bulk_fetch_schema_info_by_filter") as bulk_fetch,
+        patch.object(graph, "_bulk_fetch_dataset_schemas") as bulk_fetch,
         pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"),
     ):
         SchemaResolverProvider(graph=graph).get(
@@ -169,7 +162,7 @@ def test_provider_in_shadow_loads_v1_when_the_marker_is_unreadable(
     with (
         patch.object(graph, "get_aspect", side_effect=_http_error(500)),
         patch.object(
-            graph, "_bulk_fetch_schema_info_by_filter", return_value=iter([])
+            graph, "_bulk_fetch_dataset_schemas", return_value=iter([])
         ) as bulk_fetch,
     ):
         resolver = SchemaResolverProvider(graph=graph).get(

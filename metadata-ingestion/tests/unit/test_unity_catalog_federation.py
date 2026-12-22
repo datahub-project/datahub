@@ -1434,7 +1434,7 @@ def test_federation_cll_through_bulk_schema_fetch_keeps_tables_apart():
     urn_t = src._external_dataset_urn(catalog, "my_schema", "t")
     urn_u = src._external_dataset_urn(catalog, "my_schema", "u")
     graph = MagicMock()
-    graph._bulk_fetch_schema_info_by_filter.return_value = iter(
+    graph._bulk_fetch_dataset_schemas.return_value = iter(
         [
             (
                 urn_t,
@@ -1473,7 +1473,7 @@ def test_federation_cll_through_bulk_schema_fetch_keeps_tables_apart():
         f"urn:li:schemaField:({urn_u},[version=2.0].[type=string].col_a)"
     ]
     # One scroll for the whole scope, not one per table.
-    assert graph._bulk_fetch_schema_info_by_filter.call_count == 1
+    assert graph._bulk_fetch_dataset_schemas.call_count == 1
 
 
 def _uc_fields(name: str, type_text: str) -> List[SchemaFieldClass]:
