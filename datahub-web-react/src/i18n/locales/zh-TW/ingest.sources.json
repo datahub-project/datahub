@@ -13,7 +13,6 @@
     "sources.aerospike.description": "從 Aerospike 匯入命名空間、集合與推斷出的結構描述。",
     "sources.airbyte.description": "從 Airbyte（OSS 與 Cloud）匯入連線、來源、目的地與資料血緣。",
     "sources.airflow.description": "從 Airflow 匯入 DAG、工作與資料血緣。",
-    "sources.alloydb.description": "從 AlloyDB 匯入資料表、檢視表、資料庫、結構描述與統計資料。",
     "sources.athena.description": "從 Athena 匯入結構描述、資料表、檢視表，以及連往 S3 的資料血緣。",
     "sources.azureAd.description": "從 Azure Active Directory 匯入使用者與群組。",
     "sources.azureDataFactory.description": "從 Azure Data Factory 匯入資料處理站、管線、活動、執行紀錄與資料血緣。",

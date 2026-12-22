@@ -13,7 +13,6 @@
     "sources.aerospike.description": "Импорт пространств имён, наборов и предполагаемых схем из Aerospike.",
     "sources.airbyte.description": "Импорт подключений, источников, назначений и lineage из Airbyte (OSS и Cloud).",
     "sources.airflow.description": "Импорт DAG, задач и lineage из Airflow.",
-    "sources.alloydb.description": "Импорт таблиц, представлений, баз данных, схем и статистики из AlloyDB.",
     "sources.athena.description": "Импорт схем, таблиц, представлений и lineage к S3 из Athena.",
     "sources.azureAd.description": "Импорт пользователей и групп из Azure Active Directory.",
     "sources.azureDataFactory.description": "Импорт фабрик данных, конвейеров, действий, истории запусков и lineage из Azure Data Factory.",

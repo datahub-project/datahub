@@ -1,6 +1,5 @@
 import aerospikeLogo from '@images/aerospike.png';
 import airbyteLogo from '@images/airbytelogo.png';
-import alloydbLogo from '@images/alloydblogo.svg';
 import athenaLogo from '@images/awsathenalogo.png';
 import azureLogo from '@images/azure-ad.png';
 import azureAnalysisServicesLogo from '@images/azureanalysisserviceslogo.svg';
@@ -187,8 +186,6 @@ const THOUGHTSPOT = 'thoughtspot';
 const THOUGHTSPOT_URN = `urn:li:dataPlatform:${THOUGHTSPOT}`;
 const TIDB = 'tidb';
 const TIDB_URN = `urn:li:dataPlatform:${TIDB}`;
-const ALLOYDB = 'alloydb';
-const ALLOYDB_URN = `urn:li:dataPlatform:${ALLOYDB}`;
 const TIMESCALEDB = 'timescaledb';
 const TIMESCALEDB_URN = `urn:li:dataPlatform:${TIMESCALEDB}`;
 const TRINO = 'trino';
@@ -301,7 +298,6 @@ export const PLATFORM_URN_TO_LOGO = {
     [TABLEAU_URN]: tableauLogo,
     [THOUGHTSPOT_URN]: thoughtspotLogo,
     [TIDB_URN]: tidbLogo,
-    [ALLOYDB_URN]: alloydbLogo,
     [TIMESCALEDB_URN]: timescaledbLogo,
     [TRINO_URN]: trinoLogo,
     [SUPERSET_URN]: supersetLogo,

@@ -50,7 +50,7 @@ def get_adapter(
         )
 
         adapter_class = AthenaAdapter
-    elif platform_lower in ("postgresql", "postgres", "alloydb"):
+    elif platform_lower in ("postgresql", "postgres"):
         from datahub.ingestion.source.sqlalchemy_profiler.adapters.postgres import (
             PostgresAdapter,
         )

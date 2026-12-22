@@ -13,7 +13,6 @@
     "sources.aerospike.description": "从 Aerospike 导入命名空间、集合和推断出的架构。",
     "sources.airbyte.description": "从 Airbyte（OSS 与 Cloud）导入连接、源、目标以及数据血缘。",
     "sources.airflow.description": "从 Airflow 导入 DAG、任务以及数据血缘。",
-    "sources.alloydb.description": "从 AlloyDB 导入表、视图、数据库、架构和统计信息。",
     "sources.athena.description": "从 Athena 导入架构、表、视图以及到 S3 的数据血缘。",
     "sources.azureAd.description": "从 Azure Active Directory 导入用户和用户组。",
     "sources.azureDataFactory.description": "从 Azure Data Factory 导入数据工厂、管道、活动、运行历史以及数据血缘。",

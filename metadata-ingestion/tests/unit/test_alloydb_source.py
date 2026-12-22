@@ -1,22 +1,8 @@
-from unittest.mock import MagicMock
-
 import pytest
 
-from datahub.ingestion.agent.sql_gate import _resolve_dialect
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.source.hex.constants import CONNECTION_TYPE_TO_DATAHUB_PLATFORM
-from datahub.ingestion.source.sql.alloydb import (
-    PLATFORM,
-    AlloyDBConfig,
-    AlloyDBSource,
-)
+from datahub.ingestion.source.sql.alloydb import AlloyDBConfig, AlloyDBSource
 from datahub.ingestion.source.sql.postgres import PostgresConfig
-from datahub.ingestion.source.sql.sql_types import resolve_sql_type
-from datahub.ingestion.source.sqlalchemy_profiler.adapters import get_adapter
-from datahub.ingestion.source.sqlalchemy_profiler.adapters.postgres import (
-    PostgresAdapter,
-)
-from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 
 
 def _config(**kwargs: object) -> AlloyDBConfig:
@@ -25,7 +11,7 @@ def _config(**kwargs: object) -> AlloyDBConfig:
     )
 
 
-def test_create_applies_the_alloydb_defaults() -> None:
+def test_create_applies_the_alloydb_defaults_and_keeps_the_postgres_platform() -> None:
     # `datahub ingest` builds the source through create(). PostgresSource.create
     # validates against PostgresConfig, so a create() bound to the wrong config
     # would silently ingest AlloyDB's system schemas and extension views.
@@ -36,13 +22,8 @@ def test_create_applies_the_alloydb_defaults() -> None:
     assert isinstance(source.config, AlloyDBConfig)
     assert not source.config.schema_pattern.allowed("google_ml")
     assert not source.config.view_pattern.allowed("sales.public.g_columnar_jobs")
-    assert source.get_platform() == "alloydb"
-
-
-def test_alloydb_sql_is_parsed_as_postgres() -> None:
-    # sqlglot has no alloydb dialect; without the mapping, view and query
-    # lineage would be parsed with no dialect at all.
-    assert get_dialect_str("alloydb") == "postgres"
+    # Lineage from tools that reach AlloyDB as Postgres points at postgres URNs.
+    assert source.get_platform() == "postgres"
 
 
 def test_a_recipe_table_pattern_replaces_the_extension_view_defaults() -> None:
@@ -102,39 +83,6 @@ def test_default_patterns_drop_extension_objects_in_public(
 
 
 def test_alloydb_system_databases_are_postgres_defaults() -> None:
-    # Applies to the plain postgres source too, so `type: postgres` recipes
-    # pointed at AlloyDB don't fail connecting to them.
+    # Applies to the plain postgres source too, so AlloyDB recipes that keep
+    # postgres URNs don't fail connecting to them.
     assert {"alloydbadmin", "alloydbmetadata"} <= PostgresConfig.default_databases()
-
-
-def test_alloydb_profiles_with_the_postgres_adapter() -> None:
-    # The profiler picks its adapter by platform name; alloydb must get the
-    # Postgres one, not the generic fallback.
-    adapter = get_adapter("alloydb", MagicMock(), MagicMock(), MagicMock())
-    assert isinstance(adapter, PostgresAdapter)
-
-
-def test_alloydb_dialect_ignores_case() -> None:
-    assert get_dialect_str("AlloyDB") == "postgres"
-
-
-def test_alloydb_resolves_postgres_modified_types() -> None:
-    # Without the alloydb branch these fall through to None and the column
-    # shows up with no type.
-    resolved = resolve_sql_type("character varying(255)", "alloydb")
-    assert resolved is not None
-    assert type(resolved) is type(
-        resolve_sql_type("character varying(255)", "postgres")
-    )
-
-
-def test_alloydb_passes_the_sql_gate_dialect_check() -> None:
-    # The gate refuses platforms parsed with another engine's grammar unless
-    # they are listed as the same language.
-    assert _resolve_dialect("alloydb") is not None
-
-
-def test_hex_alloydb_connections_point_at_alloydb_datasets() -> None:
-    # Hex lineage must use the platform the alloydb source emits on, or its
-    # upstreams point at postgres URNs that nothing ingests.
-    assert CONNECTION_TYPE_TO_DATAHUB_PLATFORM["alloydb"] == PLATFORM

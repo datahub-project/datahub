@@ -22,7 +22,7 @@ CONNECTION_TYPE_TO_DATAHUB_PLATFORM: dict[str, str] = {
     "trino": "trino",
     # Present in the Hex UI but missing from the API enum
     "motherduck": "duckdb",
-    "alloydb": "alloydb",
+    "alloydb": "postgres",
     "cloudsql__postgres": "postgres",
     "cloudsql__mysql": "mysql",
     "cloudsql__sqlserver": "mssql",

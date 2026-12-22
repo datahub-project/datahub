@@ -2,11 +2,7 @@
 
 [AlloyDB for PostgreSQL](https://cloud.google.com/alloydb/docs) is Google Cloud's managed, PostgreSQL-compatible database. The `alloydb` source is the [Postgres source](postgres.md) with AlloyDB defaults: the same extraction (databases, schemas, tables, views, columns, view lineage, optional profiling) with AlloyDB's internal databases, schemas and extension views left out.
 
-Datasets are emitted on the `alloydb` platform, so they show as AlloyDB in DataHub. Set `platform_instance` to tell AlloyDB instances apart.
-
-If you ingested AlloyDB with `type: postgres` before, switching the recipe to `type: alloydb` creates new entities on the `alloydb` platform: datasets, database and schema containers, stored procedures and queries. The old `postgres` entities are not removed, because stateful ingestion keeps a separate state per platform, and tags, terms, owners and documentation added to them do not carry over. Once the `alloydb` run has finished, remove the old entities with [`datahub delete`](https://docs.datahub.com/docs/how/delete-metadata), filtered to that server only: `--platform postgres` on its own also removes every other Postgres server's datasets.
-
-Lineage from other tools to AlloyDB lands on these datasets only when that tool's source maps its AlloyDB connection to the `alloydb` platform. Hex does this for its AlloyDB connection type. Tools that reach AlloyDB through a plain Postgres connection report lineage against `postgres` URNs; check that source's platform mapping options.
+Datasets are emitted on the `postgres` platform, with the same URNs the Postgres source produces. Tools that reach AlloyDB as Postgres (Hex, Power BI, dbt and others) emit lineage to `postgres` URNs, so the two line up, and recipes can switch between `type: postgres` and `type: alloydb` without changing any URN. Set `platform_instance` to tell AlloyDB instances apart from each other and from other Postgres servers.
 
 ## Concept Mapping
 

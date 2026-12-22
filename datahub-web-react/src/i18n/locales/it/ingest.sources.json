@@ -13,7 +13,6 @@
     "sources.aerospike.description": "Importa Namespaces, Sets e schemi dedotti da Aerospike.",
     "sources.airbyte.description": "Importa Connections, Sources, Destinations e Lineage da Airbyte (OSS e Cloud).",
     "sources.airflow.description": "Importa DAG, Attività e Lineage da Airflow.",
-    "sources.alloydb.description": "Importa Tables, Views, Databases, Schemas e statistiche da AlloyDB.",
     "sources.athena.description": "Importa Schemas, Tables, Views e Lineage verso S3 da Athena.",
     "sources.azureAd.description": "Importa Users e Groups da Azure Active Directory.",
     "sources.azureDataFactory.description": "Importa Data Factories, Pipelines, Activities, cronologia delle esecuzioni e Lineage da Azure Data Factory.",
