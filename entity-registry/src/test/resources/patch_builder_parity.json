@@ -465,16 +465,11 @@
     ]
   },
   "structuredProperties_add_attributed": {
-    "arrayPrimaryKeys": {
-      "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
-      ]
-    },
+    "arrayPrimaryKeys": {},
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
         "value": {
           "attribution": {
             "actor": "urn:li:corpuser:datahub",

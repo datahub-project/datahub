@@ -208,10 +208,10 @@ public class StructuredPropertyPrivilegeConstraintsValidator
           // authorization check (fail-restrictive), never a bypass.
           if (existing == null
               || !valuesOf(existing).equals(valuesOf(entry))
-              || (entry.hasAttributedValues()
+              || (entry.hasAllAttributedValues()
                   && !StructuredPropertyUtils.sameAttributedValues(
-                      entry.getAttributedValues(),
-                      StructuredPropertyUtils.getAttributedValues(existing)))) {
+                      entry.getAllAttributedValues(),
+                      StructuredPropertyUtils.getAllAttributedValues(existing)))) {
             difference.add(urn);
           }
         });

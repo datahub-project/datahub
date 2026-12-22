@@ -160,29 +160,11 @@ def _payloads(builder: DatasetPatchBuilder) -> list:
     "write",
     [
         lambda b: b.set_structured_property(str(PROP_A), "x"),
-        lambda b: b.add_structured_property(str(PROP_A), "x"),
-        lambda b: b.set_structured_property_manual(_assignment(str(PROP_A), ["x"])),
-    ],
-    ids=["set", "add", "set-manual"],
-)
-def test_writes_without_a_source_set_the_applied_values(write: Any) -> None:
-    (payload,) = _payloads(write(DatasetPatchBuilder(ENTITY_URN)))
-    assert payload["arrayPrimaryKeys"] == {"properties": ["propertyUrn"]}
-    (op,) = payload["patch"]
-    assert op["op"] == "add"
-    assert op["path"] == f"/properties/{PROP_A}"
-    assert op["value"]["values"] == [{"string": "x"}]
-
-
-@pytest.mark.parametrize(
-    "write",
-    [
         lambda b: b.set_structured_property(
             str(PROP_A), "x", attribution_source=SOURCE
         ),
-        lambda b: b.add_structured_property(
-            str(PROP_A), "x", attribution_source=SOURCE
-        ),
+        lambda b: b.add_structured_property(str(PROP_A), "x"),
+        lambda b: b.set_structured_property_manual(_assignment(str(PROP_A), ["x"])),
         lambda b: b.set_structured_property_manual(
             _assignment(str(PROP_A), ["x"], SOURCE)
         ),
@@ -190,19 +172,35 @@ def test_writes_without_a_source_set_the_applied_values(write: Any) -> None:
             _assignment(str(PROP_A), ["x"], SOURCE)
         ),
     ],
-    ids=["set", "add", "set-manual", "add-manual"],
+    ids=[
+        "set",
+        "set-attributed",
+        "add",
+        "set-manual",
+        "set-manual-attributed",
+        "add-manual-attributed",
+    ],
 )
-def test_writes_with_a_source_set_that_sources_values(write: Any) -> None:
+def test_writes_replace_the_entry_whoever_wrote_it(write: Any) -> None:
+    """A server without per-source values allows one entry per property, so every write is keyed
+    on the property urn alone: there it replaces the existing entry instead of appending a
+    second one, which would be rejected together with the rest of the patch."""
     (payload,) = _payloads(write(DatasetPatchBuilder(ENTITY_URN)))
-    assert payload["arrayPrimaryKeys"] == {
-        "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
-    }
+    # Without keys, servers apply the aspect's template, which keys on the property urn.
+    assert payload["arrayPrimaryKeys"] in ({"properties": ["propertyUrn"]}, {})
     (op,) = payload["patch"]
     assert op["op"] == "add"
-    assert op["path"] == f"/properties/{PROP_A}/{SOURCE}"
+    assert op["path"] == f"/properties/{PROP_A}"
     assert op["value"]["values"] == [{"string": "x"}]
-    assert op["value"]["attribution"]["source"] == SOURCE
-    assert op["value"]["attribution"]["actor"] == "urn:li:corpuser:__datahub_system"
+
+
+def test_manual_write_keeps_the_attribution_it_is_given() -> None:
+    (payload,) = _payloads(
+        DatasetPatchBuilder(ENTITY_URN).set_structured_property_manual(
+            _assignment(str(PROP_A), ["x"], SOURCE)
+        )
+    )
+    assert payload["patch"][0]["value"]["attribution"]["source"] == SOURCE
 
 
 def test_mixed_writes_and_removes_go_out_as_one_request_in_call_order() -> None:
@@ -239,25 +237,21 @@ def test_source_scoped_remove_is_keyed_on_the_source_and_sent_on_its_own() -> No
     }
 
 
-def test_interleaved_source_scoped_operations_keep_call_order() -> None:
-    """A plain set of a property after a source-scoped remove of it must be applied after
-    the remove, so it goes in a later request."""
+def test_interleaved_source_scoped_remove_keeps_call_order() -> None:
+    """A set of a property after its source-scoped remove must be applied after it, or the
+    remove would delete the value just written."""
     builder = (
         DatasetPatchBuilder(ENTITY_URN)
         .set_structured_property(str(PROP_B), "30d")
         .remove_structured_property(str(PROP_A), attribution_source=SOURCE)
-        .set_structured_property_manual(_assignment(str(PROP_A), ["y"], SOURCE))
-        .set_structured_property(str(PROP_A), "x")
+        .set_structured_property_manual(_assignment(str(PROP_A), ["x"], SOURCE))
     )
     assert [
         [(op["op"], op["path"]) for op in payload["patch"]]
         for payload in _payloads(builder)
     ] == [
         [("add", f"/properties/{PROP_B}")],
-        [
-            ("remove", f"/properties/{PROP_A}/{SOURCE}"),
-            ("add", f"/properties/{PROP_A}/{SOURCE}"),
-        ],
+        [("remove", f"/properties/{PROP_A}/{SOURCE}")],
         [("add", f"/properties/{PROP_A}")],
     ]
 
@@ -285,3 +279,28 @@ def test_source_scoped_removes_among_writes_to_other_properties_stay_two_request
         ("remove", f"/properties/urn:li:structuredProperty:removed{i}/{SOURCE}")
         for i in range(10)
     ]
+
+
+@pytest.mark.parametrize(
+    "method", ["set_structured_property", "add_structured_property"]
+)
+def test_attribution_source_on_a_write_goes_in_the_value(method: str) -> None:
+    builder = DatasetPatchBuilder(ENTITY_URN)
+    getattr(builder, method)(str(PROP_A), "x", attribution_source=SOURCE)
+    (payload,) = _payloads(builder)
+    attribution = payload["patch"][0]["value"]["attribution"]
+    assert attribution["source"] == SOURCE
+    assert attribution["actor"] == "urn:li:corpuser:__datahub_system"
+
+
+def test_writes_with_and_without_a_source_go_out_separately_in_call_order() -> None:
+    builder = (
+        DatasetPatchBuilder(ENTITY_URN)
+        .remove_structured_property(str(PROP_A))
+        .set_structured_property(str(PROP_A), "x", attribution_source=SOURCE)
+        .set_structured_property(str(PROP_A), "y")
+    )
+    assert [
+        [(op["op"], "attribution" in op["value"]) for op in payload["patch"]]
+        for payload in _payloads(builder)
+    ] == [[("remove", False)], [("add", True)], [("add", False)]]

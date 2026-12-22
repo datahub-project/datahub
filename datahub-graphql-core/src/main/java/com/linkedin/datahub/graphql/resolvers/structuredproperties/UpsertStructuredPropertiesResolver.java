@@ -170,6 +170,8 @@ public class UpsertStructuredPropertiesResolver
                     propAssignment.setValues(values);
                     propAssignment.setLastModified(auditStamp);
                     propAssignment.removeAttribution();
+                    // As read, so it may already be stale; the server carries the stored one over.
+                    propAssignment.removeAllAttributedValues();
                   }
                   return propAssignment;
                 })

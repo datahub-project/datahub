@@ -125,8 +125,8 @@ that do not apply are stored until the values ahead of them are removed. A multi
 applies every source's values.
 
 A patch without a source sets the whole value list of a structured property, so
-`add_structured_property` replaces the values a property already has. To append values to a multi-valued property and keep the existing
-ones, use `DataHubGraph.add_structured_property_values`:
+`add_structured_property` replaces the values a property already has. To append values to a
+multi-valued property and keep the existing ones, use `DataHubGraph.add_structured_property_values`:
 
 ```python
 {{ inline /metadata-ingestion/examples/library/dataset_append_structured_property_values.py show_path_as_comment }}

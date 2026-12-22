@@ -123,11 +123,11 @@ public class StructuredPropertiesSyncMutatorTest {
   public void testSourceOutrankedByPropagatedValueIsApplied() {
     StructuredPropertyValueAssignment previous =
         assignment(RETENTION, List.of("7 days"))
-            .setAttributedValues(
+            .setAllAttributedValues(
                 new AttributedPropertyValueArray(
                     item("7 days", propagated(attribution(AUTOMATION, 1L)))));
     StructuredPropertyValueAssignment proposed = copy(previous);
-    proposed.setAttributedValues(
+    proposed.setAllAttributedValues(
         new AttributedPropertyValueArray(
             item("7 days", propagated(attribution(AUTOMATION, 1L))),
             item("14 days", attribution(INGESTION, 2L))));
@@ -135,6 +135,31 @@ public class StructuredPropertiesSyncMutatorTest {
     StructuredProperties result = write(aspect(previous), aspect(proposed));
 
     assertEquals(strings(entry(result, RETENTION).getValues()), List.of("14 days"));
+  }
+
+  @Test
+  public void testLatestWriteWinsBetweenSourcesWhateverTheirClocks() {
+    StructuredProperties stored =
+        write(
+            null,
+            aspect(
+                assignment(RETENTION, List.of("7 days"))
+                    .setAttribution(attribution(AUTOMATION, 9_000L))));
+
+    StructuredProperties result =
+        write(stored, withSourceUnchecked(stored, INGESTION, "14 days", 1L));
+
+    assertEquals(strings(entry(result, RETENTION).getValues()), List.of("14 days"));
+    StructuredProperties untouched = write(result, aspect(copy(entry(result, RETENTION))));
+    assertEquals(strings(entry(untouched, RETENTION).getValues()), List.of("14 days"));
+  }
+
+  private StructuredProperties withSourceUnchecked(
+      StructuredProperties stored, Urn source, String value, long time) {
+    StructuredPropertyValueAssignment entry = copy(entry(stored, RETENTION));
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAllAttributedValues(entry);
+    items.add(item(value, attribution(source, time)));
+    return aspect(entry.setAllAttributedValues(new AttributedPropertyValueArray(items)));
   }
 
   @Test
@@ -169,10 +194,10 @@ public class StructuredPropertiesSyncMutatorTest {
 
     StructuredPropertyValueAssignment entry = entry(result, LABELS);
     assertEquals(
-        entry.getAttributedValues().stream()
+        entry.getAllAttributedValues().stream()
             .map(item -> item.getValue().getString() + "@" + item.getAttribution().getTime())
             .toList(),
-        List.of("b@2", "a@1"));
+        List.of("a@1", "b@2"));
     assertEquals(entry.getAttribution().getTime(), 2L, "the source's newest item");
   }
 
@@ -226,7 +251,7 @@ public class StructuredPropertiesSyncMutatorTest {
     StructuredProperties stored = patch(null, builder().setStringProperty(RETENTION, "30 days"));
     StructuredPropertyValueAssignment proposed = copy(entry(stored, RETENTION));
     proposed.setValues(strings("60 days"));
-    proposed.setAttributedValues(new AttributedPropertyValueArray(item("45 days", null)));
+    proposed.setAllAttributedValues(new AttributedPropertyValueArray(item("45 days", null)));
 
     assertThrows(ValidationException.class, () -> write(stored, aspect(proposed)));
   }
@@ -235,7 +260,7 @@ public class StructuredPropertiesSyncMutatorTest {
   public void testMissingDefinitionPassesEntryThroughAndNeverRecreatesIt() {
     StructuredPropertyValueAssignment previous =
         assignment(DELETED, List.of("x"))
-            .setAttributedValues(
+            .setAllAttributedValues(
                 new AttributedPropertyValueArray(
                     item("x", null), item("y", attribution(AUTOMATION, 1L))));
 
@@ -278,9 +303,9 @@ public class StructuredPropertiesSyncMutatorTest {
       throws Exception {
     StructuredProperties proposed = stored.copy();
     StructuredPropertyValueAssignment entry = entry(proposed, propertyUrn);
-    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAttributedValues(entry);
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAllAttributedValues(entry);
     values.forEach(value -> items.add(item(value, attribution(source, 1L))));
-    entry.setAttributedValues(new AttributedPropertyValueArray(items));
+    entry.setAllAttributedValues(new AttributedPropertyValueArray(items));
     return proposed;
   }
 
@@ -340,8 +365,8 @@ public class StructuredPropertiesSyncMutatorTest {
   }
 
   private static Map<String, List<String>> sourceValues(StructuredPropertyValueAssignment entry) {
-    assertTrue(entry.hasAttributedValues());
-    return entry.getAttributedValues().stream()
+    assertTrue(entry.hasAllAttributedValues());
+    return entry.getAllAttributedValues().stream()
         .collect(
             Collectors.groupingBy(
                 item -> {

@@ -234,7 +234,7 @@ public class StructuredPropertiesPatchBuilderTest {
   }
 
   @Test
-  public void testSourceScopedSetIsSentUnderItsSource() throws Exception {
+  public void testSourceScopedSetIsItsOwnRequestKeyedOnTheProperty() throws Exception {
     Urn propertyUrn = Urn.createFromString(TEST_PROPERTY_URN);
     Urn source = Urn.createFromString("urn:li:dataHubAction:test");
     builder.setStringProperty(propertyUrn, "plain").setStringProperty(propertyUrn, "mine", source);
@@ -245,9 +245,9 @@ public class StructuredPropertiesPatchBuilderTest {
     assertEquals(mcps.size(), 2);
     ObjectMapper mapper = new ObjectMapper();
     JsonNode sourced = mapper.readTree(mcps.get(1).getAspect().getValue().copyBytes());
-    assertEquals(sourced.get("arrayPrimaryKeys").get("properties").size(), 2);
+    assertEquals(sourced.get("arrayPrimaryKeys").size(), 0);
     JsonNode op = sourced.get("patch").get(0);
-    assertEquals(op.get("path").asText(), "/properties/" + propertyUrn + "/" + source);
+    assertEquals(op.get("path").asText(), "/properties/" + propertyUrn);
     assertEquals(op.get("value").get("attribution").get("source").asText(), source.toString());
     assertEquals(op.get("value").get("values").get(0).get("string").asText(), "mine");
   }

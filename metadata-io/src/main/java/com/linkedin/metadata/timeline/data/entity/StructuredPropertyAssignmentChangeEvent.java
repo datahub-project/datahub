@@ -74,11 +74,11 @@ public class StructuredPropertyAssignmentChangeEvent extends ChangeEvent {
       Urn propertyUrn,
       List<PrimitivePropertyValue> propertyValues,
       List<AttributedValueChange> attributedValueChanges) {
-    ArrayNode attributedValues = defaultMapper.createArrayNode();
+    ArrayNode allAttributedValues = defaultMapper.createArrayNode();
     for (AttributedValueChange change : attributedValueChanges) {
       AttributedPropertyValue item = change.item();
       Urn source = StructuredPropertyUtils.getSource(item);
-      ObjectNode attributed = attributedValues.addObject();
+      ObjectNode attributed = allAttributedValues.addObject();
       attributed.put("source", source == null ? null : source.toString());
       attributed.set("value", toJson(item.getValue()));
       if (change.operation() != null) {
@@ -117,7 +117,7 @@ public class StructuredPropertyAssignmentChangeEvent extends ChangeEvent {
         // Consumers that read one set of source details per event get those of the source that
         // changed. A change to several sources at once has no single answer.
         .put("sourceDetails", ChangeEventParameterUtils.serializeSourceDetail(changedAttribution))
-        .put("attributedValues", attributedValues.toString())
+        .put("allAttributedValues", allAttributedValues.toString())
         .build();
   }
 

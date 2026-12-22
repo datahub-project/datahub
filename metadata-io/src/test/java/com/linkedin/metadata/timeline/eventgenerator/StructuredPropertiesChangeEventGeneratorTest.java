@@ -550,7 +550,7 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
   @SafeVarargs
   private static StructuredPropertyValueAssignment withSources(
       StructuredPropertyValueAssignment entry, List<AttributedPropertyValue>... items) {
-    return entry.setAttributedValues(
+    return entry.setAllAttributedValues(
         new AttributedPropertyValueArray(Arrays.stream(items).flatMap(List::stream).toList()));
   }
 
@@ -612,7 +612,7 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
             + AUTOMATION
             + "\",\"value\":\"90 days\",\"operation\":\"ADD\","
             + "\"sourceDetails\":{\"rule\":\"r1\"}}]",
-        parameters.get("attributedValues"));
+        parameters.get("allAttributedValues"));
   }
 
   @Test
@@ -639,7 +639,7 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
             + AUTOMATION
             + "\",\"value\":\"90 days\",\"sourceDetails\":{\"rule\":\"r1\"}},"
             + "{\"source\":null,\"value\":\"30 days\",\"operation\":\"REMOVE\"}]",
-        parameters.get("attributedValues"));
+        parameters.get("allAttributedValues"));
   }
 
   @Test
@@ -663,6 +663,6 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
             + "{\"source\":\""
             + AUTOMATION
             + "\",\"value\":\"a\",\"operation\":\"REMOVE\",\"sourceDetails\":{\"rule\":\"r1\"}}]",
-        parameters.get("attributedValues"));
+        parameters.get("allAttributedValues"));
   }
 }

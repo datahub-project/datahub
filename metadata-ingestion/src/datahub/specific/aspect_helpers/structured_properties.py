@@ -1,5 +1,5 @@
 import time
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 
 from typing_extensions import Self
 
@@ -18,10 +18,13 @@ from datahub.utilities.urns.structured_properties_urn import (
     make_structured_property_urn,
 )
 
-# Sets and whole-property removes are keyed on the property urn alone: they address the
-# property's applied values, whichever source assigned them.
+# Every set is keyed on the property urn alone, including one with an attribution source, which
+# goes in the value: a server that keeps one entry per property rejects a second one.
 _PROPERTIES_APK = {"properties": ["propertyUrn"]}
-# Source-scoped operations key on the source too: they address what that source assigned.
+# A set with an attribution source sends no keys, so that it is a separate request from the
+# operations without one. Servers key such a patch on the property urn too.
+_SOURCE_SET_APK: Dict[str, List[str]] = {}
+# A source-scoped remove keys on the source too, to match only what that source assigned.
 _PROPERTIES_SOURCE_APK = {
     "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
 }
@@ -45,6 +48,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         values set without a source, for example in the UI, before any source's. A source's
         values that do not apply are stored and apply once the values ahead of them are removed.
         Such a write is sent as its own request, in call order with the requests around it.
+        A server without per-source values replaces the property's value instead.
 
         Args:
             key: the name of the property (either bare or urn form)
@@ -149,22 +153,16 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         ``set_structured_property`` does with ``attribution_source``. Otherwise sets the
         property's values, replacing the values that apply now, whoever set them.
         """
-        source = property.attribution.source if property.attribution else None
-        if source:
-            self._add_patch(
-                StructuredPropertiesClass.ASPECT_NAME,
-                "add",
-                path=("properties", property.propertyUrn, source),
-                value=property,
-                array_primary_keys=_PROPERTIES_SOURCE_APK,
-            )
-            return self
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "add",
             path=("properties", property.propertyUrn),
             value=property,
-            array_primary_keys=_PROPERTIES_APK,
+            array_primary_keys=(
+                _SOURCE_SET_APK
+                if property.attribution and property.attribution.source
+                else _PROPERTIES_APK
+            ),
         )
         return self
 

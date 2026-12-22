@@ -2108,7 +2108,7 @@ public class PlatformEventGeneratorHookTest {
                 "[\"testValue\"]",
                 "sourceDetails",
                 "{}",
-                "attributedValues",
+                "allAttributedValues",
                 "[{\"source\":null,\"value\":\"testValue\",\"operation\":\"ADD\"}]"),
             actorUrn);
 
@@ -2154,7 +2154,7 @@ public class PlatformEventGeneratorHookTest {
                 "[\"testValue\"]",
                 "sourceDetails",
                 "{}",
-                "attributedValues",
+                "allAttributedValues",
                 "[{\"source\":null,\"value\":\"testValue\",\"operation\":\"REMOVE\"}]"),
             actorUrn);
 
@@ -2210,7 +2210,7 @@ public class PlatformEventGeneratorHookTest {
                 "[\"newValue\"]",
                 "sourceDetails",
                 "{}",
-                "attributedValues",
+                "allAttributedValues",
                 "[{\"source\":null,\"value\":\"newValue\",\"operation\":\"ADD\"},"
                     + "{\"source\":null,\"value\":\"oldValue\",\"operation\":\"REMOVE\"}]"),
             actorUrn);

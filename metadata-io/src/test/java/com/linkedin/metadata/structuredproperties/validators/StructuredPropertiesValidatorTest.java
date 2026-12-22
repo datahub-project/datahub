@@ -1159,9 +1159,7 @@ public class StructuredPropertiesValidatorTest {
                 TEST_REGISTRY);
 
     assertEquals(
-        StructuredPropertiesValidator.extractPatchAddAssignments(
-                patchItem, TEST_OP_CONTEXT.getObjectMapper())
-            .size(),
+        StructuredPropertiesValidator.extractPatchAddAssignments(patchItem).size(),
         0,
         "REMOVE ops should not produce assignments for value validation");
   }
@@ -1320,6 +1318,46 @@ public class StructuredPropertiesValidatorTest {
     Assert.assertTrue(validate(duplicated, propertyUrn, stringPropertyDef) > 0);
   }
 
+  /** A server without per-source values must take the SDK's sourced set as a plain replace. */
+  @Test
+  public void testSourcedSetReplacesTheValueOnAServerWithoutPerSourceValues() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retention");
+    StructuredProperties stored =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(propertyUrn)
+                        .setValues(
+                            new PrimitivePropertyValueArray(
+                                PrimitivePropertyValue.create("set-in-ui")))));
+    GenericJsonPatch sent =
+        new StructuredPropertiesPatchBuilder()
+            .urn(TEST_DATASET_URN)
+            .setStringProperty(propertyUrn, "foo", SOURCE_A)
+            .getJsonPatch();
+    assertEquals(sent.getArrayPrimaryKeys(), Map.of());
+
+    // That server's template keys on the property urn when a patch names no keys.
+    StructuredProperties replaced =
+        merge(
+            stored,
+            GenericJsonPatch.builder()
+                .patch(sent.getPatch())
+                .arrayPrimaryKeys(Map.of("properties", List.of("propertyUrn")))
+                .build());
+
+    assertEquals(replaced.getProperties().size(), 1);
+    assertEquals(replaced.getProperties().get(0).getValues().get(0).getString(), "foo");
+    assertEquals(
+        validate(
+            replaced,
+            propertyUrn,
+            new StructuredPropertyDefinition()
+                .setValueType(Urn.createFromString("urn:li:type:datahub.string"))),
+        0L);
+  }
+
   private static final Urn SOURCE_A = UrnUtils.getUrn("urn:li:dataHubAction:a");
 
   private static PrimitivePropertyValue primitive(Object value) {
@@ -1352,7 +1390,8 @@ public class StructuredPropertiesValidatorTest {
                             applied.stream()
                                 .map(StructuredPropertiesValidatorTest::primitive)
                                 .collect(Collectors.toList())))
-                    .setAttributedValues(new AttributedPropertyValueArray(Arrays.asList(items)))));
+                    .setAllAttributedValues(
+                        new AttributedPropertyValueArray(Arrays.asList(items)))));
   }
 
   @Test
@@ -1415,6 +1454,32 @@ public class StructuredPropertiesValidatorTest {
                 numberDef)
             > 0,
         "a source holds a value at most once");
+  }
+
+  @Test
+  public void testBackupValueNoLongerAllowedDoesNotBlockWrites() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retentionDays");
+    StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"))
+            .setAllowedValues(
+                new PropertyValueArray(
+                    new PropertyValue().setValue(PrimitivePropertyValue.create(30.0))));
+
+    assertEquals(
+        validate(
+            withAttributedValues(
+                propertyUrn, List.of(30.0), attributed(null, 30.0), attributed(SOURCE_A, 90.0)),
+            propertyUrn,
+            definition),
+        0L);
+    assertTrue(
+        validate(
+                withAttributedValues(propertyUrn, List.of(), attributed(SOURCE_A, 90.0)),
+                propertyUrn,
+                definition)
+            > 0,
+        "a patch's own value is checked: it has no applied values yet");
   }
 
   @Test

@@ -200,7 +200,8 @@ public class StructuredPropertyChangeEventGenerator
       @Nullable StructuredPropertyValueAssignment assignment) {
     Map<Pair<Optional<Urn>, PrimitivePropertyValue>, AttributedPropertyValue> byKey =
         new LinkedHashMap<>();
-    for (AttributedPropertyValue item : StructuredPropertyUtils.getAttributedValues(assignment)) {
+    for (AttributedPropertyValue item :
+        StructuredPropertyUtils.getAllAttributedValues(assignment)) {
       byKey.putIfAbsent(
           Pair.of(Optional.ofNullable(StructuredPropertyUtils.getSource(item)), item.getValue()),
           item);

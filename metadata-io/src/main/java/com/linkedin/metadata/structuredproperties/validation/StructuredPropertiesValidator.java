@@ -9,8 +9,6 @@ import static com.linkedin.metadata.models.StructuredPropertyUtils.getValueTypeI
 import static com.linkedin.metadata.structuredproperties.validation.PropertyDefinitionValidator.softDeleteCheck;
 
 import com.datahub.context.OperationFingerprint;
-import com.datahub.util.RecordUtils;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
@@ -48,8 +46,6 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
-import io.datahubproject.metadata.context.ObjectMapperContext;
-import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -123,7 +119,6 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
-    ObjectMapper objectMapper = resolveObjectMapper(operationContext);
 
     List<BatchItem> upsertItems =
         mcpItems.stream()
@@ -141,7 +136,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             .filter(i -> ChangeType.PATCH.equals(i.getChangeType()))
             .filter(i -> i instanceof MCPItem)
             .map(i -> (MCPItem) i)
-            .map(patchItem -> materializePatchAddUpsert(patchItem, aspectRetriever, objectMapper))
+            .map(patchItem -> materializePatchAddUpsert(patchItem, aspectRetriever))
             .flatMap(Optional::stream)
             .collect(Collectors.toList());
 
@@ -181,11 +176,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
    * from PATCH {@code add} ops, for request-time value validation.
    */
   private static Optional<BatchItem> materializePatchAddUpsert(
-      @Nonnull MCPItem patchItem,
-      @Nonnull AspectRetriever aspectRetriever,
-      @Nonnull ObjectMapper objectMapper) {
-    List<StructuredPropertyValueAssignment> adds =
-        extractPatchAddAssignments(patchItem, objectMapper);
+      @Nonnull MCPItem patchItem, @Nonnull AspectRetriever aspectRetriever) {
+    List<StructuredPropertyValueAssignment> adds = extractPatchAddAssignments(patchItem);
     if (adds.isEmpty()) {
       return Optional.empty();
     }
@@ -209,7 +201,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
   /** The entries a PATCH adds, one per property. */
   @Nonnull
   public static List<StructuredPropertyValueAssignment> extractPatchAddAssignments(
-      @Nonnull MCPItem patchItem, @Nonnull ObjectMapper objectMapper) {
+      @Nonnull MCPItem patchItem) {
     GenericJsonPatch genericJsonPatch = PatchOperationUtils.resolveGenericJsonPatch(patchItem);
     if (genericJsonPatch == null || genericJsonPatch.getPatch() == null) {
       return List.of();
@@ -234,30 +226,6 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       }
     }
     return added.getProperties();
-  }
-
-  @Nonnull
-  private static ObjectMapper resolveObjectMapper(@Nonnull OperationFingerprint fingerprint) {
-    if (fingerprint instanceof OperationContext) {
-      return ((OperationContext) fingerprint).getObjectMapper();
-    }
-    return ObjectMapperContext.DEFAULT.getObjectMapper();
-  }
-
-  @Nullable
-  private static StructuredPropertyValueAssignment parseAssignmentFromPatchValue(
-      @Nonnull Object value, @Nonnull ObjectMapper objectMapper) {
-    try {
-      String json = objectMapper.writeValueAsString(value);
-      return RecordUtils.toRecordTemplate(StructuredPropertyValueAssignment.class, json);
-    } catch (Exception e) {
-      // Skip here: value checks are best-effort on the canonical full-assignment add shape.
-      // Non-canonical values are still rejected by applyPatch / schema when the patch is merged.
-      if (log.isDebugEnabled()) {
-        log.debug("Failed to parse structured property patch ADD value: {}", e.toString());
-      }
-      return null;
-    }
   }
 
   public static Stream<AspectValidationException> validateProposedUpserts(
@@ -434,9 +402,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * At most one {@code attributedValues} item per source and value, and per source for a
-   * single-valued property; every item's value passes the checks applied values pass, whether it
-   * applies or not.
+   * At most one {@code allAttributedValues} item per source and value, and per source for a
+   * single-valued property; every item's value has the property's type.
    */
   private static List<AspectValidationException> validateAttributedValues(
       @Nonnull BatchItem item,
@@ -444,7 +411,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       @Nonnull StructuredPropertyDefinition definition,
       int keywordMaxLength,
       boolean dropOversizedKeywordValuesFromIndex) {
-    if (!assignment.hasAttributedValues()) {
+    if (!assignment.hasAllAttributedValues()) {
       return List.of();
     }
     Urn propertyUrn = assignment.getPropertyUrn();
@@ -452,7 +419,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     List<AspectValidationException> failures = new ArrayList<>();
     Set<Pair<Optional<Urn>, PrimitivePropertyValue>> seen = new HashSet<>();
     Map<Optional<Urn>, Set<PrimitivePropertyValue>> valuesBySource = new LinkedHashMap<>();
-    for (AttributedPropertyValue attributed : assignment.getAttributedValues()) {
+    for (AttributedPropertyValue attributed : assignment.getAllAttributedValues()) {
       Optional<Urn> source = Optional.ofNullable(StructuredPropertyUtils.getSource(attributed));
       PrimitivePropertyValue value = attributed.getValue();
       if (!seen.add(Pair.of(source, value))) {
@@ -460,21 +427,25 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             AspectValidationException.forItem(
                 item,
                 String.format(
-                    "Property: %s has more than one attributedValues item for source %s and"
+                    "Property: %s has more than one allAttributedValues item for source %s and"
                         + " value %s",
                     propertyUrn, source.orElse(null), value)));
       }
       valuesBySource.computeIfAbsent(source, key -> new LinkedHashSet<>()).add(value);
       validateType(item, propertyUrn, definition, value).ifPresent(failures::add);
-      validateAllowedValues(item, propertyUrn, definition, value).ifPresent(failures::add);
-      validateKeywordByteLength(
-              item,
-              propertyUrn,
-              definition,
-              value,
-              keywordMaxLength,
-              dropOversizedKeywordValuesFromIndex)
-          .ifPresent(failures::add);
+      // A backup value no reader sees must not block writes to the rest of the aspect after the
+      // definition changes. A patch has no applied values yet, so what it adds is always checked.
+      if (assignment.getValues().isEmpty() || assignment.getValues().contains(value)) {
+        validateAllowedValues(item, propertyUrn, definition, value).ifPresent(failures::add);
+        validateKeywordByteLength(
+                item,
+                propertyUrn,
+                definition,
+                value,
+                keywordMaxLength,
+                dropOversizedKeywordValuesFromIndex)
+            .ifPresent(failures::add);
+      }
     }
     if (singleValued) {
       valuesBySource.forEach(
@@ -566,8 +537,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       @Nonnull StructuredPropertyValueAssignment proposed) {
     return !new HashSet<>(previous.getValues()).equals(new HashSet<>(proposed.getValues()))
         || !StructuredPropertyUtils.sameAttributedValues(
-            StructuredPropertyUtils.getAttributedValues(previous),
-            StructuredPropertyUtils.getAttributedValues(proposed));
+            StructuredPropertyUtils.getAllAttributedValues(previous),
+            StructuredPropertyUtils.getAllAttributedValues(proposed));
   }
 
   private static Set<Urn> validateStructuredPropertyUrns(

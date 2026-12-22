@@ -48,19 +48,20 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Keeps each structured property entry's applied {@code values} in step with {@code
- * attributedValues}, every value each attribution source assigned.
+ * allAttributedValues}, every value each attribution source assigned.
  *
  * <ul>
- *   <li>Only {@code attributedValues} changed: the applied values are derived from it.
- *   <li>Only {@code values} changed, or the writer sent no {@code attributedValues}: the change is
- *       carried into {@code attributedValues}, under the writer's source, and the applied values
- *       are derived again. Values another source assigned are kept, applied or not.
+ *   <li>Only {@code allAttributedValues} changed: the applied values are derived from it.
+ *   <li>Only {@code values} changed, or the writer sent no {@code allAttributedValues}: the change
+ *       is carried into {@code allAttributedValues}, under the writer's source, and the applied
+ *       values are derived again. Values another source assigned are kept, applied or not.
  *   <li>Both changed: accepted only if they agree.
  * </ul>
  *
  * <p>A single-valued property applies the value that takes precedence: values set directly, then
- * other sources, then propagated ones, the most recent first. A multi-valued property applies every
- * value. An entry whose property definition cannot be found is left as the writer sent it.
+ * other sources, then propagated ones, and the latest write among those. A multi-valued property
+ * applies every value. An entry whose property definition cannot be found is left as the writer
+ * sent it.
  */
 @Slf4j
 @Getter
@@ -162,46 +163,51 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
       boolean multiValued) {
     boolean listChanged =
         proposed != null
-            && proposed.hasAttributedValues()
+            && proposed.hasAllAttributedValues()
             && !StructuredPropertyUtils.sameAttributedValues(
-                proposed.getAttributedValues(),
-                StructuredPropertyUtils.getAttributedValues(previous));
+                proposed.getAllAttributedValues(),
+                StructuredPropertyUtils.getAllAttributedValues(previous));
     boolean valuesChanged = !valueSet(proposed).equals(valueSet(previous));
 
     List<AttributedPropertyValue> items;
     if (listChanged && valuesChanged) {
-      items = StructuredPropertyUtils.getAttributedValues(proposed);
+      items = StructuredPropertyUtils.getAllAttributedValues(proposed);
       Set<PrimitivePropertyValue> applied =
           new HashSet<>(StructuredPropertyUtils.getAppliedValues(items, multiValued));
       if (!applied.equals(valueSet(proposed))) {
         throw new ValidationException(
             String.format(
-                "Cannot update both 'values' and 'attributedValues' of structured property %s on"
+                "Cannot update both 'values' and 'allAttributedValues' of structured property %s on"
                     + " %s unless they agree: update one of them.",
                 proposed.getPropertyUrn(), entityUrn));
       }
     } else if (listChanged) {
-      items = StructuredPropertyUtils.getAttributedValues(proposed);
+      items = StructuredPropertyUtils.getAllAttributedValues(proposed);
     } else if (valuesChanged) {
       items = applyValuesChange(previous, proposed, multiValued);
     } else if (proposed == null) {
       return null;
     } else {
       items =
-          StructuredPropertyUtils.getAttributedValues(
-              proposed.hasAttributedValues() ? proposed : previous);
+          StructuredPropertyUtils.getAllAttributedValues(
+              proposed.hasAllAttributedValues() ? proposed : previous);
     }
 
     if (items.isEmpty()) {
       return null;
     }
-    List<AttributedPropertyValue> sorted = StructuredPropertyUtils.sortByPrecedence(items);
+    List<AttributedPropertyValue> sorted =
+        StructuredPropertyUtils.sortByPrecedence(
+            multiValued
+                ? items
+                : StructuredPropertyUtils.newItemsFirst(
+                    items, StructuredPropertyUtils.getAllAttributedValues(previous)));
     PrimitivePropertyValueArray applied =
         StructuredPropertyUtils.getAppliedValues(sorted, multiValued);
 
     StructuredPropertyValueAssignment result = proposed != null ? proposed : copy(previous);
     result.setValues(applied);
-    result.setAttributedValues(new AttributedPropertyValueArray(sorted));
+    result.setAllAttributedValues(new AttributedPropertyValueArray(sorted));
     MetadataAttribution attribution = soleSourceAttribution(sorted, applied);
     if (attribution != null) {
       result.setAttribution(attribution);
@@ -220,7 +226,7 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
       @Nullable StructuredPropertyValueAssignment previous,
       @Nullable StructuredPropertyValueAssignment proposed,
       boolean multiValued) {
-    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAttributedValues(previous);
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAllAttributedValues(previous);
     Set<PrimitivePropertyValue> previousValues = valueSet(previous);
     Set<PrimitivePropertyValue> proposedValues = valueSet(proposed);
     MetadataAttribution writer = writerAttribution(previous, proposed);

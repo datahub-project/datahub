@@ -716,18 +716,19 @@ public class StructuredPropertyUtils {
 
   /**
    * Every value each attribution source assigned to the property of {@code entry}, one item per
-   * value: its {@code attributedValues}, or for an entry written without them, one item per value
-   * carrying its attribution when that has a source. Returns copies, so callers may change them.
+   * value: its {@code allAttributedValues}, or for an entry written without them, one item per
+   * value carrying its attribution when that has a source. Returns copies, so callers may change
+   * them.
    */
   @Nonnull
-  public static List<AttributedPropertyValue> getAttributedValues(
+  public static List<AttributedPropertyValue> getAllAttributedValues(
       @Nullable StructuredPropertyValueAssignment entry) {
     final List<AttributedPropertyValue> result = new ArrayList<>();
     if (entry == null) {
       return result;
     }
-    if (entry.hasAttributedValues()) {
-      entry.getAttributedValues().forEach(item -> result.add(copy(item)));
+    if (entry.hasAllAttributedValues()) {
+      entry.getAllAttributedValues().forEach(item -> result.add(copy(item)));
       return result;
     }
     final MetadataAttribution attribution =
@@ -768,15 +769,13 @@ public class StructuredPropertyUtils {
 
   /**
    * Orders {@code items} by precedence: values set directly first, then other sources, then
-   * propagated ones; within each, the most recent first.
+   * propagated ones; within each, the given order is kept.
    */
   @Nonnull
   public static List<AttributedPropertyValue> sortByPrecedence(
       @Nonnull Collection<AttributedPropertyValue> items) {
     final List<AttributedPropertyValue> sorted = new ArrayList<>(items);
-    sorted.sort(
-        Comparator.comparingInt(StructuredPropertyUtils::precedenceRank)
-            .thenComparing(StructuredPropertyUtils::attributionTime, Comparator.reverseOrder()));
+    sorted.sort(Comparator.comparingInt(StructuredPropertyUtils::precedenceRank));
     return sorted;
   }
 
@@ -817,6 +816,20 @@ public class StructuredPropertyUtils {
       @Nonnull Collection<AttributedPropertyValue> left,
       @Nonnull Collection<AttributedPropertyValue> right) {
     return itemKeys(left).equals(itemKeys(right));
+  }
+
+  /**
+   * Moves the items not in {@code previous} to the front, so that the latest write wins among
+   * equally ranked sources without comparing times that clients set.
+   */
+  @Nonnull
+  public static List<AttributedPropertyValue> newItemsFirst(
+      @Nonnull Collection<AttributedPropertyValue> items,
+      @Nonnull Collection<AttributedPropertyValue> previous) {
+    final Set<Pair<PrimitivePropertyValue, AttributionKey>> previousKeys = itemKeys(previous);
+    final List<AttributedPropertyValue> sorted = new ArrayList<>(items);
+    sorted.sort(Comparator.comparing(item -> previousKeys.containsAll(itemKeys(List.of(item)))));
+    return sorted;
   }
 
   private static Set<Pair<PrimitivePropertyValue, AttributionKey>> itemKeys(

@@ -12,7 +12,7 @@ record StructuredPropertyValueAssignment {
 
   /**
    * The values applied to the property: the ones search, lineage and the UI read. When
-   * attributedValues is present, these are derived from it.
+   * allAttributedValues is present, these are derived from it.
    */
   values: array[PrimitivePropertyValue]
 
@@ -28,19 +28,20 @@ record StructuredPropertyValueAssignment {
 
   /**
    * Information about who, why, and how this metadata was applied.
-   * Deprecated: read attributedValues instead. This is set only when a single source holds all
-   * of the applied values. Search indexes the attribution of each item of attributedValues.
+   * Deprecated: read allAttributedValues instead. This is set only when a single source holds all
+   * of the applied values. Search indexes the attribution of each item of allAttributedValues.
    */
-  @deprecated = "Read attributedValues instead."
+  @deprecated = "Read allAttributedValues instead."
   attribution: optional MetadataAttribution
 
   /**
-   * Every value each attribution source assigned, one item per value, with the attribution of the
-   * source that assigned it. At most one item per source and value, and for a single-valued
-   * property at most one item per source. May hold values that are not applied. Kept in sync with
-   * values by a mutation hook.
+   * Every value each attribution source assigned, with that source's attribution. This can include
+   * backup values: ones that are not applied at the moment, so are not in values, but apply if the
+   * values ahead of them are removed. At most one item per source and value, and for a
+   * single-valued property at most one item per source, with the applied one first. Kept in sync
+   * with values by a mutation hook.
    */
-  attributedValues: optional array[AttributedPropertyValue]
+  allAttributedValues: optional array[AttributedPropertyValue]
 }
 
 

@@ -1128,7 +1128,7 @@ public class PatchItemImplTest {
           applyStructuredPropertiesPatch(storedRetention(), patch).getProperties().get(0);
 
       assertEquals(entry.getValues().get(0).getString(), "30 days", keys.toString());
-      assertEquals(entry.getAttributedValues().size(), 2, keys.toString());
+      assertEquals(entry.getAllAttributedValues().size(), 2, keys.toString());
     }
   }
 
@@ -1150,7 +1150,7 @@ public class PatchItemImplTest {
     stored
         .getProperties()
         .get(0)
-        .setAttributedValues(
+        .setAllAttributedValues(
             new AttributedPropertyValueArray(
                 new AttributedPropertyValue().setValue(PrimitivePropertyValue.create("30 days"))));
 
@@ -1158,6 +1158,6 @@ public class PatchItemImplTest {
         applyStructuredPropertiesPatch(stored, patch).getProperties().get(0);
 
     assertEquals(entry.getValues().get(0).getString(), "60 days");
-    assertFalse(entry.hasAttributedValues(), "the generic patch replaces the whole entry");
+    assertFalse(entry.hasAllAttributedValues(), "the generic patch replaces the whole entry");
   }
 }

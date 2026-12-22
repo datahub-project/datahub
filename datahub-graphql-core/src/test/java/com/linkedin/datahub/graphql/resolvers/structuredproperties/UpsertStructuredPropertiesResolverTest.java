@@ -7,6 +7,7 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertThrows;
 
 import com.linkedin.assertion.AssertionInfo;
@@ -23,7 +24,10 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -35,6 +39,7 @@ import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.concurrent.CompletionException;
 import javax.annotation.Nullable;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
@@ -190,7 +195,12 @@ public class UpsertStructuredPropertiesResolverTest {
         new StructuredPropertyValueAssignment()
             .setPropertyUrn(UrnUtils.getUrn(PROPERTY_URN_1))
             .setValues(propertyValues)
-            .setAttribution(attribution);
+            .setAttribution(attribution)
+            .setAllAttributedValues(
+                new AttributedPropertyValueArray(
+                    new AttributedPropertyValue()
+                        .setValue(PrimitivePropertyValue.create("hello"))
+                        .setAttribution(attribution)));
 
     initialProperties.add(assignmentWithAttribution);
 
@@ -217,18 +227,19 @@ public class UpsertStructuredPropertiesResolverTest {
     // Verify the result contains the updated properties
     assertEquals(result.getProperties().size(), 2);
 
-    // Verify that ingestProposal was called - this means the resolver completed successfully
-    // and the removeAttribution() call in updateExistingProperties() executed without throwing
-    // exceptions
+    ArgumentCaptor<MetadataChangeProposal> proposal =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .ingestProposal(any(), Mockito.any(MetadataChangeProposal.class), Mockito.eq(false));
-
-    // The test validates that:
-    // 1. Properties with attribution can be updated without throwing exceptions
-    // 2. The resolver processes the update correctly when removeAttribution() is called
-    // 3. The final result maintains the expected structure and values
-    // 4. The removeAttribution() call is executed in the updateExistingProperties method
-    //    (as verified by the successful execution without exceptions)
+        .ingestProposal(any(), proposal.capture(), Mockito.eq(false));
+    StructuredPropertyValueAssignment written =
+        GenericRecordUtils.deserializeAspect(
+                proposal.getValue().getAspect().getValue(),
+                proposal.getValue().getAspect().getContentType(),
+                StructuredProperties.class)
+            .getProperties()
+            .get(0);
+    assertFalse(written.hasAttribution());
+    assertFalse(written.hasAllAttributedValues(), "the list as read may be stale");
 
     // Verify the result has the expected structure
     assertEquals(result.getProperties().get(0).getValues().size(), 1);

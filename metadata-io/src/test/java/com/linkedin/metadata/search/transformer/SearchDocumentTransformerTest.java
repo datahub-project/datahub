@@ -525,11 +525,11 @@ public class SearchDocumentTransformerTest {
                     spec -> spec.getPath().toString())),
         Map.of(
             "structuredPropertyAttributionDates",
-            "/properties/*/attributedValues/*/attribution/time",
+            "/properties/*/allAttributedValues/*/attribution/time",
             "structuredPropertyAttributionActors",
-            "/properties/*/attributedValues/*/attribution/actor",
+            "/properties/*/allAttributedValues/*/attribution/actor",
             "structuredPropertyAttributionSources",
-            "/properties/*/attributedValues/*/attribution/source"));
+            "/properties/*/allAttributedValues/*/attribution/source"));
 
     Urn automation = UrnUtils.getUrn("urn:li:dataHubAction:automation");
     Urn ingestion = UrnUtils.getUrn("urn:li:dataHubIngestionSource:source");
@@ -550,7 +550,7 @@ public class SearchDocumentTransformerTest {
                                 .setSource(automation)
                                 .setActor(actor)
                                 .setTime(5L))
-                        .setAttributedValues(
+                        .setAllAttributedValues(
                             new AttributedPropertyValueArray(
                                 new AttributedPropertyValue()
                                     .setValue(PrimitivePropertyValue.create("a")),

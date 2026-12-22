@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
@@ -35,26 +36,30 @@ public class StructuredPropertiesPatchBuilder
   private static final String LAST_MODIFIED_KEY = "lastModified";
   private static final String TIME_KEY = "time";
   private static final String ACTOR_KEY = "actor";
-  private static final String ATTRIBUTION_KEY = "attribution";
-  private static final String SOURCE_KEY = "source";
   private static final String ATTRIBUTION_SOURCE_KEY = "attribution\u241fsource";
 
   /**
-   * Sets and whole-property removes are keyed on the property urn alone: they address the
-   * property's applied values, whichever source assigned them.
+   * Every set is keyed on the property urn alone, including one with an attribution source, which
+   * goes in the value: a server that keeps one entry per property rejects a second one.
    */
   private static final Map<String, List<String>> PROPERTY_APK =
       Collections.singletonMap("properties", Collections.singletonList(URN_KEY));
 
-  /** Source-scoped operations key on the source too: they address what that source assigned. */
-  private static final Map<String, List<String>> SOURCE_APK =
+  /** A source-scoped remove keys on the source too, so it only matches that source's entry. */
+  private static final Map<String, List<String>> SOURCE_REMOVE_APK =
       Collections.singletonMap(
           "properties",
           Collections.unmodifiableList(Arrays.asList(URN_KEY, ATTRIBUTION_SOURCE_KEY)));
 
-  /** The source-scoped ops in {@link #pathValues}, which otherwise keeps every op in order. */
-  private final Set<ImmutableTriple<String, String, JsonNode>> sourceScopedOps =
-      Collections.newSetFromMap(new IdentityHashMap<>());
+  /**
+   * A set with an attribution source sends no keys, so that it is a separate request from the
+   * operations without a source. Servers key such a patch on the property urn too.
+   */
+  private static final Map<String, List<String>> SOURCE_SET_APK = Collections.emptyMap();
+
+  /** The keys of the source-scoped ops in {@link #pathValues}; the others use PROPERTY_APK. */
+  private final Map<ImmutableTriple<String, String, JsonNode>, Map<String, List<String>>>
+      sourceScopedKeys = new IdentityHashMap<>();
 
   /**
    * Remove a property from a structured properties aspect. If the property doesn't exist, this is a
@@ -71,12 +76,11 @@ public class StructuredPropertiesPatchBuilder
   }
 
   /**
-   * Removes the values {@code attributionSource} assigned to the property. If they applied, the
-   * values another source assigned, if any, apply instead.
+   * Removes the property only if {@code attributionSource} wrote it.
    *
-   * <p>This needs a different {@code arrayPrimaryKeys} from the operations without a source, so
-   * {@link #build()} rejects a builder given both; use {@link #buildAll()}, which sends them as
-   * separate MCPs in call order.
+   * <p>This needs a different {@code arrayPrimaryKeys} from the other operations, so {@link
+   * #build()} rejects a builder given both; use {@link #buildAll()}, which sends them as separate
+   * MCPs in call order.
    */
   public StructuredPropertiesPatchBuilder removeProperty(
       @Nonnull Urn propertyUrn, @Nonnull Urn attributionSource) {
@@ -90,18 +94,14 @@ public class StructuredPropertiesPatchBuilder
                 + encodeValue(attributionSource.toString()),
             null);
     pathValues.add(op);
-    sourceScopedOps.add(op);
+    sourceScopedKeys.put(op, SOURCE_REMOVE_APK);
     return this;
   }
 
   /**
-   * Sets the value {@code attributionSource} assigns to the property. Values another source
-   * assigned are kept; whether this value applies depends on the property's cardinality and on
-   * which source takes precedence. A value set without a source, for example in the UI, takes
-   * precedence over it on a single-valued property.
-   *
-   * <p>This needs a different {@code arrayPrimaryKeys} from the operations without a source, so
-   * {@link #build()} rejects a builder given both; use {@link #buildAll()}.
+   * Sets the value {@code attributionSource} assigns to the property and keeps the values other
+   * sources assigned. A value set without a source, for example in the UI, takes precedence over it
+   * on a single-valued property; it is then stored as a backup.
    */
   public StructuredPropertiesPatchBuilder setStringProperty(
       @Nonnull Urn propertyUrn, @Nullable String propertyValue, @Nonnull Urn attributionSource) {
@@ -115,22 +115,18 @@ public class StructuredPropertiesPatchBuilder
     newProperty.set(VALUES_KEY, valuesNode);
 
     ObjectNode attribution = instance.objectNode();
-    attribution.put(SOURCE_KEY, attributionSource.toString());
+    attribution.put("source", attributionSource.toString());
     attribution.put(ACTOR_KEY, SYSTEM_ACTOR);
     attribution.put(TIME_KEY, System.currentTimeMillis());
-    newProperty.set(ATTRIBUTION_KEY, attribution);
+    newProperty.set("attribution", attribution);
 
     ImmutableTriple<String, String, JsonNode> op =
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH
-                + "/"
-                + encodeValueUrn(propertyUrn)
-                + "/"
-                + encodeValue(attributionSource.toString()),
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty);
     pathValues.add(op);
-    sourceScopedOps.add(op);
+    sourceScopedKeys.put(op, SOURCE_SET_APK);
     return this;
   }
 
@@ -252,8 +248,8 @@ public class StructuredPropertiesPatchBuilder
   /**
    * Builds a single patch MCP.
    *
-   * @throws IllegalStateException if source-scoped operations are mixed with other operations; use
-   *     {@link #buildAll()} then
+   * @throws IllegalStateException if source-scoped operations are mixed with others; use {@link
+   *     #buildAll()} then
    */
   @Override
   public MetadataChangeProposal build() {
@@ -262,9 +258,10 @@ public class StructuredPropertiesPatchBuilder
 
   /**
    * Builds one MCP per {@code arrayPrimaryKeys}: the operations without a source in one, the
-   * source-scoped ones in another. Operations on different properties commute, so each joins the
-   * earliest MCP with its key that keeps it after every earlier operation on the same property; an
-   * extra MCP is only needed when one property alternates between the two kinds.
+   * source-scoped sets in another and the source-scoped removes in a third. Operations on different
+   * properties commute, so each joins the earliest MCP with its key that keeps it after every
+   * earlier operation on the same property; an extra MCP is only needed when one property
+   * alternates between the kinds.
    */
   @Override
   public List<MetadataChangeProposal> buildAll() {
@@ -272,21 +269,21 @@ public class StructuredPropertiesPatchBuilder
       throw new IllegalArgumentException("No patches specified.");
     }
     List<List<ImmutableTriple<String, String, JsonNode>>> groups = new ArrayList<>();
-    List<Boolean> groupIsSourceScoped = new ArrayList<>();
+    List<Map<String, List<String>>> groupKeys = new ArrayList<>();
     Map<String, Integer> lastGroupForProperty = new HashMap<>();
     for (ImmutableTriple<String, String, JsonNode> op : pathValues) {
-      boolean sourceScoped = sourceScopedOps.contains(op);
+      Map<String, List<String>> keys = keysOf(op);
       String property = propertySegment(op.getMiddle());
       int target = -1;
       for (int i = lastGroupForProperty.getOrDefault(property, 0); i < groups.size(); i++) {
-        if (groupIsSourceScoped.get(i) == sourceScoped) {
+        if (groupKeys.get(i).equals(keys)) {
           target = i;
           break;
         }
       }
       if (target < 0) {
         groups.add(new ArrayList<>());
-        groupIsSourceScoped.add(sourceScoped);
+        groupKeys.add(keys);
         target = groups.size() - 1;
       }
       groups.get(target).add(op);
@@ -298,7 +295,7 @@ public class StructuredPropertiesPatchBuilder
     try {
       for (int i = 0; i < groups.size(); i++) {
         pathValues = groups.get(i);
-        arrayPrimaryKeysOverride = groupIsSourceScoped.get(i) ? SOURCE_APK : null;
+        arrayPrimaryKeysOverride = groupKeys.get(i);
         result.add(super.build());
       }
     } finally {
@@ -306,6 +303,10 @@ public class StructuredPropertiesPatchBuilder
       arrayPrimaryKeysOverride = null;
     }
     return result;
+  }
+
+  private Map<String, List<String>> keysOf(ImmutableTriple<String, String, JsonNode> op) {
+    return sourceScopedKeys.getOrDefault(op, PROPERTY_APK);
   }
 
   // The encoded property urn in /properties/<urn>[/<source>].
@@ -320,15 +321,14 @@ public class StructuredPropertiesPatchBuilder
 
   // Runs a single-envelope build with the key that matches the ops; mixed ops need buildAll().
   private <R> R withSingleRun(Supplier<R> buildEnvelope) {
-    if (sourceScopedOps.isEmpty()) {
-      return buildEnvelope.get();
-    }
-    if (sourceScopedOps.size() != pathValues.size()) {
+    Set<Map<String, List<String>>> keys =
+        pathValues.stream().map(this::keysOf).collect(Collectors.toSet());
+    if (keys.size() > 1) {
       throw new IllegalStateException(
           "Cannot build a single patch that mixes source-scoped operations with other structured "
               + "property operations; they need different arrayPrimaryKeys. Use buildAll().");
     }
-    arrayPrimaryKeysOverride = SOURCE_APK;
+    arrayPrimaryKeysOverride = keys.isEmpty() ? null : keys.iterator().next();
     try {
       return buildEnvelope.get();
     } finally {

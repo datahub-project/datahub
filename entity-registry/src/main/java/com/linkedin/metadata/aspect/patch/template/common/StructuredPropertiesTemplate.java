@@ -13,9 +13,9 @@ import java.util.Iterator;
 import javax.annotation.Nonnull;
 
 /**
- * Keys {@code properties} by property urn and each entry's {@code attributedValues} by source, so
- * {@code /properties/<urn>/attributedValues/<source>} holds the list of items that source assigned.
- * Items without a source are under the empty key.
+ * Keys {@code properties} by property urn and each entry's {@code allAttributedValues} by source,
+ * so {@code /properties/<urn>/allAttributedValues/<source>} holds the list of items that source
+ * assigned. Items without a source are under the empty key.
  */
 public class StructuredPropertiesTemplate implements ArrayMergingTemplate<StructuredProperties> {
 
@@ -23,7 +23,7 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
   private static final String URN_FIELD_NAME = "propertyUrn";
   private static final String VALUES_FIELD_NAME = "values";
   private static final String ATTRIBUTION_FIELD_NAME = "attribution";
-  private static final String ATTRIBUTED_VALUES_FIELD_NAME = "attributedValues";
+  private static final String ALL_ATTRIBUTED_VALUES_FIELD_NAME = "allAttributedValues";
 
   @Override
   public Class<StructuredProperties> getTemplateType() {
@@ -45,12 +45,12 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
         arrayFieldToMap(baseNode, PROPERTIES_FIELD_NAME, Collections.singletonList(URN_FIELD_NAME));
     for (JsonNode entry : transformed.get(PROPERTIES_FIELD_NAME)) {
       ObjectNode bySource = instance.objectNode();
-      for (JsonNode item : attributedValues(entry)) {
+      for (JsonNode item : allAttributedValues(entry)) {
         bySource
             .withArrayProperty(item.path(ATTRIBUTION_FIELD_NAME).path("source").asText(""))
             .add(item);
       }
-      ((ObjectNode) entry).set(ATTRIBUTED_VALUES_FIELD_NAME, bySource);
+      ((ObjectNode) entry).set(ALL_ATTRIBUTED_VALUES_FIELD_NAME, bySource);
     }
     return transformed;
   }
@@ -62,7 +62,7 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
     Iterator<JsonNode> entries = rebased.path(PROPERTIES_FIELD_NAME).elements();
     while (entries.hasNext()) {
       JsonNode entry = entries.next();
-      if (!(entry.get(ATTRIBUTED_VALUES_FIELD_NAME) instanceof ObjectNode bySource)) {
+      if (!(entry.get(ALL_ATTRIBUTED_VALUES_FIELD_NAME) instanceof ObjectNode bySource)) {
         continue;
       }
       ArrayNode items = instance.arrayNode();
@@ -72,7 +72,7 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
         entries.remove();
         continue;
       }
-      ((ObjectNode) entry).set(ATTRIBUTED_VALUES_FIELD_NAME, items);
+      ((ObjectNode) entry).set(ALL_ATTRIBUTED_VALUES_FIELD_NAME, items);
       ((ObjectNode) entry).withArrayProperty(VALUES_FIELD_NAME);
     }
     return transformedMapToArray(
@@ -80,8 +80,8 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
   }
 
   /** The entry's items or, for one stored before the field existed, one per value. */
-  private static ArrayNode attributedValues(JsonNode entry) {
-    if (entry.get(ATTRIBUTED_VALUES_FIELD_NAME) instanceof ArrayNode items) {
+  private static ArrayNode allAttributedValues(JsonNode entry) {
+    if (entry.get(ALL_ATTRIBUTED_VALUES_FIELD_NAME) instanceof ArrayNode items) {
       return items;
     }
     ArrayNode items = instance.arrayNode();

@@ -447,7 +447,7 @@ def test_structured_property_search(
             StructuredPropertyValueAssignmentClass(
                 propertyUrn=f"urn:li:structuredProperty:io.datahubproject.test.{field_property_name}",
                 values=["2020-10-01"],
-                attributedValues=[AttributedPropertyValueClass(value="2020-10-01")],
+                allAttributedValues=[AttributedPropertyValueClass(value="2020-10-01")],
             )
         ]
     )
@@ -676,7 +676,7 @@ def _values_by_source(
     assignment: StructuredPropertyValueAssignmentClass,
 ) -> Dict[Optional[str], List[Union[str, float]]]:
     by_source: Dict[Optional[str], List[Union[str, float]]] = {}
-    for item in assignment.attributedValues or []:
+    for item in assignment.allAttributedValues or []:
         source = item.attribution.source if item.attribution else None
         by_source.setdefault(source, []).append(item.value)
     return by_source
