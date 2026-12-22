@@ -1267,7 +1267,7 @@ class GlueSource(StatefulIngestionSourceBase):
         return owner_urn
 
     def _resource_link_properties(
-        self, table: Mapping[str, Any], owner_urn: Optional[str]
+        self, table: Mapping[str, Any], owner_urn: Optional[str], dataset_urn: str
     ) -> Dict[str, str]:
         """Custom properties identifying the shared table a resource link points at.
 
@@ -1309,8 +1309,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 "ingested. Map the owning account (arn:<partition>:glue:<region>:<account_id>) "
                 "in catalog_to_platform_instance to the platform_instance/env its own Glue "
                 "ingestion uses.",
-                context=f"{table.get('DatabaseName')}.{table.get('Name')} -> "
-                f"owning catalog {target.get('CatalogId')}",
+                context=f"{dataset_urn} -> owning catalog {target.get('CatalogId')}",
             )
         return props
 
@@ -3121,7 +3120,7 @@ class GlueSource(StatefulIngestionSourceBase):
             dataset_properties.customProperties, dataset_urn
         )
         dataset_properties.customProperties.update(
-            self._resource_link_properties(table, resource_link_owner_urn)
+            self._resource_link_properties(table, resource_link_owner_urn, dataset_urn)
         )
         aspects: List[_Aspect] = [Status(removed=False), dataset_properties]
 

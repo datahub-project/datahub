@@ -123,6 +123,23 @@ GMS_SERVER = f"http://localhost:{GMS_PORT}"
 test_resources_dir = Path(__file__).parent
 
 
+AspectT = TypeVar("AspectT", bound=models._Aspect)
+
+
+def _aspect_of(
+    wus: List[MetadataWorkUnit], urn: str, aspect_type: Type[AspectT]
+) -> AspectT:
+    aspects = [
+        aspect
+        for wu in wus
+        if wu.get_urn() == urn
+        for aspect in [wu.get_aspect_of_type(aspect_type)]
+        if aspect is not None
+    ]
+    assert len(aspects) == 1
+    return aspects[0]
+
+
 def glue_source(
     platform_instance: Optional[str] = None,
     mock_datahub_graph_instance: Optional[DataHubGraph] = None,
@@ -2042,23 +2059,6 @@ def test_database_resource_link_unmapped_owner_counts_each_table_once_grouped() 
     assert len(unlinked[0].context) == 2
 
 
-AspectT = TypeVar("AspectT", bound=models._Aspect)
-
-
-def _aspect_of(
-    wus: List[MetadataWorkUnit], urn: str, aspect_type: Type[AspectT]
-) -> AspectT:
-    aspects = [
-        aspect
-        for wu in wus
-        if wu.get_urn() == urn
-        for aspect in [wu.get_aspect_of_type(aspect_type)]
-        if aspect is not None
-    ]
-    assert len(aspects) == 1
-    return aspects[0]
-
-
 def test_database_resource_link_marked_as_shared_copy() -> None:
     _, _, wus = _ingest_database_resource_link(OWNER_CATALOG_MAPPING)
 
@@ -2141,7 +2141,7 @@ def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
     )
 
 
-def test_resource_link_with_unmapped_owner_omits_target_urn() -> None:
+def test_resource_link_with_self_referential_owner_omits_origin_urn() -> None:
     # The owner resolves to the link's own URN, so pointing at it would be a self-link; the raw
     # identifiers still say which catalog the table is shared from.
     databases_response = copy.deepcopy(get_databases_response_with_resource_link)
