@@ -1,0 +1,12 @@
+namespace com.linkedin.versionset
+
+/**
+ * How a snapshot copies its columns (schemaField entities).
+ */
+record VersionSnapshotColumnPolicy {
+  /**
+   * schemaField aspects not copied to a snapshot's columns. status is never copied and need not be
+   * listed; snapshotProperties is written fresh on every column copy.
+   */
+  excludedAspects: array[string] = [ ]
+}

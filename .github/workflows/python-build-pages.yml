@@ -37,6 +37,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      deployments: write
     outputs:
       pypi_index_url: ${{ steps.cloudflare.outputs.deployment-url }}
       pypi_index_simple_url: ${{ steps.set-pypi-url.outputs.pypi_index_simple_url }}
@@ -62,7 +63,8 @@ jobs:
       # pages-action is unpublished (repo 404); Cloudflare's replacement is wrangler-action.
       # Do not pass gitHubToken: wrangler-action would create a GitHub Deployment named
       # "preview"/"production", colliding with the frontend Pages deploy that Meticulous
-      # watches. Connector tests read the wheels URL from this artifact instead.
+      # watches. "Record GitHub Deployment" below records it under its own name instead.
+      # Connector tests read the wheels URL from the pypi-config artifact.
       - name: Publish
         id: cloudflare
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
@@ -85,6 +87,54 @@ jobs:
           echo "$PYPI_URL" > /tmp/pypi-config/pypi-index-url.txt
           echo "Base URL: ${DEPLOY_URL}" > /tmp/pypi-config/deployment-info.txt
           echo "Simple URL: $PYPI_URL" >> /tmp/pypi-config/deployment-info.txt
+
+          {
+            echo "### Python wheels"
+            echo "- Site, with an install command per wheel: ${DEPLOY_URL}"
+            echo "- Index: \`${PYPI_URL}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Shows the wheels site as "View deployment" on the PR and in the repo's Deployments,
+      # as pages-action did. Wheels are throwaway test builds, master pushes included, so
+      # every deployment is a transient, non-production preview. The environment name is the
+      # one pages-action used and differs from the frontend's, so Meticulous is unaffected.
+      # Best-effort: the wheels are published either way.
+      - name: Record GitHub Deployment
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_URL: ${{ steps.cloudflare.outputs.deployment-url }}
+          ENVIRONMENT: ${{ vars.CLOUDFLARE_WHEELS_PROJECT_NAME }} (Preview)
+          REPO: ${{ github.repository }}
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          LOG_URL="${GITHUB_SERVER_URL}/${REPO}/actions/runs/${GITHUB_RUN_ID}"
+          DEPLOY_ID=$(jq -nc \
+            --arg ref "$REF" \
+            --arg environment "$ENVIRONMENT" \
+            '{
+              ref: $ref,
+              environment: $environment,
+              description: "Python wheels",
+              auto_merge: false,
+              required_contexts: [],
+              transient_environment: true,
+              production_environment: false
+            }' | gh api --method POST "/repos/${REPO}/deployments" --input - --jq '.id')
+          jq -nc \
+            --arg url "$DEPLOY_URL" \
+            --arg log "$LOG_URL" \
+            --arg environment "$ENVIRONMENT" \
+            '{
+              state: "success",
+              environment: $environment,
+              environment_url: $url,
+              log_url: $log,
+              description: "Python wheels",
+              auto_inactive: true
+            }' | gh api --method POST "/repos/${REPO}/deployments/${DEPLOY_ID}/statuses" --input - >/dev/null
+          echo "Created GitHub Deployment ${DEPLOY_ID} (${ENVIRONMENT}) -> ${DEPLOY_URL}"
 
       - name: Upload PyPI config artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

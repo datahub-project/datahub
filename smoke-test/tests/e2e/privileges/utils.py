@@ -812,3 +812,56 @@ def remove_secret(session, urn):
     )
     response.raise_for_status()
     wait_for_writes_to_sync(mae_only=True)
+
+
+def create_ingestion_source_payload() -> dict:
+    return {
+        "query": """mutation createIngestionSource($input: UpdateIngestionSourceInput!) {\n
+            createIngestionSource(input: $input)\n}""",
+        "variables": {
+            "input": {
+                "type": "snowflake",
+                "name": "test",
+                "config": {
+                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
+                    \"account_id\":null,
+                    \"include_table_lineage\":true,
+                    \"include_view_lineage\":true,
+                    \"include_tables\":true,
+                    \"include_views\":true,
+                    \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
+                    \"stateful_ingestion\":{\"enabled\":true}}}}""",
+                    "executorId": "default",
+                    "debugMode": False,
+                    "extraArgs": [],
+                },
+            }
+        },
+    }
+
+
+def update_ingestion_source_payload(ingestion_source_urn: str) -> dict:
+    return {
+        "query": """mutation updateIngestionSource($urn: String!, $input: UpdateIngestionSourceInput!) {\n
+            updateIngestionSource(urn: $urn, input: $input)\n}""",
+        "variables": {
+            "urn": ingestion_source_urn,
+            "input": {
+                "type": "snowflake",
+                "name": "test updated",
+                "config": {
+                    "recipe": """{\"source\":{\"type\":\"snowflake\",\"config\":{
+                                 \"account_id\":null,
+                                 \"include_table_lineage\":true,
+                                 \"include_view_lineage\":true,
+                                 \"include_tables\":true,
+                                 \"include_views\":true,
+                                 \"profiling\":{\"enabled\":true,\"profile_table_level_only\":true},
+                                 \"stateful_ingestion\":{\"enabled\":true}}}}""",
+                    "executorId": "default",
+                    "debugMode": False,
+                    "extraArgs": [],
+                },
+            },
+        },
+    }

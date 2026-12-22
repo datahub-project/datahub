@@ -8,6 +8,7 @@ import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.mxe.SystemMetadata;
@@ -30,6 +31,19 @@ public class SystemMetadataUtils {
         new SystemMetadata()
             .setRunId(runId, SetMode.REMOVE_IF_NULL)
             .setLastObserved(System.currentTimeMillis()));
+  }
+
+  /**
+   * The run id of {@code systemMetadata}, or null when it is absent or {@link
+   * com.linkedin.metadata.Constants#DEFAULT_RUN_ID}, which marks a write made outside any run.
+   */
+  @Nullable
+  public static String runIdOf(@Nullable SystemMetadata systemMetadata) {
+    if (systemMetadata == null) {
+      return null;
+    }
+    final String runId = systemMetadata.getRunId(GetMode.NULL);
+    return runId == null || DEFAULT_RUN_ID.equals(runId) ? null : runId;
   }
 
   // Entry point for all MCPItem construction, if this assumption changes then logic for setting

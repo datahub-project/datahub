@@ -71,6 +71,11 @@ public class MCLKafkaListener
   }
 
   @Override
+  protected boolean shouldSkipHook(MetadataChangeLogHook hook, MetadataChangeLog event) {
+    return MetadataChangeLogHook.isVersionSnapshotEventSkippedBy(hook, event);
+  }
+
+  @Override
   protected void logSkipped(MetadataChangeLog event) {
     if (isDroppedByConfig(event, aspectsToDrop)) {
       super.logSkipped(event);

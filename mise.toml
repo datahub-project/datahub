@@ -1,5 +1,10 @@
 [tools]
-actionlint = "1.7.11"
+# CI lints workflows with reviewdog/action-actionlint, which installs the
+# kjanat/actionlint fork, not upstream rhysd/actionlint. A bare `actionlint`
+# resolves to upstream, which lacks the fork's cache rules and rejects the
+# `cache-mode` key. Keep this version equal to the one the reviewdog pin in
+# .github/workflows/lint-jobs.yml installs, and to run_actionlint.sh.
+"github:kjanat/actionlint" = "1.17.1"
 # betterleaks has no mise registry entry, so it needs its backend named
 # explicitly. A bare `betterleaks = "..."` fails to resolve, mise installs
 # nothing, and the pre-commit secret scan then fails with "Executable

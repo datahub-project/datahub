@@ -14,8 +14,15 @@ from datahub.metadata.schema_classes import (
     GenericAspectClass,
     _Aspect,
 )
+from datahub.utilities.deprecation import warn_deprecated_once
 
 logger = logging.getLogger(__name__)
+
+_MCE_WORKUNIT_DEPRECATION_MESSAGE = (
+    "Building a MetadataWorkUnit from a MetadataChangeEvent (MetadataWorkUnit(mce=...), "
+    "MetadataWorkUnit.from_metadata or auto_workunit) is deprecated and will be removed "
+    "no earlier than June 2027. Use MetadataChangeProposalWrapper(...).as_workunit() instead."
+)
 
 T_Aspect = TypeVar("T_Aspect", bound=_Aspect)
 
@@ -86,6 +93,7 @@ class MetadataWorkUnit(WorkUnit):
             assert not (mce or mcp)
             self.metadata = mcp_raw
         elif mce and not mcp:
+            warn_deprecated_once(_MCE_WORKUNIT_DEPRECATION_MESSAGE)
             self.metadata = mce
         elif mcp and not mce:
             self.metadata = mcp

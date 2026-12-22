@@ -378,28 +378,16 @@ class TestUnityCatalogProxy:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             NotebookReference,
             Schema,
             Table,
         )
 
         # Create mock table object
-        metastore = Metastore(
-            id="test_metastore",
-            name="test_metastore",
-            comment=None,
-            global_metastore_id="global_123",
-            metastore_id="meta_123",
-            owner="owner",
-            region="us-west-2",
-            cloud="aws",
-        )
 
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner="owner",
             type=None,
@@ -480,7 +468,6 @@ class TestUnityCatalogProxy:
         assert table_ref.catalog == "source_catalog"
         assert table_ref.schema == "source_schema"
         assert table_ref.table == "source_table"
-        assert table_ref.metastore == "test_metastore"
         assert table_ref.last_updated == datetime(2023, 1, 1)
 
         # Verify external upstreams were processed
@@ -514,26 +501,14 @@ class TestUnityCatalogProxy:
         """Test _process_system_table_lineage with invalid table names."""
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
         # Create minimal table object
-        metastore = Metastore(
-            id="test_metastore",
-            name="test_metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -601,26 +576,14 @@ class TestUnityCatalogProxy:
         """Test _process_system_table_lineage when no lineage data exists."""
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
         # Create minimal table object
-        metastore = Metastore(
-            id="test_metastore",
-            name="test_metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -743,7 +706,6 @@ class TestUnityCatalogProxy:
         # Setup mock
         mock_client = mock_workspace_client.return_value
         mock_client.catalogs.list.return_value = []
-        mock_client.metastores.summary.return_value = None
         mock_client.config.warehouse_id = "test_warehouse"
 
         proxy = UnityCatalogApiProxy(
@@ -752,7 +714,7 @@ class TestUnityCatalogProxy:
             databricks_api_page_size=200,
         )
 
-        list(proxy.catalogs(metastore=None))
+        list(proxy.catalogs())
 
         mock_client.catalogs.list.assert_called_with(
             include_browse=True, max_results=200
@@ -761,7 +723,7 @@ class TestUnityCatalogProxy:
     @patch("datahub.ingestion.source.unity.proxy.WorkspaceClient")
     def test_schemas_with_page_size(self, mock_workspace_client):
         """Test schemas() method passes page size to schemas.list()."""
-        from datahub.ingestion.source.unity.proxy_types import Catalog, Metastore
+        from datahub.ingestion.source.unity.proxy_types import Catalog
 
         # Setup mock
         mock_client = mock_workspace_client.return_value
@@ -775,20 +737,9 @@ class TestUnityCatalogProxy:
         )
 
         # Create test catalog
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -805,7 +756,6 @@ class TestUnityCatalogProxy:
         """Test tables() method passes page size to tables.list()."""
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
         )
 
@@ -821,20 +771,9 @@ class TestUnityCatalogProxy:
         )
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -912,7 +851,6 @@ class TestUnityCatalogProxy:
         """Test ml_models() method calls registered_models.list() with max_results parameter."""
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
         )
 
@@ -928,20 +866,9 @@ class TestUnityCatalogProxy:
         )
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -965,7 +892,6 @@ class TestUnityCatalogProxy:
         """Test ml_models() method calls registered_models.list() without max_results."""
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
         )
 
@@ -980,20 +906,9 @@ class TestUnityCatalogProxy:
         )
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1143,7 +1058,6 @@ class TestUnityCatalogProxy:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
         )
 
@@ -1155,20 +1069,9 @@ class TestUnityCatalogProxy:
         )
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1228,23 +1131,10 @@ class TestUnityCatalogProxy:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
-        )
+        catalog = Catalog(id="c", name="c", comment=None, owner=None, type=None)
         schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
         mock_proxy._workspace_client.volumes.list.return_value = [
             VolumeInfo(
@@ -1294,24 +1184,12 @@ class TestUnityCatalogProxy:
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
             CustomCatalogType,
-            Metastore,
             Schema,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="hive_metastore",
             name="hive_metastore",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=CustomCatalogType.HIVE_METASTORE_CATALOG,
@@ -1331,7 +1209,6 @@ class TestUnityCatalogProxy:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
         )
 
@@ -1343,20 +1220,9 @@ class TestUnityCatalogProxy:
         )
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
