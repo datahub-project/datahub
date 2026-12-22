@@ -215,7 +215,7 @@ SHARED_COPY_ORIGIN_TABLE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}table"
 SHARED_COPY_ORIGIN_REGION_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}region"
 
 
-def _resource_link_target(table: Mapping[str, Any]) -> Optional[Dict]:
+def _resource_link_target(table: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
     """The TargetTable of a table-level Lake Formation resource link, or None for any other table.
 
     A missing, null or empty TargetTable is not a link (as with TargetDatabase): there is no shared
@@ -1164,14 +1164,12 @@ class GlueSource(StatefulIngestionSourceBase):
         return f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
 
     def _owner_catalog_is_resolvable(
-        self, owner_catalog_id: Optional[str], link_catalog_id: Optional[str]
+        self, owner_catalog_id: str, link_catalog_id: Optional[str]
     ) -> bool:
         """Whether an owner URN built for ``owner_catalog_id`` names the dataset its own ingestion
         emits: the owner lives in the link's own catalog, or its catalog is mapped in
         catalog_to_platform_instance. Otherwise the URN only borrows this source's instance and
         usually names a dataset nobody ingests."""
-        if not owner_catalog_id:
-            return False
         if owner_catalog_id == link_catalog_id:
             return True
         return (
@@ -1202,7 +1200,7 @@ class GlueSource(StatefulIngestionSourceBase):
                     env = detail.env
         return ResolvedTarget(platform_instance=instance, env=env)
 
-    def _resource_link_owner_urn(self, target: Dict) -> Optional[str]:
+    def _resource_link_owner_urn(self, target: Mapping[str, Any]) -> Optional[str]:
         """URN of the table a resource link points at, stamped with the owning catalog's instance."""
         catalog_id = target.get("CatalogId")
         database_name = target.get("DatabaseName")
@@ -1269,7 +1267,7 @@ class GlueSource(StatefulIngestionSourceBase):
         return owner_urn
 
     def _resource_link_properties(
-        self, table: Dict, owner_urn: Optional[str]
+        self, table: Mapping[str, Any], owner_urn: Optional[str]
     ) -> Dict[str, str]:
         """Custom properties identifying the shared table a resource link points at.
 
@@ -1295,8 +1293,9 @@ class GlueSource(StatefulIngestionSourceBase):
         if owner_urn is None:
             # Already reported by _resource_link_upstream_urn.
             return props
+        # A non-None owner_urn means the target has a CatalogId (see _resource_link_owner_urn).
         if self._owner_catalog_is_resolvable(
-            target.get("CatalogId"), table.get("CatalogId")
+            target["CatalogId"], table.get("CatalogId")
         ):
             props[SHARED_COPY_ORIGIN_URN_PROP] = owner_urn
         else:
@@ -1352,7 +1351,7 @@ class GlueSource(StatefulIngestionSourceBase):
         return link_schema
 
     def _resolve_owner_schema(
-        self, owner_urn: str, target: Dict, table_name: str
+        self, owner_urn: str, target: Mapping[str, Any], table_name: str
     ) -> Optional[SchemaMetadata]:
         """Resolve a shared table's schema: DataHub first, then cross-account Glue.
 
@@ -1408,7 +1407,7 @@ class GlueSource(StatefulIngestionSourceBase):
             return OwnerSchemaFetch(schema=None, warned=True)
 
     def _resource_link_schema_from_glue(
-        self, target: Dict, table_name: str, owner_urn: str
+        self, target: Mapping[str, Any], table_name: str, owner_urn: str
     ) -> OwnerSchemaFetch:
         """Read the owning table's schema via a cross-account ``glue:GetTable`` on the target."""
         try:
