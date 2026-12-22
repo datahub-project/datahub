@@ -125,24 +125,16 @@ def test_detached_resolver_follows_the_graph_without_calling_it(
     assert resolver.graph is None
 
 
-def test_graph_client_resolver_without_its_graph_follows_the_marker(
+def test_graph_client_resolver_without_its_graph_follows_the_gms_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
-    graph = _graph()
-    with patch.object(
-        graph,
-        "get_aspect",
-        return_value=DataHubUpgradeResultClass(
-            timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
-        ),
-    ):
-        resolver = graph._make_schema_resolver(
-            platform="snowflake",
-            platform_instance=None,
-            env="PROD",
-            include_graph=False,
-        )
+    resolver = _graph()._make_schema_resolver(
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        include_graph=False,
+    )
     assert resolver.lookup_version == "v2"
     assert resolver.graph is None
 

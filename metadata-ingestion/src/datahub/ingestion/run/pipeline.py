@@ -26,7 +26,6 @@ from datahub.configuration.common import (
 from datahub.configuration.env_vars import (
     DEFAULT_SINK_KAFKA,
     DEFAULT_SINK_REST,
-    LookupVersion,
     get_ingestion_default_sink,
     get_kafka_schema_registry_url,
     get_kafka_sink_bootstrap,
@@ -60,7 +59,6 @@ from datahub.ingestion.sink.sink_registry import sink_registry
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.transformer.transform_registry import transform_registry
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
-from datahub.sql_parsing.schema_resolver_provider import lookup_version_for
 from datahub.telemetry import stats
 from datahub.telemetry.telemetry import telemetry_instance
 from datahub.upgrade.upgrade import (
@@ -121,9 +119,6 @@ class CliReport(Report):
 
     thread_count: Optional[int] = None
     peak_thread_count: Optional[int] = None
-
-    # SchemaResolver lookup version for the pipeline's graph; None without one.
-    schema_resolver_version: Optional[LookupVersion] = None
 
     def compute_stats(self) -> None:
         try:
@@ -420,15 +415,6 @@ class Pipeline:
                     if self.graph is not None:
                         self.graph.test_connection()
             self.ctx.graph = self.graph
-            if self.graph is not None:
-                # Decided before any source, so under `true` an unreadable marker
-                # fails the run here instead of inside a source's own error handling.
-                with _add_init_error_context(
-                    "read the dataset aliases backfill marker"
-                ):
-                    self.cli_report.schema_resolver_version = lookup_version_for(
-                        self.graph
-                    )
             telemetry_instance.set_context(server=self.graph)
 
             with set_graph_context(self.graph):
