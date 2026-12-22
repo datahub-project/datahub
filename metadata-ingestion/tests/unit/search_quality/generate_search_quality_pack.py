@@ -2995,7 +2995,32 @@ TIER_PLATFORM = "urn:li:dataPlatform:petshop"
 BUSINESS_NAME_PROPERTY = "urn:li:structuredProperty:petshop.businessName"
 SKU_PROPERTY = "urn:li:structuredProperty:petshop.sku"
 ALIAS_PROPERTY = "urn:li:structuredProperty:petshop.alias"
-ALTERNATIVE_NAME_PROPERTIES = (BUSINESS_NAME_PROPERTY, SKU_PROPERTY, ALIAS_PROPERTY)
+# A deployment can mark many properties as alternative names. The first three are the ones
+# the probes name. The rest stand for the others: each is copied into user_defined_1 like
+# the first three, and a handful of assets carry a value.
+ALTERNATIVE_NAME_PROPERTY_COUNT = 100
+
+
+def label_property(number: int) -> str:
+    return f"urn:li:structuredProperty:petshop.label_{number:03}"
+
+
+ALTERNATIVE_NAME_PROPERTIES = (
+    BUSINESS_NAME_PROPERTY,
+    SKU_PROPERTY,
+    ALIAS_PROPERTY,
+    *(label_property(n) for n in range(4, ALTERNATIVE_NAME_PROPERTY_COUNT + 1)),
+)
+# How many alternative-name properties, in listed order, the template reads on their own
+# fields. Each has an exact, a prefix and an all-words tier of its own, so these keep their
+# order among themselves and a match never joins words of two values. Every further
+# property shares one tier of each kind, read from user_defined_1, below these, and has
+# no order among the shared ones. Each own tier is 100 below the one before, so the
+# limit is 5.
+OWN_TIER_LIMIT = 5
+# The deepest dataset key, in segments, whose last segment the template reads as the name
+# of a dataset with no name aspect. Each depth is one tier.
+KEY_DEPTH_LIMIT = 8
 TIER_GROUPS = (
     "exact-as-typed",
     "business-name-oriented-tiers",
@@ -3047,14 +3072,20 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
     the query as typed, whatever its case, and it also matches by words, through
     separatedWords and separatedPattern, so a name is found however its words are
     joined. Every pattern begins with the first word typed, so none reads every name
-    in the index, and no clause is a regexp. It reads only fields the stock mapping
-    builds: the name label, a column's id label, and each alternative name's own
-    field.
+    in the index, and no clause is a regexp. It reads display_name, which holds an
+    asset's names without its key; path_segments, which holds a dataset key as its whole
+    segments, for the path and for an asset with no name aspect; a column's
+    id label; the own field of each of the first few alternative-name properties, so
+    they keep their order; and user_defined_1, which the other properties are copied
+    into.
     """
     query = "{{unquoted}}"
     folded = "{{normalizedKeyword}}"
-    name = "name"
-    own = ALTERNATIVE_NAME_PROPERTIES
+    name = "display_name"
+    shared = "user_defined_1"
+    own = ALTERNATIVE_NAME_PROPERTIES[:OWN_TIER_LIMIT]
+    if not 0 <= OWN_TIER_LIMIT <= 5:
+        raise AssertionError("A sixth own tier would rank below the shared tier")
     column = {"term": {"_entityType": "schemaField"}}
     # A query of several words typed with spaces, and a query typed as one identifier.
     spaced_words = ("#multiWord", "^wholeIdentifier")
@@ -3100,16 +3131,25 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
             match["analyzer"] = analyzer
         return {"match": {target: match}}
 
+    def words_of_one_value(target: str, analyzer: str | None = None) -> dict[str, Any]:
+        # user_defined_1 holds the values of many properties. Two values of one asset
+        # are 100 positions apart, so a phrase with less slack than that finds the
+        # query's words inside one value, in any order, and never across two.
+        phrase: dict[str, Any] = {"query": query, "slop": 90}
+        if analyzer:
+            phrase["analyzer"] = analyzer
+        return {"match_phrase": {target: phrase}}
+
     def joined(target: str, value: str) -> dict[str, Any]:
         # The pattern is the query's words with ? between them, so it begins with the
         # first word and the engine reads only the names that begin with it.
         return {"wildcard": {target: {"value": value}}}
 
-    def below_a_path(target: str, value: str) -> dict[str, Any]:
-        # The dataset key is indexed on the name label too, so a dotted path that starts
-        # with the query is left out: that is the key of an asset under a schema of that
-        # name, not the asset's name.
-        return {"wildcard": {target: {"value": f"{value}*.*"}}}
+    def segment() -> dict[str, Any]:
+        # One whole segment of a key that is the query's words, however they are joined.
+        # path_segments holds each segment as one word, so the pattern is matched against
+        # a segment from its first character.
+        return {"span_multi": {"match": joined("path_segments", pattern)}}
 
     def spaced_words_in(target: str) -> dict[str, Any]:
         return {"match": {target: {"query": spaced, "operator": "and"}}}
@@ -3119,16 +3159,17 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
         label: str,
         target: str,
         columns: bool = False,
+        clause: Any = words,
     ) -> None:
         # The text search analyzer keeps an identifier such as adopted_pet and its parts
         # at one position, so every word is required only when the query has no
         # separator of its own. A query typed as one identifier is split by the engine's
         # simple analyzer instead, which the index parts also match.
-        tier(boost, label, words(target), columns, sections=("^wholeIdentifier",))
+        tier(boost, label, clause(target), columns, sections=("^wholeIdentifier",))
         tier(
             boost,
             f"{label}-identifier",
-            words(target, "simple"),
+            clause(target, "simple"),
             columns,
             sections=("#wholeIdentifier",),
         )
@@ -3166,6 +3207,34 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
         joined(f"{name}.lowercase", pattern),
         sections=has_words,
     )
+    # A dataset with no name aspect has no display_name. Its name is the last segment of
+    # its key. path_segments.length is the number of segments, so for each depth the tier
+    # takes a key of that many segments whose matching segment is not among the ones
+    # before the last. A schema or a database named like the query is then not an exact
+    # match, and no pattern begins with a wildcard. The tier is a step below the exact
+    # tier of a name aspect, so a dataset that has the name comes first.
+    for depth in range(1, KEY_DEPTH_LIMIT + 1):
+        last = (
+            segment()
+            if depth == 1
+            else {
+                "span_not": {
+                    "include": segment(),
+                    "exclude": {"span_first": {"match": segment(), "end": depth - 1}},
+                }
+            }
+        )
+        tier(
+            8850,
+            f"name-from-key-exact-depth-{depth}",
+            {
+                "bool": {
+                    "filter": [{"term": {"path_segments.length": depth}}, last],
+                    "must_not": [{"exists": {"field": name}}],
+                }
+            },
+            sections=has_words,
+        )
     tier(8700, "column-exact", {"term": {"id.lowercase": {"value": folded}}}, True)
     tier(
         8700,
@@ -3174,22 +3243,28 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
         True,
         sections=has_words,
     )
-    # An alternative name equal to the query, as typed or however its words are joined.
-    # A property's own field keeps the case its value was written in, and a wildcard
-    # in a template is matched as written and in lowercase, so across separators this
-    # finds a value written in lowercase or in the case typed.
     for position, property_urn in enumerate(own):
         tier(
             8000 - 100 * position,
             f"alternative-name-exact-{position}",
             {"term": {field(property_urn): {"value": query, "case_insensitive": True}}},
         )
-        tier(
-            8000 - 100 * position,
-            f"alternative-name-exact-any-separator-{position}",
-            joined(field(property_urn), pattern),
-            sections=has_words,
-        )
+    # The one exact tier of every property past the own-tier limit. It has no order
+    # between those properties, and it stays above a name that only starts with the query.
+    tier(
+        7050,
+        "alternative-name-exact-shared",
+        {"term": {f"{shared}.lowercase": {"value": folded}}},
+    )
+    # An alternative name equal to the query however its words are joined. A property
+    # inside the own-tier limit is in user_defined_1 too, so across separators it ranks
+    # here, with no order between properties.
+    tier(
+        7050,
+        "alternative-name-exact-any-separator",
+        joined(f"{shared}.lowercase", pattern),
+        sections=has_words,
+    )
     # A name starts with the query when its keyword does and its words include the query
     # words, so kibblex does not start with kibble.
     tier(
@@ -3200,8 +3275,7 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
                 "filter": [
                     joined(f"{name}.lowercase", pattern + "*"),
                     spaced_words_in(f"{name}.text"),
-                ],
-                "must_not": [below_a_path(f"{name}.lowercase", pattern)],
+                ]
             }
         },
         sections=has_words,
@@ -3220,20 +3294,19 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
         True,
         sections=has_words,
     )
-    for position, property_urn in enumerate(own):
-        tier(
-            6000 - 100 * position,
-            f"alternative-name-prefix-any-separator-{position}",
-            {
-                "bool": {
-                    "filter": [
-                        joined(field(property_urn), pattern + "*"),
-                        spaced_words_in(field(property_urn) + ".text"),
-                    ]
-                }
-            },
-            sections=has_words,
-        )
+    tier(
+        5450,
+        "alternative-name-prefix-any-separator",
+        {
+            "bool": {
+                "filter": [
+                    joined(f"{shared}.lowercase", pattern + "*"),
+                    {"match_phrase": {f"{shared}.text": {"query": spaced, "slop": 90}}},
+                ]
+            }
+        },
+        sections=has_words,
+    )
     tier(
         7000,
         "name-prefix",
@@ -3242,8 +3315,7 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
                 "filter": [
                     {"prefix": {f"{name}.lowercase": {"value": folded}}},
                     words(f"{name}.text"),
-                ],
-                "must_not": [below_a_path(f"{name}.lowercase", folded)],
+                ]
             }
         },
     )
@@ -3280,6 +3352,18 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
                 }
             },
         )
+    tier(
+        5450,
+        "alternative-name-prefix-shared",
+        {
+            "bool": {
+                "filter": [
+                    {"prefix": {f"{shared}.lowercase": {"value": folded}}},
+                    words_of_one_value(f"{shared}.text"),
+                ]
+            }
+        },
+    )
     # Inside the names that hold every word, one that holds them next to each other, in
     # the order typed, comes before one that only holds them somewhere. A name joined by
     # underscores holds its words at one position, so this orders names written with
@@ -3291,6 +3375,14 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
         sections=spaced_words,
     )
     all_words(5000, "name-all-words", f"{name}.text")
+    # The same on the stemmed subfield, so a name that differs from the query only by a
+    # plural ending still ranks above the names that match one word.
+    tier(
+        4950,
+        "name-all-words-stemmed",
+        {"match": {f"{name}.stemmed": {"query": spaced, "operator": "and"}}},
+        sections=has_words,
+    )
     all_words(4900, "column-all-words", "id.text", columns=True)
     for position, property_urn in enumerate(own):
         all_words(
@@ -3298,30 +3390,23 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
             f"alternative-name-all-words-{position}",
             field(property_urn) + ".text",
         )
+    all_words(
+        3450,
+        "alternative-name-all-words-shared",
+        f"{shared}.text",
+        clause=words_of_one_value,
+    )
     # The same step inside the alternative names, as a phrase on a value's words.
     tier(
         4050,
         "alternative-name-adjacent-words",
-        {
-            "bool": {
-                "minimum_should_match": 1,
-                "should": [
-                    {"match_phrase": {field(urn) + ".text": {"query": spaced}}}
-                    for urn in own
-                ],
-            }
-        },
+        {"match_phrase": {f"{shared}.text": {"query": spaced}}},
         sections=several_words,
     )
-    # The dataset key is indexed on the name label too, and its text subfield holds each
-    # dotted segment as one word. The engine's pattern analyzer splits the query the same
-    # way and keeps an underscore, so the query is a path match when its words are whole
-    # segments next to each other.
-    tier(
-        3000,
-        "path-match",
-        {"match_phrase": {"name.text": {"query": query, "analyzer": "pattern"}}},
-    )
+    # The query is a path match when it is a whole segment of the key: a table under a
+    # schema called kibble, and not one under kibble_db. The query is read as typed, so a
+    # dotted query matches segments next to each other.
+    tier(3000, "path-match", {"match_phrase": {"path_segments": {"query": query}}})
     # A query that stops inside a word still reaches the names that start with it.
     tier(
         2000,
@@ -3342,6 +3427,7 @@ def business_name_oriented_tiers_template() -> dict[str, Any]:
                     "qualifiedName.text",
                     "description.text",
                     "other.text",
+                    f"{shared}.text",
                 ]
                 + [field(urn) + ".text" for urn in own],
             }
@@ -3402,6 +3488,7 @@ class _TierCatalog:
         popular: bool = False,
         edited: str | None = None,
         qualified: str | None = None,
+        labels: dict[int, str] | None = None,
     ) -> str:
         """One dataset. Its name is the last segment of its key unless given."""
         urn = dataset_urn("petshop", key)
@@ -3415,6 +3502,7 @@ class _TierCatalog:
             BUSINESS_NAME_PROPERTY: business,
             SKU_PROPERTY: sku,
             ALIAS_PROPERTY: alias,
+            **{label_property(n): value for n, value in (labels or {}).items()},
         }
         if any(values.values()):
             aspects.append(("structuredProperties", _assigned(values)))
@@ -3435,6 +3523,12 @@ class _TierCatalog:
         self.proposals.extend(
             mcp(urn, aspect_name, aspect) for aspect_name, aspect in aspects
         )
+        return urn
+
+    def unnamed(self, key: str) -> str:
+        """One dataset with no name aspect. The UI shows the last segment of its key."""
+        urn = dataset_urn("petshop", key)
+        self.proposals.append(mcp(urn, "status", {"removed": False}))
         return urn
 
     def column(self, parent: str, path: str, business: str | None = None) -> str:
@@ -3476,6 +3570,7 @@ class _TierCatalog:
         pages: int,
         tiers: list[tuple[str, list[str]]],
         whole_flood: bool,
+        entity_types: list[str] | None = None,
     ) -> None:
         """A page-by-page walk. The tiers are every asset the walk may return, best first."""
         self.judgments.append(
@@ -3484,7 +3579,7 @@ class _TierCatalog:
                 "group": "tier-paging",
                 "query": query,
                 "surfaces": ["keyword"],
-                "entityTypes": ["dataset"],
+                "entityTypes": entity_types or ["dataset"],
                 "grades": [],
                 "searchTemplate": TIER_TEMPLATE,
                 "pageSize": page_size,
@@ -3522,19 +3617,58 @@ def _top(urns: list[str]) -> dict[str, Any]:
 
 def _tier_exact_as_typed(c: _TierCatalog) -> None:
     # The headline case. A name typed exactly as it is stored is an exact match and comes
-    # first. The other tables carry what real tables carry: the query's words in a longer
-    # name, in a description, in a column, and usage.
+    # first, whether the name is in a name aspect or only in the key, as an asset known
+    # from lineage alone has it. The other tables carry what real tables carry: the
+    # query's words in a longer name, in a description, in a column, and usage.
     about = "big_dog feed. Joins big_dog history to the big_dog register."
     named = c.table("shop.den.big_dog")
-    for key in ("big_dog_foo", "8348342_big_dog", "big_hairy_dog"):
-        c.table(f"shop.den.{key}", description=about, popular=True)
-    c.table(
-        "shop.den.customer_ledger",
-        description=about,
-        columns=["id", "big_dog", "big_dog_status", "balance"],
-        popular=True,
+    key_only = c.unnamed("lineage.raw.big_dog")
+    others = [
+        c.table("shop.den.big_dog_foo", description=about, popular=True),
+        c.table("shop.den.8348342_big_dog", description=about, popular=True),
+        c.table("shop.den.big_hairy_dog", description=about, popular=True),
+        c.table(
+            "shop.den.customer_ledger",
+            description=about,
+            columns=["id", "big_dog", "big_dog_status", "balance"],
+            popular=True,
+        ),
+    ]
+    c.check(
+        "exact-as-typed",
+        "name-and-key-only",
+        "big_dog",
+        candidateUrns=[named, key_only, *others],
+        orderedContains=[named, key_only],
     )
     c.check("exact-as-typed", "first-of-all-results", "big_dog", exactTopHit=named)
+    # A dataset known only by its key is an exact match when the last segment of the key
+    # is the query, not when a schema above it is. The dataset under the schema sorts
+    # first by URN, so a tie cannot pass the probe.
+    last_segment = c.unnamed("lineage.zone.reef_tank")
+    starts_with = c.table("shop.den.reef_tank_log")
+    under_schema = c.unnamed("lineage.reef_tank.feed")
+    chain = [last_segment, starts_with, under_schema]
+    c.check(
+        "exact-as-typed",
+        "key-only-last-segment-not-schema",
+        "reef_tank",
+        candidateUrns=chain,
+        orderedContains=chain,
+    )
+    # The same for a key whose last segment is one word. The dataset that holds the word
+    # inside a longer segment sorts first by URN, so a tie cannot pass the probe.
+    one_word = c.unnamed("lineage.zone.gecko")
+    starts_with_word = c.table("shop.den.gecko_log")
+    word_inside = c.unnamed("lineage.area.night_gecko_feed")
+    chain = [one_word, starts_with_word, word_inside]
+    c.check(
+        "exact-as-typed",
+        "key-only-one-word",
+        "gecko",
+        candidateUrns=chain,
+        orderedContains=chain,
+    )
     # The same for a warehouse-shaped table: an uppercase name, a dotted key, a qualified
     # name and a wide schema, typed in lowercase. The other table has the name as the
     # start of its own and in nine of its columns.
@@ -3573,11 +3707,8 @@ def _tier_exact_as_typed(c: _TierCatalog) -> None:
 
 
 def _tier_all_tiers(c: _TierCatalog) -> None:
-    # The tiers for a two-word query, among 400 tables whose path holds both words in
-    # separate segments and 80 tables that hold one word. The probes compare each tier
-    # with the next, except the every-word tier of an alternative name with the path
-    # tier: the name field also holds the key, so a path match is an every-word match
-    # on the name there.
+    # The eight tiers for a two-word query, among 400 tables whose path holds
+    # both words in separate segments and 80 tables that hold one word.
     ranked = [
         c.table("shop.core.adopted_pet"),
         c.table("shop.core.intake_registry", business="Adopted Pet"),
@@ -3593,7 +3724,8 @@ def _tier_all_tiers(c: _TierCatalog) -> None:
     for i in range(40):
         c.table(f"shop.journal.adopted_journal_{i}")
         c.table(f"shop.policy.pet_policy_{i}")
-    for upper in (0, 1, 2, 3, 4, 6):
+    c.tier("all-tiers-underscore-query", "adopted_pet", orderedContains=ranked[:7])
+    for upper in range(7):
         pair = ranked[upper : upper + 2]
         c.tier(
             f"{upper + 1}-over-{upper + 2}",
@@ -3601,6 +3733,7 @@ def _tier_all_tiers(c: _TierCatalog) -> None:
             candidateUrns=pair,
             orderedContains=pair,
         )
+    c.flood("path-matches", "adopted pet", containsInTop=_top(ranked[:6]))
 
 
 def _tier_single_word(c: _TierCatalog) -> None:
@@ -3645,7 +3778,19 @@ def _tier_single_word(c: _TierCatalog) -> None:
                 },
             )
         )
-    for upper in (2, 4):
+    c.tier(
+        "single-word-all-tiers",
+        "kibble",
+        entity_types=KEYWORD_ENTITY_TYPES,
+        orderedContains=kibble[:6],
+    )
+    c.tier(
+        "single-word-path-match-over-any-word",
+        "kibble",
+        entity_types=KEYWORD_ENTITY_TYPES,
+        orderedContains=kibble,
+    )
+    for upper in (2, 4, 6):
         pair = kibble[upper - 1 : upper + 1]
         c.tier(
             f"single-word-{upper}-over-{upper + 1}",
@@ -3653,6 +3798,12 @@ def _tier_single_word(c: _TierCatalog) -> None:
             candidateUrns=pair,
             orderedContains=pair,
         )
+    c.flood(
+        "weak-matches",
+        "kibble",
+        entity_types=KEYWORD_ENTITY_TYPES,
+        containsInTop=_top(kibble[:6]),
+    )
     c.flood(
         "exact-name-on-top",
         "kibble",
@@ -3835,6 +3986,134 @@ def _tier_deep_flood_across_separators(c: _TierCatalog) -> None:
         )
 
 
+def _tier_deep_flood_every_tier(c: _TierCatalog) -> None:
+    # A third deep flood, with every tier of the template in it, for datasets and
+    # columns. It adds the tiers that need display_name, path_segments and
+    # user_defined_1: a dataset known only by its key, an alternative name in a property
+    # past the own-tier limit or typed with other separators, a plural ending, and the
+    # path. A key holds neither word of the query except where the tier is about the
+    # key. The tiers end after 3, 10, 16, 20, 26, 29, 31, 33, 35, 44, 70, 82, 103, 110,
+    # 134, 151, 180, 191, 200, 214, 236, 254, 280 and 286 results, with 336 in all.
+    count = 0
+
+    def key() -> str:
+        nonlocal count
+        count += 1
+        return f"deep.gorge.r_{count:03}"
+
+    def named(size: int, *names: str) -> list[str]:
+        return [c.table(key(), names[i % len(names)].format(i=i)) for i in range(size)]
+
+    def valued(size: int, field: str, value: str) -> list[str]:
+        urns = []
+        for i in range(size):
+            name = f"gorge record {count + 1:03}"
+            text = value.format(i=i)
+            if field.isdigit():
+                urns.append(c.table(key(), name, labels={int(field): text}))
+            elif field == "business":
+                urns.append(c.table(key(), name, business=text))
+            elif field == "sku":
+                urns.append(c.table(key(), name, sku=text))
+            else:
+                urns.append(c.table(key(), name, alias=text))
+        return urns
+
+    def columns(size: int, path: str, one_parent: bool) -> list[str]:
+        # A column named like the query needs a parent of its own.
+        parent = c.table(key(), f"gorge record {count:03}")
+        urns = []
+        for i in range(size):
+            if not one_parent and i:
+                parent = c.table(key(), f"gorge record {count:03}")
+            urns.append(c.column(parent, path.format(i=i)))
+        return urns
+
+    tiers = [
+        ("exact name in the case typed", named(3, "ibex ravine")),
+        (
+            "exact name",
+            named(7, "Ibex Ravine", "ibex_ravine", "IBEX-RAVINE"),
+        ),
+        (
+            "dataset known only by its key",
+            [c.unnamed(f"deep.gorge_{i}.ibex_ravine") for i in range(4)]
+            + [
+                c.unnamed("gorge.ibex_ravine"),
+                c.unnamed("deep.gorge.north.ibex_ravine"),
+            ],
+        ),
+        ("exact column", columns(4, "ibex_ravine", one_parent=False)),
+        ("exact business name", valued(6, "business", "Ibex Ravine")),
+        ("exact SKU", valued(3, "sku", "Ibex Ravine")),
+        ("exact alias", valued(2, "alias", "Ibex Ravine")),
+        ("exact fourth property", valued(2, "4", "Ibex Ravine")),
+        ("exact fifth property", valued(2, "5", "Ibex Ravine")),
+        (
+            "exact value of a further property, or with other separators",
+            valued(3, "57", "Ibex Ravine")
+            + valued(2, "100", "Ibex Ravine")
+            + valued(4, "business", "IBEX_RAVINE"),
+        ),
+        (
+            "name prefix",
+            named(26, "ibex_ravine_census_{i}", "Ibex Ravine Census {i}"),
+        ),
+        ("column prefix", columns(12, "ibex_ravine_depth_{i}", one_parent=True)),
+        ("business name prefix", valued(21, "business", "Ibex Ravine Survey {i}")),
+        ("SKU prefix", valued(7, "sku", "Ibex Ravine Stock {i}")),
+        (
+            "prefix of a further property, or with other separators",
+            valued(13, "57", "Ibex Ravine Extract {i}")
+            + valued(11, "business", "Ibex_Ravine_Plan_{i}"),
+        ),
+        (
+            "words next to each other in the name",
+            named(17, "daily ibex ravine count {i}"),
+        ),
+        ("every word in the name", named(29, "weekly ravine ibex tally {i}")),
+        (
+            "every word in the name, one with a plural ending",
+            named(11, "weekly ravines ibex notes {i}"),
+        ),
+        ("every word in a column", columns(9, "ravine_zone_ibex_{i}", one_parent=True)),
+        (
+            "words next to each other in an alternative name",
+            valued(14, "business", "Seasonal Ibex Ravine Report {i}"),
+        ),
+        (
+            "every word in the business name",
+            valued(22, "business", "Ravine Region Ibex Sheet {i}"),
+        ),
+        (
+            "every word in a further property",
+            valued(18, "57", "Ravine Zone Ibex Card {i}"),
+        ),
+        (
+            "path",
+            [
+                c.table(f"deep.ibex.ravine.t_{i:02}", f"gorge table {i:02}")
+                for i in range(26)
+            ],
+        ),
+        ("name starts inside a word", named(6, "ibex ravinelands {i}")),
+        (
+            "one word",
+            named(25, "ibex feeding {i}") + named(25, "ravine mapping {i}"),
+        ),
+    ]
+    for page_size, pages in ((10, 33), (20, 16)):
+        c.walk(
+            f"deep-flood-every-tier-pages-of-{page_size}",
+            "ibex ravine",
+            page_size=page_size,
+            pages=pages,
+            tiers=tiers,
+            whole_flood=True,
+            entity_types=["dataset", "schemaField"],
+        )
+
+
 def _tier_exact_value(c: _TierCatalog) -> None:
     # A business name equal to the query above business names that start with it and go on.
     vaccinated = [
@@ -3974,6 +4253,43 @@ def _tier_edited_name(c: _TierCatalog) -> None:
         "name-prefix-over-alternative-name-prefix",
         "ferret admissions",
         containsInTop=_top(admissions + [renamed]),
+    )
+
+
+def _tier_no_name_aspect(c: _TierCatalog) -> None:
+    # A dataset with no name aspect is known by the last segment of its key, and that is
+    # the name the UI shows. A query equal to it is an exact match on the name, above a
+    # prefix match. The prefix match sorts first by URN, so a tie cannot pass the probe.
+    prefix_match = c.table("shop.den.archive_7", "unnamed_otter_log_archive")
+    key_only = c.unnamed("shop.den.unnamed_otter_log")
+    c.tier(
+        "name-from-key-exact",
+        "unnamed otter log",
+        candidateUrns=[key_only, prefix_match],
+        orderedContains=[key_only, prefix_match],
+    )
+    # The same for the datasets of the exact-as-typed cases, typed as plain words. The
+    # dataset with a name aspect comes first, the one known only by its key next, and a
+    # dataset under a schema named like the query is not an exact match.
+    named = dataset_urn("petshop", "shop.den.big_dog")
+    beside = dataset_urn("petshop", "lineage.raw.big_dog")
+    starts_with = dataset_urn("petshop", "shop.den.big_dog_foo")
+    c.tier(
+        "name-from-key-exact-below-a-named-dataset",
+        "big dog",
+        candidateUrns=[named, beside, starts_with],
+        orderedContains=[named, beside, starts_with],
+    )
+    chain = [
+        dataset_urn("petshop", "lineage.zone.reef_tank"),
+        dataset_urn("petshop", "shop.den.reef_tank_log"),
+        dataset_urn("petshop", "lineage.reef_tank.feed"),
+    ]
+    c.tier(
+        "name-from-key-exact-last-segment-not-schema",
+        "reef tank",
+        candidateUrns=chain,
+        orderedContains=chain,
     )
 
 
@@ -4152,14 +4468,13 @@ def _tier_exact_then_prefix(c: _TierCatalog) -> None:
         c.table("shop.den.ledger_n", business="big_dog_walks"),
         c.table("shop.den.ledger_m", business="big_green_dog_walks"),
     ]
-    # An alternative name written in capitals is not checked for a query typed with
-    # other separators: a property's own field keeps the written case.
     chains = (
         ("names", "big dog", names),
         ("names-underscore-query", "big_dog", names),
         ("spaced-names", "big dog", spaced_names),
         ("spaced-names-underscore-query", "big_dog", spaced_names),
         ("alternative-names", "big dog", alternative_names),
+        ("alternative-names-underscore-query", "big_dog", alternative_names),
         (
             "underscore-alternative-names-spaced-query",
             "big dog",
@@ -4244,20 +4559,54 @@ def _tier_overlap(c: _TierCatalog) -> None:
     )
 
 
+def _tier_many_properties(c: _TierCatalog) -> None:
+    # With 100 alternative-name properties the template still has one exact tier for each
+    # of the first few and one shared tier for all the others. An exact match on the 57th
+    # property's value ranks above a prefix match on a name, and that above a prefix match
+    # on the 100th property's value.
+    shared_exact = c.table("shop.labels.ledger_p", labels={57: "Quokka Ledger"})
+    name_prefix = c.table("shop.labels.ledger_a", "Quokka Ledger Archive")
+    shared_prefix = c.table(
+        "shop.labels.ledger_b", labels={100: "Quokka Ledger Extract"}
+    )
+    chain = [shared_exact, name_prefix, shared_prefix]
+    c.tier(
+        "many-alternative-names-shared-exact",
+        "Quokka Ledger",
+        candidateUrns=chain,
+        orderedContains=chain,
+    )
+    # A property inside the own-tier limit keeps its place above the shared tier. The
+    # asset in the shared tier sorts first by URN, so a tie cannot pass the probe.
+    own_tier = c.table("shop.labels.roster_z", labels={4: "Wombat Roster"})
+    shared_tier = c.table("shop.labels.roster_a", labels={57: "Wombat Roster"})
+    c.tier(
+        "many-alternative-names-own-tier-first",
+        "Wombat Roster",
+        candidateUrns=[own_tier, shared_tier],
+        orderedContains=[own_tier, shared_tier],
+    )
+    # Two shared properties on one asset, each with one of the query's words. No single
+    # value has both words, so the asset is an any-word match and ranks below the asset
+    # whose one value has both. It sorts first by URN, so a tie cannot pass the probe.
+    one_value = c.table("shop.labels.perch_b", labels={57: "Slate Quiet Perch"})
+    split = c.table("shop.labels.perch_a", labels={57: "Slate Cat", 58: "Quiet Perch"})
+    c.tier(
+        "many-alternative-names-words-across-shared-values",
+        "slate perch",
+        candidateUrns=[one_value, split],
+        orderedContains=[one_value, split],
+    )
+
+
 def _tier_name_order(c: _TierCatalog) -> None:
     # Checks that hold for any query, on the long-tail catalog of the core pack and under
     # the stored template. The test reads them from the names each result matched on: an
     # exact match first, name matches in tier order, no column-only result above a name
     # match, the same case first among exact matches, and for a dotted query the asset
     # whose path ends with it first.
-    # The profile's template does not hold the tier check for these queries. With the
-    # fields the stock mapping has, it cannot tell a name from the key the name field
-    # also holds, so it has no tier for a name that differs by a plural ending.
-    no_tier_check = {"orders", "dog breeds", "pet profile"}
     for query in NAME_ORDER_QUERIES:
         checks = ["exact-first", "tiers-in-order", "columns-last", "same-case-first"]
-        if query in no_tier_check:
-            checks.remove("tiers-in-order")
         if "." in query:
             checks.append("path-first")
         slug = re.sub(r"[^a-z0-9]+", "-", query.lower()).strip("-")
@@ -4397,6 +4746,10 @@ def business_name_oriented_tiers_profile() -> tuple[
         (BUSINESS_NAME_PROPERTY, "petshop.businessName", "Business name"),
         (SKU_PROPERTY, "petshop.sku", "SKU"),
         (ALIAS_PROPERTY, "petshop.alias", "Alias"),
+        *(
+            (label_property(n), f"petshop.label_{n:03}", f"Label {n}")
+            for n in range(4, ALTERNATIVE_NAME_PROPERTY_COUNT + 1)
+        ),
     ):
         definitions.append(
             mcp(
@@ -4414,7 +4767,12 @@ def business_name_oriented_tiers_profile() -> tuple[
                     # Indexed, and left out of the default query: the template names
                     # each property. Three more default fields also push a long core
                     # benchmark query past the engine's clause limit.
-                    "searchConfiguration": {"queryByDefault": False},
+                    # user_defined_1 is the one field the template reads for the
+                    # properties past the own-tier limit.
+                    "searchConfiguration": {
+                        "queryByDefault": False,
+                        "copyTo": ["user_defined_1"],
+                    },
                 },
             )
         )
@@ -4434,12 +4792,14 @@ def business_name_oriented_tiers_profile() -> tuple[
         _tier_overflow,
         _tier_deep_flood,
         _tier_deep_flood_across_separators,
+        _tier_deep_flood_every_tier,
         _tier_exact_value,
         _tier_name_over_property,
         _tier_columns,
         _tier_stem_flood,
         _tier_short_parts,
         _tier_edited_name,
+        _tier_no_name_aspect,
         _tier_name_tiers,
         _tier_partial_names,
         _tier_column_properties,
@@ -4447,6 +4807,7 @@ def business_name_oriented_tiers_profile() -> tuple[
         _tier_exact_then_prefix,
         _tier_several_properties,
         _tier_overlap,
+        _tier_many_properties,
         _tier_name_order,
     ):
         case(catalog)

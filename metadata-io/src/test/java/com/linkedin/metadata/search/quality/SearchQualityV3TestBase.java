@@ -176,6 +176,14 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
   }
 
   /**
+   * Whether the indices carry {@code display_name}, {@code user_defined_1} and {@code
+   * path_segments}. False is the shipped mapping, which the core tests run on.
+   */
+  protected boolean templateFieldsEnabled() {
+    return false;
+  }
+
+  /**
    * Groups a profile scores in its own tests. The benchmark test leaves them out, so each group
    * fails and reports under its name.
    */
@@ -196,6 +204,7 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
             .v3(
                 V2_V3_ENABLED_ENTITY_INDEX_CONFIGURATION.getV3().toBuilder()
                     .keywordReadEnabled(true)
+                    .templateFieldsEnabled(templateFieldsEnabled())
                     .build())
             .build();
     var config =

@@ -6,6 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from generate_search_quality_pack import (
+    ALTERNATIVE_NAME_PROPERTIES,
+    OWN_TIER_LIMIT,
     TIER_DEFINITIONS_SHARD,
     TIER_GROUPS,
     TIER_PROFILE,
@@ -467,3 +469,21 @@ def test_profile_template_keeps_the_as_typed_tiers() -> None:
         opened = query.rfind("{{#separatedPattern}}", 0, found.start())
         closed = query.rfind("{{/separatedPattern}}", 0, found.start())
         assert opened > closed
+
+
+def test_profile_template_does_not_grow_with_the_property_count() -> None:
+    # 100 alternative-name properties, and tiers of their own for the first few only.
+    # Every tier has its own score, so no property's tier overlaps the next tier.
+    assert len(ALTERNATIVE_NAME_PROPERTIES) == 100
+    query = business_name_oriented_tiers_template()["query"]
+    tiers = re.findall(r'"_name": "tier:([^"]+)", "boost": (\d+)', query)
+    own = [
+        int(boost)
+        for name, boost in tiers
+        if name.startswith("alternative-name-exact-") and name[-1].isdigit()
+    ]
+    assert len(own) == OWN_TIER_LIMIT
+    shared = int(dict(tiers)["alternative-name-exact-shared"])
+    assert min(own) > shared > int(dict(tiers)["name-prefix"])
+    for property_urn in ALTERNATIVE_NAME_PROPERTIES[OWN_TIER_LIMIT:]:
+        assert property_urn not in query
