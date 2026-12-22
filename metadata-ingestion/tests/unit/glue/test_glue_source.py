@@ -1940,12 +1940,8 @@ def test_database_resource_link_fills_in_an_empty_target_table() -> None:
         "DatabaseName": "test-database",
         "Name": "transactions",
     }
-    link_urn = (
-        "urn:li:dataset:(urn:li:dataPlatform:glue,"
-        "consumer_inst.resource-link-test-database.transactions,PROD)"
-    )
-    assert _upstream_urns(wus, link_urn) == [OWNER_TABLE_URN]
-    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+    assert _upstream_urns(wus, DB_LINK_URN) == [OWNER_TABLE_URN]
+    assert _aspect_of(wus, DB_LINK_URN, models.SubTypesClass).typeNames == [
         "Table",
         "Shared Copy",
     ]
@@ -1975,11 +1971,12 @@ def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None
     assert custom_properties["shared_copy_origin_table"] == "transactions"
     # The run report must say why the badge has no link.
     assert source.report.num_resource_link_origin_unlinked == 1
-    assert [
-        w.title
-        for w in source.report.warnings
-        if w.title == "Resource link origin not linked"
-    ] == ["Resource link origin not linked"]
+    assert (
+        sum(
+            w.title == "Resource link origin not linked" for w in source.report.warnings
+        )
+        == 1
+    )
 
 
 def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
@@ -2065,16 +2062,12 @@ def _aspect_of(
 def test_database_resource_link_marked_as_shared_copy() -> None:
     _, _, wus = _ingest_database_resource_link(OWNER_CATALOG_MAPPING)
 
-    link_urn = (
-        "urn:li:dataset:(urn:li:dataPlatform:glue,"
-        "consumer_inst.resource-link-test-database.transactions,PROD)"
-    )
-    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+    assert _aspect_of(wus, DB_LINK_URN, models.SubTypesClass).typeNames == [
         "Table",
         "Shared Copy",
     ]
     custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
+        wus, DB_LINK_URN, models.DatasetPropertiesClass
     ).customProperties
     assert custom_properties["shared_copy_origin_urn"] == OWNER_TABLE_URN
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
@@ -2093,22 +2086,20 @@ def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
     }
     source, _, wus = _ingest_database_resource_link({}, tables_response)
 
-    link_urn = (
-        "urn:li:dataset:(urn:li:dataPlatform:glue,"
-        "consumer_inst.resource-link-test-database.transactions,PROD)"
-    )
     custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
+        wus, DB_LINK_URN, models.DatasetPropertiesClass
     ).customProperties
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["classification"] == "parquet"
     assert source.report.num_tables_with_reserved_parameters == 1
-    assert [
-        w.title
-        for w in source.report.warnings
-        if w.title == "Glue table parameter uses a reserved key"
-    ] == ["Glue table parameter uses a reserved key"]
+    assert (
+        sum(
+            w.title == "Glue table parameter uses a reserved key"
+            for w in source.report.warnings
+        )
+        == 1
+    )
 
 
 def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
@@ -2141,11 +2132,13 @@ def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
         "Shared Copy" not in _aspect_of(wus, table_urn, models.SubTypesClass).typeNames
     )
     assert source.report.num_tables_with_reserved_parameters == 1
-    assert [
-        w.title
-        for w in source.report.warnings
-        if w.title == "Glue table parameter uses a reserved key"
-    ] == ["Glue table parameter uses a reserved key"]
+    assert (
+        sum(
+            w.title == "Glue table parameter uses a reserved key"
+            for w in source.report.warnings
+        )
+        == 1
+    )
 
 
 def test_resource_link_with_unmapped_owner_omits_target_urn() -> None:
