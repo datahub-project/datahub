@@ -111,7 +111,7 @@ public class PatchOperationUtilsTest {
 
     assertNotNull(resolved);
     assertEquals(resolved.getPatch().size(), 1);
-    assertEquals(resolved.getArrayPrimaryKeys().get("properties"), List.of("propertyUrn"));
+    assertTrue(resolved.getArrayPrimaryKeys().isEmpty());
   }
 
   @Test
@@ -122,7 +122,7 @@ public class PatchOperationUtilsTest {
     GenericJsonPatch resolved = PatchOperationUtils.resolveGenericJsonPatch(mcpItem(payload));
 
     assertNotNull(resolved);
-    assertEquals(resolved.getPatch().get(0).getPath(), "/properties/x/");
+    assertEquals(resolved.getPatch().get(0).getPath(), "/properties/x");
   }
 
   @Test

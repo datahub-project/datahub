@@ -21,6 +21,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
@@ -249,7 +250,10 @@ public class StructuredPropertiesSyncMutatorTest {
   private StructuredProperties patch(
       @Nullable StructuredProperties stored, StructuredPropertiesPatchBuilder builder)
       throws Exception {
-    JsonPatch jsonPatch = builder.urn(ENTITY).getJsonPatch().getJsonPatch();
+    JsonPatch jsonPatch =
+        PatchOperationUtils.translateClientPatch(
+                STRUCTURED_PROPERTIES_ASPECT_NAME, builder.urn(ENTITY).getJsonPatch(), null)
+            .getJsonPatch();
     StructuredProperties proposed =
         template.applyPatch(stored != null ? stored : template.getDefault(), jsonPatch);
     return write(stored, proposed);

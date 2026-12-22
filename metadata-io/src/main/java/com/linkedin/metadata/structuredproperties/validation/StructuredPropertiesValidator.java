@@ -14,7 +14,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
-import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
@@ -29,6 +28,7 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
@@ -39,7 +39,6 @@ import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.DataPlatformInstanceUtils;
 import com.linkedin.structured.AttributedPropertyValue;
-import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.PropertyCardinality;
@@ -82,6 +81,8 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Accessors(chain = true)
 public class StructuredPropertiesValidator extends AspectPayloadValidator {
+  private static final StructuredPropertiesTemplate TEMPLATE = new StructuredPropertiesTemplate();
+
   private static final Set<ChangeType> CHANGE_TYPES =
       ImmutableSet.of(
           ChangeType.CREATE, ChangeType.CREATE_ENTITY, ChangeType.UPSERT, ChangeType.UPDATE);
@@ -205,10 +206,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             .build(aspectRetriever));
   }
 
-  /**
-   * The entries a PATCH adds, one per property: {@code add /properties/<urn>} sets the entry's
-   * values, and {@code add /properties/<urn>/<source>} sets what that source assigned.
-   */
+  /** The entries a PATCH adds, one per property. */
   @Nonnull
   public static List<StructuredPropertyValueAssignment> extractPatchAddAssignments(
       @Nonnull MCPItem patchItem, @Nonnull ObjectMapper objectMapper) {
@@ -216,86 +214,26 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     if (genericJsonPatch == null || genericJsonPatch.getPatch() == null) {
       return List.of();
     }
-    Map<Urn, StructuredPropertyValueAssignment> entries = new LinkedHashMap<>();
+    StructuredProperties added = TEMPLATE.getDefault();
     for (GenericJsonPatch.PatchOp op : genericJsonPatch.getPatch()) {
-      if (op.getOp() == null || !"add".equalsIgnoreCase(op.getOp()) || op.getValue() == null) {
+      if (!"add".equalsIgnoreCase(op.getOp())
+          || op.getValue() == null
+          || op.getPath() == null
+          || !op.getPath().startsWith("/properties/")) {
         continue;
       }
-      if (op.getPath() == null || !op.getPath().startsWith("/properties")) {
-        continue;
-      }
-      StructuredPropertyValueAssignment assignment =
-          parseAssignmentFromPatchValue(op.getValue(), objectMapper);
-      if (assignment != null && !assignment.hasPropertyUrn()) {
-        Urn propertyUrn = pathSegmentUrn(op.getPath(), 2);
-        if (propertyUrn != null) {
-          assignment.setPropertyUrn(propertyUrn);
-        }
-      }
-      if (assignment != null && !assignment.hasValues()) {
-        assignment.setValues(new PrimitivePropertyValueArray());
-      }
-      if (assignment == null || !assignment.hasPropertyUrn()) {
+      try {
+        added =
+            TEMPLATE.applyPatch(
+                added, GenericJsonPatch.builder().patch(List.of(op)).build().getJsonPatch());
+      } catch (Exception e) {
         log.warn(
             "Skipping unparseable structured property PATCH add on {} path={}",
             patchItem.getUrn(),
             op.getPath());
-        continue;
       }
-      Urn source = pathSegmentUrn(op.getPath(), 3);
-      if (source == null) {
-        StructuredPropertyValueAssignment previous =
-            entries.put(assignment.getPropertyUrn(), assignment);
-        if (previous != null
-            && previous.hasAttributedValues()
-            && !assignment.hasAttributedValues()) {
-          assignment.setAttributedValues(previous.getAttributedValues());
-        }
-        continue;
-      }
-      StructuredPropertyValueAssignment entry =
-          entries.computeIfAbsent(
-              assignment.getPropertyUrn(),
-              urn ->
-                  new StructuredPropertyValueAssignment()
-                      .setPropertyUrn(urn)
-                      .setValues(new PrimitivePropertyValueArray()));
-      List<AttributedPropertyValue> items =
-          entry.hasAttributedValues()
-              ? new ArrayList<>(entry.getAttributedValues())
-              : new ArrayList<>();
-      items.removeIf(item -> source.equals(StructuredPropertyUtils.getSource(item)));
-      new LinkedHashSet<>(assignment.getValues())
-          .forEach(
-              value ->
-                  items.add(
-                      new AttributedPropertyValue()
-                          .setValue(value)
-                          .setAttribution(
-                              new MetadataAttribution()
-                                  .setSource(source)
-                                  .setActor(UrnUtils.getUrn(SYSTEM_ACTOR))
-                                  .setTime(0L))));
-      entry.setAttributedValues(new AttributedPropertyValueArray(items));
     }
-    return new ArrayList<>(entries.values());
-  }
-
-  /**
-   * The urn at {@code index} in a path {@code /properties/<urn>/<source>}: 2 for the property, 3
-   * for the source. Null when the path has no urn there.
-   */
-  @Nullable
-  private static Urn pathSegmentUrn(@Nonnull String path, int index) {
-    String[] segments = path.split("/", -1);
-    if (segments.length > 4 || segments.length <= index || segments[index].isEmpty()) {
-      return null;
-    }
-    try {
-      return Urn.createFromString(segments[index].replace("~1", "/").replace("~0", "~"));
-    } catch (URISyntaxException e) {
-      return null;
-    }
+    return added.getProperties();
   }
 
   @Nonnull

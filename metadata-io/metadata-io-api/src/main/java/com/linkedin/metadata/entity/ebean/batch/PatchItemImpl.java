@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
@@ -208,13 +209,8 @@ public class PatchItemImpl implements PatchMCP {
       return applyGenericPatch(recordTemplate, aspectRetriever);
     }
     if (genericJsonPatch != null
-        && (genericJsonPatch.isForceGenericPatch()
-            || (!genericJsonPatch.getArrayPrimaryKeys().isEmpty()
-                && !aspectRetriever
-                    .getEntityRegistry()
-                    .getAspectTemplateEngine()
-                    .appliesArrayPrimaryKeys(
-                        getAspectName(), genericJsonPatch.getArrayPrimaryKeys())))) {
+        && (!genericJsonPatch.getArrayPrimaryKeys().isEmpty()
+            || genericJsonPatch.isForceGenericPatch())) {
       return applyGenericPatch(recordTemplate, aspectRetriever);
     }
     return applyTemplatePatch(recordTemplate, aspectRetriever);
@@ -474,6 +470,12 @@ public class PatchItemImpl implements PatchMCP {
         systemMetadata(null);
       }
       this.systemMetadata = SystemMetadataUtils.setAspectModified(this.systemMetadata, auditStamp);
+      if (this.genericJsonPatch != null
+          && STRUCTURED_PROPERTIES_ASPECT_NAME.equals(this.aspectName)) {
+        patch(
+            PatchOperationUtils.translateClientPatch(
+                this.aspectName, this.genericJsonPatch, this.auditStamp));
+      }
 
       return new PatchItemImpl(
           this.urn,
@@ -497,7 +499,7 @@ public class PatchItemImpl implements PatchMCP {
       this.aspectName = mcp.getAspectName();
       systemMetadata(mcp.getSystemMetadata());
       Pair<JsonPatch, Optional<GenericJsonPatch>> parsedJson =
-          PatchOperationUtils.convertToJsonPatch(mcp);
+          PatchOperationUtils.convertToJsonPatch(mcp, auditStamp);
       patch(parsedJson.getFirst());
       parsedJson.getSecond().ifPresent(generic -> this.genericJsonPatch = generic);
 

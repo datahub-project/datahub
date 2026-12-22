@@ -1,8 +1,12 @@
 package com.linkedin.metadata.aspect.patch.template;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
@@ -13,7 +17,6 @@ import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
-import java.io.StringReader;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -292,8 +295,15 @@ public class StructuredPropertiesTemplateTest {
   private static final String SOURCE = "urn:li:dataHubAction:automation";
 
   private static JsonPatch ops(String... ops) {
-    return Json.createPatch(
-        Json.createReader(new StringReader("[" + String.join(",", ops) + "]")).readArray());
+    GenericJsonPatch sent =
+        PatchOperationUtils.convertToJsonPatch("[" + String.join(",", ops) + "]")
+            .getSecond()
+            .orElseThrow();
+    return PatchOperationUtils.translateClientPatch(
+            STRUCTURED_PROPERTIES_ASPECT_NAME,
+            sent,
+            new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:caller")).setTime(5L))
+        .getJsonPatch();
   }
 
   private static String add(String path, String value) {
@@ -350,8 +360,8 @@ public class StructuredPropertiesTemplateTest {
             .findFirst()
             .orElseThrow()
             .getAttribution();
-    Assert.assertEquals(attribution.getActor().toString(), "urn:li:corpuser:__datahub_system");
-    Assert.assertTrue(attribution.getTime() > 0);
+    Assert.assertEquals(attribution.getActor().toString(), "urn:li:corpuser:caller");
+    Assert.assertEquals(attribution.getTime().longValue(), 5L);
   }
 
   @Test
@@ -376,6 +386,23 @@ public class StructuredPropertiesTemplateTest {
   }
 
   @Test
+  public void testPropertyKeyedAddWithASourceSetsThatSourcesValues() throws Exception {
+    String value =
+        "{\"propertyUrn\":\""
+            + PROP
+            + "\",\"values\":[{\"string\":\"90 days\"}],\"attribution\":{\"source\":\""
+            + SOURCE
+            + "\",\"actor\":\"urn:li:corpuser:bot\",\"time\":7}}";
+
+    StructuredProperties result =
+        TEMPLATE.applyPatch(legacyEntry("30 days"), ops(add("/properties/" + PROP, value)));
+
+    Assert.assertEquals(
+        bySource(result.getProperties().get(0)),
+        Map.of("none", List.of("30 days"), SOURCE, List.of("90 days")));
+  }
+
+  @Test
   public void testSourceAddReplacesEveryValueOfThatSource() throws Exception {
     StructuredProperties stored =
         TEMPLATE.applyPatch(
@@ -394,7 +421,7 @@ public class StructuredPropertiesTemplateTest {
   }
 
   @Test
-  public void testPropertyAddKeepsWhatEachSourceAssigned() throws Exception {
+  public void testPropertyAddLeavesTheListToTheMutator() throws Exception {
     StructuredProperties stored =
         TEMPLATE.applyPatch(
             legacyEntry("30 days"),
@@ -404,8 +431,7 @@ public class StructuredPropertiesTemplateTest {
       StructuredPropertyValueAssignment entry =
           TEMPLATE.applyPatch(stored, ops(add(path, values("60 days")))).getProperties().get(0);
       Assert.assertEquals(entry.getValues().get(0).getString(), "60 days", path);
-      Assert.assertEquals(
-          bySource(entry), Map.of("none", List.of("30 days"), SOURCE, List.of("90 days")), path);
+      Assert.assertFalse(entry.hasAttributedValues(), path);
     }
   }
 
@@ -427,7 +453,9 @@ public class StructuredPropertiesTemplateTest {
         TEMPLATE.applyPatch(
             legacyEntry("30 days"),
             ops(remove("/properties/urn:li:structuredProperty:other/" + SOURCE)));
-    Assert.assertEquals(untouched, legacyEntry("30 days"));
+    Assert.assertEquals(untouched.getProperties().size(), 1);
+    Assert.assertEquals(
+        bySource(untouched.getProperties().get(0)), Map.of("none", List.of("30 days")));
   }
 
   @Test
