@@ -1088,13 +1088,11 @@ public class PatchItemImplTest {
 
   private StructuredProperties applyStructuredPropertiesPatch(
       StructuredProperties stored, GenericJsonPatch genericJsonPatch) {
+    MetadataChangeProposal mcp =
+        patchMcp(STRUCTURED_PROPERTIES_ASPECT_NAME, "[]")
+            .setAspect(GenericRecordUtils.serializePatch(genericJsonPatch, objectMapper));
     return PatchItemImpl.builder()
-        .urn(urn)
-        .aspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
-        .auditStamp(auditStamp)
-        .genericJsonPatch(genericJsonPatch)
-        .patch(genericJsonPatch.getJsonPatch())
-        .build(entityRegistry)
+        .build(mcp, auditStamp, entityRegistry)
         .applyPatch(stored, aspectRetriever)
         .getAspect(StructuredProperties.class);
   }

@@ -1,7 +1,6 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
 import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
-import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
@@ -496,12 +495,6 @@ public class PatchItemImpl implements PatchMCP {
         systemMetadata(null);
       }
       this.systemMetadata = SystemMetadataUtils.setAspectModified(this.systemMetadata, auditStamp);
-      if (this.genericJsonPatch != null
-          && STRUCTURED_PROPERTIES_ASPECT_NAME.equals(this.aspectName)) {
-        patch(
-            PatchOperationUtils.translateClientPatch(
-                this.aspectName, this.genericJsonPatch, this.auditStamp));
-      }
 
       return new PatchItemImpl(
           this.urn,
