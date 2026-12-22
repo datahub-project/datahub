@@ -13,6 +13,7 @@ import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
@@ -27,6 +28,10 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.structuredproperties.validation.StructuredPropertiesValidator;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
@@ -42,11 +47,15 @@ import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.net.URISyntaxException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.testng.Assert;
+import org.testng.annotations.AfterMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class StructuredPropertiesValidatorTest {
@@ -615,6 +624,112 @@ public class StructuredPropertiesValidatorTest {
     Assert.assertEquals(exceptions.size(), 1);
     Assert.assertTrue(
         exceptions.get(0).getMessage().contains("no valid property assignments remain"));
+  }
+
+  // A property whose value type only a newer version defines, next to an ordinary one.
+  private static final Urn NEW_TYPE_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:newTypeProperty");
+  private static final Urn PLAIN_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:plainProperty");
+
+  @AfterMethod
+  public void resetHandling() {
+    UnknownDataHandlingsForTests.reset();
+  }
+
+  @Test
+  public void testUnchangedUnknownTypeAssignmentPassesWhenTolerated() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+
+    long errors =
+        validateNextToUnknownType(
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "a")),
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "b")));
+
+    assertEquals(errors, 0);
+  }
+
+  @Test
+  public void testChangedUnknownTypeAssignmentStillRejected() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+
+    long errors =
+        validateNextToUnknownType(
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "a")),
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "false"), assignment(PLAIN_PROPERTY_URN, "a")));
+
+    assertEquals(errors, 1);
+  }
+
+  @Test
+  public void testAddedUnknownTypeAssignmentStillRejected() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+
+    long errors =
+        validateNextToUnknownType(null, properties(assignment(NEW_TYPE_PROPERTY_URN, "true")));
+
+    assertEquals(errors, 1);
+  }
+
+  @Test
+  public void testUnchangedUnknownTypeAssignmentRejectedWhenNotTolerated() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+
+    long errors =
+        validateNextToUnknownType(
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "a")),
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "b")));
+
+    assertEquals(errors, 1);
+  }
+
+  /**
+   * Validates {@code written} as the server does when the write is proposed: the item carries no
+   * previous value, and the stored {@code structuredProperties} of the asset is only reachable
+   * through the retriever.
+   */
+  private static long validateNextToUnknownType(
+      @Nullable StructuredProperties stored, StructuredProperties written) {
+    Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(
+        NEW_TYPE_PROPERTY_URN,
+        List.of(
+            new StructuredPropertyDefinition()
+                .setQualifiedName("newTypeProperty")
+                .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.boolean"))));
+    data.put(
+        PLAIN_PROPERTY_URN,
+        List.of(
+            new StructuredPropertyDefinition()
+                .setQualifiedName("plainProperty")
+                .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string"))));
+    if (stored != null) {
+      data.put(TEST_DATASET_URN, List.of(stored));
+    }
+    return StructuredPropertiesValidator.validateProposedUpserts(
+            null,
+            TestMCP.ofOneMCP(TEST_DATASET_URN, null, written, TEST_REGISTRY).stream()
+                .map(i -> (com.linkedin.metadata.aspect.batch.BatchItem) i)
+                .collect(Collectors.toList()),
+            new MockAspectRetriever(data))
+        .count();
+  }
+
+  private static StructuredPropertyValueAssignment assignment(Urn propertyUrn, String value) {
+    return new StructuredPropertyValueAssignment()
+        .setPropertyUrn(propertyUrn)
+        .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(value)));
+  }
+
+  private static StructuredProperties properties(StructuredPropertyValueAssignment... assignments) {
+    return new StructuredProperties()
+        .setProperties(new StructuredPropertyValueAssignmentArray(List.of(assignments)));
   }
 
   @Test
@@ -1332,5 +1447,29 @@ public class StructuredPropertiesValidatorTest {
             TestMCP.ofOneUpsertItemDatasetUrn(merged, TEST_REGISTRY),
             new MockAspectRetriever(propertyUrn, definition))
         .count();
+  }
+
+  /** Each kind of tolerance on its own, to check a fallback follows its own switch only. */
+  @DataProvider(name = "singleSwitchHandlings")
+  public static Object[][] singleSwitchHandlings() {
+    return new Object[][] {
+      {TolerantHandling.of(true, false, entityType -> true)},
+      {TolerantHandling.of(false, true, entityType -> true)},
+    };
+  }
+
+  @Test(dataProvider = "singleSwitchHandlings")
+  public void testUnchangedUnknownTypeAssignmentFollowsTheEntityAspectSwitch(
+      UnknownDataHandling handling) {
+    UnknownDataHandlingsForTests.use(handling);
+
+    long errors =
+        validateNextToUnknownType(
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "a")),
+            properties(
+                assignment(NEW_TYPE_PROPERTY_URN, "true"), assignment(PLAIN_PROPERTY_URN, "b")));
+
+    assertEquals(errors, handling.toleratesUnknownEntityAspect() ? 0 : 1);
   }
 }
