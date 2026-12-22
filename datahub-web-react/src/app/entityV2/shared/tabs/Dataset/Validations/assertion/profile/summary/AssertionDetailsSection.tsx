@@ -1,10 +1,16 @@
 import { Icon } from '@components';
 import { Code } from '@phosphor-icons/react/dist/csr/Code';
 import { Info } from '@phosphor-icons/react/dist/csr/Info';
+import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
 import { Collapse } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
+
+import ValuesColumn from '@app/entityV2/shared/tabs/Properties/ValuesColumn';
+import { PropertyRow } from '@app/entityV2/shared/tabs/Properties/types';
+import { getStructuredPropertyRows } from '@app/entityV2/shared/tabs/Properties/useStructuredProperties';
+import { TabRenderType } from '@app/entityV2/shared/types';
 
 import { Assertion, AssertionType } from '@types';
 
@@ -72,6 +78,18 @@ const PropertiesContainer = styled.div`
     }
 `;
 
+const StructuredPropertyItem = styled.div`
+    &:not(:last-child) {
+        margin-bottom: 12px;
+    }
+`;
+
+const StructuredPropertyName = styled.div`
+    font-weight: 600;
+    color: ${(props) => props.theme.colors.text};
+    margin-bottom: 4px;
+`;
+
 type Props = {
     assertion: Assertion;
 };
@@ -95,12 +113,26 @@ export function getLogicFromAssertion(assertion: Assertion): string | null {
     }
 }
 
+/**
+ * Structured property rows to show for the assertion, leaving out properties marked hidden, as the
+ * Properties tab of other entities does.
+ */
+export function getAssertionStructuredPropertyRows(assertion: Assertion): PropertyRow[] {
+    return getStructuredPropertyRows({ structuredProperties: assertion?.structuredProperties }).filter(
+        (row) => !row.structuredProperty?.settings?.isHidden,
+    );
+}
+
 export function hasAssertionDetails(assertion: Assertion): boolean {
-    return !!getLogicFromAssertion(assertion) || !!assertion?.info?.customProperties?.length;
+    return (
+        !!getLogicFromAssertion(assertion) ||
+        !!assertion?.info?.customProperties?.length ||
+        getAssertionStructuredPropertyRows(assertion).length > 0
+    );
 }
 
 /**
- * Collapsible section showing assertion logic (SQL) and custom properties.
+ * Collapsible section showing assertion logic (SQL), custom properties and structured properties.
  * Adapted from community contribution https://github.com/datahub-project/datahub/pull/16030.
  */
 export const AssertionDetailsSection = ({ assertion }: Props) => {
@@ -121,12 +153,15 @@ export const AssertionDetailsSection = ({ assertion }: Props) => {
           )
         : null;
 
+    const structuredPropertyRows = getAssertionStructuredPropertyRows(assertion);
+
     if (!hasAssertionDetails(assertion)) {
         return null;
     }
 
     const defaultActiveKeys: string[] = [];
     if (logic) defaultActiveKeys.push('logic');
+    if (structuredPropertyRows.length > 0) defaultActiveKeys.push('structuredProperties');
 
     return (
         <StyledCollapse defaultActiveKey={defaultActiveKeys} expandIconPosition="end">
@@ -160,6 +195,31 @@ export const AssertionDetailsSection = ({ assertion }: Props) => {
                     <PropertiesContainer>
                         <pre>{JSON.stringify(customPropertiesObject, null, 2)}</pre>
                     </PropertiesContainer>
+                </Panel>
+            )}
+            {structuredPropertyRows.length > 0 && (
+                <Panel
+                    header={
+                        <SectionTitle>
+                            <Icon icon={ListBullets} size="md" />
+                            <span>{t('assertionSummary.detailsStructuredPropertiesTitle')}</span>
+                        </SectionTitle>
+                    }
+                    key="structuredProperties"
+                >
+                    {structuredPropertyRows.map((row) => (
+                        <StructuredPropertyItem
+                            key={row.qualifiedName}
+                            data-testid={`assertion-structured-property-${row.qualifiedName}`}
+                        >
+                            <StructuredPropertyName>{row.displayName}</StructuredPropertyName>
+                            <ValuesColumn
+                                propertyRow={row}
+                                renderType={TabRenderType.COMPACT}
+                                scopeKey={assertion.urn}
+                            />
+                        </StructuredPropertyItem>
+                    ))}
                 </Panel>
             )}
         </StyledCollapse>

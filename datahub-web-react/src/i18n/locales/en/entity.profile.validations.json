@@ -53,6 +53,7 @@
     "assertionSummary.detailsTitle": "Details",
     "assertionSummary.detailsLogicTitle": "Logic / SQL",
     "assertionSummary.detailsCustomPropertiesTitle": "Custom Properties",
+    "assertionSummary.detailsStructuredPropertiesTitle": "Structured Properties",
     "assertionSummary.tooltipTitle": "{{groupName}} {{statusText}} Assertions <anchor>View</anchor>",
     "assertionType.column": "Column",
     "assertionType.custom": "Custom",
