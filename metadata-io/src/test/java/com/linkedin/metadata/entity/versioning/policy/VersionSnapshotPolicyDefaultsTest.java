@@ -162,6 +162,27 @@ public class VersionSnapshotPolicyDefaultsTest {
   }
 
   @Test
+  public void testDuplicateKeyRejectsPluginFile() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(
+        plugins.resolve("dup.yaml"),
+        "entities:\n  api:\n    urnKeyField: id\n    urnKeyField: id\n");
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertTrue(defaults.rejectedPolicyFile("api").get().contains("dup.yaml"));
+  }
+
+  @Test
+  public void testMissingPluginPathRejectsEveryType() throws Exception {
+    Path missing = Files.createTempDirectory("snapshot-policies").resolve("absent");
+
+    VersionSnapshotPolicyDefaults defaults = load(missing.toString());
+
+    assertTrue(defaults.rejectedPolicyFile("dataset").isPresent());
+  }
+
+  @Test
   public void testRejectedGlobalEntryFailsOnlyTheTypesItsFileNames() throws Exception {
     Path plugins = Files.createTempDirectory("snapshot-policies");
     Files.writeString(

@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.versioning.policy;
 import static com.linkedin.metadata.Constants.VERSION_SNAPSHOT_GLOBAL_POLICY_ID;
 
 import com.datahub.util.RecordUtils;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
@@ -19,6 +20,8 @@ import com.linkedin.versionset.GlobalSnapshotPolicy;
 import com.linkedin.versionset.VersionSnapshotPolicyInfo;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -64,7 +67,9 @@ public class VersionSnapshotPolicyDefaults {
   private static final String ENTITIES_FIELD = "entities";
   private static final Set<String> TOP_LEVEL_FIELDS = Set.of(GLOBAL_FIELD, ENTITIES_FIELD);
   private static final String EVERY_TYPE = "*";
-  private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+  // A repeated key would otherwise silently replace the earlier value, e.g. drop a deny list.
+  private static final ObjectMapper YAML_MAPPER =
+      new ObjectMapper(new YAMLFactory()).enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
   private static final ValidationOptions STRICT_VALIDATION =
       new ValidationOptions(
           RequiredMode.CAN_BE_ABSENT_IF_HAS_DEFAULT,
@@ -97,6 +102,13 @@ public class VersionSnapshotPolicyDefaults {
     final Map<String, VersionSnapshotPolicyInfo> loaded = new LinkedHashMap<>();
     loaded.putAll(loadBundled(resolver.getResource(DEFAULT_RESOURCE), entityRegistry));
     loaded.putAll(loadBundled(resolver.getResource(OVERLAY_RESOURCE), entityRegistry));
+    if (!pluginPath.isEmpty() && !Files.isDirectory(Path.of(pluginPath))) {
+      log.error(
+          "Version snapshot policy plugin path {} is not a directory; snapshots of every type"
+              + " without a stored policy fail until it is fixed.",
+          pluginPath);
+      rejectedFiles.put(EVERY_TYPE, pluginPath);
+    }
     for (Resource resource : pluginResources(resolver, pluginPath)) {
       loaded.putAll(loadPlugin(resource, entityRegistry));
     }
