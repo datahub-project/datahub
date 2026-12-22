@@ -1,5 +1,4 @@
 import contextlib
-import json
 import logging
 import pathlib
 from dataclasses import dataclass, field
@@ -16,7 +15,6 @@ from typing import (
     Tuple,
 )
 
-from requests.models import HTTPError
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
@@ -337,17 +335,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
                         self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
 
-                except (
-                    TimeoutError,
-                    ConnectionError,
-                    OSError,
-                    HTTPError,
-                    json.JSONDecodeError,
-                    ValueError,
-                    KeyError,
-                    GraphError,
-                    AssertionError,
-                ) as e:
+                except GMS_LOOKUP_ERRORS as e:
                     logger.warning(
                         f"Batch schema fetch failed ({type(e).__name__}): {e}. "
                         f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
