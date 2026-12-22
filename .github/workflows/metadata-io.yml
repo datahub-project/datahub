@@ -12,6 +12,8 @@ on:
       - "metadata-service/configuration/**"
       - ".github/workflows/metadata-io.yml"
   pull_request:
+    # ready_for_review: draft PRs skip the jobs below, so run them once the PR is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - "**"
     paths:
@@ -39,6 +41,11 @@ env:
 
 jobs:
   setup:
+    # Draft PRs skip this job, and every job that needs it, until the PR is marked ready for
+    # review (see the ready_for_review trigger). The ci:run-on-draft label opts a draft in.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ${{ vars.DEPOT_PROJECT_ID != '' && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     outputs:
       frontend_change: ${{ steps.ci-optimize.outputs.frontend-change == 'true' || github.event_name == 'release' }}
@@ -258,6 +265,11 @@ jobs:
         uses: ./.github/actions/ensure-codegen-updated
 
   event-file:
+    # Skipped on a draft like the other jobs, so the run concludes skipped: workflow_run
+    # consumers (connector-tests-trigger) would otherwise treat a draft run as passed.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Upload

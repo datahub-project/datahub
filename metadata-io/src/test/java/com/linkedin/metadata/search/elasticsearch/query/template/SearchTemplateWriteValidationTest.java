@@ -28,6 +28,12 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.SignalRescoreCompiler;
+import com.linkedin.search.template.RankingNormalization;
+import com.linkedin.search.template.RankingNormalizationType;
+import com.linkedin.search.template.RankingSignal;
+import com.linkedin.search.template.RankingSignalArray;
+import com.linkedin.search.template.RankingSignalKind;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
@@ -35,6 +41,8 @@ import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateProfiles;
 import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateRetrieval;
 import com.linkedin.search.template.StructuredPropertyClause;
 import com.linkedin.search.template.StructuredPropertyQuery;
@@ -196,6 +204,532 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
             .isEmpty());
   }
 
+  private static final String RAW_RESCORE =
+      "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
+
+  @Test
+  public void testARawRescoreSitsBesideWindowStageSignalsButNotBesideAnEngineStage() {
+    SearchTemplateProperties windowStage = ranked("Window stage", "rankingSignals");
+    windowStage.setRescore(RAW_RESCORE);
+    windowStage.setRanking(new SearchTemplateRanking().setSignals(signals(flag("hasOwners"))));
+    SearchTemplateChecks.check(windowStage, 1024);
+
+    SearchTemplateProperties engineStage = ranked("Engine stage", "rankingRescore");
+    engineStage.setRescore(RAW_RESCORE);
+    engineStage.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    assertThrows(
+        SearchTemplateException.class, () -> SearchTemplateChecks.check(engineStage, 1024));
+  }
+
+  @Test
+  public void testAnEngineStageNeedsTheCapabilityAndKeywordRetrieval() {
+    List<SearchTemplateRankingRescore> scoring =
+        List.of(
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners"))),
+            new SearchTemplateRankingRescore().setAdd(signals(flag("hasOwners"))),
+            new SearchTemplateRankingRescore()
+                .setFormula("hasOwners")
+                .setAdd(signals(flag("hasOwners"))));
+    for (SearchTemplateRankingRescore rescore : scoring) {
+      SearchTemplateProperties without = ranked("Without", "keyword");
+      without.setRanking(new SearchTemplateRanking().setRescore(rescore));
+      assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(without, 1024));
+      SearchTemplateProperties with = ranked("With", "rankingRescore");
+      with.setRanking(new SearchTemplateRanking().setRescore(rescore));
+      SearchTemplateChecks.check(with, 1024);
+    }
+
+    // Window fields alone still need the capability, so a build without the engine stage fails
+    SearchTemplateProperties windowOnly = ranked("Window only", "keyword");
+    windowOnly.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setWindow(200).setTailWeight(1e-4)));
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(windowOnly, 1024));
+    windowOnly.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    SearchTemplateChecks.check(windowOnly, 1024);
+
+    SearchTemplateProperties besideReference =
+        ranked("Beside reference", "rankingSignals", "rankingRescore");
+    besideReference.setRanking(
+        new SearchTemplateRanking()
+            .setTemplate(SEARCH_TEMPLATE_FULLTEXT_URN)
+            .setRescore(new SearchTemplateRankingRescore().setAdd(signals(flag("hasOwners")))));
+    SearchTemplateChecks.check(besideReference, 1024);
+
+    SearchTemplateProperties withKnn = ranked("Knn", "rankingRescore");
+    withKnn.setKnn("{ \"field\": \"embedding\" }");
+    withKnn.setRetrieval(new SearchTemplateRetrieval().setMode("keyword"));
+    SearchTemplateChecks.check(withKnn, 1024);
+    withKnn.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(withKnn, 1024));
+  }
+
+  @Test
+  public void testEngineStageFieldsAreChecked() {
+    SearchTemplateProperties largestTail = ranked("Largest tail", "rankingRescore");
+    largestTail.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setTailWeight(SignalRescoreCompiler.MAX_TAIL_WEIGHT)
+                    .setWindowSizer("tokenCurve")
+                    .setWindow(100)
+                    .setSignals(signals(flag("hasOwners"), score()))));
+    SearchTemplateChecks.check(largestTail, 1024);
+
+    SearchTemplateProperties smallestTail = ranked("Smallest tail", "rankingRescore");
+    smallestTail.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setTailWeight(SignalRescoreCompiler.MIN_TAIL_WEIGHT)
+                    .setSignals(signals(flag("hasOwners")))));
+    SearchTemplateChecks.check(smallestTail, 1024);
+
+    List<SearchTemplateRankingRescore> invalid =
+        List.of(
+            new SearchTemplateRankingRescore().setTailWeight(0.0),
+            new SearchTemplateRankingRescore().setTailWeight(1e-13),
+            new SearchTemplateRankingRescore().setTailWeight(2e-3),
+            new SearchTemplateRankingRescore().setWindowSizer("popularity"),
+            new SearchTemplateRankingRescore().setWindow(0),
+            new SearchTemplateRankingRescore()
+                .setSignals(signals(flag("hasOwners")))
+                .setRemove(new StringArray("hasDomain")),
+            new SearchTemplateRankingRescore()
+                .setSignals(new RankingSignalArray())
+                .setWindowSizer("tokenCurve"),
+            new SearchTemplateRankingRescore().setRemove(new StringArray(" ")),
+            new SearchTemplateRankingRescore()
+                .setSignals(signals(flag("hasOwners")))
+                .setFormula("hasDomain"),
+            new SearchTemplateRankingRescore()
+                .setSignals(signals(flag("hasOwners"), flag("hasOwners"))));
+    for (SearchTemplateRankingRescore rescore : invalid) {
+      SearchTemplateProperties properties = ranked("Invalid", "rankingRescore");
+      properties.setRanking(new SearchTemplateRanking().setRescore(rescore));
+      assertThrows(
+          String.valueOf(rescore),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /**
+   * The engine stage runs a formula as native functions, so a shape it cannot run is rejected at
+   * write time, not only in selection.
+   */
+  @Test
+  public void testAnEngineStageFormulaTheCompilerCannotRunIsRejected() {
+    SearchTemplateProperties valid = ranked("Valid formula", "rankingRescore");
+    valid.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(signals(flag("hasOwners"), flag("hasDomain"), score()))
+                    .setFormula("bm25 * pow(hasOwners + 2 * hasDomain, 3)")));
+    SearchTemplateChecks.check(valid, 1024);
+
+    for (String formula :
+        List.of(
+            "pow(hasOwners + hasDomain, 0.5)",
+            "pow(hasOwners, hasDomain)",
+            "pow(hasOwners + hasDomain + bm25 + 1, 3)",
+            "bm25 * hasOwners + hasDomain",
+            "0 * hasOwners")) {
+      SearchTemplateProperties properties = ranked("Invalid formula", "rankingRescore");
+      properties.setRanking(
+          new SearchTemplateRanking()
+              .setRescore(
+                  new SearchTemplateRankingRescore()
+                      .setSignals(signals(flag("hasOwners"), flag("hasDomain"), score()))
+                      .setFormula(formula)));
+      assertThrows(
+          formula,
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /**
+   * A custom child that writes its own capabilities over a parent with an engine stage stays
+   * writable and loadable: the parent's capabilities cover the stage it set.
+   */
+  @Test
+  public void testACustomChildWithItsOwnCapabilitiesInheritsTheEngineStage() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    SearchTemplateProperties parent = ranked("Engine parent", "rankingRescore");
+    parent.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    assertTrue(validate(validator, retrieverContext, write("engineParent", parent)).isEmpty());
+    store("urn:li:searchTemplate:engineParent", parent);
+
+    SearchTemplateProperties child = parentOf("Custom", "urn:li:searchTemplate:engineParent");
+    child.setCapabilities(new StringArray("keyword"));
+    List<AspectValidationException> errors =
+        validate(validator, retrieverContext, write("engineCustom", child));
+    assertTrue(errors.isEmpty(), String.valueOf(errors));
+    store("urn:li:searchTemplate:engineCustom", child);
+    assertEquals(
+        loader
+            .load(opContext, "urn:li:searchTemplate:engineCustom")
+            .getRanking()
+            .getRescore()
+            .getSignals()
+            .size(),
+        1);
+  }
+
+  /**
+   * One aspect's formula is checked against its own signals only when it sets them. A formula over
+   * inherited or referenced signals is checked on the merged template.
+   */
+  @Test
+  public void testAnEngineStageFormulaIsCheckedAgainstTheMergedSignals() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    SearchTemplateProperties parent = ranked("Engine parent", "rankingRescore");
+    parent.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    store("urn:li:searchTemplate:formulaParent", parent);
+
+    SearchTemplateProperties child = parentOf("Formula", "urn:li:searchTemplate:formulaParent");
+    child.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    child.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setFormula("hasOwners")));
+    List<AspectValidationException> inherited =
+        validate(validator, retrieverContext, write("formulaChild", child));
+    assertTrue(inherited.isEmpty(), String.valueOf(inherited));
+
+    SearchTemplateProperties referrer =
+        ranked("Referrer", "rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE);
+    referrer.setRanking(
+        new SearchTemplateRanking()
+            .setTemplate("urn:li:searchTemplate:formulaParent")
+            .setRescore(new SearchTemplateRankingRescore().setFormula("hasOwners")));
+    List<AspectValidationException> referenced =
+        validate(validator, retrieverContext, write("formulaReferrer", referrer));
+    assertTrue(referenced.isEmpty(), String.valueOf(referenced));
+
+    child.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setFormula("hasDomain")));
+    assertFalse(validate(validator, retrieverContext, write("formulaChild", child)).isEmpty());
+  }
+
+  /**
+   * An engine stage that scores no signal cannot replace an inherited raw rescore, and a raw
+   * rescore cannot sit beside a reference that brings an engine stage. An explicit empty engine
+   * stage drops the raw rescore.
+   */
+  @Test
+  public void testAWriteCannotLoseARawRescoreToAnEngineStageThatDoesNotRun() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    SearchTemplateProperties raw = body("Raw", "{ \"match_all\": {} }", null);
+    raw.setRescore(RAW_RESCORE);
+    store("urn:li:searchTemplate:rawParent", raw);
+
+    SearchTemplateProperties windowOnly =
+        parentOf("Window only", "urn:li:searchTemplate:rawParent");
+    windowOnly.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    windowOnly.setRanking(
+        new SearchTemplateRanking().setRescore(new SearchTemplateRankingRescore().setWindow(50)));
+    assertFalse(validate(validator, retrieverContext, write("windowOnly", windowOnly)).isEmpty());
+
+    SearchTemplateProperties dropped = parentOf("Dropped", "urn:li:searchTemplate:rawParent");
+    dropped.setRanking(new SearchTemplateRanking().setRescore(new SearchTemplateRankingRescore()));
+    List<AspectValidationException> errors =
+        validate(validator, retrieverContext, write("dropped", dropped));
+    assertTrue(errors.isEmpty(), String.valueOf(errors));
+
+    SearchTemplateProperties library = ranked("Library", "rankingRescore");
+    library.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    store("urn:li:searchTemplate:engineLibrary", library);
+    SearchTemplateProperties beside = ranked("Beside", "rankingSignals");
+    beside.setRescore(RAW_RESCORE);
+    beside.setRanking(
+        new SearchTemplateRanking().setTemplate("urn:li:searchTemplate:engineLibrary"));
+    assertFalse(validate(validator, retrieverContext, write("beside", beside)).isEmpty());
+  }
+
+  /**
+   * A target's edit cannot fail the load of a template that references it. A raw rescore beside a
+   * reference keeps running when the target gains an engine stage, and an inherited raw rescore
+   * stays when the referenced engine stage loses its signals. A write of the referring template in
+   * either state is rejected.
+   */
+  @Test
+  public void testATargetEditCannotFailTheLoadOfATemplateThatReferencesIt() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    String target = "urn:li:searchTemplate:referenceTarget";
+    SearchTemplateProperties windowTarget = ranked("Target", "rankingSignals");
+    windowTarget.setRanking(new SearchTemplateRanking().setSignals(signals(flag("isCurated"))));
+    store(target, windowTarget);
+    String referrer = "urn:li:searchTemplate:rawReferrer";
+    SearchTemplateProperties rawReferrer = ranked("Raw referrer", "rankingSignals");
+    rawReferrer.setRescore(RAW_RESCORE);
+    rawReferrer.setRanking(new SearchTemplateRanking().setTemplate(target));
+    List<AspectValidationException> accepted =
+        validate(validator, retrieverContext, write("rawReferrer", rawReferrer));
+    assertTrue(accepted.isEmpty(), String.valueOf(accepted));
+    store(referrer, rawReferrer);
+
+    SearchTemplateProperties engineTarget =
+        ranked("Target", "rankingSignals", SearchTemplateCapabilities.RANKING_RESCORE);
+    engineTarget.setRanking(
+        new SearchTemplateRanking()
+            .setSignals(signals(flag("isCurated")))
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    List<AspectValidationException> targetWrite =
+        validate(validator, retrieverContext, write("referenceTarget", engineTarget));
+    assertTrue(targetWrite.isEmpty(), String.valueOf(targetWrite));
+    store(target, engineTarget);
+    expire();
+    MergedSearchTemplate kept = loader.load(opContext, referrer);
+    assertEquals(kept.getRescore(), RAW_RESCORE);
+    assertEquals(kept.getRanking().getSignals().size(), 1);
+    assertFalse(kept.getRanking().hasRescore());
+    assertFalse(validate(validator, retrieverContext, write("rawReferrer", rawReferrer)).isEmpty());
+
+    String rawParent = "urn:li:searchTemplate:referrerRawParent";
+    SearchTemplateProperties raw = body("Raw", "{ \"match_all\": {} }", null);
+    raw.setRescore(RAW_RESCORE);
+    store(rawParent, raw);
+    String library = "urn:li:searchTemplate:signalLibrary";
+    store(
+        library,
+        engineStaged(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    String child = "urn:li:searchTemplate:referringChild";
+    SearchTemplateProperties referring = parentOf("Referring", rawParent);
+    referring.setCapabilities(new StringArray("rankingSignals"));
+    referring.setRanking(new SearchTemplateRanking().setTemplate(library));
+    List<AspectValidationException> replacing =
+        validate(validator, retrieverContext, write("referringChild", referring));
+    assertTrue(replacing.isEmpty(), String.valueOf(replacing));
+    store(child, referring);
+    assertNull(loader.load(opContext, child).getRescore());
+
+    store(library, engineStaged(new SearchTemplateRankingRescore().setWindow(30)));
+    expire();
+    MergedSearchTemplate rawKept = loader.load(opContext, child);
+    assertEquals(rawKept.getRescore(), RAW_RESCORE);
+    assertNull(rawKept.getRanking());
+    assertFalse(
+        validate(validator, retrieverContext, write("referringChild", referring)).isEmpty());
+  }
+
+  /**
+   * Set at different templates, a sort that orders by more than the score and an engine stage do
+   * not merge: the nearer one wins, so a child whose sort or engine stage drops the other is
+   * writable. One template that sets a raw rescore and such a sort is still rejected.
+   */
+  @Test
+  public void testAChildWhoseSortOrEngineStageDropsTheInheritedOtherIsWritable() {
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    String sort = "[ { \"urn\": { \"order\": \"asc\" } } ]";
+    SearchTemplateProperties sorted = body("Sorted", "{ \"match_all\": {} }", null);
+    sorted.setSort(sort);
+    store("urn:li:searchTemplate:sortedParent", sorted);
+    SearchTemplateProperties raw = body("Raw", "{ \"match_all\": {} }", null);
+    raw.setRescore(RAW_RESCORE);
+    store("urn:li:searchTemplate:rawUnderSortParent", raw);
+    store(
+        "urn:li:searchTemplate:engineUnderSortParent",
+        engineStaged(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+
+    SearchTemplateProperties rawChild = parentOf("Raw child", "urn:li:searchTemplate:sortedParent");
+    rawChild.setRescore(RAW_RESCORE);
+    SearchTemplateProperties engineChild =
+        parentOf("Engine child", "urn:li:searchTemplate:sortedParent");
+    engineChild.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    engineChild.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    SearchTemplateProperties sortOverRaw =
+        parentOf("Sort over raw", "urn:li:searchTemplate:rawUnderSortParent");
+    sortOverRaw.setSort(sort);
+    SearchTemplateProperties sortOverEngine =
+        parentOf("Sort over engine", "urn:li:searchTemplate:engineUnderSortParent");
+    sortOverEngine.setSort(sort);
+    Map.of(
+            "rawOverSort", rawChild,
+            "engineOverSort", engineChild,
+            "sortOverRaw", sortOverRaw,
+            "sortOverEngine", sortOverEngine)
+        .forEach(
+            (id, child) -> {
+              List<AspectValidationException> errors =
+                  validate(validator, retrieverContext, write(id, child));
+              assertTrue(errors.isEmpty(), id + " " + errors);
+            });
+
+    SearchTemplateProperties both = body("Both", "{ \"match_all\": {} }", null);
+    both.setRescore(RAW_RESCORE);
+    both.setSort(sort);
+    assertFalse(validate(validator, retrieverContext, write("rawAndSort", both)).isEmpty());
+
+    // A sort of only _score descending keeps the rescore, on one template or under a raw parent
+    String scoreOnly = "[ { \"_score\": { \"order\": \"desc\" } } ]";
+    SearchTemplateProperties scored = body("Scored", "{ \"match_all\": {} }", null);
+    scored.setRescore(RAW_RESCORE);
+    scored.setSort(scoreOnly);
+    SearchTemplateProperties scoredChild =
+        parentOf("Scored child", "urn:li:searchTemplate:rawUnderSortParent");
+    scoredChild.setSort(scoreOnly);
+    Map.of("rawAndScoreSort", scored, "scoreSortUnderRaw", scoredChild)
+        .forEach(
+            (id, template) -> {
+              List<AspectValidationException> errors =
+                  validate(validator, retrieverContext, write(id, template));
+              assertTrue(errors.isEmpty(), id + " " + errors);
+            });
+  }
+
+  /**
+   * A parent write reruns the merged checks on each child with an engine stage, so it cannot push a
+   * child that patches the parent's engine stage past the ranking signal cap.
+   */
+  @Test
+  public void testAParentWriteCannotPushAChildsEngineStagePastTheSignalCap() {
+    templates.setMaxRankingSignals(2);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    String parent = "urn:li:searchTemplate:capParent";
+    store(
+        parent,
+        engineStaged(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    SearchTemplateProperties child = parentOf("Patching", parent);
+    child.setCapabilities(new StringArray(SearchTemplateCapabilities.RANKING_RESCORE));
+    child.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setAdd(signals(flag("hasDomain")))));
+    List<AspectValidationException> childWrite =
+        validate(validator, retrieverContext, write("capChild", child));
+    assertTrue(childWrite.isEmpty(), String.valueOf(childWrite));
+    store("urn:li:searchTemplate:capChild", child);
+
+    SearchTemplateProperties grown =
+        engineStaged(
+            new SearchTemplateRankingRescore()
+                .setSignals(signals(flag("hasOwners"), flag("hasDescription"))));
+    assertFalse(validate(validator, retrieverContext, write("capParent", grown)).isEmpty());
+
+    SearchTemplateProperties swapped =
+        engineStaged(
+            new SearchTemplateRankingRescore().setSignals(signals(flag("hasDescription"))));
+    List<AspectValidationException> kept =
+        validate(validator, retrieverContext, write("capParent", swapped));
+    assertTrue(kept.isEmpty(), String.valueOf(kept));
+  }
+
+  private static SearchTemplateProperties engineStaged(SearchTemplateRankingRescore rescore) {
+    SearchTemplateProperties properties =
+        ranked("Engine stage", SearchTemplateCapabilities.RANKING_RESCORE);
+    properties.setRanking(new SearchTemplateRanking().setRescore(rescore));
+    return properties;
+  }
+
+  @Test
+  public void testAnEngineStageBesideItsOwnSortIsRejected() {
+    SearchTemplateProperties sorted = ranked("Sorted", "rankingRescore");
+    sorted.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(new SearchTemplateRankingRescore().setSignals(signals(flag("hasOwners")))));
+    for (String sort :
+        List.of(
+            "[ { \"urn\": { \"order\": \"asc\" } } ]",
+            "[ { \"_score\": { \"order\": \"asc\" } } ]",
+            "[ \"_score\", { \"urn\": { \"order\": \"asc\" } } ]")) {
+      sorted.setSort(sort);
+      assertThrows(
+          sort, SearchTemplateException.class, () -> SearchTemplateChecks.check(sorted, 1024));
+    }
+    sorted.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    SearchTemplateChecks.check(sorted, 1024);
+  }
+
+  /** The deployment's ranking caps hold at write time for the engine stage too. */
+  @Test
+  public void testTheRankingCapsHoldForTheEngineStage() {
+    templates.setMaxRankingSignals(2);
+    templates.setMaxRankingWindow(100);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+
+    SearchTemplateProperties two = ranked("Two", "rankingRescore");
+    two.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setWindow(100)
+                    .setSignals(signals(flag("hasOwners"), flag("hasDomain")))));
+    List<AspectValidationException> errors =
+        validate(validator, retrieverContext, write("twoSignals", two));
+    assertTrue(errors.isEmpty(), String.valueOf(errors));
+
+    SearchTemplateProperties three = ranked("Three", "rankingRescore");
+    three.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setSignals(
+                        signals(flag("hasOwners"), flag("hasDomain"), flag("hasDescription")))));
+    assertFalse(validate(validator, retrieverContext, write("threeSignals", three)).isEmpty());
+
+    SearchTemplateProperties wide = ranked("Wide", "rankingRescore");
+    wide.setRanking(
+        new SearchTemplateRanking()
+            .setRescore(
+                new SearchTemplateRankingRescore()
+                    .setWindow(200)
+                    .setSignals(signals(flag("hasOwners")))));
+    assertFalse(validate(validator, retrieverContext, write("wideWindow", wide)).isEmpty());
+  }
+
+  private static SearchTemplateProperties ranked(String name, String... capabilities) {
+    SearchTemplateProperties properties = body(name, "{ \"match_all\": {} }", null);
+    properties.setCapabilities(new StringArray(List.of(capabilities)));
+    return properties;
+  }
+
+  private static RankingSignal flag(String field) {
+    RankingSignal signal = new RankingSignal();
+    signal.setName(field);
+    signal.setKind(RankingSignalKind.FIELD_BOOLEAN);
+    signal.setField(field);
+    signal.setNormalization(new RankingNormalization().setType(RankingNormalizationType.BOOLEAN));
+    signal.setBoost(1.0);
+    return signal;
+  }
+
+  /** A SCORE signal with a normalization and boost the engine stage ignores, which is allowed. */
+  private static RankingSignal score() {
+    RankingSignal signal = new RankingSignal();
+    signal.setName("bm25");
+    signal.setKind(RankingSignalKind.SCORE);
+    signal.setNormalization(
+        new RankingNormalization().setType(RankingNormalizationType.LOG_SIGMOID).setScale(10.0));
+    signal.setBoost(2.0);
+    return signal;
+  }
+
+  private static RankingSignalArray signals(RankingSignal... signals) {
+    return new RankingSignalArray(List.of(signals));
+  }
+
   private static ChangeMCP write(String id, SearchTemplateProperties properties) {
     return item(
         UrnUtils.getUrn("urn:li:searchTemplate:" + id), USER, ChangeType.UPSERT, properties);
@@ -252,6 +786,10 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
             .cachingAspectRetriever(retriever)
             .build();
 
+    // The shipped fulltext as bootstrap stores it: a system template by editable: false
+    SearchTemplateProperties shippedFulltext = body("Fulltext", "{ \"match_all\": {} }", null);
+    shippedFulltext.setEditable(false);
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, shippedFulltext);
     assertFalse(
         validate(
                 validator,
@@ -261,6 +799,12 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
                     USER,
                     ChangeType.UPSERT,
                     body("Fulltext", "{ \"match_all\": {} }", null)))
+            .isEmpty());
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN), USER, ChangeType.DELETE, null))
             .isEmpty());
     assertTrue(
         validate(
@@ -272,7 +816,8 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
                     ChangeType.UPSERT,
                     body("Fulltext", "{ \"match_all\": {} }", null)))
             .isEmpty());
-    assertFalse(
+    // The system may remove a system template; replacing it is a bootstrap re-run
+    assertTrue(
         validate(
                 validator,
                 retrieverContext,

@@ -25,6 +25,7 @@ Grammar::
 Supported filter fields (case-insensitive, with aliases):
     entity_type (or type), entity_subtype (or subtype), platform, domain,
     container, env (or environment), owner, tag, glossary_term, status,
+    data_product (or dataProduct), parent_domain (or parentDomain),
     okf_type, okf_status, okf_bundle, okf_bundle_root, okf_id, okf_stale_after
 
 ``type`` is an alias for ``entity_type``: ``type = guide`` filters on entity
@@ -70,7 +71,7 @@ from enum import Enum
 from typing import Callable, List, Sequence, Tuple, Union
 
 from datahub.ingestion.graph.filters import RemovedStatusFilter
-from datahub.metadata.urns import ContainerUrn, DocumentUrn, DomainUrn
+from datahub.metadata.urns import ContainerUrn, DocumentUrn
 from datahub.sdk.search_filters import (
     Filter,
     _And,
@@ -95,6 +96,8 @@ SUPPORTED FILTER FIELDS:
 - domain, container, tag, glossary_term, owner, parent_document: full URN
   (urn:li:...), found by searching entity_type = domain / container / tag /
   glossaryTerm / corp_user / document
+- data_product: full URN; the assets in that data product (DataHub 1.8 and later)
+- parent_domain: full URN; with entity_type = domain, the domains directly under it
 - env: PROD, DEV, STAGING (only use if explicitly requested)
 - status: NOT_SOFT_DELETED, ALL, ONLY_SOFT_DELETED
 - deprecated, hasActiveIncidents, hasFailingAssertions: true or false
@@ -620,6 +623,11 @@ _FIELD_MAP = {
     "glossary_term": "glossary_term",
     "parent_document": "parent_document",
     "parentdocument": "parent_document",
+    "data_product": "data_product",
+    "dataproduct": "data_product",
+    "dataproducts": "data_product",
+    "parent_domain": "parent_domain",
+    "parentdomain": "parent_domain",
     "status": "status",
     # Boolean filter fields
     "deprecated": "deprecated",
@@ -639,6 +647,13 @@ _FIELD_MAP = {
 }
 
 
+# Index fields of an asset's data product (DataProducts aspect) and of a domain's
+# parent domain (DomainProperties.parentDomain).
+_DATA_PRODUCT_INDEX_FIELD = "dataProduct"
+_PARENT_DOMAIN_INDEX_FIELD = "parentDomain"
+_DATA_PRODUCT_URN_PREFIX = "urn:li:dataProduct:"
+_DOMAIN_URN_PREFIX = "urn:li:domain:"
+
 # Maps canonical field names to their Elasticsearch index field names.
 # Needed only for EXISTS conditions (IS NULL / IS NOT NULL) where we bypass
 # the typed Filter classes and emit raw SearchFilterRule directly.
@@ -654,6 +669,8 @@ _BACKEND_FIELD_MAP = {
     "tag": "tags",
     "glossary_term": "glossaryTerms",
     "parent_document": "parentDocument",
+    "data_product": _DATA_PRODUCT_INDEX_FIELD,
+    "parent_domain": _PARENT_DOMAIN_INDEX_FIELD,
     "deprecated": "deprecated",
     "hasActiveIncidents": "hasActiveIncidents",
     "hasFailingAssertions": "hasFailingAssertions",
@@ -817,7 +834,9 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
     elif normalized == "platform":
         return F.platform(values)
     elif normalized == "domain":
-        return F.domain(values)
+        return F.custom_filter(
+            "domains", "EQUAL", _prefixed_urns(values, _DOMAIN_URN_PREFIX, "domain")
+        )
     elif normalized == "container":
         return F.container(values)
     elif normalized == "env":
@@ -834,6 +853,18 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
             "EQUAL",
             _validated_urns(values, DocumentUrn.from_string, "parent_document"),
         )
+    elif normalized == "data_product":
+        return F.custom_filter(
+            _DATA_PRODUCT_INDEX_FIELD,
+            "EQUAL",
+            _prefixed_urns(values, _DATA_PRODUCT_URN_PREFIX, "data_product"),
+        )
+    elif normalized == "parent_domain":
+        return F.custom_filter(
+            _PARENT_DOMAIN_INDEX_FIELD,
+            "EQUAL",
+            _prefixed_urns(values, _DOMAIN_URN_PREFIX, "parent_domain"),
+        )
     elif normalized == "status":
         if len(values) != 1:
             raise ValueError("Status filter must have exactly one value")
@@ -848,6 +879,28 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
         return F.custom_filter(
             _resolve_range_field(field), "EQUAL", _range_values(field, values)
         )
+
+
+def _prefixed_urns(values: Sequence[str], prefix: str, field: str) -> List[str]:
+    """The values, each required to be a ``prefix`` URN with a non-empty id.
+
+    A prefix check rather than a URN parse: legacy ids can hold a comma or
+    parentheses that the parser rejects or rewrites, and the index matches them as
+    stored.
+    A bare name is not given the prefix: it would match nothing without an error,
+    and under != exclude nothing.
+    """
+    urns: List[str] = []
+    for value in values:
+        # Quoted values keep their spaces; no URN starts or ends with one.
+        urn = value.strip()
+        if not urn.startswith(prefix) or not urn[len(prefix) :].strip():
+            raise ValueError(
+                f"{field} requires a full URN ({prefix}<id>), got {value!r}; find "
+                "it with search first"
+            )
+        urns.append(urn)
+    return urns
 
 
 def _validated_urns(
@@ -876,7 +929,7 @@ def _make_within_filter(field: str, values: Sequence[str]) -> Filter:
     """
     normalized = _FIELD_MAP.get(field.lower())
     if normalized == "domain":
-        urns = _validated_urns(values, DomainUrn.from_string, "domain")
+        urns = _prefixed_urns(values, _DOMAIN_URN_PREFIX, "domain")
         return F.custom_filter("domains", "DESCENDANTS_INCL", urns)
     if normalized == "container":
         urns = _validated_urns(values, ContainerUrn.from_string, "container")

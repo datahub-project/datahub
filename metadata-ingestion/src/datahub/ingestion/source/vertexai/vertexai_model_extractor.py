@@ -1,9 +1,20 @@
+import copy
 import logging
 import types
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from numbers import Real
 from operator import attrgetter
-from typing import Callable, Dict, Iterable, List, Optional
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    TypeVar,
+)
 
 from google.cloud.aiplatform import Endpoint, ModelEvaluation
 from google.cloud.aiplatform.models import Model, VersionInfo
@@ -12,6 +23,8 @@ from google.cloud.aiplatform_v1.types import Endpoint as EndpointProto
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
+from datahub.ingestion.graph.openapi import EntityAspects
 from datahub.ingestion.source.common.subtypes import MLAssetSubTypes
 from datahub.ingestion.source.vertexai.vertexai_builder import (
     VertexAIExternalURLBuilder,
@@ -22,7 +35,14 @@ from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     CREATE_TIME_FIELD,
     EVALUATIONS_KEPT_PROJECT_WIDE,
+    LINEAGE_ONLY_WRITE_SKIPPED,
+    LINEAGE_ONLY_WRITE_SKIPPED_TITLE,
+    MODEL_ASPECT_READ_BATCH,
+    NON_DATAHUB_SINK_TYPES,
     ORDER_BY_UPDATE_TIME_DESC,
+    STORED_MODEL_LINKS_FILE_SINK,
+    STORED_MODEL_LINKS_NO_CONNECTION,
+    STORED_MODEL_LINKS_NOT_READ_TITLE,
     VERSION_SORT_ID_PADDING,
     DetailCalls,
     MLModelType,
@@ -38,6 +58,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ModelGroupKey,
     ModelMetadata,
     ModelUsageTracker,
+    StoredModelAspects,
     YieldCommonAspectsProtocol,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
@@ -47,6 +68,8 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     DetailResult,
     Scope,
     StoppedScopes,
+    StoredLinksReadError,
+    datahub_error_kind,
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
@@ -57,6 +80,7 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     list_model_versions,
     log_checkpoint_time,
     log_progress,
+    merge_links,
     rate_limited_gapic_list,
 )
 from datahub.metadata.schema_classes import (
@@ -72,13 +96,72 @@ from datahub.metadata.schema_classes import (
     VersionPropertiesClass,
     VersionTagClass,
 )
-from datahub.metadata.urns import MlModelUrn, VersionSetUrn
+from datahub.metadata.urns import MlModelGroupUrn, MlModelUrn, VersionSetUrn
 from datahub.utilities.time import datetime_to_ts_millis
+from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
 
 _MODEL_KEEP_CALLS = (DetailCalls.MODEL_LOOKUP, DetailCalls.ENDPOINT_LIST)
+
+_STORED_ASPECTS: Dict[str, List[str]] = {
+    MlModelUrn.ENTITY_TYPE: [
+        MLModelPropertiesClass.ASPECT_NAME,
+        TrainingDataClass.ASPECT_NAME,
+    ],
+    MlModelGroupUrn.ENTITY_TYPE: [MLModelGroupPropertiesClass.ASPECT_NAME],
+}
+
+P = TypeVar("P", MLModelPropertiesClass, MLModelGroupPropertiesClass)
+
+
+@dataclass
+class _PlannedModel:
+    model: Model
+    # None for a model whose stored versions and group stay as they were.
+    versions: Optional[List[VersionInfo]]
+
+
+@dataclass
+class _ModelPlan:
+    writes: List[_PlannedModel]
+    # The newest update time seen, kept for the saved time once the read is done.
+    newest_update_millis: Optional[int] = None
+
+
+def _merged_job_links(
+    stored: Optional[P], training_jobs: Sequence[str], downstream_jobs: Sequence[str]
+) -> Tuple[Optional[List[str]], Optional[List[str]]]:
+    """The stored job links with this run's added, each None when empty. A stored
+    pipeline task run is dropped: it stays only while a run still links it."""
+    task_run = f".{ResourceKinds.PIPELINE_TASK_RUN}."
+    stored_downstream = (stored.downstreamJobs or []) if stored else []
+    return (
+        merge_links(stored.trainingJobs if stored else None, training_jobs) or None,
+        merge_links(
+            [urn for urn in stored_downstream if task_run not in urn], downstream_jobs
+        )
+        or None,
+    )
+
+
+def _same_links(
+    stored: Optional[Sequence[str]], merged: Optional[Sequence[str]]
+) -> bool:
+    return set(stored or ()) == set(merged or ())
+
+
+def _read_batch(
+    graph: DataHubGraph, entity_name: str, urns: List[str], aspects: List[str]
+) -> Dict[str, EntityAspects]:
+    try:
+        return graph.get_entities(entity_name, urns, aspects=aspects)
+    except Exception as e:
+        kind = datahub_error_kind(e)
+        if kind is None:
+            raise
+        raise StoredLinksReadError(e, kind) from e
 
 
 class VertexAIModelExtractor:
@@ -99,6 +182,8 @@ class VertexAIModelExtractor:
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
         caller: VertexCaller,
+        graph: Optional[DataHubGraph] = None,
+        sink_type: Optional[str] = None,
     ):
         self.config = config
         self.client = client
@@ -112,6 +197,8 @@ class VertexAIModelExtractor:
         self.state_handler = state_handler
         self._caller = caller
         self.report = report
+        self._graph = graph
+        self._sink_type = sink_type
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
         self._carry = carry_forward
@@ -119,11 +206,15 @@ class VertexAIModelExtractor:
 
         self.endpoints: Optional[Dict[str, List[Endpoint]]] = None
         self._models_cache: Optional[List[Model]] = None
+        # None until the region's model step has read DataHub, and after a read
+        # that failed or had no connection.
+        self._stored_aspects: Optional[Dict[str, StoredModelAspects]] = None
 
     def reset_regional_caches(self) -> None:
-        """Clear the cached models and endpoints, which are region-specific."""
+        """Clear the cached models, endpoints and stored aspects, which are region-specific."""
         self._models_cache = None
         self.endpoints = None
+        self._stored_aspects = None
 
     def _read_versions(self, model: Model) -> DetailResult[List[VersionInfo]]:
         return self._read_detail(
@@ -168,31 +259,23 @@ class VertexAIModelExtractor:
         if last_checkpoint_millis:
             log_checkpoint_time(last_checkpoint_millis, "Model")
 
-        registered_models = self._list_models()
+        # Every version is listed before the first write, so that the links DataHub
+        # stores for all of them are read in one batched read. A failed read
+        # raises, and nothing has been written or checkpointed by then.
+        planned = self._plan_model_writes(last_checkpoint_millis)
+        self._stored_aspects = self._read_stored_aspects(self._urns_to_merge(planned))
+        if planned.newest_update_millis is not None:
+            self.state_handler.update_resource_timestamp(
+                ResourceTypes.MODEL, planned.newest_update_millis
+            )
+
         total_versions = 0
-        for model_idx, model in enumerate(registered_models, start=1):
-            if last_checkpoint_millis:
-                model_update_millis = int(
-                    model.gca_resource.update_time.timestamp() * 1000
-                )
-                if model_update_millis <= last_checkpoint_millis:
-                    logger.info(
-                        f"Reached checkpoint timestamp for Models, stopping early (processed {model_idx - 1} new models)"
-                    )
-                    break
-
-                self.state_handler.update_resource_timestamp(
-                    ResourceTypes.MODEL, model_update_millis
-                )
-
-            if not self.config.model_name_pattern.allowed(model.display_name or ""):
-                continue
-
+        for entry in planned.writes:
+            model = entry.model
             yield from self._gen_ml_group_container(model)
 
-            model_versions = self._versions_to_write(model)
-            if model_versions is not None:
-                for model_version in model_versions:
+            if entry.versions is not None:
+                for model_version in entry.versions:
                     total_versions += 1
                     log_progress(total_versions, None, "model versions")
                     logger.debug(
@@ -204,15 +287,119 @@ class VertexAIModelExtractor:
 
                 yield from self._gen_ml_group_properties(model)
 
+        if total_versions > 0:
+            logger.info(
+                f"Finished processing {total_versions} model versions from Vertex AI"
+            )
+
+    def _plan_model_writes(self, last_checkpoint_millis: Optional[int]) -> _ModelPlan:
+        plan = _ModelPlan(writes=[])
+        for model_idx, model in enumerate(self._list_models(), start=1):
+            if last_checkpoint_millis:
+                update_millis = int(model.gca_resource.update_time.timestamp() * 1000)
+                if update_millis <= last_checkpoint_millis:
+                    logger.info(
+                        f"Reached checkpoint timestamp for Models, stopping early (processed {model_idx - 1} new models)"
+                    )
+                    break
+                plan.newest_update_millis = max(
+                    plan.newest_update_millis or 0, update_millis
+                )
+
+            if not self.config.model_name_pattern.allowed(model.display_name or ""):
+                continue
+
+            plan.writes.append(_PlannedModel(model, self._versions_to_write(model)))
+
             if (
                 self.config.max_models is not None
                 and model_idx >= self.config.max_models
             ):
                 break
+        return plan
 
-        if total_versions > 0:
-            logger.info(
-                f"Finished processing {total_versions} model versions from Vertex AI"
+    def _urns_to_merge(self, plan: _ModelPlan) -> List[str]:
+        urns: List[str] = []
+        for entry in plan.writes:
+            if entry.versions is None:
+                continue
+            model_name = self.name_formatter.format_model_name(
+                entity_id=entry.model.name
+            )
+            urns.append(self.urn_builder.make_ml_model_group_urn(entry.model))
+            urns.extend(
+                self.urn_builder.make_ml_model_urn(version, model_name=model_name)
+                for version in entry.versions
+            )
+        urns.extend(self.model_usage_tracker.get_pending_lineage_urns())
+        return urns
+
+    def _read_stored_aspects(
+        self, urns: Sequence[str]
+    ) -> Optional[Dict[str, StoredModelAspects]]:
+        """What DataHub stores for these URNs, or None when there is no connection
+        to read it with. A URN the reply omits has nothing stored. A failed read
+        is not caught: the region's model step is lost and its models stay as
+        they were, because writing without the stored links would replace them."""
+        unique = list(dict.fromkeys(urns))
+        if not unique:
+            return {}
+        if self._graph is None:
+            if self._sink_type in NON_DATAHUB_SINK_TYPES:
+                self.report.info(
+                    title=STORED_MODEL_LINKS_NOT_READ_TITLE,
+                    message=STORED_MODEL_LINKS_FILE_SINK,
+                    context=self._get_scope().context(),
+                )
+            else:
+                self.report.warning(
+                    title=STORED_MODEL_LINKS_NOT_READ_TITLE,
+                    message=STORED_MODEL_LINKS_NO_CONNECTION,
+                    context=self._get_scope().context(),
+                )
+            return None
+        stored: Dict[str, StoredModelAspects] = {}
+        for entity_name, aspect_names in _STORED_ASPECTS.items():
+            typed = [u for u in unique if guess_entity_type(u) == entity_name]
+            for start in range(0, len(typed), MODEL_ASPECT_READ_BATCH):
+                batch = typed[start : start + MODEL_ASPECT_READ_BATCH]
+                found = _read_batch(self._graph, entity_name, batch, aspect_names)
+                for urn in batch:
+                    stored[urn] = self._stored_from(found.get(urn, {}))
+        return stored
+
+    @staticmethod
+    def _stored_from(aspects: EntityAspects) -> StoredModelAspects:
+        properties = None
+        training_data = None
+        for aspect, _ in aspects.values():
+            if isinstance(
+                aspect, (MLModelPropertiesClass, MLModelGroupPropertiesClass)
+            ):
+                properties = aspect
+            elif isinstance(aspect, TrainingDataClass):
+                training_data = aspect
+        return StoredModelAspects(properties=properties, training_data=training_data)
+
+    def _stored_properties(self, urn: str, kind: Type[P]) -> Optional[P]:
+        stored = (self._stored_aspects or {}).get(urn)
+        if stored is not None and isinstance(stored.properties, kind):
+            return stored.properties
+        return None
+
+    def _stored_training_data(self, urn: str) -> Optional[TrainingDataClass]:
+        stored = (self._stored_aspects or {}).get(urn)
+        return stored.training_data if stored is not None else None
+
+    def _skip_lineage_only_write(self, urn: str) -> None:
+        self.report.report_lineage_only_write_skipped()
+        # Without a read, the one entry about the missing connection covers it.
+        if self._stored_aspects is not None:
+            self.report.info(
+                title=LINEAGE_ONLY_WRITE_SKIPPED_TITLE,
+                message=LINEAGE_ONLY_WRITE_SKIPPED,
+                context=urn,
+                log=False,
             )
 
     def _versions_to_write(self, model: Model) -> Optional[List[VersionInfo]]:
@@ -329,41 +516,74 @@ class VertexAIModelExtractor:
         )
 
         for urn in pending_urns:
-            # Determine if this is a model or model group URN
-            is_model_group = ":mlModelGroup:" in urn
-
-            if is_model_group:
-                training_jobs = self.model_usage_tracker.get_model_group_training_jobs(
-                    urn
-                )
-                downstream_jobs = self.model_usage_tracker.get_model_group_usage(urn)
-
-                yield MetadataChangeProposalWrapper(
-                    entityUrn=urn,
-                    aspect=MLModelGroupPropertiesClass(
-                        trainingJobs=training_jobs if training_jobs else None,
-                        downstreamJobs=downstream_jobs if downstream_jobs else None,
+            self._keep_linked(urn)
+            if guess_entity_type(urn) == MlModelGroupUrn.ENTITY_TYPE:
+                yield from self._lineage_only_properties(
+                    urn,
+                    MLModelGroupPropertiesClass,
+                    training_jobs=self.model_usage_tracker.get_model_group_training_jobs(
+                        urn
                     ),
-                ).as_workunit()
+                    downstream_jobs=self.model_usage_tracker.get_model_group_usage(urn),
+                )
             else:
-                training_job = self.model_usage_tracker.get_model_training_job(urn)
-                downstream_jobs = self.model_usage_tracker.get_model_usage(urn)
-                training_data_urns = self.model_usage_tracker.get_model_training_data(
-                    urn
-                )
-
-                yield MetadataChangeProposalWrapper(
-                    entityUrn=urn,
-                    aspect=MLModelPropertiesClass(
-                        trainingJobs=[training_job] if training_job else None,
-                        downstreamJobs=downstream_jobs if downstream_jobs else None,
-                    ),
-                ).as_workunit()
-
-                if training_data_urns:
-                    yield self._create_training_data_aspect(urn, training_data_urns)
-
+                yield from self._pending_model_lineage(urn)
             self.model_usage_tracker.mark_emitted(urn)
+
+    def _keep_linked(self, urn: str) -> None:
+        """A job read this run links to this model or group, so stale removal must
+        not soft-delete it, or a version's group, on a run that writes nothing for it."""
+        if guess_entity_type(urn) == MlModelGroupUrn.ENTITY_TYPE:
+            self._carry.keep_model_group(urn)
+            return
+        self._carry.keep_urn(urn)
+        stored = self._stored_properties(urn, MLModelPropertiesClass)
+        for group_urn in (stored.groups or []) if stored else []:
+            self._carry.keep_model_group(group_urn)
+
+    def _lineage_only_properties(
+        self,
+        urn: str,
+        kind: Type[P],
+        training_jobs: Sequence[str],
+        downstream_jobs: Sequence[str],
+    ) -> Iterable[MetadataWorkUnit]:
+        stored = self._stored_properties(urn, kind)
+        if stored is None:
+            self._skip_lineage_only_write(urn)
+            return
+        merged = copy.deepcopy(stored)
+        merged.trainingJobs, merged.downstreamJobs = _merged_job_links(
+            stored, training_jobs, downstream_jobs
+        )
+        # As sets: a reorder or a stored duplicate is not a change worth a write.
+        if _same_links(stored.trainingJobs, merged.trainingJobs) and _same_links(
+            stored.downstreamJobs, merged.downstreamJobs
+        ):
+            return
+        yield MetadataChangeProposalWrapper(entityUrn=urn, aspect=merged).as_workunit()
+
+    def _pending_model_lineage(self, urn: str) -> Iterable[MetadataWorkUnit]:
+        training_job = self.model_usage_tracker.get_model_training_job(urn)
+        downstream_jobs = self.model_usage_tracker.get_model_usage(urn)
+        training_data_urns = self.model_usage_tracker.get_model_training_data(urn)
+
+        if training_job or downstream_jobs:
+            yield from self._lineage_only_properties(
+                urn,
+                MLModelPropertiesClass,
+                training_jobs=[training_job] if training_job else [],
+                downstream_jobs=downstream_jobs,
+            )
+
+        if training_data_urns:
+            stored_data = self._stored_training_data(urn)
+            if stored_data is None:
+                self._skip_lineage_only_write(urn)
+            elif not set(training_data_urns) <= {
+                d.dataset for d in stored_data.trainingData
+            }:
+                yield self._create_training_data_aspect(urn, training_data_urns)
 
     def _extract_evaluation_metrics(
         self, evaluation: ModelEvaluation
@@ -488,11 +708,10 @@ class VertexAIModelExtractor:
         ml_model_group_urn = self.urn_builder.make_ml_model_group_urn(model)
         model_group_container_urn = self._get_model_group_container(model).as_urn()
 
-        training_jobs = self.model_usage_tracker.get_model_group_training_jobs(
-            ml_model_group_urn
-        )
-        downstream_jobs = self.model_usage_tracker.get_model_group_usage(
-            ml_model_group_urn
+        training_jobs, downstream_jobs = _merged_job_links(
+            self._stored_properties(ml_model_group_urn, MLModelGroupPropertiesClass),
+            self.model_usage_tracker.get_model_group_training_jobs(ml_model_group_urn),
+            self.model_usage_tracker.get_model_group_usage(ml_model_group_urn),
         )
 
         # Listed message, not the SDK's update_time property, which fetches.
@@ -518,8 +737,8 @@ class VertexAIModelExtractor:
                     if update_time
                     else None
                 ),
-                trainingJobs=training_jobs if training_jobs else None,
-                downstreamJobs=downstream_jobs if downstream_jobs else None,
+                trainingJobs=training_jobs,
+                downstreamJobs=downstream_jobs,
                 customProperties=None,
                 externalUrl=self.url_builder.make_model_url(model.name),
             ),
@@ -612,6 +831,11 @@ class VertexAIModelExtractor:
         downstream_job_urns: Optional[List[str]],
         endpoint_urns: List[str],
     ) -> MetadataWorkUnit:
+        training_jobs, downstream_jobs = _merged_job_links(
+            self._stored_properties(model_urn, MLModelPropertiesClass),
+            [training_job_urn] if training_job_urn else [],
+            downstream_job_urns or [],
+        )
         return MetadataChangeProposalWrapper(
             entityUrn=model_urn,
             aspect=MLModelPropertiesClass(
@@ -639,8 +863,8 @@ class VertexAIModelExtractor:
                 ),
                 version=VersionTagClass(versionTag=str(model_version.version_id)),
                 groups=[model_group_urn],
-                trainingJobs=([training_job_urn] if training_job_urn else None),
-                downstreamJobs=(downstream_job_urns if downstream_job_urns else None),
+                trainingJobs=training_jobs,
+                downstreamJobs=downstream_jobs,
                 deployments=endpoint_urns,
                 externalUrl=self.url_builder.make_model_version_url(
                     model.name, model_version.version_id
@@ -678,11 +902,19 @@ class VertexAIModelExtractor:
     def _create_training_data_aspect(
         self, model_urn: str, training_data_urns: List[str]
     ) -> MetadataWorkUnit:
+        stored = self._stored_training_data(model_urn)
+        entries = list(stored.trainingData) if stored else []
+        named = {data.dataset for data in entries}
         return MetadataChangeProposalWrapper(
             entityUrn=model_urn,
             aspect=TrainingDataClass(
                 trainingData=[
-                    BaseDataClass(dataset=ds_urn) for ds_urn in training_data_urns
+                    *entries,
+                    *(
+                        BaseDataClass(dataset=ds_urn)
+                        for ds_urn in dict.fromkeys(training_data_urns)
+                        if ds_urn not in named
+                    ),
                 ]
             ),
         ).as_workunit()

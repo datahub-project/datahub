@@ -35,6 +35,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_user,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    auto_stale_entity_removal,
+)
 from datahub.utilities.file_backed_collections import FileBackedDict
 from tests.unit.powerbi.conftest import make_dataset, make_table, make_workspace
 
@@ -611,6 +614,46 @@ def test_get_workunits_internal_modified_since_branch_runs_per_workspace():
         f"set_job_id must be called once per workspace; got {job_ids}"
     )
     assert source._apply_workunit_processors.call_count == 2
+
+
+def test_modified_since_phase_2_failure_skips_that_workspaces_stale_removal():
+    """admin_scan reports a Phase 2 failure as a warning, which does not stop
+    stale-entity removal. Only the workspace container and dataflows are
+    emitted, so running removal for that workspace's checkpoint would
+    soft-delete its reports, dashboards and models."""
+    workspaces = [_make_workspace("WS-A"), _make_workspace("WS-B")]
+    source = _make_source(
+        workspaces_to_return=workspaces,
+        excluded_ids=set(),
+        modified_since="2024-01-01T00:00:00",
+    )
+    source.powerbi_client.fill_regular_metadata_detail = mock.MagicMock(  # type: ignore[method-assign]
+        side_effect=lambda workspace: _raise_for(workspace, "WS-A")
+    )
+    source.stale_entity_removal_handler = mock.MagicMock()  # type: ignore[assignment]
+    source.state_provider = mock.MagicMock()  # type: ignore[assignment]
+    source._apply_workunit_processors = mock.MagicMock(return_value=iter([]))  # type: ignore[method-assign]
+
+    list(source.get_workunits_internal())
+
+    set_job_id = cast(mock.MagicMock, source.stale_entity_removal_handler.set_job_id)
+    assert [call.args[0] for call in set_job_id.call_args_list] == ["WS-B"]
+    applied = [
+        any(
+            getattr(processor, "func", None) is auto_stale_entity_removal
+            for processor in call.args[0]
+        )
+        for call in source._apply_workunit_processors.call_args_list
+    ]
+    assert applied == [False, True]
+    assert [w.title for w in source.reporter.warnings] == [
+        "Failed to Fetch Workspace Metadata"
+    ]
+
+
+def _raise_for(workspace: Workspace, failing_id: str) -> None:
+    if workspace.id == failing_id:
+        raise RuntimeError("phase 2 failed")
 
 
 def test_get_workunits_internal_batches_phase_1_by_scan_batch_size():
@@ -1452,11 +1495,50 @@ def test_get_reports_pages_fetch_failure_warns_and_keeps_report():
     assert any(w.title == "Report Pages Not Fetched" for w in warnings)
 
 
+@pytest.mark.parametrize(
+    "report_type, expected_failures",
+    [
+        ("PowerBIReport", ["Report Visuals Not Emitted"]),
+        # Paginated reports have no visual charts to lose.
+        ("PaginatedReport", []),
+    ],
+)
+def test_pages_fetch_failure_fails_the_run_when_visual_charts_are_on(
+    report_type: str, expected_failures: List[str]
+) -> None:
+    """Without pages no visual chart is built; under admin_scan the page
+    failure alone is a warning, so the lost visual charts must be a failure
+    or stale-entity removal would soft-delete them. The fetch is strict so an
+    HTTP error raises instead of passing as a report without pages."""
+    api = _make_api(
+        enrich_from_item_definitions=True,
+        extract_report_field_usage=True,
+        extract_report_visuals=True,
+    )
+    workspace = _make_workspace_with_scan_reports(
+        raw_reports=[
+            {
+                Constant.ID: "R-1",
+                Constant.NAME: "rpt",
+                Constant.REPORT_TYPE: report_type,
+            }
+        ],
+    )
+    resolver = api._get_resolver()
+    with mock.patch.object(
+        resolver, "get_pages_by_report", side_effect=RuntimeError("boom")
+    ) as get_pages:
+        api.get_reports(workspace)
+
+    assert [f.title for f in api.reporter.failures] == expected_failures
+    assert get_pages.call_args.kwargs["strict"] is (report_type == "PowerBIReport")
+
+
 def test_get_reports_resolves_dataset_via_registry():
     """dataset_id present in registry: report.dataset is wired, no 'Missing Lineage' info."""
     api = _make_api()
     dataset = _make_dataset("DS-1")
-    api.dataset_registry["DS-1"] = dataset
+    api.dataset_registry["ds-1"] = dataset
     workspace = _make_workspace_with_scan_reports(
         raw_reports=[
             {
@@ -2008,7 +2090,7 @@ def test_fill_dashboards_wires_tile_dataset_via_registry_and_report_via_workspac
     """Tile lineage: tile.dataset via cross-workspace registry, tile.report via workspace.reports; misses emit distinct infos — the operator diagnosis path."""
     api = _make_api()
     dataset = _make_dataset("DS-1")
-    api.dataset_registry["DS-1"] = dataset
+    api.dataset_registry["ds-1"] = dataset
 
     raw_report_in_ws = {
         Constant.ID: "R-1",

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import google.cloud.aiplatform as aiplatform
 import pytest
+import requests
 from google.api_core.exceptions import (
     NotFound,
     PermissionDenied,
@@ -16,12 +17,17 @@ from google.api_core.exceptions import (
 )
 from google.rpc.error_details_pb2 import ErrorInfo
 
+from datahub.configuration.common import OperationalError
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.common.gcp_project_filter import GcpProject
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    CHECKPOINT_READ_ERROR,
+    DATAHUB_READ_ERROR_TITLE,
+    UNEXPECTED_ERROR,
+    UNEXPECTED_ERROR_TITLE,
     UNSCOPED_KEPT_DISCOVERED,
     UNSCOPED_KEPT_TITLE,
     UNSCOPED_REMOVED_TITLE,
@@ -31,6 +37,7 @@ from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     VertexAIExperimentExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import ModelGroupKey
+from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     get_project_container,
     get_resource_category_container,
@@ -526,7 +533,10 @@ def test_training_scope(tmp_path: Path) -> None:
     assert any("resource=automl_output_model" in c for c in contexts)
 
 
-def _dataset_list_world(throttled: bool) -> Callable[[ExitStack], None]:
+def _dataset_list_world(
+    throttled: bool, model_1_listed: bool = True
+) -> Callable[[ExitStack], None]:
+    """An AutoML job trained model 1, which Vertex AI may stop listing."""
     automl_job = gen_mock_training_automl_job()
     # As the SDK does, the job names its output model by the model's own name.
     _mock(automl_job.to_dict).return_value["modelToUpload"]["name"] = (
@@ -535,7 +545,7 @@ def _dataset_list_world(throttled: bool) -> Callable[[ExitStack], None]:
 
     def resources(project: str, cls: Type) -> Any:
         if cls is aiplatform.Model:
-            return gen_mock_models()
+            return gen_mock_models() if model_1_listed else [gen_mock_model(2)]
         if cls is aiplatform.CustomJob:
             return [gen_mock_training_custom_job()]
         if cls is aiplatform.AutoMLTabularTrainingJob:
@@ -585,6 +595,32 @@ def test_throttled_dataset_list_keeps_automl_jobs_and_training_data_links(
     assert set(after) <= set(before)
     assert runs.soft_deleted == set()
     assert not runs.run2_report.failures
+
+
+def test_a_linked_model_outside_this_runs_listing_is_not_soft_deleted(
+    tmp_path: Path,
+) -> None:
+    runs = run_twice(
+        tmp_path,
+        healthy=_dataset_list_world(throttled=False),
+        failing=_dataset_list_world(throttled=False, model_1_listed=False),
+        recipe_overrides={
+            "project_ids": [HEALTHY_PROJECT],
+            "include_pipelines": False,
+            "include_experiments": False,
+            "include_evaluations": False,
+        },
+    )
+
+    model_1 = {
+        r["entityUrn"]
+        for r in runs.run1
+        if r["entityUrn"].startswith(("urn:li:mlModel:", "urn:li:mlModelGroup:"))
+        and "mock_prediction_model_1" in r["entityUrn"]
+    }
+    assert len(model_1) == 2
+    # Nothing at all: not the version, its group, nor the group's folder.
+    assert runs.soft_deleted == set()
 
 
 def _model_world(
@@ -740,6 +776,50 @@ def test_model_list_not_found_keeps_the_models(tmp_path: Path) -> None:
     (context,) = [c for f in runs.run2_report.failures for c in f.context]
     assert f"project={HEALTHY_PROJECT}" in context
     assert "resource=models" in context
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        pytest.param(
+            requests.exceptions.ConnectionError("DataHub is down"),
+            (DATAHUB_READ_ERROR_TITLE, CHECKPOINT_READ_ERROR),
+            id="connection_lost",
+        ),
+        pytest.param(
+            OperationalError("Unable to get metadata from DataHub", {}),
+            (DATAHUB_READ_ERROR_TITLE, CHECKPOINT_READ_ERROR),
+            id="http_status",
+        ),
+        pytest.param(
+            ValueError("state does not parse"),
+            (UNEXPECTED_ERROR_TITLE, UNEXPECTED_ERROR),
+            id="not_datahub",
+        ),
+    ],
+)
+def test_a_lost_checkpoint_read_fails_the_run_naming_datahub_only_for_datahub(
+    tmp_path: Path, error: Exception, expected: Tuple[str, str]
+) -> None:
+    resources = _models_only({HEALTHY_PROJECT: 2}, refused=set())
+
+    def checkpoint_read_lost(stack: ExitStack) -> None:
+        enter_world(stack, resources)
+        stack.enter_context(
+            patch.object(
+                VertexAIStateHandler, "get_last_checkpoint_state", side_effect=error
+            )
+        )
+
+    runs = run_twice(
+        tmp_path,
+        healthy=lambda stack: enter_world(stack, resources),
+        failing=checkpoint_read_lost,
+        recipe_overrides={"project_ids": [HEALTHY_PROJECT]},
+    )
+
+    failures = runs.run2_report.failures
+    assert {(f.title, f.message) for f in failures} == {expected}
 
 
 def _retry_budget_world(

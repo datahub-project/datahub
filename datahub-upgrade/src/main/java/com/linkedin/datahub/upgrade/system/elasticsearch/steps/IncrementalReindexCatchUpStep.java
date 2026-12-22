@@ -42,6 +42,9 @@ import com.linkedin.upgrade.DataHubUpgradeState;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -87,6 +90,11 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
 
   public static final String UPGRADE_ID_PREFIX = IncrementalReindexState.CATCH_UP_UPGRADE_ID_PREFIX;
   public static final String LAST_URN_KEY = IncrementalReindexState.CATCH_UP_LAST_URN;
+  public static final String LAST_ASPECT_KEY = IncrementalReindexState.CATCH_UP_LAST_ASPECT;
+  public static final String LAST_CREATED_ON_KEY = IncrementalReindexState.CATCH_UP_LAST_CREATED_ON;
+
+  static final int MAX_CATCH_UP_SQL_QUERY_LIMIT = 1000;
+  private static final long PROGRESS_LOG_INTERVAL = 10_000L;
 
   private static final String TIMESERIES_TIMESTAMP_FIELD = "@timestamp";
 
@@ -585,8 +593,11 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   }
 
   /**
-   * Streams aspects (version 0) modified in the given time range and emits RESTATE MCLs for each.
-   * Uses URN-based cursor pagination with per-index checkpointing for resumption.
+   * Reads aspects (version 0) modified in the given time range in bounded SQL pages ordered by
+   * {@code (createdon, urn, aspect)} and emits RESTATE MCLs for each. Ordering by {@code createdon}
+   * lets the database scan {@code timeIndex} in index order without sorting the full window, and
+   * bounding each SQL query with {@code LIMIT} prevents JDBC drivers (notably MySQL Connector/J
+   * without {@code useCursorFetch=true}) from buffering millions of rows into JVM heap.
    *
    * <p>MCLs are enqueued to Kafka without waiting per row. {@link Future#get()} is deferred until a
    * flush boundary (row count or byte threshold), then {@link EntityService#flushEventProducer()}
@@ -605,101 +616,225 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
       String urnLikePattern,
       long fromEpochMs,
       long toEpochMs) {
+    String cursorPrefix = lastUrnKey.substring(0, lastUrnKey.length() - LAST_URN_KEY.length());
+    String lastAspectKey = cursorPrefix + LAST_ASPECT_KEY;
+    String lastCreatedOnKey = cursorPrefix + LAST_CREATED_ON_KEY;
+
     Optional<DataHubUpgradeResult> prevResult =
         context.upgrade().getUpgradeResult(opContext, upgradeIdUrn, entityService);
-    String resumeUrn =
+    Map<String, String> prevCheckpoint =
         prevResult
             .filter(
                 result ->
                     DataHubUpgradeState.IN_PROGRESS.equals(result.getState())
-                        && result.getResult() != null
-                        && result.getResult().containsKey(lastUrnKey))
-            .map(result -> result.getResult().get(lastUrnKey))
+                        && result.getResult() != null)
+            .map(DataHubUpgradeResult::getResult)
             .orElse(null);
 
-    if (resumeUrn != null) {
-      log.info("Resuming catch-up for index {} from URN: {}", indexName, resumeUrn);
+    String resumeUrn = prevCheckpoint != null ? prevCheckpoint.get(lastUrnKey) : null;
+    String resumeAspect = prevCheckpoint != null ? prevCheckpoint.get(lastAspectKey) : null;
+    Timestamp resumeCreatedOn = parseResumeCreatedOn(prevCheckpoint, lastCreatedOnKey, indexName);
+
+    if (resumeCreatedOn != null) {
+      log.info(
+          "Resuming catch-up for index {} from createdOn={}, URN={}, aspect={}",
+          indexName,
+          resumeCreatedOn,
+          resumeUrn,
+          resumeAspect);
+    } else if (resumeUrn != null) {
+      log.info(
+          "Legacy URN-only checkpoint found for index {} (URN={}); replaying window from start"
+              + " in createdOn order",
+          indexName,
+          resumeUrn);
     }
 
     int sqlPageSize = buildIndicesConfig.getCatchUpSqlPageSize();
     int flushInterval = buildIndicesConfig.getCatchUpFlushInterval();
     long flushBytesThreshold = buildIndicesConfig.getCatchUpFlushBytesThreshold();
+    int sqlQueryLimit =
+        Math.max(sqlPageSize, Math.min(flushInterval, MAX_CATCH_UP_SQL_QUERY_LIMIT));
 
-    RestoreIndicesArgs args =
-        new RestoreIndicesArgs()
-            .batchSize(sqlPageSize)
-            .gePitEpochMs(fromEpochMs)
-            .lePitEpochMs(toEpochMs)
-            .urnLike(urnLikePattern)
-            .lastUrn(resumeUrn)
-            .urnBasedPagination(true);
+    Timestamp cursorCreatedOn = resumeCreatedOn;
+    String cursorUrn = resumeUrn;
+    String cursorAspect = resumeAspect;
 
     FlushTracker tracker = new FlushTracker();
+    long totalRowsEmitted = 0L;
+    long nextProgressLogAt = PROGRESS_LOG_INTERVAL;
+    boolean hasMore;
 
-    aspectDao.streamAspectBatches(
-        opContext,
-        args,
-        stream -> {
-          stream
-              .partition(sqlPageSize)
-              .forEach(
-                  page -> {
-                    // Drop rows the registry does not know before conversion, so the converted
-                    // list stays aligned with the page. Conversion can still drop an unreadable
-                    // newer-schema row; bytes are charged from the source row that produced each
-                    // aspect rather than by a shared index.
-                    List<EbeanAspectV2> pageAspects =
-                        page.filter(
-                                aspect ->
-                                    handling()
-                                        .admitUrn(
-                                            UNKNOWN_DATA,
-                                            opContext.getEntityRegistry(),
-                                            opContext.getMetricUtils(),
-                                            aspect.getUrn(),
-                                            aspect.getAspect()))
-                            .collect(Collectors.toList());
+    do {
+      hasMore = false;
+      RestoreIndicesArgs args =
+          new RestoreIndicesArgs()
+              .batchSize(sqlPageSize)
+              .limit(sqlQueryLimit)
+              .gePitEpochMs(fromEpochMs)
+              .lePitEpochMs(toEpochMs)
+              .urnLike(urnLikePattern)
+              .lastCreatedOn(cursorCreatedOn)
+              .lastUrn(cursorUrn)
+              .lastAspect(cursorAspect)
+              .orderByCreatedOn(true)
+              .urnBasedPagination(true);
 
-                    List<SystemAspect> systemAspects =
-                        EntityUtils.toSystemAspectFromEbeanAspects(
-                            opContext, opContext.getRetrieverContext(), pageAspects);
-
-                    int sourceIndex = 0;
-                    for (SystemAspect systemAspect : systemAspects) {
-                      while (sourceIndex < pageAspects.size()
-                          && !sameStoredRow(pageAspects.get(sourceIndex), systemAspect)) {
-                        sourceIndex++;
+      final PageProgress pageProgress = new PageProgress();
+      aspectDao.streamAspectBatches(
+          opContext,
+          args,
+          stream -> {
+            stream
+                .partition(sqlPageSize)
+                .forEach(
+                    page -> {
+                      List<EbeanAspectV2> rawPage = page.collect(Collectors.toList());
+                      if (rawPage.isEmpty()) {
+                        return;
                       }
-                      if (flushBytesThreshold > 0 && sourceIndex < pageAspects.size()) {
-                        tracker.bytesSinceLastFlush +=
-                            metadataColumnCharLength(pageAspects.get(sourceIndex).getMetadata());
-                        sourceIndex++;
-                      }
+                      pageProgress.rowsRead += rawPage.size();
+                      pageProgress.lastRow = rawPage.get(rawPage.size() - 1);
 
-                      Pair<Future<?>, Boolean> future =
-                          entityService.alwaysProduceMCLAsync(
-                              opContext,
-                              systemAspect.getUrn(),
-                              systemAspect.getAspectSpec(),
-                              catchUpChangeLog(systemAspect));
-                      tracker.pendingFutures.add(future.getFirst());
-                      tracker.lastProcessedAspect = systemAspect;
-                      tracker.rowsSinceLastFlush++;
+                      // Drop rows the registry does not know before conversion, so the
+                      // converted list stays aligned with the page. Conversion can still drop
+                      // an unreadable newer-schema row; bytes are charged from the source row
+                      // that produced each aspect rather than by a shared index.
+                      List<EbeanAspectV2> pageAspects =
+                          rawPage.stream()
+                              .filter(
+                                  aspect ->
+                                      handling()
+                                          .admitUrn(
+                                              UNKNOWN_DATA,
+                                              opContext.getEntityRegistry(),
+                                              opContext.getMetricUtils(),
+                                              aspect.getUrn(),
+                                              aspect.getAspect()))
+                              .collect(Collectors.toList());
 
-                      if (shouldFlush(
-                          tracker.rowsSinceLastFlush,
-                          tracker.bytesSinceLastFlush,
-                          flushInterval,
-                          flushBytesThreshold)) {
-                        awaitPendingAndFlush(context, indexName, lastUrnKey, tracker);
+                      List<SystemAspect> systemAspects =
+                          EntityUtils.toSystemAspectFromEbeanAspects(
+                              opContext, opContext.getRetrieverContext(), pageAspects);
+
+                      int sourceIndex = 0;
+                      for (SystemAspect systemAspect : systemAspects) {
+                        while (sourceIndex < pageAspects.size()
+                            && !sameStoredRow(pageAspects.get(sourceIndex), systemAspect)) {
+                          sourceIndex++;
+                        }
+                        EbeanAspectV2 sourceRow =
+                            sourceIndex < pageAspects.size() ? pageAspects.get(sourceIndex) : null;
+                        if (sourceRow != null) {
+                          if (flushBytesThreshold > 0) {
+                            tracker.bytesSinceLastFlush +=
+                                metadataColumnCharLength(sourceRow.getMetadata());
+                          }
+                          sourceIndex++;
+                        }
+
+                        Pair<Future<?>, Boolean> future =
+                            entityService.alwaysProduceMCLAsync(
+                                opContext,
+                                systemAspect.getUrn(),
+                                systemAspect.getAspectSpec(),
+                                catchUpChangeLog(systemAspect));
+                        tracker.pendingFutures.add(future.getFirst());
+                        tracker.lastProcessedAspect = systemAspect;
+                        tracker.lastProcessedCreatedOn =
+                            sourceRow != null ? sourceRow.getCreatedOn() : null;
+                        tracker.rowsSinceLastFlush++;
+                        pageProgress.rowsEmitted++;
+
+                        if (shouldFlush(
+                            tracker.rowsSinceLastFlush,
+                            tracker.bytesSinceLastFlush,
+                            flushInterval,
+                            flushBytesThreshold)) {
+                          awaitPendingAndFlush(
+                              context,
+                              indexName,
+                              lastUrnKey,
+                              lastAspectKey,
+                              lastCreatedOnKey,
+                              tracker);
+                        }
                       }
-                    }
-                  });
-          return null;
-        });
+                    });
+            return null;
+          });
+
+      if (pageProgress.rowsRead > 0) {
+        totalRowsEmitted += pageProgress.rowsEmitted;
+        if (totalRowsEmitted >= nextProgressLogAt) {
+          Timestamp lastTs =
+              pageProgress.lastRow != null ? pageProgress.lastRow.getCreatedOn() : null;
+          double pct =
+              (lastTs != null && toEpochMs > fromEpochMs)
+                  ? Math.max(
+                      0.0,
+                      Math.min(
+                          100.0,
+                          (lastTs.getTime() - fromEpochMs) * 100.0 / (toEpochMs - fromEpochMs)))
+                  : 0.0;
+          log.info(
+              "Catch-up progress for index {}: emitted {} rows, cursor createdOn={} ({}% of window)",
+              indexName, totalRowsEmitted, lastTs, String.format("%.1f", pct));
+          nextProgressLogAt = totalRowsEmitted + PROGRESS_LOG_INTERVAL;
+        }
+
+        // Fewer rows than sqlQueryLimit means the window is exhausted; more than sqlQueryLimit can
+        // only come from a non-paginating mock in tests that returned the full stream in one call.
+        if (pageProgress.rowsRead == sqlQueryLimit && pageProgress.lastRow != null) {
+          Timestamp nextCreatedOn = pageProgress.lastRow.getCreatedOn();
+          String nextUrn = pageProgress.lastRow.getUrn();
+          String nextAspect = pageProgress.lastRow.getAspect();
+          boolean cursorAdvanced =
+              nextCreatedOn != null
+                  && !(Objects.equals(nextCreatedOn, cursorCreatedOn)
+                      && Objects.equals(nextUrn, cursorUrn)
+                      && Objects.equals(nextAspect, cursorAspect));
+          if (cursorAdvanced) {
+            cursorCreatedOn = nextCreatedOn;
+            cursorUrn = nextUrn;
+            cursorAspect = nextAspect;
+            hasMore = true;
+          }
+        }
+      }
+    } while (hasMore);
 
     if (tracker.rowsSinceLastFlush > 0 || !tracker.pendingFutures.isEmpty()) {
-      awaitPendingAndFlush(context, indexName, lastUrnKey, tracker);
+      awaitPendingAndFlush(
+          context, indexName, lastUrnKey, lastAspectKey, lastCreatedOnKey, tracker);
+    }
+
+    log.info(
+        "Completed catch-up scan for index {} (urnLike={}): emitted {} rows",
+        indexName,
+        urnLikePattern,
+        totalRowsEmitted);
+  }
+
+  @Nullable
+  private static Timestamp parseResumeCreatedOn(
+      @Nullable Map<String, String> prevCheckpoint, String lastCreatedOnKey, String indexName) {
+    if (prevCheckpoint == null) {
+      return null;
+    }
+    String raw = prevCheckpoint.get(lastCreatedOnKey);
+    if (raw == null || raw.isEmpty()) {
+      return null;
+    }
+    try {
+      return Timestamp.from(Instant.parse(raw));
+    } catch (DateTimeParseException e) {
+      log.warn(
+          "Invalid checkpoint timestamp '{}' for index {} key {}; replaying window from start",
+          raw,
+          indexName,
+          lastCreatedOnKey);
+      return null;
     }
   }
 
@@ -728,9 +863,14 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   }
 
   private void awaitPendingAndFlush(
-      UpgradeContext context, String indexName, String lastUrnKey, FlushTracker tracker) {
+      UpgradeContext context,
+      String indexName,
+      String lastUrnKey,
+      String lastAspectKey,
+      String lastCreatedOnKey,
+      FlushTracker tracker) {
     awaitPendingFutures(tracker.pendingFutures);
-    flushAndCheckpoint(context, indexName, lastUrnKey, tracker);
+    flushAndCheckpoint(context, indexName, lastUrnKey, lastAspectKey, lastCreatedOnKey, tracker);
   }
 
   private static void awaitPendingFutures(List<Future<?>> pendingFutures) {
@@ -745,13 +885,22 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
   }
 
   private void flushAndCheckpoint(
-      UpgradeContext context, String indexName, String lastUrnKey, FlushTracker tracker) {
+      UpgradeContext context,
+      String indexName,
+      String lastUrnKey,
+      String lastAspectKey,
+      String lastCreatedOnKey,
+      FlushTracker tracker) {
     if (tracker.lastProcessedAspect == null) {
       return;
     }
     entityService.flushEventProducer();
     Map<String, String> checkpoint = loadCurrentCheckpointState(context);
     checkpoint.put(lastUrnKey, tracker.lastProcessedAspect.getUrn().toString());
+    checkpoint.put(lastAspectKey, tracker.lastProcessedAspect.getAspectSpec().getName());
+    if (tracker.lastProcessedCreatedOn != null) {
+      checkpoint.put(lastCreatedOnKey, tracker.lastProcessedCreatedOn.toInstant().toString());
+    }
     persistCatchUpCheckpoint(context, checkpoint, DataHubUpgradeState.IN_PROGRESS);
     tracker.rowsSinceLastFlush = 0;
     tracker.bytesSinceLastFlush = 0;
@@ -761,7 +910,14 @@ public class IncrementalReindexCatchUpStep implements UpgradeStep {
     int rowsSinceLastFlush = 0;
     long bytesSinceLastFlush = 0;
     SystemAspect lastProcessedAspect = null;
+    @Nullable Timestamp lastProcessedCreatedOn = null;
     final List<Future<?>> pendingFutures = new ArrayList<>();
+  }
+
+  private static final class PageProgress {
+    int rowsRead = 0;
+    int rowsEmitted = 0;
+    @Nullable EbeanAspectV2 lastRow = null;
   }
 
   private Map<String, String> loadCurrentCheckpointState(UpgradeContext context) {

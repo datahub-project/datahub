@@ -113,7 +113,7 @@ public class SystemTelemetryContext implements ContextInterface {
   @Getter @Nullable private final SpanProcessor usageSpanExporter;
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     return Optional.empty();
   }
 
