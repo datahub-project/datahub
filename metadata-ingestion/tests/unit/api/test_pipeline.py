@@ -5,7 +5,7 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterable, List, Optional, cast
+from typing import Iterable, List, Optional, Tuple, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,16 +25,20 @@ from datahub.ingestion.graph.config import ClientMode, DatahubClientConfig
 from datahub.ingestion.run.pipeline import (
     Pipeline,
     PipelineContext,
+    PipelineInitError,
 )
 from datahub.ingestion.sink.datahub_kafka import DatahubKafkaSink
 from datahub.ingestion.sink.datahub_rest import DatahubRestSink
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import SystemMetadata
 from datahub.metadata.schema_classes import (
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
     DatasetPropertiesClass,
     DatasetSnapshotClass,
     MetadataChangeEventClass,
     StatusClass,
 )
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.utilities.server_config_util import RestServiceConfig
 from tests.test_helpers.click_helpers import run_datahub_cmd
 from tests.test_helpers.sink_helpers import RecordingSinkReport
@@ -1136,3 +1140,64 @@ class TestSinkReportTimingOnClose:
         print(
             "🎉 Sink report timing fix test passed! The fix works with realistic async behavior."
         )
+
+
+def _pipeline_with_marker(
+    monkeypatch: pytest.MonkeyPatch, mode: str, marker: object
+) -> Tuple[Pipeline, MagicMock]:
+    monkeypatch.setenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", mode)
+    graph = MagicMock()
+    graph.__enter__.return_value = graph
+    if isinstance(marker, Exception):
+        graph.get_aspect.side_effect = marker
+    else:
+        graph.get_aspect.return_value = marker
+    with patch("datahub.ingestion.run.pipeline.DataHubGraph", return_value=graph):
+        pipeline = Pipeline.create(
+            {
+                "source": {"type": "tests.unit.api.test_pipeline.FakeSource"},
+                "sink": {"type": "console"},
+                "datahub_api": {"server": "http://datahub-gms:8080"},
+            },
+            report_to=None,
+        )
+    return pipeline, graph
+
+
+_SUCCEEDED = DataHubUpgradeResultClass(
+    timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+)
+
+
+@pytest.mark.parametrize(
+    "mode, marker, expected",
+    [
+        ("", ConnectionError("refused"), "v1"),
+        ("shadow", ConnectionError("refused"), "v1"),
+        ("true", _SUCCEEDED, "v2"),
+    ],
+    ids=["off", "shadow_unreadable", "true_backfilled"],
+)
+def test_pipeline_decides_the_schema_resolver_version_once(
+    monkeypatch: pytest.MonkeyPatch, mode: str, marker: object, expected: str
+) -> None:
+    pipeline, graph = _pipeline_with_marker(monkeypatch, mode, marker)
+    marker_reads = graph.get_aspect.call_count
+
+    # A source building a resolver later gets the pipeline's answer, unread again.
+    resolver = make_schema_resolver(platform="snowflake", graph=pipeline.ctx.graph)
+
+    assert pipeline.cli_report.schema_resolver_version == expected
+    assert resolver.lookup_version == expected
+    assert graph.get_aspect.call_count == marker_reads == (0 if mode == "" else 1)
+
+
+def test_pipeline_fails_before_the_source_when_the_marker_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with (
+        patch.object(FakeSource, "create") as create_source,
+        pytest.raises(PipelineInitError, match="backfill marker"),
+    ):
+        _pipeline_with_marker(monkeypatch, "true", ConnectionError("refused"))
+    create_source.assert_not_called()

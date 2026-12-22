@@ -180,6 +180,7 @@ class SchemaResolverProvider:
         scope = f", name_starts_with {name_starts_with}" if name_starts_with else ""
         logger.info(f"Fetching schemas for platform {platform}, env {env}{scope}")
         count = 0
+        schemaless = 0
         with PerfTimer() as timer:
             # v2 also registers datasets without a schema, as casings, outside the
             # schema cache.
@@ -198,20 +199,25 @@ class SchemaResolverProvider:
                 try:
                     if schema_info is None:
                         resolver.register_urn(urn)
+                        schemaless += 1
                     else:
                         resolver.add_graphql_schema_metadata(urn, schema_info)
-                    count += 1
+                        count += 1
                 except Exception:
                     logger.warning(
                         f"Failed to add schema info for {urn}", exc_info=True
                     )
 
-                if count > 0 and count % 1000 == 0:
+                if count > 0 and count % 1000 == 0 and schema_info is not None:
                     logger.debug(
                         f"Loaded {count} schema info in {timer.elapsed_seconds()} seconds"
                     )
+            without_schema = (
+                f" and {schemaless} datasets without a schema" if schemaless else ""
+            )
             logger.info(
-                f"Finished loading {count} schema info in {timer.elapsed_seconds()} seconds"
+                f"Finished loading {count} schema info{without_schema} in "
+                f"{timer.elapsed_seconds()} seconds"
             )
 
         if count == 0:
