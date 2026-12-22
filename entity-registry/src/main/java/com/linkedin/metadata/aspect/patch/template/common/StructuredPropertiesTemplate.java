@@ -24,6 +24,7 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
   private static final String URN_FIELD_NAME = "propertyUrn";
   private static final String VALUES_FIELD_NAME = "values";
   private static final String ATTRIBUTION_FIELD_NAME = "attribution";
+  private static final String LAST_MODIFIED_FIELD_NAME = "lastModified";
   private static final String ALL_ATTRIBUTED_VALUES_FIELD_NAME = "allAttributedValues";
 
   @Override
@@ -63,18 +64,25 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
     Iterator<JsonNode> entries = rebased.path(PROPERTIES_FIELD_NAME).elements();
     while (entries.hasNext()) {
       JsonNode entry = entries.next();
-      if (!(entry.get(ALL_ATTRIBUTED_VALUES_FIELD_NAME) instanceof ObjectNode bySource)) {
+      if (!(entry instanceof ObjectNode fields)) {
         continue;
       }
+      if (fields.path(LAST_MODIFIED_FIELD_NAME).isNull()) {
+        fields.remove(LAST_MODIFIED_FIELD_NAME);
+      }
       ArrayNode items = instance.arrayNode();
+      JsonNode bySource = fields.path(ALL_ATTRIBUTED_VALUES_FIELD_NAME);
       bySource.forEach(sourceItems -> sourceItems.forEach(items::add));
-      if (items.isEmpty() && !entry.has(VALUES_FIELD_NAME)) {
-        // A remove for a property the aspect doesn't have; only its path was created.
+      if (items.isEmpty() && fields.path(VALUES_FIELD_NAME).isEmpty()) {
+        // Emptied by a remove, or a remove for a property the aspect doesn't have.
         entries.remove();
         continue;
       }
-      ((ObjectNode) entry).set(ALL_ATTRIBUTED_VALUES_FIELD_NAME, items);
-      ((ObjectNode) entry).withArrayProperty(VALUES_FIELD_NAME);
+      if (!bySource.isObject()) {
+        continue;
+      }
+      fields.set(ALL_ATTRIBUTED_VALUES_FIELD_NAME, items);
+      fields.withArrayProperty(VALUES_FIELD_NAME);
     }
     return transformedMapToArray(
         rebased, PROPERTIES_FIELD_NAME, Collections.singletonList(URN_FIELD_NAME));

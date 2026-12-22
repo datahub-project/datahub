@@ -713,6 +713,9 @@ public class StructuredPropertyUtils {
     return true;
   }
 
+  /** The attribution source of values set in the UI. */
+  public static final Urn UI_SOURCE_URN = UrnUtils.getUrn("urn:li:dataHubAction:__datahub_ui");
+
   private static final String PROPAGATED_KEY = "propagated";
   private static final String PROPAGATION_DEPTH_KEY = "propagation_depth";
 
@@ -747,7 +750,7 @@ public class StructuredPropertyUtils {
     return result;
   }
 
-  /** The attribution source of {@code item}, or null when its value was set directly. */
+  /** The attribution source of {@code item}, or null when it has none. */
   @Nullable
   public static Urn getSource(@Nonnull AttributedPropertyValue item) {
     return item.hasAttribution() ? item.getAttribution().getSource() : null;
@@ -782,9 +785,9 @@ public class StructuredPropertyUtils {
   }
 
   /**
-   * Orders {@code items} by precedence: values set directly first, then other sources, then
-   * propagated ones, those that came through the fewest hops first; within each, the given order is
-   * kept.
+   * Orders {@code items} by precedence: values set in the UI first, then others that were not
+   * propagated, with or without a source, then propagated ones, those that came through the fewest
+   * hops first; within each, the given order is kept.
    */
   @Nonnull
   public static List<AttributedPropertyValue> sortByPrecedence(
@@ -797,7 +800,7 @@ public class StructuredPropertyUtils {
   }
 
   private static int precedenceRank(@Nonnull AttributedPropertyValue item) {
-    if (getSource(item) == null) {
+    if (UI_SOURCE_URN.equals(getSource(item))) {
       return 1;
     }
     return isPropagated(item.getAttribution()) ? 3 : 2;
@@ -860,6 +863,12 @@ public class StructuredPropertyUtils {
     final List<AttributedPropertyValue> sorted = new ArrayList<>(items);
     sorted.sort(Comparator.comparing(item -> previousKeys.containsAll(itemKeys(List.of(item)))));
     return sorted;
+  }
+
+  /** Whether {@code items} has {@code item}, with the same value and attribution. */
+  public static boolean containsItem(
+      @Nonnull Collection<AttributedPropertyValue> items, @Nonnull AttributedPropertyValue item) {
+    return itemKeys(items).containsAll(itemKeys(List.of(item)));
   }
 
   private static Set<Pair<PrimitivePropertyValue, AttributionKey>> itemKeys(

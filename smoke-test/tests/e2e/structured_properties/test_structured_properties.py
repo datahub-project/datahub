@@ -654,22 +654,31 @@ def test_dataset_structured_property_patch_over_existing_value(
         assert _values_by_source(assignment)[action_urn] == [value]
         if name == already_exists:
             assert assignment.values == ["set-earlier"]
-            assert assignment.attribution is None
+            assert assignment.attribution is not None
+            assert assignment.attribution.source == UI_SOURCE
         else:
             assert assignment.values == [value]
             assert assignment.attribution is not None
             assert assignment.attribution.source == action_urn
 
-    # A plain set replaces the applied value.
-    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
-    dataset_patcher.set_structured_property(urns[already_exists], "bar")
-    for mcp in dataset_patcher.build():
-        graph_client.emit(mcp)
-    wait_for_writes_to_sync()
+    # Nor does a set without a source replace the value set in the UI.
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(urn=target_urn).set_structured_property(
+            urns[already_exists], "bar"
+        ),
+    )
+    entry = _retention(graph_client, target_urn, urns[already_exists])
+    assert entry is not None
+    assert entry.values == ["set-earlier"]
+    assert _values_by_source(entry) == {
+        UI_SOURCE: ["set-earlier"],
+        action_urn: ["foo"],
+        None: ["bar"],
+    }
 
-    assert get_property_from_entity(
-        target_urn, f"{default_namespace}.{already_exists}", graph=graph_client
-    ) == ["bar"]
+
+UI_SOURCE = "urn:li:dataHubAction:__datahub_ui"
 
 
 def _values_by_source(
@@ -700,14 +709,9 @@ def _patch(graph: DataHubGraph, builder: DatasetPatchBuilder) -> None:
     wait_for_writes_to_sync(mcp_only=True)
 
 
-@pytest.mark.parametrize(
-    "person_first", [True, False], ids=["person-first", "automation-first"]
-)
-def test_structured_property_value_per_source(
-    ingest_cleanup_data, graph_client, person_first
-):
-    """A single-valued property set by a person and by an automation shows the person's value
-    and stores the automation's, which takes over once the person removes theirs."""
+def test_structured_property_value_per_source(ingest_cleanup_data, graph_client):
+    """A single-valued property shows the latest write and stores the other sources' values,
+    which apply once the ones ahead of them are removed."""
     property_name = f"retention{unique_suffix()}"
     property_urn = f"urn:li:structuredProperty:{default_namespace}.{property_name}"
     automation = "urn:li:dataHubAction:smoke-test-retention"
@@ -715,17 +719,18 @@ def test_structured_property_value_per_source(
     generated_urns.extend([dataset_urn, property_urn])
     create_property_definition(property_name, graph_client)
 
-    by_person = DatasetPatchBuilder(dataset_urn).set_structured_property(
-        property_urn, "30 days"
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).set_structured_property(
+            property_urn, "90 days", attribution_source=automation
+        ),
     )
-    by_automation = DatasetPatchBuilder(dataset_urn).set_structured_property(
-        property_urn, "90 days", attribution_source=automation
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).set_structured_property(
+            property_urn, "30 days"
+        ),
     )
-    for builder in (
-        [by_person, by_automation] if person_first else [by_automation, by_person]
-    ):
-        _patch(graph_client, builder)
-
     assignment = _retention(graph_client, dataset_urn, property_urn)
     assert assignment is not None
     assert assignment.values == ["30 days"]
@@ -733,9 +738,10 @@ def test_structured_property_value_per_source(
 
     _patch(
         graph_client,
-        DatasetPatchBuilder(dataset_urn).remove_structured_property(property_urn),
+        DatasetPatchBuilder(dataset_urn).remove_structured_property_values(
+            property_urn
+        ),
     )
-
     assignment = _retention(graph_client, dataset_urn, property_urn)
     assert assignment is not None
     assert assignment.values == ["90 days"]
@@ -744,9 +750,13 @@ def test_structured_property_value_per_source(
 
     _patch(
         graph_client,
-        DatasetPatchBuilder(dataset_urn).remove_structured_property(
-            property_urn, attribution_source=automation
+        DatasetPatchBuilder(dataset_urn).add_structured_property(
+            property_urn, "30 days"
         ),
+    )
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).remove_structured_property(property_urn),
     )
     assert _retention(graph_client, dataset_urn, property_urn) is None
 

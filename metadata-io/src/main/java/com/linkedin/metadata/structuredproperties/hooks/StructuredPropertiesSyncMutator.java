@@ -55,13 +55,17 @@ import lombok.extern.slf4j.Slf4j;
  *   <li>Only {@code values} changed, or the writer sent no {@code allAttributedValues}: the change
  *       is carried into {@code allAttributedValues}, under the writer's source, and the applied
  *       values are derived again. Values another source assigned are kept, applied or not.
- *   <li>Both changed: accepted only if they agree.
+ *   <li>Both changed, as when a patch sets the property without a source: {@code
+ *       allAttributedValues} is stored, and must hold every one of the {@code values}. For a
+ *       multi-valued property, {@code values} is then the exact list to apply: the values that
+ *       applied before and are not in it are dropped from every source.
+ *   <li>An entry without {@code values}, or no entry: every source's values are removed.
  * </ul>
  *
- * <p>A single-valued property applies the value that takes precedence: values set directly, then
- * other sources, then propagated ones by fewest hops, and the latest write among those. A
- * multi-valued property applies every value. An entry whose property definition cannot be found is
- * left as the writer sent it.
+ * <p>A single-valued property applies the value that takes precedence: values set in the UI, then
+ * others that were not propagated, then propagated ones by fewest hops, and the latest write among
+ * those. A multi-valued property applies every value. An entry whose property definition cannot be
+ * found is left as the writer sent it.
  */
 @Slf4j
 @Getter
@@ -161,36 +165,28 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
       @Nullable StructuredPropertyValueAssignment previous,
       @Nullable StructuredPropertyValueAssignment proposed,
       boolean multiValued) {
+    if (proposed == null) {
+      return null;
+    }
+    List<AttributedPropertyValue> previousItems =
+        StructuredPropertyUtils.getAllAttributedValues(previous);
     boolean listChanged =
-        proposed != null
-            && proposed.hasAllAttributedValues()
+        proposed.hasAllAttributedValues()
             && !StructuredPropertyUtils.sameAttributedValues(
-                proposed.getAllAttributedValues(),
-                StructuredPropertyUtils.getAllAttributedValues(previous));
+                proposed.getAllAttributedValues(), previousItems);
     boolean valuesChanged = !valueSet(proposed).equals(valueSet(previous));
 
     List<AttributedPropertyValue> items;
-    if (listChanged && valuesChanged) {
+    if (listChanged) {
       items = StructuredPropertyUtils.getAllAttributedValues(proposed);
-      Set<PrimitivePropertyValue> applied =
-          new HashSet<>(StructuredPropertyUtils.getAppliedValues(items, multiValued));
-      if (!applied.equals(valueSet(proposed))) {
-        throw new ValidationException(
-            String.format(
-                "Cannot update both 'values' and 'allAttributedValues' of structured property %s on"
-                    + " %s unless they agree: update one of them.",
-                proposed.getPropertyUrn(), entityUrn));
+      if (valuesChanged) {
+        requireAgreement(entityUrn, proposed, items);
+        dropUnlistedValues(items, previous, previousItems, proposed, multiValued);
       }
-    } else if (listChanged) {
-      items = StructuredPropertyUtils.getAllAttributedValues(proposed);
-    } else if (valuesChanged) {
-      items = applyValuesChange(previous, proposed, multiValued);
-    } else if (proposed == null) {
-      return null;
+    } else if (valuesChanged || isWrittenAgain(previous, proposed)) {
+      items = applyValuesChange(previousItems, previous, proposed, multiValued);
     } else {
-      items =
-          StructuredPropertyUtils.getAllAttributedValues(
-              proposed.hasAllAttributedValues() ? proposed : previous);
+      items = previousItems;
     }
 
     if (items.isEmpty()) {
@@ -198,59 +194,121 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
     }
     List<AttributedPropertyValue> sorted =
         StructuredPropertyUtils.sortByPrecedence(
-            multiValued
-                ? items
-                : StructuredPropertyUtils.newItemsFirst(
-                    items, StructuredPropertyUtils.getAllAttributedValues(previous)));
+            multiValued ? items : StructuredPropertyUtils.newItemsFirst(items, previousItems));
+    if (!multiValued) {
+      keepLatestWithoutSource(sorted, previousItems);
+    }
     PrimitivePropertyValueArray applied =
         StructuredPropertyUtils.getAppliedValues(sorted, multiValued);
 
-    StructuredPropertyValueAssignment result = proposed != null ? proposed : copy(previous);
-    result.setValues(applied);
-    result.setAllAttributedValues(new AttributedPropertyValueArray(sorted));
+    proposed.setValues(applied);
+    proposed.setAllAttributedValues(new AttributedPropertyValueArray(sorted));
     MetadataAttribution attribution = soleSourceAttribution(sorted, applied);
     if (attribution != null) {
-      result.setAttribution(attribution);
+      proposed.setAttribution(attribution);
     } else {
-      result.removeAttribution();
+      proposed.removeAttribution();
     }
-    return result;
+    return proposed;
+  }
+
+  private static void requireAgreement(
+      Urn entityUrn,
+      StructuredPropertyValueAssignment proposed,
+      List<AttributedPropertyValue> items) {
+    Set<PrimitivePropertyValue> held =
+        items.stream().map(AttributedPropertyValue::getValue).collect(Collectors.toSet());
+    if (!held.containsAll(proposed.getValues())) {
+      throw new ValidationException(
+          String.format(
+              "Cannot update both 'values' and 'allAttributedValues' of structured property %s on"
+                  + " %s unless they agree: update one of them.",
+              proposed.getPropertyUrn(), entityUrn));
+    }
   }
 
   /**
-   * Carries a change to the applied values into the attributed values. Removed values leave every
-   * source; added values go to the writer, which is the source of the deprecated {@code
-   * attribution} when the writer changed it, and otherwise the writer that has no source.
+   * Drops the values that applied before and are not in {@code proposed}, except items this write
+   * added. A single-valued property keeps them, as backups, unless {@code proposed} has no values.
+   */
+  private static void dropUnlistedValues(
+      List<AttributedPropertyValue> items,
+      @Nullable StructuredPropertyValueAssignment previous,
+      List<AttributedPropertyValue> previousItems,
+      StructuredPropertyValueAssignment proposed,
+      boolean multiValued) {
+    boolean clear = proposed.getValues().isEmpty();
+    if (!multiValued && !clear) {
+      return;
+    }
+    Set<PrimitivePropertyValue> unlisted = new HashSet<>(valueSet(previous));
+    unlisted.removeAll(proposed.getValues());
+    items.removeIf(
+        item ->
+            (clear || unlisted.contains(item.getValue()))
+                && StructuredPropertyUtils.containsItem(previousItems, item));
+  }
+
+  /** Whether the writer, by its attribution, assigned the values that already apply. */
+  private static boolean isWrittenAgain(
+      @Nullable StructuredPropertyValueAssignment previous,
+      StructuredPropertyValueAssignment proposed) {
+    if (writerAttribution(previous, proposed) != null) {
+      return true;
+    }
+    // A writer that sends back what it read keeps the attribution; one without a source has none.
+    return !proposed.hasAllAttributedValues()
+        && !proposed.hasAttribution()
+        && previous != null
+        && previous.hasAttribution();
+  }
+
+  /** A source can hold backups of a single-valued property; writers without one share one value. */
+  private static void keepLatestWithoutSource(
+      List<AttributedPropertyValue> items, List<AttributedPropertyValue> previousItems) {
+    AttributedPropertyValue latest = null;
+    for (AttributedPropertyValue item : items) {
+      if (StructuredPropertyUtils.getSource(item) == null
+          && (latest == null || !StructuredPropertyUtils.containsItem(previousItems, item))) {
+        latest = item;
+      }
+    }
+    AttributedPropertyValue kept = latest;
+    items.removeIf(item -> StructuredPropertyUtils.getSource(item) == null && item != kept);
+  }
+
+  /**
+   * Carries a change to the applied values into the attributed values, under the writer's source.
+   * For a multi-valued property, removed values leave every source and only added ones go to the
+   * writer.
    */
   private static List<AttributedPropertyValue> applyValuesChange(
+      List<AttributedPropertyValue> previousItems,
       @Nullable StructuredPropertyValueAssignment previous,
-      @Nullable StructuredPropertyValueAssignment proposed,
+      StructuredPropertyValueAssignment proposed,
       boolean multiValued) {
-    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAllAttributedValues(previous);
-    Set<PrimitivePropertyValue> previousValues = valueSet(previous);
     Set<PrimitivePropertyValue> proposedValues = valueSet(proposed);
+    if (proposedValues.isEmpty()) {
+      return List.of();
+    }
+    List<AttributedPropertyValue> items = new ArrayList<>(previousItems);
     MetadataAttribution writer = writerAttribution(previous, proposed);
-    Urn writerSource = writer != null && writer.hasSource() ? writer.getSource() : null;
-
-    if (multiValued) {
-      Set<PrimitivePropertyValue> removed = new HashSet<>(previousValues);
-      removed.removeAll(proposedValues);
-      items.removeIf(item -> removed.contains(item.getValue()));
-      List<PrimitivePropertyValue> added =
-          (proposed == null ? List.<PrimitivePropertyValue>of() : proposed.getValues())
-              .stream()
-                  .filter(value -> !previousValues.contains(value))
-                  .distinct()
-                  .collect(Collectors.toList());
-      for (PrimitivePropertyValue value : added) {
+    Urn writerSource = writer != null ? writer.getSource() : null;
+    if (!multiValued) {
+      items.removeIf(item -> Objects.equals(writerSource, StructuredPropertyUtils.getSource(item)));
+      // First, so that writing a value again counts as the latest write.
+      items.addAll(0, proposedValues.stream().map(value -> newItem(value, writer)).toList());
+      return items;
+    }
+    Set<PrimitivePropertyValue> previousValues = valueSet(previous);
+    items.removeIf(
+        item ->
+            previousValues.contains(item.getValue()) && !proposedValues.contains(item.getValue()));
+    for (PrimitivePropertyValue value : new LinkedHashSet<>(proposed.getValues())) {
+      if (!previousValues.contains(value)) {
         items.removeIf(item -> StructuredPropertyUtils.isItem(item, writerSource, value));
         items.add(newItem(value, writer));
       }
-    } else if (!proposedValues.isEmpty()) {
-      items.removeIf(item -> Objects.equals(writerSource, StructuredPropertyUtils.getSource(item)));
-      proposed.getValues().stream().distinct().forEach(value -> items.add(newItem(value, writer)));
-    } else {
-      items.removeIf(item -> previousValues.contains(item.getValue()));
     }
     return items;
   }
@@ -262,8 +320,8 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
   @Nullable
   private static MetadataAttribution writerAttribution(
       @Nullable StructuredPropertyValueAssignment previous,
-      @Nullable StructuredPropertyValueAssignment proposed) {
-    if (proposed == null || !proposed.hasAttribution()) {
+      StructuredPropertyValueAssignment proposed) {
+    if (!proposed.hasAttribution()) {
       return null;
     }
     MetadataAttribution attribution = proposed.getAttribution();
@@ -334,14 +392,6 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
       aspect.getProperties().forEach(entry -> entries.putIfAbsent(entry.getPropertyUrn(), entry));
     }
     return entries;
-  }
-
-  private static StructuredPropertyValueAssignment copy(StructuredPropertyValueAssignment entry) {
-    try {
-      return entry.copy();
-    } catch (CloneNotSupportedException e) {
-      throw new IllegalStateException(e);
-    }
   }
 
   private static DataMap copy(DataMap data) {

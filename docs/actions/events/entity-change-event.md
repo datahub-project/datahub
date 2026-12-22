@@ -295,8 +295,7 @@ This event is emitted when a Structured Property's values have been modified on 
 
 ### Structured Property By Source Event
 
-Each attribution source (an automation, an ingestion source, or a person in the UI, who has no
-source) can hold its own values for a Structured Property. An entity shows one set of values, and the
+Each attribution source (an automation, an ingestion source, or the UI) can hold its own values for a Structured Property. An entity shows one set of values, and the
 others are stored behind it. The Structured Property events above are emitted only when the values
 that show change. This event is emitted when the values of one source change, whether they show or
 not, once for each property and source:
@@ -310,7 +309,8 @@ The parameters describe that source only:
 - `propertyValues`: the source's values after the change, or, for `REMOVE`, the ones it had.
 - `removedPropertyValues`: on `MODIFY` only, the values the source had before the change and no longer
   has.
-- `attributionSource`: the source. Left out for values set without one, such as in the UI.
+- `attributionSource`: the source, `urn:li:dataHubAction:__datahub_ui` for the UI. Left out for values
+  set without one.
 - `sourceDetails`: the source details stored with the values. If they differ between values, those of the
   value written last.
 

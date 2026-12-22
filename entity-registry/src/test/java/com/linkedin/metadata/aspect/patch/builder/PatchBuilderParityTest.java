@@ -367,6 +367,18 @@ public class PatchBuilderParityTest {
   }
 
   @Test
+  public void testStructuredPropertiesReplaceValuesWithoutASource() throws Exception {
+    Urn property = Urn.createFromString("urn:li:structuredProperty:io.acryl.testProperty");
+    MetadataChangeProposal mcp =
+        new StructuredPropertiesPatchBuilder()
+            .urn(Urn.createFromString(DATASET_URN))
+            .removePropertyValues(property, null)
+            .addPropertyValue(property, PrimitivePropertyValue.create("testValue"), null)
+            .build();
+    assertPayloadMatches("structuredProperties_replace_without_source", mcp);
+  }
+
+  @Test
   public void testStructuredPropertiesSetNumber() throws Exception {
     MetadataChangeProposal mcp =
         new StructuredPropertiesPatchBuilder()

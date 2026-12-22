@@ -2004,11 +2004,10 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     ) -> bool:
         """Append values to a structured property on an entity, keeping the values it already has.
 
-        A patch's ``add_structured_property`` replaces the property's whole value list. This
-        reads the entity's current values for the property, adds the ones that are missing
-        (exact match, existing order kept) and writes the merged list back as a patch. Only
-        this property is written, so other properties and other aspects of the entity are
-        left alone.
+        This reads the entity's current values for the property and writes the ones that are
+        missing (exact match) as a patch of only this property, so other properties and other
+        aspects of the entity are left alone. Unlike the patch builder's
+        ``add_structured_property``, it also works on servers without per-source values.
 
         The write is conditional on the structured properties being unchanged since the
         read. If another writer changed them in between, the read and merge are retried, so
@@ -2017,12 +2016,11 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         conditional headers on patches apply the write unconditionally, so on those a
         parallel append can still drop values.
 
-        When there is something to append, the merged list is written as a manual edit, the
-        same way an edit in the UI is: the appended values are recorded as set directly, and
-        values another source, such as an automation, assigned stay recorded under that
-        source. When every value is already present nothing is written at all.
-        The server still enforces the property definition, so appending to a single-value
-        property that already has a value fails.
+        The appended values are recorded as set without a source, and the existing ones stay
+        recorded under theirs. If the property was last written by a server without per-source
+        values, the whole merged list is written instead. When every value is already present
+        nothing is written at all. This is for multi-valued properties: only one value of a
+        single-valued one applies.
 
         Args:
             entity_urn: The entity to update. It must already exist.
@@ -2068,26 +2066,27 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if len(merged) == existing_count:
                 return False
 
-            # The set replaces the property's entry whoever wrote it, so the merged list
-            # goes out as a single conditional write.
             patch = HasStructuredPropertiesPatch(entity_urn)
-            # Stamp the entry the way the SDK's Entity.set_structured_property does: keep the
-            # stored `created` (the earliest, when entries are merged), else now; and set
-            # `lastModified` to now. A bare set would write the entry without either.
-            now = _audit_stamp_now()
-            created = min(
-                (entry.created for entry in entries if entry.created),
-                key=lambda stamp: stamp.time,
-                default=now,
-            )
-            patch.set_structured_property_manual(
-                StructuredPropertyValueAssignmentClass(
-                    propertyUrn=property_urn,
-                    values=merged,
-                    created=created,
-                    lastModified=now,
+            if any(entry.allAttributedValues for entry in entries):
+                patch.add_structured_property(property_urn, merged[existing_count:])
+            else:
+                # The server may not store per-source values, so write the merged list, stamped
+                # the way the SDK's Entity.set_structured_property does: keep the stored
+                # `created` (the earliest, when entries are merged), else now.
+                now = _audit_stamp_now()
+                created = min(
+                    (entry.created for entry in entries if entry.created),
+                    key=lambda stamp: stamp.time,
+                    default=now,
                 )
-            )
+                patch.set_structured_property_manual(
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=property_urn,
+                        values=merged,
+                        created=created,
+                        lastModified=now,
+                    )
+                )
             try:
                 for mcp in patch.build():
                     mcp.headers = {"If-Version-Match": version}

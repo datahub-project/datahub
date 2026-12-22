@@ -3,9 +3,11 @@ package com.linkedin.datahub.graphql.resolvers.structuredproperties;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.models.StructuredPropertyUtils.UI_SOURCE_URN;
 
 import com.datahub.authentication.Authentication;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -169,13 +171,20 @@ public class UpsertStructuredPropertiesResolver
                                 .collect(Collectors.toList()));
                     propAssignment.setValues(values);
                     propAssignment.setLastModified(auditStamp);
-                    propAssignment.removeAttribution();
+                    propAssignment.setAttribution(uiAttribution(auditStamp));
                     // As read, so it may already be stale; the server carries the stored one over.
                     propAssignment.removeAllAttributedValues();
                   }
                   return propAssignment;
                 })
             .collect(Collectors.toList()));
+  }
+
+  private static MetadataAttribution uiAttribution(AuditStamp auditStamp) {
+    return new MetadataAttribution()
+        .setSource(UI_SOURCE_URN)
+        .setActor(auditStamp.getActor())
+        .setTime(auditStamp.getTime());
   }
 
   private void addNewProperties(
@@ -197,6 +206,7 @@ public class UpsertStructuredPropertiesResolver
                       .collect(Collectors.toList())));
           valueAssignment.setCreated(auditStamp);
           valueAssignment.setLastModified(auditStamp);
+          valueAssignment.setAttribution(uiAttribution(auditStamp));
           properties.add(valueAssignment);
         });
   }

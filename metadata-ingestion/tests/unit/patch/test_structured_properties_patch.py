@@ -1,5 +1,5 @@
 import json
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -163,24 +163,20 @@ def _payloads(builder: DatasetPatchBuilder) -> list:
         lambda b: b.set_structured_property(
             str(PROP_A), "x", attribution_source=SOURCE
         ),
-        lambda b: b.add_structured_property(str(PROP_A), "x"),
         lambda b: b.set_structured_property_manual(_assignment(str(PROP_A), ["x"])),
         lambda b: b.set_structured_property_manual(
             _assignment(str(PROP_A), ["x"], SOURCE)
         ),
-        lambda b: b.add_structured_property_manual(_assignment(str(PROP_A), ["x"])),
     ],
     ids=[
         "set",
         "set-attributed",
-        "add",
         "set-manual",
         "set-manual-attributed",
-        "add-manual",
     ],
 )
-def test_writes_replace_the_entry_whoever_wrote_it(write: Any) -> None:
-    """A server without per-source values allows one entry per property, so every write is keyed
+def test_sets_replace_the_entry_whoever_wrote_it(write: Any) -> None:
+    """A server without per-source values allows one entry per property, so every set is keyed
     on the property urn alone: there it replaces the existing entry instead of appending a
     second one, which would be rejected together with the rest of the patch."""
     (payload,) = _payloads(write(DatasetPatchBuilder(ENTITY_URN)))
@@ -307,9 +303,7 @@ def test_writes_with_and_without_a_source_go_out_separately_in_call_order() -> N
 def test_adding_and_removing_one_value_of_a_source_go_out_together() -> None:
     (payload,) = _payloads(
         DatasetPatchBuilder(ENTITY_URN)
-        .remove_structured_property(
-            str(PROP_A), attribution_source=SOURCE, value="30/days"
-        )
+        .remove_structured_property_values(str(PROP_A), source=SOURCE, value="30/days")
         .add_structured_property(str(PROP_A), [31, 2.50], attribution_source=SOURCE)
     )
     assert payload["arrayPrimaryKeys"] == {}
@@ -323,8 +317,41 @@ def test_adding_and_removing_one_value_of_a_source_go_out_together() -> None:
     ]
 
 
-def test_removing_one_value_needs_its_source() -> None:
-    with pytest.raises(ValueError, match="attribution_source"):
-        DatasetPatchBuilder(ENTITY_URN).remove_structured_property(
-            str(PROP_A), value="x"
-        )
+@pytest.mark.parametrize("manual", [False, True], ids=["add", "add-manual"])
+def test_add_without_a_source_adds_to_the_values_without_one(manual: bool) -> None:
+    builder = DatasetPatchBuilder(ENTITY_URN)
+    if manual:
+        builder.add_structured_property_manual(_assignment(str(PROP_A), ["a", "b"]))
+    else:
+        builder.add_structured_property(str(PROP_A), ["a", "b"])
+    (payload,) = _payloads(builder)
+    base = f"/properties/{PROP_A}/allAttributedValues/"
+    assert payload["patch"] == [
+        {"op": "add", "path": f"{base}/{value}", "value": {"value": {"string": value}}}
+        for value in ("a", "b")
+    ]
+
+
+def test_each_remove_names_what_it_removes() -> None:
+    def path(remove: Callable[[DatasetPatchBuilder], DatasetPatchBuilder]) -> str:
+        (payload,) = _payloads(remove(DatasetPatchBuilder(ENTITY_URN)))
+        (op,) = payload["patch"]
+        assert op["op"] == "remove"
+        return op["path"]
+
+    prop = str(PROP_A)
+    base = f"/properties/{prop}"
+    assert path(lambda b: b.remove_structured_property(prop)) == base
+    assert (
+        path(lambda b: b.remove_structured_property(prop, attribution_source=SOURCE))
+        == path(lambda b: b.remove_structured_property_values(prop, source=SOURCE))
+        == f"{base}/{SOURCE}"
+    )
+    assert (
+        path(lambda b: b.remove_structured_property_values(prop))
+        == f"{base}/allAttributedValues/"
+    )
+    assert (
+        path(lambda b: b.remove_structured_property_values(prop, value="x"))
+        == f"{base}/allAttributedValues//x"
+    )

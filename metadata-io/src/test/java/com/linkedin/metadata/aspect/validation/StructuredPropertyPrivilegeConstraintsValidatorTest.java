@@ -320,21 +320,32 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
                 any()));
   }
 
-  @Test
-  public void testSourceOnlyPatchAuthorizesTheProperty() {
+  @DataProvider
+  public Object[][] patchesThatKeepTheAppliedValue() {
+    Urn property = UrnUtils.getUrn("urn:li:structuredProperty:p1");
+    return new Object[][] {
+      {
+        new StructuredPropertiesPatchBuilder()
+            .setStringProperty(property, "v2", UrnUtils.getUrn("urn:li:dataHubAction:automation"))
+      },
+      {
+        new StructuredPropertiesPatchBuilder()
+            .setPropertyFromUi(
+                property,
+                new PrimitivePropertyValueArray(PrimitivePropertyValue.create("v1")),
+                AUDIT_STAMP)
+      }
+    };
+  }
+
+  @Test(dataProvider = "patchesThatKeepTheAppliedValue")
+  public void testSourceOnlyPatchAuthorizesTheProperty(StructuredPropertiesPatchBuilder patch) {
     StructuredProperties current = props(Map.of("urn:li:structuredProperty:p1", List.of("v1")));
     stubCurrentAspect(
         TEST_DATASET_URN, STRUCTURED_PROPERTIES_ASPECT_NAME, new Aspect(current.data()));
     Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
 
-    MetadataChangeProposal mcp =
-        new StructuredPropertiesPatchBuilder()
-            .urn(TEST_DATASET_URN)
-            .setStringProperty(
-                UrnUtils.getUrn("urn:li:structuredProperty:p1"),
-                "v2",
-                UrnUtils.getUrn("urn:li:dataHubAction:automation"))
-            .build();
+    MetadataChangeProposal mcp = patch.urn(TEST_DATASET_URN).build();
     BatchItem patchItem = PatchItemImpl.builder().build(mcp, AUDIT_STAMP, TEST_REGISTRY);
 
     authUtilMockedStatic

@@ -65,11 +65,7 @@ public class StructuredPropertiesPatchBuilder
       sourceScopedKeys = new IdentityHashMap<>();
 
   /**
-   * Remove a property from a structured properties aspect. If the property doesn't exist, this is a
-   * no-op.
-   *
-   * @param propertyUrn
-   * @return
+   * Removes the property: every source's values. If the property doesn't exist, this is a no-op.
    */
   public StructuredPropertiesPatchBuilder removeProperty(Urn propertyUrn) {
     pathValues.add(
@@ -79,7 +75,7 @@ public class StructuredPropertiesPatchBuilder
   }
 
   /**
-   * Removes the property only if {@code attributionSource} wrote it.
+   * Removes all the values {@code attributionSource} assigns to the property.
    *
    * <p>This needs a different {@code arrayPrimaryKeys} from the other operations, so {@link
    * #build()} rejects a builder given both; use {@link #buildAll()}, which sends them as separate
@@ -102,31 +98,69 @@ public class StructuredPropertiesPatchBuilder
   }
 
   /**
-   * Adds a value to the ones {@code attributionSource} assigns to the property, and keeps its other
-   * values and those of other sources. On a single-valued property only one value applies; the
-   * others are stored as backups. Needs a server with per-source values.
+   * Adds a value to the ones {@code attributionSource}, or writers without a source when null,
+   * assigned to the property, and keeps every other value. On a single-valued property only one
+   * value applies; a source's others are stored as backups. Needs a server with per-source values.
    */
   public StructuredPropertiesPatchBuilder addPropertyValue(
       @Nonnull Urn propertyUrn,
       @Nonnull PrimitivePropertyValue value,
-      @Nonnull Urn attributionSource) {
+      @Nullable Urn attributionSource) {
     ObjectNode item = instance.objectNode();
     item.set("value", toNode(value));
-    item.set("attribution", attributionNode(attributionSource));
+    if (attributionSource != null) {
+      item.set("attribution", attributionNode(attributionSource));
+    }
     return addValueOp(
         PatchOperationType.ADD, valuePath(propertyUrn, attributionSource, value), item);
   }
 
   /**
-   * Removes one of the values {@code attributionSource} assigns to the property. Needs a server
-   * with per-source values.
+   * Removes one of the values {@code attributionSource}, or writers without a source when null,
+   * assigned to the property. Needs a server with per-source values.
    */
   public StructuredPropertiesPatchBuilder removePropertyValue(
       @Nonnull Urn propertyUrn,
       @Nonnull PrimitivePropertyValue value,
-      @Nonnull Urn attributionSource) {
+      @Nullable Urn attributionSource) {
     return addValueOp(
         PatchOperationType.REMOVE, valuePath(propertyUrn, attributionSource, value), null);
+  }
+
+  /**
+   * Removes the values {@code attributionSource}, or writers without a source when null, assigned
+   * to the property, and keeps every other value. Without a source, needs a server with per-source
+   * values.
+   */
+  public StructuredPropertiesPatchBuilder removePropertyValues(
+      @Nonnull Urn propertyUrn, @Nullable Urn attributionSource) {
+    return attributionSource != null
+        ? removeProperty(propertyUrn, attributionSource)
+        : addValueOp(PatchOperationType.REMOVE, sourcePath(propertyUrn, null), null);
+  }
+
+  /**
+   * Records an edit of the property in the UI. On a multi-valued property only the difference from
+   * the values that apply is recorded: added values as set in the UI, and removed ones leave every
+   * source.
+   */
+  public StructuredPropertiesPatchBuilder setPropertyFromUi(
+      @Nonnull Urn propertyUrn,
+      @Nonnull PrimitivePropertyValueArray values,
+      @Nonnull AuditStamp auditStamp) {
+    ArrayNode valuesNode = instance.arrayNode();
+    values.forEach(value -> valuesNode.add(toNode(value)));
+    ObjectNode stamp =
+        instance
+            .objectNode()
+            .put(TIME_KEY, auditStamp.getTime())
+            .put(ACTOR_KEY, auditStamp.getActor().toString());
+    ObjectNode attribution =
+        stamp.deepCopy().put("source", StructuredPropertyUtils.UI_SOURCE_URN.toString());
+    String entry = BASE_PATH + "/" + encodeValueUrn(propertyUrn) + "/";
+    addValueOp(PatchOperationType.ADD, entry + VALUES_KEY, valuesNode);
+    addValueOp(PatchOperationType.ADD, entry + "attribution", attribution);
+    return addValueOp(PatchOperationType.ADD, entry + LAST_MODIFIED_KEY, stamp);
   }
 
   private StructuredPropertiesPatchBuilder addValueOp(
@@ -138,15 +172,21 @@ public class StructuredPropertiesPatchBuilder
     return this;
   }
 
-  private static String valuePath(Urn propertyUrn, Urn source, PrimitivePropertyValue value) {
-    Object member = value.isString() ? value.getString() : value.getDouble();
+  private static String sourcePath(Urn propertyUrn, @Nullable Urn source) {
     return String.join(
         "/",
         BASE_PATH,
         encodeValueUrn(propertyUrn),
         "allAttributedValues",
-        encodeValueUrn(source),
-        encodeValue(StructuredPropertyUtils.getValueKey(member)));
+        source == null ? "" : encodeValueUrn(source));
+  }
+
+  private static String valuePath(
+      Urn propertyUrn, @Nullable Urn source, PrimitivePropertyValue value) {
+    Object member = value.isString() ? value.getString() : value.getDouble();
+    return sourcePath(propertyUrn, source)
+        + "/"
+        + encodeValue(StructuredPropertyUtils.getValueKey(member));
   }
 
   private static ObjectNode toNode(PrimitivePropertyValue value) {
@@ -166,8 +206,8 @@ public class StructuredPropertiesPatchBuilder
 
   /**
    * Sets the value {@code attributionSource} assigns to the property and keeps the values other
-   * sources assigned. A value set without a source, for example in the UI, takes precedence over it
-   * on a single-valued property; it is then stored as a backup.
+   * sources assigned. A value set in the UI takes precedence over it on a single-valued property;
+   * it is then stored as a backup.
    */
   public StructuredPropertiesPatchBuilder setStringProperty(
       @Nonnull Urn propertyUrn, @Nullable String propertyValue, @Nonnull Urn attributionSource) {

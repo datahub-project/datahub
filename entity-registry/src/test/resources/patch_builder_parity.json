@@ -541,6 +541,25 @@
       }
     ]
   },
+  "structuredProperties_replace_without_source": {
+    "arrayPrimaryKeys": {},
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/allAttributedValues/",
+        "value": {}
+      },
+      {
+        "op": "add",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/allAttributedValues//testValue",
+        "value": {
+          "value": {
+            "string": "testValue"
+          }
+        }
+      }
+    ]
+  },
   "structuredProperties_setNumber": {
     "arrayPrimaryKeys": {
       "properties": [

@@ -5,6 +5,7 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContextForResou
 import static com.linkedin.datahub.graphql.TestUtils.getMockContextDenyingSubResource;
 import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.models.StructuredPropertyUtils.UI_SOURCE_URN;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -178,7 +179,7 @@ public class UpsertStructuredPropertiesResolverTest {
   }
 
   @Test
-  public void testUpdateExistingPropertiesRemovesAttribution() throws Exception {
+  public void testUpdatedPropertiesAreAttributedToTheUi() throws Exception {
     // Create mock properties with attribution set
     StructuredPropertyValueAssignmentArray initialProperties =
         new StructuredPropertyValueAssignmentArray();
@@ -238,7 +239,7 @@ public class UpsertStructuredPropertiesResolverTest {
                 StructuredProperties.class)
             .getProperties()
             .get(0);
-    assertFalse(written.hasAttribution());
+    assertEquals(written.getAttribution().getSource(), UI_SOURCE_URN);
     assertFalse(written.hasAllAttributedValues(), "the list as read may be stale");
 
     // Verify the result has the expected structure

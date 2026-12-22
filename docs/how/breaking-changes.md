@@ -290,31 +290,32 @@ When a request meets a server error, a timeout, a dropped connection or a failed
 
 ### Structured properties keep each source's value ([#22286](https://github.com/datahub-project/datahub/pull/22286))
 
-A structured property on an asset can now hold a value from each source that sets it: a person in the UI, an automation, or an ingestion source. The asset still shows one set of values, but values from other sources are kept instead of being overwritten.
+A structured property on an asset can now hold a value from each source that sets it: the UI, an automation, or an ingestion source. Values from other sources are kept instead of being overwritten.
 
-For example, "Retention" holds one value. A person sets it to "30 days". An automation then sets "90 days". The asset keeps showing "30 days", and "90 days" is stored behind it. If the person removes their value, "90 days" is shown.
+For example, "Retention" holds one value. A person sets it to "30 days" in the UI. Ingestion then sets "90 days". Before, the asset showed "90 days" and the person's value was lost. Now it keeps showing "30 days", and "90 days" is stored behind it.
 
-**Which value is shown:** for a property that holds one value, a value set in the UI or by an SDK write without a source comes first, then values from other sources, then propagated values, the ones that came through the fewest hops first. The most recently written wins a tie. For a property that holds several values, every source's values are shown together.
+**Which value is shown:** for a property that holds one value, a value set in the UI comes first, then values that were not propagated, with or without a source, then propagated values, the ones that came through the fewest hops first. The most recently written wins a tie. For a property that holds several values, every source's values are shown together.
 
 **What changes for you:**
 
-- An automation or ingestion source that writes with an attribution source no longer replaces a value set in the UI. Before, the last write won.
-- A write without a source still replaces the values that are shown. Values another source set stay stored, and one of them is shown again if the shown value is removed.
-- Removing a property, in the UI or with `remove_structured_property(key)`, removes the values that are shown. A value another source set is then shown, if there is one. `remove_structured_property(key, attribution_source=...)` removes only that source's values.
+- **Ingestion and SDK writes no longer replace a value set in the UI** on a property that holds one value. Before, the last write won. To replace it, remove the property first with `remove_structured_property(key)`, or change it in the UI. Values set in the UI before this release are not marked as such, so they can still be replaced until someone edits them again.
+- On a property that holds several values, an edit in the UI or a form answer records only what the person changed. A value they add is recorded as set in the UI, and a value they remove is removed from every source. A source that still has the removed value adds it back when it next writes.
+- **`add_structured_property` and `add_structured_property_manual` now add to the values a property has.** Before, they replaced them. Use `set_structured_property` to replace.
+- `set_structured_property(key, values)` still sets a property that holds several values to exactly those values, whoever set the others. On a property that holds one value, values of other sources stay stored behind it.
+- `remove_structured_property(key)`, and a remove in the UI, still remove the property, including values that are stored but not shown. `remove_structured_property(key, attribution_source=...)` removes one source's values, and the new `remove_structured_property_values(key)` removes only those set without a source. With `value=...` it removes one value.
 - The `attribution_source` argument of the Python `set_structured_property`, and the Java `setStringProperty(urn, value, attributionSource)`, work again: they replace that source's values. `set_structured_property_manual` does the same when the assignment's attribution has a source.
-- `add_structured_property` and `add_structured_property_manual` with an attribution source now add to that source's values instead of replacing them. `remove_structured_property(key, attribution_source=..., value=...)` removes one of them. The Java builder has `addPropertyValue` and `removePropertyValue`. These need GMS from this release.
+- The Java builder has the matching `addPropertyValue`, `removePropertyValue` and `removePropertyValues`.
 - The `structuredProperties` aspect gets a new field, `allAttributedValues`, on each property: one item per value each source set, with who set it, when and why. `values` still holds the values that are shown, so search, lineage and the UI read it as before. The `attribution` field on a property is deprecated: it is set only when the shown values all come from one source.
 - Search on who set a structured property, and when (`structuredPropertyAttributionSources`, `structuredPropertyAttributionActors`, `structuredPropertyAttributionDates`), now reads each value in `allAttributedValues`, including values that are stored but not shown, instead of the deprecated `attribution`. A property stored before this release is found this way only after its next write.
 - `STRUCTURED_PROPERTY` entity change events still fire only when the values that are shown change. A new category, `STRUCTURED_PROPERTY_BY_SOURCE`, fires once for each source whose values change, shown or not. A consumer that handles every category will now receive both. See [Entity Change Event](../actions/events/entity-change-event.md).
 - An immutable property now also rejects a value from a second source once it is set.
-- `attribution_source` on a set from an SDK released before this one is ignored: the write counts as one without a source, so it replaces the value that is shown. Before, GMS did not record that source either, and rejected the patch if the property already had a value. Upgrade the SDK to keep the source.
+- SDKs released before this one keep working, and their `add_structured_property` still replaces. `attribution_source` on a set from one of them is ignored: the write counts as one without a source. Before, GMS did not record that source either, and rejected the patch if the property already had a value. Upgrade the SDK to keep the source.
 - A patch whose attribution has no actor or no time is rejected.
-
 - A patch builder given writes with an attribution source along with other structured property operations sends them as separate requests. In Java, use `buildAll()`; `build()` throws `IllegalStateException` on such a builder.
 
 **Rollback:** a release before this one does not know `allAttributedValues`. If it writes to an asset's structured properties, the values that are stored but not shown, and the record of who set each value, can be lost for that asset. The values that are shown are kept.
 
-**Action:** none required. GMS and SDKs can be upgraded in either order, except for the calls that add or remove one value of a source, which need GMS upgraded first; until GMS is upgraded, a set with `attribution_source` replaces the property's value, whoever set it. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
+**Action:** upgrade GMS before the SDK if you use `add_structured_property`, `add_structured_property_manual` or `remove_structured_property_values`, because they need GMS from this release. If you call `add_structured_property` to replace a value, change it to `set_structured_property`. Other calls work in either order; until GMS is upgraded, a set with `attribution_source` replaces the property's value, whoever set it. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 

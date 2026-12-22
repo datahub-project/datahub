@@ -289,9 +289,9 @@ def main() -> None:
     # --- Structured properties: replace one value of a source ---
     # Both SDKs must name a number the same way in the path.
     builder = DatasetPatchBuilder(DATASET_URN)
-    builder.remove_structured_property(
+    builder.remove_structured_property_values(
         "urn:li:structuredProperty:io.acryl.testProperty",
-        attribution_source=ATTRIBUTION_SOURCE,
+        source=ATTRIBUTION_SOURCE,
         value=2.5,
     )
     builder.add_structured_property_manual(
@@ -302,6 +302,18 @@ def main() -> None:
         )
     )
     result["structuredProperties_replace_one_value"] = extract_patch_payload(
+        builder, "structuredProperties"
+    )
+
+    # --- Structured properties: change only the values without a source ---
+    builder = DatasetPatchBuilder(DATASET_URN)
+    builder.remove_structured_property_values(
+        "urn:li:structuredProperty:io.acryl.testProperty"
+    )
+    builder.add_structured_property(
+        "urn:li:structuredProperty:io.acryl.testProperty", "testValue"
+    )
+    result["structuredProperties_replace_without_source"] = extract_patch_payload(
         builder, "structuredProperties"
     )
 

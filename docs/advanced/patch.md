@@ -116,32 +116,37 @@ To add & remove structured properties for a dataset:
 
 </Tabs>
 
-Each source that writes a property, such as a person in the UI, an automation or an ingestion
-source, keeps its own values. Pass `attribution_source` to `set_structured_property`, or an
-attribution with a `source` to `set_structured_property_manual`, to set the values that source
-assigns; `remove_structured_property(key, attribution_source=...)` removes them. Values set without
-a source take precedence over a source's values on a single-valued property, and a source's values
-that do not apply are stored until the values ahead of them are removed. A multi-valued property
-applies every source's values.
+Each source that writes a property, such as the UI, an automation or an ingestion source, keeps its
+own values. Writes that don't name a source share one set of values.
 
-To change one value of a source and keep its others, use
-`add_structured_property(key, value, attribution_source=...)` and
-`remove_structured_property(key, attribution_source=..., value=...)`. A source can hold several values
-for a single-valued property too; one of them applies at a time.
+| Python patch builder call                                        | What it does                                                                                          |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `set_structured_property(key, ["A", "B"])`                       | The property is exactly A and B, whoever set the other values. See below for a single-valued property |
+| `set_structured_property(key, ["A", "B"], attribution_source=X)` | The values X assigns are exactly A and B. Other sources keep theirs                                   |
+| `add_structured_property(key, ["A", "B"])`                       | Adds A and B, and keeps every other value. Also takes `attribution_source`                            |
+| `remove_structured_property(key)`                                | Removes the property: every source's values                                                           |
+| `remove_structured_property(key, attribution_source=X)`          | Removes the values X assigns                                                                          |
+| `remove_structured_property_values(key)`                         | Removes only the values set without a source                                                          |
+| `remove_structured_property_values(key, source=X, value="A")`    | Removes one value of X. Without `source`, one of the values set without a source                      |
 
-A patch without a source sets the whole value list of a structured property, so
-`add_structured_property` without `attribution_source` replaces the values a property already has. To append values to a
-multi-valued property and keep the existing ones, use `DataHubGraph.add_structured_property_values`:
+A multi-valued property shows every source's values. A single-valued property shows one: a value set
+in the UI first, then the latest one that was not propagated, then a propagated one. The others are
+stored, and one of them shows when the value ahead of it is removed. So setting a single-valued
+property without a source does not replace a value set in the UI.
+
+The calls that add values, or remove values set without a source or one value at a time, need a server
+that stores values by source. `DataHubGraph.add_structured_property_values` appends to a multi-valued
+property on older servers too:
 
 ```python
 {{ inline /metadata-ingestion/examples/library/dataset_append_structured_property_values.py show_path_as_comment }}
 ```
 
-It reads the property's current values and writes the merged list back as a patch of that one property.
+It reads the property's current values and writes the missing ones as a patch of that one property.
 The write only succeeds if the entity's structured properties have not changed since the read; if they
-have, it reads and merges again, so parallel appends keep each other's values.
+have, it reads and tries again, so parallel appends keep each other's values.
 
-Two limits are worth knowing. The read-and-merge is retried at most eight times, after which the call
+Two limits are worth knowing. The append is retried at most eight times, after which the call
 raises `OperationalError` rather than writing. And servers that ignore conditional headers on patches
 apply the write unconditionally, so against those a parallel append can still drop values.
 

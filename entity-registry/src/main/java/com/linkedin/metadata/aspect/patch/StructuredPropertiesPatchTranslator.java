@@ -3,14 +3,16 @@ package com.linkedin.metadata.aspect.patch;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch.PatchOp;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import jakarta.json.Json;
-import java.util.HashSet;
+import jakarta.json.JsonValue;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -22,10 +24,12 @@ import javax.annotation.Nullable;
  * <p>Sent by current SDKs, and by older ones where noted:
  *
  * <ul>
- *   <li>{@code add} or {@code remove /properties/<urn>}, no source (also before v1.6.0): applied as
- *       is, to the whole property.
+ *   <li>{@code add /properties/<urn>}, no source (also before v1.6.0): sets the property to exactly
+ *       these values. They are stored without a source, and {@code StructuredPropertiesSyncMutator}
+ *       drops the other values that applied to a multi-valued property.
  *   <li>{@code add /properties/<urn>}, source in the value's attribution: sets all of that source's
  *       values. An older server replaces the property instead.
+ *   <li>{@code remove /properties/<urn>} (also from older SDKs): removes every source's values.
  *   <li>{@code remove /properties/<urn>/<source>} (also from v1.6.0): removes all of that source's
  *       values.
  * </ul>
@@ -65,45 +69,54 @@ final class StructuredPropertiesPatchTranslator {
     if (patch.isForceGenericPatch() || !CLIENT_KEYS.contains(patch.getArrayPrimaryKeys())) {
       return patch;
     }
-    Set<String> replaced = new HashSet<>();
     return GenericJsonPatch.builder()
         .patch(
             patch.getPatch().stream()
-                .map(op -> translate(op, replaced))
+                .flatMap(StructuredPropertiesPatchTranslator::translate)
                 .collect(Collectors.toList()))
         .build();
   }
 
-  /**
-   * @param replaced the properties that earlier operations without a source set or removed
-   */
-  private static PatchOp translate(PatchOp op, Set<String> replaced) {
+  private static Stream<PatchOp> translate(PatchOp op) {
     Matcher path = CLIENT_PATH.matcher(op.getPath());
     if (!path.matches()) {
-      return op;
+      return Stream.of(op);
     }
     String property = path.group("property");
-    boolean add = "add".equals(op.getOp());
-    String source = add ? attributionSource(op.getValue()) : path.group("source");
-    if (source == null) {
-      replaced.add(property);
-      return op(op, property, op.getValue());
+    String bySource = property + "/allAttributedValues";
+    if ("add".equals(op.getOp()) && op.getValue() instanceof Map<?, ?> assignment) {
+      String source = attributionSource(assignment);
+      PatchOp items =
+          op("add", bySource + "/" + (source == null ? "" : source), attributedValues(assignment));
+      return source == null
+          ? Stream.concat(Stream.of(items), setFields(property, assignment))
+          : Stream.of(items);
     }
-    if (add && replaced.contains(property)) {
-      // Its allAttributedValues are gone, so there is no list to add this source to.
-      return op(op, property, op.getValue());
+    if ("remove".equals(op.getOp())) {
+      // Emptied, not removed, so that a later operation on the property still has a parent.
+      return path.group("source") == null
+          ? Stream.of(op("add", bySource, Map.of()), op("add", property + "/values", List.of()))
+          : Stream.of(op("remove", bySource + "/" + path.group("source"), op.getValue()));
     }
-    return op(
-        op,
-        property + "/allAttributedValues/" + source,
-        add ? attributedValues((Map<?, ?>) op.getValue()) : op.getValue());
+    return Stream.of(op);
   }
 
-  /** The source of the attribution in {@code value}, encoded for a path. */
+  /** Sets the entry's own fields to those of {@code assignment}. */
+  private static Stream<PatchOp> setFields(String property, Map<?, ?> assignment) {
+    // Null clears the stored one, which is of an earlier write.
+    Object lastModified =
+        Objects.requireNonNullElse(assignment.get("lastModified"), JsonValue.NULL);
+    return Stream.concat(
+        Stream.of("values", "created")
+            .filter(field -> assignment.get(field) != null)
+            .map(field -> op("add", property + "/" + field, assignment.get(field))),
+        Stream.of(op("add", property + "/lastModified", lastModified)));
+  }
+
+  /** The source of the attribution in {@code assignment}, encoded for a path. */
   @Nullable
-  private static String attributionSource(@Nullable Object value) {
-    return value instanceof Map<?, ?> assignment
-            && assignment.get("attribution") instanceof Map<?, ?> attribution
+  private static String attributionSource(Map<?, ?> assignment) {
+    return assignment.get("attribution") instanceof Map<?, ?> attribution
             && attribution.get("source") instanceof String source
         ? Json.encodePointer(source)
         : null;
@@ -112,6 +125,7 @@ final class StructuredPropertiesPatchTranslator {
   /** An item for each value in {@code assignment}, keyed as the template keys them. */
   private static Map<String, Object> attributedValues(Map<?, ?> assignment) {
     Map<String, Object> items = new LinkedHashMap<>();
+    Object attribution = assignment.get("attribution");
     if (assignment.get("values") instanceof List<?> values) {
       for (Object value : values) {
         // A value is a union: {"string": ...} or {"double": ...}.
@@ -121,15 +135,17 @@ final class StructuredPropertiesPatchTranslator {
                 : value;
         items.put(
             StructuredPropertyUtils.getValueKey(member),
-            Map.of("value", value, "attribution", assignment.get("attribution")));
+            attribution == null
+                ? Map.of("value", value)
+                : Map.of("value", value, "attribution", attribution));
       }
     }
     return items;
   }
 
-  private static PatchOp op(PatchOp original, String path, @Nullable Object value) {
+  private static PatchOp op(String operation, String path, @Nullable Object value) {
     PatchOp op = new PatchOp();
-    op.setOp(original.getOp());
+    op.setOp(operation);
     op.setPath(path);
     op.setValue(value);
     return op;

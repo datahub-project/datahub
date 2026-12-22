@@ -41,13 +41,16 @@ def _value_key(value: Union[str, float]) -> str:
     return format(Decimal(repr(float(value))).normalize(), "f")
 
 
-def _value_path(property_urn: str, source: str, value: Union[str, float]) -> PatchPath:
+def _source_path(
+    property_urn: str, source: Optional[Union[str, Urn]], *value_key: str
+) -> PatchPath:
+    """The values of one source, or of the writers without one, and optionally one of them."""
     return (
         "properties",
         property_urn,
         "allAttributedValues",
-        source,
-        _value_key(value),
+        str(source) if source is not None else "",
+        *value_key,
     )
 
 
@@ -76,16 +79,21 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
     ) -> Self:
         """Add or update a structured property.
 
-        Without ``attribution_source``, sets the property's values, replacing the values that
-        apply now, including ones set by another source or in the UI.
+        Without ``attribution_source``, a multi-valued property is set to exactly these values,
+        whoever set the others. On a single-valued property, the value is stored next to those of
+        named sources, and precedence decides which one applies.
 
         With ``attribution_source``, sets the values that source assigns. Values other sources
-        assigned are kept. Whether this source's values apply depends on the property: a
-        multi-valued property applies every source's values; a single-valued one applies the
-        values set without a source, for example in the UI, before any source's. A source's
-        values that do not apply are stored and apply once the values ahead of them are removed.
-        Such a write is sent as its own request, in call order with the requests around it.
-        A server without per-source values replaces the property's value instead.
+        assigned are kept.
+
+        A multi-valued property applies every source's values. A single-valued one applies a
+        value set in the UI first, then one that was not propagated, with or without a source,
+        the latest write first, then a propagated one. Values that do not apply are stored and
+        apply once the values ahead of them are removed. To add values and keep the existing
+        ones, use ``add_structured_property``.
+
+        A set with a source is sent as its own request, in call order with the requests around
+        it. A server without per-source values replaces the property's value instead.
 
         Args:
             key: the name of the property (either bare or urn form)
@@ -117,7 +125,6 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         self,
         key: str,
         attribution_source: Optional[Union[str, Urn]] = None,
-        value: Optional[Union[str, float]] = None,
     ) -> Self:
         """Remove a structured property.
 
@@ -125,9 +132,8 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
             key: the name of the property (either bare or urn form)
             attribution_source: When set, removes only the values that source assigned; if they
                 applied, values another source assigned apply instead. When omitted, removes
-                the values that apply now, whoever set them.
-            value: When set, removes only this value of ``attribution_source``, which is then
-                required. This needs a server with per-source values.
+                every value, whoever set it. To remove only the values set without a source, use
+                ``remove_structured_property_values``.
 
         A source-scoped remove is keyed differently from the operations without a source, so
         it is sent as its own request, in call order with the requests around it.
@@ -135,32 +141,61 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         Returns:
             The patch builder instance.
         """
-        if value is not None and attribution_source is None:
-            raise ValueError("Removing one value requires an attribution_source")
         property_urn = make_structured_property_urn(key)
-        if attribution_source is None:
-            self._add_patch(
-                StructuredPropertiesClass.ASPECT_NAME,
-                "remove",
-                path=("properties", property_urn),
-                value={},
-                array_primary_keys=_PROPERTIES_APK,
-            )
-            return self
-        source = str(attribution_source)
+        path: PatchPath = ("properties", property_urn)
+        if attribution_source is not None:
+            path = (*path, str(attribution_source))
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "remove",
-            path=(
-                ("properties", property_urn, source)
-                if value is None
-                else _value_path(property_urn, source, value)
-            ),
+            path=path,
             value={},
             array_primary_keys=(
-                _PROPERTIES_SOURCE_APK if value is None else _SOURCE_VALUES_APK
+                _PROPERTIES_APK
+                if attribution_source is None
+                else _PROPERTIES_SOURCE_APK
             ),
         )
+        return self
+
+    def remove_structured_property_values(
+        self,
+        key: str,
+        source: Optional[Union[str, Urn]] = None,
+        value: Optional[Union[str, float, List[Union[str, float]]]] = None,
+    ) -> Self:
+        """Remove the values one source assigned to a structured property, and keep the others.
+
+        Args:
+            key: the name of the property (either bare or urn form)
+            source: the source whose values to remove. When omitted, removes the values set
+                without a source.
+            value: When set, removes only this value, or these values, of the source.
+
+        Except when it removes all the values of a named source, this needs a server with
+        per-source values.
+
+        Returns:
+            The patch builder instance.
+        """
+        if value is None and source is not None:
+            return self.remove_structured_property(key, attribution_source=source)
+        property_urn = make_structured_property_urn(key)
+        if value is None:
+            paths = [_source_path(property_urn, None)]
+        else:
+            paths = [
+                _source_path(property_urn, source, _value_key(v))
+                for v in (value if isinstance(value, list) else [value])
+            ]
+        for path in paths:
+            self._add_patch(
+                StructuredPropertiesClass.ASPECT_NAME,
+                "remove",
+                path=path,
+                value={},
+                array_primary_keys=_SOURCE_VALUES_APK,
+            )
         return self
 
     def add_structured_property(
@@ -169,15 +204,14 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         value: Union[str, float, List[Union[str, float]]],
         attribution_source: Optional[Union[str, Urn]] = None,
     ) -> Self:
-        """Add a structured property.
+        """Add values to a structured property, and keep the ones it has.
 
-        With ``attribution_source``, adds to the values that source assigns and keeps its other
-        values. On a single-valued property only one value applies; the others are stored as
-        backups. This needs a server with per-source values.
+        The values are recorded under ``attribution_source`` or, without it, as set without a
+        source. On a single-valued property only one value applies: a source's others are stored
+        as backups, and a value without a source replaces the previous one without a source.
 
-        Without ``attribution_source``, equivalent to set_structured_property: it replaces the
-        property's values. To append values while keeping the existing ones, use
-        ``DataHubGraph.add_structured_property_values``.
+        This needs a server with per-source values. To replace the property's values, use
+        ``set_structured_property``.
 
         Args:
             key: the name of the property (either bare or urn form)
@@ -187,10 +221,13 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         Returns:
             The patch builder instance.
         """
-        if attribution_source is None:
-            return self.set_structured_property(key, value)
         return self.add_structured_property_manual(
             _attributed_assignment(key, value, attribution_source)
+            if attribution_source is not None
+            else StructuredPropertyValueAssignmentClass(
+                propertyUrn=make_structured_property_urn(key),
+                values=value if isinstance(value, list) else [value],
+            )
         )
 
     def set_structured_property_manual(
@@ -200,7 +237,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
 
         When ``property.attribution`` has a source, sets the values that source assigns, as
         ``set_structured_property`` does with ``attribution_source``. Otherwise sets the
-        property's values, replacing the values that apply now, whoever set them.
+        property's values, as it does without one.
         """
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
@@ -218,20 +255,18 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
     def add_structured_property_manual(
         self, property: StructuredPropertyValueAssignmentClass
     ) -> Self:
-        """Add a structured property, using a StructuredPropertyValueAssignmentClass object.
+        """Add values to a structured property, using a StructuredPropertyValueAssignmentClass.
 
-        When ``property.attribution`` has a source, adds to the values that source assigns, as
-        ``add_structured_property`` does with ``attribution_source``. Otherwise equivalent to
-        set_structured_property_manual.
+        Adds as ``add_structured_property`` does, under the source of ``property.attribution``
+        if it has one.
         """
         attribution = property.attribution
-        if not attribution or not attribution.source:
-            return self.set_structured_property_manual(property)
+        source = attribution.source if attribution else None
         for value in property.values:
             self._add_patch(
                 StructuredPropertiesClass.ASPECT_NAME,
                 "add",
-                path=_value_path(property.propertyUrn, attribution.source, value),
+                path=_source_path(property.propertyUrn, source, _value_key(value)),
                 value=AttributedPropertyValueClass(
                     value=value, attribution=attribution
                 ),

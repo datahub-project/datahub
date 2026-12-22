@@ -13,7 +13,8 @@ record AttributedPropertyValue {
 
   /**
    * Who assigned the value, when and why. No attribution, or an attribution without a source, means
-   * the value was set directly, for example in the UI.
+   * the writer did not name a source. Values set in the UI have the source
+   * urn:li:dataHubAction:__datahub_ui.
    */
   @Searchable = {
     "/time": {

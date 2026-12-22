@@ -2,6 +2,7 @@ package com.linkedin.metadata.aspect.patch.template;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
@@ -373,7 +374,7 @@ public class StructuredPropertiesTemplateTest {
 
     Assert.assertEquals(entry.getValues().get(0).getString(), "90 days");
     Assert.assertFalse(entry.hasAttribution());
-    Assert.assertFalse(entry.hasAllAttributedValues());
+    Assert.assertEquals(bySource(entry), Map.of("none", List.of("90 days")));
   }
 
   @Test
@@ -394,21 +395,47 @@ public class StructuredPropertiesTemplateTest {
   }
 
   @Test
-  public void testSourceAddAfterAPropertyOperationInOneRequestWins() throws Exception {
-    for (String first :
-        List.of(
-            add("/properties/" + PROP, values("60 days")), remove("/properties/" + PROP + "/"))) {
+  public void testSetsWithAndWithoutASourceInOneRequestAreBothKept() throws Exception {
+    String property = "/properties/" + PROP;
+    String plain = add(property + "/", values("60 days"));
+    String withSource = add(property + "/" + SOURCE, sourced("90 days"));
+    Map<String, List<String>> both = Map.of("none", List.of("60 days"), SOURCE, List.of("90 days"));
+
+    for (JsonPatch patch : List.of(ops(plain, withSource), ops(withSource, plain))) {
       StructuredPropertyValueAssignment entry =
-          TEMPLATE
-              .applyPatch(
-                  legacyEntry("30 days"),
-                  ops(first, add("/properties/" + PROP + "/" + SOURCE, sourced("90 days"))))
-              .getProperties()
-              .get(0);
-      Assert.assertEquals(entry.getValues().get(0).getString(), "90 days");
-      Assert.assertEquals(entry.getAttribution().getSource().toString(), SOURCE);
-      Assert.assertFalse(entry.hasAllAttributedValues());
+          TEMPLATE.applyPatch(legacyEntry("30 days"), patch).getProperties().get(0);
+      Assert.assertEquals(bySource(entry), both);
     }
+
+    StructuredPropertyValueAssignment entry =
+        TEMPLATE
+            .applyPatch(legacyEntry("30 days"), ops(remove(property), withSource))
+            .getProperties()
+            .get(0);
+    Assert.assertEquals(bySource(entry), Map.of(SOURCE, List.of("90 days")));
+  }
+
+  @Test
+  public void testSetWithoutASourceDropsTheStoredLastModified() throws Exception {
+    StructuredProperties stored = legacyEntry("30 days");
+    stored
+        .getProperties()
+        .get(0)
+        .setLastModified(
+            new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:earlier")).setTime(1L));
+
+    StructuredPropertyValueAssignment entry =
+        TEMPLATE
+            .applyPatch(
+                stored,
+                ops(
+                    add("/properties/" + PROP, values("60 days")),
+                    add("/properties/" + PROP, values("45 days"))))
+            .getProperties()
+            .get(0);
+
+    Assert.assertEquals(entry.getValues().get(0).getString(), "45 days");
+    Assert.assertFalse(entry.hasLastModified());
   }
 
   @Test
@@ -430,7 +457,7 @@ public class StructuredPropertiesTemplateTest {
   }
 
   @Test
-  public void testPropertyAddLeavesTheListToTheMutator() throws Exception {
+  public void testPropertyAddSetsOnlyTheValuesWithoutASource() throws Exception {
     StructuredProperties stored =
         TEMPLATE.applyPatch(
             legacyEntry("30 days"),
@@ -440,7 +467,8 @@ public class StructuredPropertiesTemplateTest {
       StructuredPropertyValueAssignment entry =
           TEMPLATE.applyPatch(stored, ops(add(path, values("60 days")))).getProperties().get(0);
       Assert.assertEquals(entry.getValues().get(0).getString(), "60 days", path);
-      Assert.assertFalse(entry.hasAllAttributedValues(), path);
+      Assert.assertEquals(
+          bySource(entry), Map.of("none", List.of("60 days"), SOURCE, List.of("90 days")), path);
     }
   }
 
@@ -511,9 +539,7 @@ public class StructuredPropertiesTemplateTest {
         TEMPLATE.applyPatch(stored, ops(add(path, item("{\"double\":90}")))).getProperties().get(0);
     Assert.assertEquals(readded.getAllAttributedValues().size(), 1);
 
-    StructuredPropertyValueAssignment entry =
-        TEMPLATE.applyPatch(stored, ops(remove(path))).getProperties().get(0);
-    Assert.assertTrue(entry.getAllAttributedValues().isEmpty());
+    Assert.assertTrue(TEMPLATE.applyPatch(stored, ops(remove(path))).getProperties().isEmpty());
   }
 
   private static String item(String value) {
