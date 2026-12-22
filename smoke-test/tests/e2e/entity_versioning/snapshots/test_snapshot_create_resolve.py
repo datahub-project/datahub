@@ -84,7 +84,8 @@ def test_snapshot_copies_aspects_and_stays_inert(
 
     assert sh.aspect_value(copy, "datasetProperties")["description"] == "orders v1"
     assert "status" not in copy
-    assert "deprecation" in copy
+    # The default dataset policy excludes deprecation: it describes HEAD, not its content.
+    assert "deprecation" not in copy
     props = sh.aspect_value(copy, "versionProperties")
     assert props["isLatest"] is True and props["isSnapshot"] is True
 
