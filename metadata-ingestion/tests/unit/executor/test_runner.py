@@ -686,6 +686,7 @@ class TestSetupVenv:
                 config, mock_runner, temp_dir, bundled_venv_path=bundled_path
             )
         message = str(exc_info.value)
+        assert "This executor image does not bundle 'snowflake'" in message
         assert "set the source's CLI version" in message
         assert "INGESTION_DEPENDENCY_RESOLUTION_ENABLED=true" not in message
 

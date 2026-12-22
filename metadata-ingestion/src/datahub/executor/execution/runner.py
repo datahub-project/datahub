@@ -511,19 +511,20 @@ def _missing_bundled_venv_message(
         )
     elif resolution_enabled:
         install_fix = (
-            "set the source's CLI version to a released version (for example "
-            "1.3.0) so the plugin is installed at run time"
+            "set the source's CLI version to match your DataHub server (for "
+            "example 1.3.0) so the plugin is installed at run time"
         )
     else:
         install_fix = (
             "set INGESTION_DEPENDENCY_RESOLUTION_ENABLED=true and set the "
-            "source's CLI version to a released version (for example 1.3.0) so "
-            "the plugin is installed at run time"
+            "source's CLI version to match your DataHub server (for example "
+            "1.3.0) so the plugin is installed at run time"
         )
     return message + (
         f"To fix: run this source on an executor image that bundles '{plugin}' "
         f"(to build one, add '{plugin}' to BUNDLED_VENV_PLUGINS), or, if this "
-        f"executor can install packages, {install_fix}."
+        "executor can install packages (not possible on locked or air-gapped "
+        f"images), {install_fix}."
     )
 
 
