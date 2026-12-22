@@ -1,3 +1,4 @@
+import { InMemoryCache } from '@apollo/client';
 import { MockedProvider } from '@apollo/client/testing';
 import { render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -5,9 +6,9 @@ import React from 'react';
 import EntityContext from '@app/entityV2/shared/EntityContext';
 import AccessManagement from '@app/entityV2/shared/tabs/Dataset/AccessManagement/AccessManagement';
 import CustomThemeProvider from '@src/CustomThemeProvider';
+import possibleTypesResult from '@src/possibleTypes.generated';
 
-import { GetDataProductExternalRolesDocument } from '@graphql/dataProduct.generated';
-import { GetExternalRolesDocument } from '@graphql/dataset.generated';
+import { GetExternalRolesDocument } from '@graphql/entity.generated';
 import { EntityType } from '@types';
 
 const DATASET_URN = 'urn:li:dataset:(urn:li:dataPlatform:databricks,db.schema.table,PROD)';
@@ -15,7 +16,7 @@ const DATA_PRODUCT_URN = 'urn:li:dataProduct:test-data-product';
 
 const renderWithEntity = (urn: string, entityType: EntityType, mocks: any[]) =>
     render(
-        <MockedProvider mocks={mocks}>
+        <MockedProvider mocks={mocks} cache={new InMemoryCache({ possibleTypes: possibleTypesResult.possibleTypes })}>
             <CustomThemeProvider>
                 <EntityContext.Provider
                     value={{
@@ -43,13 +44,15 @@ describe('AccessManagement component', () => {
         const mocks = [
             {
                 request: {
-                    query: GetDataProductExternalRolesDocument,
+                    query: GetExternalRolesDocument,
                     variables: { urn: DATA_PRODUCT_URN },
                 },
                 result: {
                     data: {
-                        dataProduct: {
+                        entity: {
                             __typename: 'DataProduct',
+                            urn: DATA_PRODUCT_URN,
+                            type: EntityType.DataProduct,
                             access: {
                                 __typename: 'Access',
                                 roles: [
@@ -114,8 +117,10 @@ describe('AccessManagement component', () => {
                 },
                 result: {
                     data: {
-                        dataset: {
+                        entity: {
                             __typename: 'Dataset',
+                            urn: DATASET_URN,
+                            type: EntityType.Dataset,
                             access: {
                                 __typename: 'Access',
                                 roles: [

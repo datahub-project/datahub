@@ -1,12 +1,14 @@
 import { handleAccessRoles } from '@app/entityV2/shared/tabs/Dataset/AccessManagement/utils';
 
-import { GetDataProductExternalRolesQuery } from '@graphql/dataProduct.generated';
-import { GetExternalRolesQuery } from '@graphql/dataset.generated';
+import { GetExternalRolesQuery } from '@graphql/entity.generated';
+import { EntityType } from '@types';
 
 describe('handleAccessRoles (EntityV2)', () => {
     it('should properly map external roles using isAssignedToMe field', () => {
         const externalRolesQuery: GetExternalRolesQuery = {
-            dataset: {
+            entity: {
+                urn: 'urn:li:dataset:test',
+                type: EntityType.Dataset,
                 access: {
                     roles: [
                         {
@@ -67,7 +69,9 @@ describe('handleAccessRoles (EntityV2)', () => {
 
     it('should return empty array when no access data is provided', () => {
         const externalRolesQuery: GetExternalRolesQuery = {
-            dataset: {
+            entity: {
+                urn: 'urn:li:dataset:test',
+                type: EntityType.Dataset,
                 access: null,
                 __typename: 'Dataset',
             },
@@ -79,7 +83,9 @@ describe('handleAccessRoles (EntityV2)', () => {
 
     it('should handle roles without isAssignedToMe field gracefully', () => {
         const externalRolesQuery: GetExternalRolesQuery = {
-            dataset: {
+            entity: {
+                urn: 'urn:li:dataset:test',
+                type: EntityType.Dataset,
                 access: {
                     roles: [
                         {
@@ -114,7 +120,9 @@ describe('handleAccessRoles (EntityV2)', () => {
 
     it('should handle roles with missing properties gracefully', () => {
         const externalRolesQuery: GetExternalRolesQuery = {
-            dataset: {
+            entity: {
+                urn: 'urn:li:dataset:test',
+                type: EntityType.Dataset,
                 access: {
                     roles: [
                         {
@@ -148,8 +156,10 @@ describe('handleAccessRoles (EntityV2)', () => {
     });
 
     it('should map data product external roles when data product access is provided', () => {
-        const dataProductRolesQuery: GetDataProductExternalRolesQuery = {
-            dataProduct: {
+        const dataProductRolesQuery: GetExternalRolesQuery = {
+            entity: {
+                urn: 'urn:li:dataProduct:test',
+                type: EntityType.DataProduct,
                 access: {
                     roles: [
                         {
@@ -204,8 +214,10 @@ describe('handleAccessRoles (EntityV2)', () => {
     });
 
     it('should return empty array when data product access is null', () => {
-        const dataProductRolesQuery: GetDataProductExternalRolesQuery = {
-            dataProduct: {
+        const dataProductRolesQuery: GetExternalRolesQuery = {
+            entity: {
+                urn: 'urn:li:dataProduct:test',
+                type: EntityType.DataProduct,
                 access: null,
                 __typename: 'DataProduct',
             },

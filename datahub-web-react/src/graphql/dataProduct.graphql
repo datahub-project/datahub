@@ -170,12 +170,3 @@ query getDataProductEntitiesForLineage($urn: String!, $start: Int!, $count: Int!
         }
     }
 }
-
-query getDataProductExternalRoles($urn: String!) {
-    dataProduct(urn: $urn) {
-        access {
-            ...getRoles
-        }
-        __typename
-    }
-}

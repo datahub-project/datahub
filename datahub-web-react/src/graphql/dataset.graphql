@@ -492,15 +492,6 @@ query getDatasetSchemaStructural($urn: String!, $skipSiblingsSearch: Boolean = f
     }
 }
 
-query getExternalRoles($urn: String!) {
-    dataset(urn: $urn) {
-        access {
-            ...getRoles
-        }
-        __typename
-    }
-}
-
 query getOperations($urn: String!, $limit: Int, $startTime: Long, $endTime: Long, $filters: FilterInput) {
     dataset(urn: $urn) {
         operations(limit: $limit, startTimeMillis: $startTime, endTimeMillis: $endTime, filter: $filters) {
