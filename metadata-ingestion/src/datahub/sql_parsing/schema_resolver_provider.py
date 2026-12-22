@@ -4,6 +4,7 @@ import weakref
 from typing import TYPE_CHECKING, List, Optional, Type
 
 from avro.errors import AvroException
+from requests import HTTPError
 
 from datahub.configuration.common import GraphError
 from datahub.configuration.env_vars import (
@@ -38,8 +39,9 @@ def lookup_version_for(graph: Optional["DataHubGraph"]) -> LookupVersion:
     """The configured version, or v1 while the aliases backfill on `graph` has not succeeded.
 
     Without a graph nothing is searched, so the backfill does not apply. An unreadable
-    marker raises under v2 and runs v1 under shadow. Decided once per graph: a graph kept
-    for a process's lifetime, such as `get_default_graph()`, keeps its first answer."""
+    marker raises under v2 and runs v1 under shadow; a token refused it (403) runs v1.
+    Decided once per graph: a graph kept for a process's lifetime, such as
+    `get_default_graph()`, keeps its first answer."""
     if graph is None:
         return get_configured_lookup_version()
     if graph not in _lookup_versions:
@@ -54,6 +56,19 @@ def _decide_lookup_version(graph: "DataHubGraph") -> LookupVersion:
     try:
         backfilled = dataset_aliases_backfilled(graph)
     except _MARKER_READ_ERRORS as e:
+        # Ingestion needs no system privilege, so a token refused the marker is
+        # treated like an unfinished backfill rather than failing the run.
+        if (
+            isinstance(e, HTTPError)
+            and e.response is not None
+            and e.response.status_code == 403
+        ):
+            logger.warning(
+                "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is set, but this token may not read "
+                "urn:li:dataHubUpgrade:dataset-aliases-v1 (403; reading it needs the "
+                "Manage System Operations privilege). Running SchemaResolver lookup v1."
+            )
+            return "v1"
         if configured_version == "shadow":
             logger.warning(
                 "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2 is shadow, but the dataset aliases "
