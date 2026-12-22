@@ -239,6 +239,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # small entry per topic, alongside the batch of schema fields fetched for
         # every topic before any is emitted.
         self._document_meta: Dict[Tuple[str, str], DocumentSchemaMeta] = {}
+        # Referenced Avro subjects as the registry returned them. Each topic resolves
+        # its references twice (fields, then the stored schema), and shared types
+        # recur across topics, so this keeps it to one registry call per subject
+        # whatever the client caches. One raw schema per referenced subject.
+        self._avro_reference_schemas: Dict[str, Schema] = {}
 
     @classmethod
     def create(
@@ -295,7 +300,10 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
     @staticmethod
     def _compact_schema(schema_str: str) -> str:
         # Eliminate all white-spaces for a compact representation.
-        return json.dumps(json.loads(schema_str), separators=(",", ":"))
+        # Non-ASCII text (docs, defaults) stays as written rather than \uXXXX-escaped.
+        return json.dumps(
+            json.loads(schema_str), separators=(",", ":"), ensure_ascii=False
+        )
 
     def get_schema_str_replace_confluent_ref_avro(self, schema: Schema) -> str:
         """The Avro schema text with its registry references inlined.
@@ -324,7 +332,7 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 logger.warning(
                     f"Not match for external schema type: {{name:{ref.name}, subject:{subject}}} in schema:{schema_str}"
                 )
-        return json.dumps(schema_node, separators=(",", ":"))
+        return json.dumps(schema_node, separators=(",", ":"), ensure_ascii=False)
 
     @staticmethod
     def _avro_reference_lookup(
@@ -404,14 +412,7 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         if subject in state.resolving:
             return name
 
-        if subject not in self.known_schema_registry_subjects:
-            logger.warning(
-                f"{subject} is not present in the list of registered subjects with schema registry!"
-            )
-        reference_schema = self.schema_registry_client.get_latest_version(
-            subject_name=subject,
-        ).schema
-        logger.debug(f"ref for {subject} is {reference_schema.schema_str}")
+        reference_schema = self._get_avro_reference_schema(subject)
         definition: AvroSchemaNode = json.loads(
             self._require_schema_str(reference_schema, "AVRO schema")
         )
@@ -439,7 +440,22 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         finally:
             state.resolving.discard(subject)
 
-    def _stored_schema_str(self, schema: Schema) -> str:
+    def _get_avro_reference_schema(self, subject: str) -> Schema:
+        cached = self._avro_reference_schemas.get(subject)
+        if cached is not None:
+            return cached
+        if subject not in self.known_schema_registry_subjects:
+            logger.warning(
+                f"{subject} is not present in the list of registered subjects with schema registry!"
+            )
+        reference_schema = self.schema_registry_client.get_latest_version(
+            subject_name=subject,
+        ).schema
+        logger.debug(f"ref for {subject} is {reference_schema.schema_str}")
+        self._avro_reference_schemas[subject] = reference_schema
+        return reference_schema
+
+    def _stored_schema_str(self, schema: Schema, topic: str) -> str:
         """The schema text to store as documentSchema/keySchema.
 
         The Kafka source re-parses it for the description, tags and profiling
@@ -447,12 +463,24 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         than naming types that live in other registry subjects. Everything else is
         stored as the registry returned it.
 
-        Resolved again rather than cached from the field parse: the registry client
-        caches the referenced subjects, so this normally costs no extra registry calls.
+        Resolving can fail where reading the registry text cannot. Falling back to
+        that text keeps the topic and its fields; only the schema-level metadata
+        read from the stored schema is lost.
         """
-        if schema.schema_type == "AVRO" and schema.references:
+        raw_schema_str = schema.schema_str or ""
+        if schema.schema_type != "AVRO" or not schema.references:
+            return raw_schema_str
+        try:
             return self.get_schema_str_replace_confluent_ref_avro(schema)
-        return schema.schema_str or ""
+        except Exception as e:
+            self.report.warning(
+                title="Unable to store the Avro schema with its references resolved",
+                message="The schema is stored as the registry returned it, so the topic's "
+                "schema description, tags, owners and terms may be missing.",
+                context=topic,
+                exc=e,
+            )
+            return raw_schema_str
 
     def get_schemas_from_confluent_ref_protobuf(
         self, schema: Schema, schema_seen: Optional[Set[str]] = None
@@ -933,9 +961,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 hash=md5_hash,
                 platform=platform_urn,
                 platformSchema=KafkaSchema(
-                    documentSchema=self._stored_schema_str(schema) if schema else "",
+                    documentSchema=self._stored_schema_str(schema, topic)
+                    if schema
+                    else "",
                     documentSchemaType=schema.schema_type if schema else None,
-                    keySchema=self._stored_schema_str(key_schema)
+                    keySchema=self._stored_schema_str(key_schema, topic)
                     if key_schema
                     else None,
                     keySchemaType=key_schema.schema_type if key_schema else None,
@@ -976,13 +1006,13 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 hash=md5_hash,
                 platform=platform_urn,
                 platformSchema=KafkaSchema(
-                    documentSchema=self._stored_schema_str(value_schema)
+                    documentSchema=self._stored_schema_str(value_schema, topic)
                     if value_schema
                     else "",
                     documentSchemaType=value_schema.schema_type
                     if value_schema
                     else None,
-                    keySchema=self._stored_schema_str(key_schema)
+                    keySchema=self._stored_schema_str(key_schema, topic)
                     if key_schema
                     else None,
                     keySchemaType=key_schema.schema_type if key_schema else None,

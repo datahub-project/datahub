@@ -594,7 +594,7 @@ def test_referenced_avro_schema_is_stored_self_contained(
 
 
 def test_batch_keeps_registry_schema_and_stores_it_self_contained(
-    make_registry: RegistryFactory,
+    make_registry: RegistryFactory, kafka_clients: KafkaClientMocks
 ) -> None:
     payment = _payment_schema([{"name": "total", "type": "io.acryl.common.Amount"}])
     registry = _amount_registry(make_registry, payment)
@@ -614,6 +614,55 @@ def test_batch_keeps_registry_schema_and_stores_it_self_contained(
     assert metadata is not None
     assert isinstance(metadata.platformSchema, KafkaSchemaClass)
     _parsed_record(metadata.platformSchema.documentSchema)
+    # The field parse and the stored schema both resolve the reference; the
+    # registry is asked for the referenced subject once, whatever the client caches.
+    get_latest_version = kafka_clients.registry.return_value.get_latest_version
+    assert [c.kwargs for c in get_latest_version.call_args_list].count(
+        {"subject_name": AMOUNT_SUBJECT}
+    ) == 1
+
+
+def test_stored_schema_falls_back_to_registry_text_when_resolution_fails(
+    make_registry: RegistryFactory,
+) -> None:
+    # The referenced subject is missing from the registry, so resolving fails. The
+    # topic keeps its schema metadata, stored as the registry returned it.
+    payment = _payment_schema([{"name": "total", "type": "io.acryl.common.Amount"}])
+    registry = make_registry({"payments-value": payment})
+
+    metadata = registry.build_schema_metadata_with_key(
+        topic="payments",
+        platform_urn="urn:li:dataPlatform:kafka",
+        value_schema=payment,
+        value_fields=[],
+        key_schema=None,
+        key_fields=[],
+    )
+
+    assert metadata is not None
+    assert isinstance(metadata.platformSchema, KafkaSchemaClass)
+    assert metadata.platformSchema.documentSchema == payment.schema_str
+    assert [w.title for w in registry.report.warnings] == [
+        "Unable to store the Avro schema with its references resolved"
+    ]
+
+
+def test_stored_schema_keeps_non_ascii_text_unescaped(
+    make_registry: RegistryFactory,
+) -> None:
+    doc = "Montant total – €"
+    payment = _payment_schema(
+        [{"name": "total", "type": "io.acryl.common.Amount", "doc": doc}]
+    )
+    registry = _amount_registry(make_registry, payment)
+
+    metadata = registry.get_schema_metadata(
+        "payments", "urn:li:dataPlatform:kafka", is_subject=False
+    )
+
+    assert metadata is not None
+    assert isinstance(metadata.platformSchema, KafkaSchemaClass)
+    assert doc in metadata.platformSchema.documentSchema
 
 
 def test_unmatched_avro_reference_leaves_topic_schemaless(

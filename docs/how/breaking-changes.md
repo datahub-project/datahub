@@ -28,8 +28,9 @@ read schema-level metadata" warning, because the stored schema named types defin
 **Now:** the stored `documentSchema` and `keySchema` have the referenced definitions inlined, so these topics get their
 fields, schema-level metadata and profiling. On the first run after upgrading, each affected topic's schema gets a new
 version even if the registry did not change. URNs and the schema hash are unchanged. The stored schema text is
-compact JSON with non-ASCII characters escaped, and it is larger for schemas with deep reference chains, because each
-referenced definition is included in full.
+compact JSON, and it is larger for schemas with deep reference chains, because each referenced definition is
+included in full. If resolving the references fails, the schema is stored as the registry returned it and the run
+reports a warning.
 
 **Action:** none needed. Expect one new schema version per affected topic, plus new descriptions and, where your
 mappings match the schema's annotations, new tags, owners and terms. To merge the new tags, owners, terms and
