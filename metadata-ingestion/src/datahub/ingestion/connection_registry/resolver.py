@@ -48,10 +48,11 @@ logger = logging.getLogger(__name__)
 _Env = TypeVar("_Env", str, Optional[str])
 
 
-# Claims consumers (Tableau, LookML) never look up: they resolve the database servers
-# their dashboards and views read. Dropped so a registry holding only these does not
-# make a consumer run the queries resolution needs.
-_NOT_DATABASE_SERVERS: FrozenSet[str] = frozenset(
+# Platforms a consumer of database servers only (Tableau, LookML) never looks up. It
+# passes them to for_consumer, so a registry holding only these does not make it run
+# the queries resolution needs. A list to leave out, not to keep: a database platform
+# missing from a list to keep would silently never resolve.
+NOT_DATABASE_SERVERS: FrozenSet[str] = frozenset(
     {"kafka", "glue", "s3", "gcs", "abs", "hdfs"}
 )
 
@@ -211,10 +212,13 @@ class PlatformInstanceResolver:
         config: PlatformInstanceRegistryConsumerConfigMixin,
         report: PlatformInstanceRegistryReport,
         source_report: Optional["SourceReport"] = None,
+        ignore_platforms: AbstractSet[str] = frozenset(),
     ) -> Optional["PlatformInstanceResolver"]:
         """The resolver a consumer looks upstream instances up with, or None when the
-        recipe turns the registry off or no connector has claimed anything, so the
-        consumer can skip the lookups and any query they would need."""
+        recipe turns the registry off or no connector has claimed anything the consumer
+        looks up, so it can skip the lookups and any query they would need.
+
+        ``ignore_platforms`` are platforms the consumer never looks up."""
         if not config.resolve_platform_instances_from_registry:
             return None
         resolver = cls.from_graph(
@@ -223,7 +227,7 @@ class PlatformInstanceResolver:
             registry_overrides_config=config.registry_overrides_config,
             source_report=source_report,
         )
-        resolver._drop_platforms(_NOT_DATABASE_SERVERS)
+        resolver._drop_platforms(ignore_platforms)
         return resolver if resolver.has_claims else None
 
     def _drop_platforms(self, platforms: AbstractSet[str]) -> None:

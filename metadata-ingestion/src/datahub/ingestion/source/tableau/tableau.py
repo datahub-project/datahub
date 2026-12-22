@@ -92,6 +92,7 @@ from datahub.ingestion.connection_registry.config import (
     PlatformInstanceRegistryConsumerConfigMixin,
 )
 from datahub.ingestion.connection_registry.resolver import (
+    NOT_DATABASE_SERVERS,
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
 )
@@ -1223,6 +1224,7 @@ class TableauSource(StatefulIngestionSourceBase, TestableSource):
                 self.config,
                 report=self.report.platform_instance_registry,
                 source_report=self.report,
+                ignore_platforms=NOT_DATABASE_SERVERS,
             )
             self._platform_instance_resolver_loaded = True
         return self._platform_instance_resolver
