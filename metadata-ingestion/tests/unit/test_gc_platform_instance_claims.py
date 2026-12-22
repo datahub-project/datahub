@@ -4,6 +4,7 @@ import requests
 
 from datahub.ingestion.graph.client import (
     PlatformInstanceClaimListing,
+    PlatformInstanceClaimParticipant,
     PlatformInstanceListedClaim,
     PlatformInstanceRunResult,
 )
@@ -16,6 +17,20 @@ from datahub.ingestion.source.gc.platform_instance_claims_cleanup import (
 CLAIM = "urn:li:dataPlatformConnection:(urn:li:dataPlatform:postgres,abc)"
 OLD_SOURCE = "urn:li:dataHubIngestionSource:old-postgres"
 NEW_SOURCE = "urn:li:dataHubIngestionSource:new-postgres"
+
+
+def _participant(
+    pipeline: str, instance: Optional[str], holds: bool
+) -> PlatformInstanceClaimParticipant:
+    return {
+        "pipeline": pipeline,
+        "instance": instance,
+        "env": None,
+        "fingerprints": [],
+        "reportedBy": "urn:li:corpuser:ingestion",
+        "lastReportedAt": 0,
+        "holds": holds,
+    }
 
 
 def _claim(
@@ -32,8 +47,8 @@ def _claim(
         "state": "ACTIVE",
         "origin": "CONNECTOR",
         "resolution": resolution,
-        "claimedBy": claimed_by,
-        "conflicts": [{"pipeline": p, "instance": i} for p, i in conflicts.items()],
+        "participants": [_participant(p, "wrong_name", True) for p in claimed_by]
+        + [_participant(p, i, False) for p, i in conflicts.items()],
         "removed": False,
     }
 
