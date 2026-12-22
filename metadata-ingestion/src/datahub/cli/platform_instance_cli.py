@@ -193,9 +193,12 @@ def _echo_claim(claim: PlatformInstanceListedClaim) -> None:
             fg="yellow",
         )
     elif claim["resolution"] == "WITHDRAWN":
-        click.secho(
-            "  not resolved  no recipe on it sets a platform instance", fg="yellow"
+        reason = (
+            "the connection it is an alias of has no claim that resolves"
+            if claim.get("aliasOf")
+            else "no recipe on it sets a platform instance"
         )
+        click.secho(f"  not resolved  {reason}", fg="yellow")
     click.echo(click.style(f"  {claim['urn']}", dim=True))
 
 

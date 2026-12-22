@@ -82,10 +82,7 @@ public class ConnectionClaimStore {
     if (claim == null || claim.getAliasOf() == null) {
       return claim;
     }
-    ConnectionClaim target = loadStored(claim.getAliasOf());
-    return target != null && !target.isRemoved() && canStandFor(target, claim)
-        ? through(claim, target)
-        : claim.toBuilder().resolution(ClaimResolution.WITHDRAWN).build();
+    return resolve(claim, loadStored(claim.getAliasOf()));
   }
 
   @Nullable
@@ -172,7 +169,7 @@ public class ConnectionClaimStore {
   /**
    * Gives each alias the current instance and env of the claim it names, so an alias follows a
    * renamed instance. An alias whose target is missing, soft-deleted, of another platform or itself
-   * an alias resolves to nothing: it is left out, as an unclaimed connection would be.
+   * an alias resolves to nothing. It is kept, as withdrawn, so an operator can find and remove it.
    */
   @VisibleForTesting
   @Nonnull
@@ -187,20 +184,25 @@ public class ConnectionClaimStore {
         resolved.add(claim);
         continue;
       }
-      ConnectionClaim target = targets.get(claim.getAliasOf());
-      if (target == null || !canStandFor(target, claim)) {
-        log.debug("Alias {} names no live claim of its platform; leaving it out", claim.getUrn());
-        continue;
-      }
-      resolved.add(through(claim, target));
+      resolved.add(resolve(claim, targets.get(claim.getAliasOf())));
     }
     return List.copyOf(resolved);
+  }
+
+  @Nonnull
+  private static ConnectionClaim resolve(
+      @Nonnull ConnectionClaim alias, @Nullable ConnectionClaim target) {
+    return target != null && canStandFor(target, alias)
+        ? through(alias, target)
+        : alias.toBuilder().resolution(ClaimResolution.WITHDRAWN).build();
   }
 
   /** An alias of an alias resolves to nothing, so there is no chain to follow. */
   private static boolean canStandFor(
       @Nonnull ConnectionClaim target, @Nonnull ConnectionClaim alias) {
-    return target.getAliasOf() == null && target.getPlatform().equals(alias.getPlatform());
+    return !target.isRemoved()
+        && target.getAliasOf() == null
+        && target.getPlatform().equals(alias.getPlatform());
   }
 
   /** The alias resolving exactly as its target does: withdrawn, conflicted or disputed with it. */

@@ -10,6 +10,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.AuditStamp;
@@ -366,13 +367,33 @@ public class ConnectionClaimStoreTest {
         ConnectionClaimStore.resolveAliases(
             List.of(server, loadBalancer, readReplica, otherPlatform, dangling, chained));
 
+    List<ConnectionClaim> resolving = resolved.stream().filter(ConnectionClaim::resolves).toList();
     assertEquals(
-        resolved.stream().map(ConnectionClaim::getUrn).toList(),
+        resolving.stream().map(ConnectionClaim::getUrn).toList(),
         List.of(target, connection('2'), connection('3')));
-    for (ConnectionClaim claim : resolved) {
+    for (ConnectionClaim claim : resolving) {
       assertEquals(claim.getInstance(), "prod_b");
       assertEquals(claim.getEnv(), "PROD");
     }
+    // An operator can still find, and remove, an alias that names no claim it can stand for.
+    assertEquals(
+        resolved.stream()
+            .filter(c -> c.getResolution() == ClaimResolution.WITHDRAWN)
+            .map(ConnectionClaim::getUrn)
+            .toList(),
+        List.of(connection('4'), connection('5'), connection('6')));
+  }
+
+  @Test
+  public void testAnAliasOfASoftDeletedClaimResolvesToNothing() {
+    ConnectionClaim removed =
+        claim(connection('1'), "snowflake", "prod_b", null).toBuilder().removed(true).build();
+    ConnectionClaim alias = claim(connection('2'), "snowflake", null, connection('1'));
+
+    ConnectionClaim resolved = ConnectionClaimStore.resolveAliases(List.of(removed, alias)).get(1);
+
+    assertEquals(resolved.getResolution(), ClaimResolution.WITHDRAWN);
+    assertNull(resolved.getInstance());
   }
 
   @Test

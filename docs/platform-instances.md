@@ -242,8 +242,8 @@ the producing and consuming pipelines with the same CLI version to clear it.
 
 When a release changes the key rules, each producer claims its server under the new key on its next
 run. The claim under the old key is released, retired, and stops resolving after the retired-claim
-TTL. No recipe reports a manual claim, so it stays under the old key; make it again after such a
-release.
+TTL. No recipe reports a manual claim or an alias, so they stay under the old key; make them again after
+such a release.
 
 ### When claims disagree, change or go away
 
@@ -424,7 +424,8 @@ datahub platform-instance alias add pg-lb.prod:5432 --to pg.internal:5432 --plat
 An alias points at the server's claim and resolves to that claim's current instance and env, so it
 follows a renamed instance. A server can have any number of aliases, and each address can be an
 alias of one server. An alias cannot replace a claim a recipe or an operator still holds, but it can take
-over a retired one that no recipe is on. It cannot point at another alias. A connector that later claims an alias's address for an instance is rejected and says so
+over a retired one that no recipe is on. It cannot point at another alias. An alias whose server has no claim any more resolves to nothing,
+and `datahub platform-instance list` still shows it. A connector that later claims an alias's address for an instance is rejected and says so
 in its report, and a manual claim of it is refused; remove the alias with
 `datahub platform-instance alias remove <address>` first. A recipe with no instance leaves it alone.
 
