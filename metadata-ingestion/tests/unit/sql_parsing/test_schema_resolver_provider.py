@@ -62,7 +62,9 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
     graph = _graph()
-    rows = [(_urn("db.s.ORDERS"), None)]
+    customers_schema = {"fields": [{"fieldPath": "id", "nativeDataType": "INT"}]}
+    customers = (_urn("db.s.customers"), customers_schema)
+    rows = [(_urn("db.s.ORDERS"), None), customers]
     with (
         patch.object(
             graph,
@@ -77,7 +79,7 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
             graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)
         ) as every_dataset,
         patch.object(
-            graph, "_bulk_fetch_schema_info_by_filter", return_value=iter([])
+            graph, "_bulk_fetch_schema_info_by_filter", return_value=iter([customers])
         ) as with_schema,
     ):
         resolver = SchemaResolverProvider(graph=graph).get(
@@ -90,6 +92,10 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
     # v1 never saw the schemaless ORDERS, so it answers with the miss URN.
     expected = _urn("db.s.ORDERS") if ready else _urn("db.s.orders")
     assert resolver.resolve_table(_table("db.s.Orders")) == (expected, None)
+    assert resolver.resolve_table(_table("db.s.customers")) == (
+        _urn("db.s.customers"),
+        {"id": "INT"},
+    )
 
 
 @pytest.mark.usefixtures("_clear_provider_cache")

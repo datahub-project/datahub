@@ -179,10 +179,7 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn, TagUrn
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing._models import _TableName
-from datahub.sql_parsing.schema_resolver import (
-    SchemaInfo,
-    SchemaResolver,
-)
+from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingDebugInfo,
