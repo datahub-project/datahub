@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from generate_search_quality_pack import (
     TIER_SHARD,
     bootstrap_platform_aspects,
     business_name_oriented_tiers_profile,
+    business_name_oriented_tiers_template,
     cranfield_relevance,
     pack_dir,
     parse_cranfield_queries,
@@ -435,3 +437,20 @@ def test_deep_flood_walk_spans_thirty_pages_with_uneven_tiers() -> None:
     # Some tiers end on a page edge and some inside a page.
     assert 0 in boundaries and any(boundaries)
     assert walks["tier-paging-deep-flood-pages-of-20"]["tiers"] == walk["tiers"]
+
+
+def test_profile_template_patterns_begin_with_the_typed_text() -> None:
+    # A pattern that begins with a wildcard reads every value of its field. Every
+    # pattern here begins with the query as typed, and no clause is a regexp.
+    query = business_name_oriented_tiers_template()["query"]
+    patterns = re.findall(r'"wildcard": \{"[^"]+": \{"value": "([^"]*)"', query)
+    assert patterns
+    assert query.count('"wildcard"') == len(patterns)
+    for pattern in patterns:
+        typed = next(
+            variable
+            for variable in ("{{normalizedKeyword}}",)
+            if pattern.startswith(variable)
+        )
+        assert pattern[len(typed) :] in ("", "*", "*.*"), pattern
+    assert '"regexp"' not in query

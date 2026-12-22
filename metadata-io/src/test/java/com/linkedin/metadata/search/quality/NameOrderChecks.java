@@ -22,8 +22,8 @@ import javax.annotation.Nullable;
  *       matches, then other name matches;
  *   <li>{@code columns-last}: on the first page, no result matched only through its columns is
  *       above a name match;
- *   <li>{@code same-case-first}: among the exact matches on the first page, one written as the
- *       query is written comes first;
+ *   <li>{@code same-case-first}: among the exact matches on the first page, every one written as
+ *       the query is written comes before every one written in another case;
  *   <li>{@code path-first}: for a dotted query, the first result is the asset whose path ends with
  *       the query.
  * </ul>
@@ -119,8 +119,18 @@ final class NameOrderChecks {
   }
 
   private static boolean sameCaseFirst(String query, List<RankedSearchHit> page) {
-    List<RankedSearchHit> exact = page.stream().filter(hit -> kind(hit, query) == 0).toList();
-    return exact.stream().noneMatch(hit -> sameCase(hit, query)) || sameCase(exact.get(0), query);
+    boolean seenOtherCase = false;
+    for (RankedSearchHit hit : page) {
+      if (kind(hit, query) != 0) {
+        continue;
+      }
+      if (!sameCase(hit, query)) {
+        seenOtherCase = true;
+      } else if (seenOtherCase) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static boolean pathFirst(String query, List<RankedSearchHit> page) {
