@@ -14,6 +14,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.VersionedAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesResult;
 import com.linkedin.metadata.models.AspectSpec;
@@ -623,6 +624,16 @@ public interface EntityService<U extends ChangeMCP> {
       Map<String, String> conditions,
       boolean hardDelete,
       boolean preProcessHooks);
+
+  /**
+   * Replays the side effect writes a hard run rollback held back ({@link
+   * RollbackRunResult#getDroppedSideEffects()}) whose target aspect the rollback did not remove.
+   * Call it once, after the last page of the rollback.
+   */
+  default void applyDroppedRollbackSideEffects(
+      @Nonnull OperationContext opContext,
+      @Nonnull String runId,
+      @Nonnull List<MCPItem> droppedSideEffects) {}
 
   List<IngestResult> ingestProposal(
       @Nonnull OperationContext opContext, AspectsBatch aspectsBatch, final boolean async);

@@ -42,6 +42,7 @@ import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.execution.ExecutionRequestResult;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.config.shared.ResultsLimitConfig;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.RollbackResult;
@@ -537,6 +538,52 @@ public class RollbackServiceTest {
 
     // Verify we processed all rollback results
     assertEquals(firstRollbackResults.size() + secondRollbackResults.size(), 3);
+  }
+
+  @Test
+  public void testRollbackIngestion_ReplaysHeldBackSideEffectsOnceAfterTheLastPage()
+      throws AuthenticationException {
+    // A write held back on one page can target a row a later page removes, so the writes of every
+    // page are replayed together, once, after the last page.
+    List<AspectRowSummary> firstPageAspects = createTestAspectRows(true);
+    AspectRowSummary extraForPagination = new AspectRowSummary();
+    extraForPagination.setUrn(TEST_URN_2);
+    extraForPagination.setAspectName("datasetProperties");
+    extraForPagination.setRunId(TEST_RUN_ID);
+    extraForPagination.setKeyAspect(false);
+    firstPageAspects.add(extraForPagination);
+    List<AspectRowSummary> secondPageAspects = createMoreTestAspectRows();
+    whenFirstPage(true).thenReturn(firstPageAspects);
+    whenPageAfter(true, firstPageAspects.get(firstPageAspects.size() - 1))
+        .thenReturn(secondPageAspects);
+    MCPItem heldBackOnFirstPage = mock(MCPItem.class);
+    MCPItem heldBackOnSecondPage = mock(MCPItem.class);
+    when(mockEntityService.rollbackRun(eq(operationContext), anyList(), eq(TEST_RUN_ID), eq(true)))
+        .thenReturn(
+            new RollbackRunResult(
+                firstPageAspects, 0, Collections.emptyList(), List.of(heldBackOnFirstPage)))
+        .thenReturn(
+            new RollbackRunResult(
+                secondPageAspects, 0, Collections.emptyList(), List.of(heldBackOnSecondPage)));
+    DeleteAspectValuesResult timeseriesResult = new DeleteAspectValuesResult();
+    timeseriesResult.setNumDocsDeleted(0L);
+    when(mockTimeseriesAspectService.rollbackTimeseriesAspects(
+            eq(operationContext), eq(TEST_RUN_ID)))
+        .thenReturn(timeseriesResult);
+    when(mockSystemMetadataService.findByUrn(
+            any(OperationContext.class), anyString(), eq(false), eq(0), eq(MAX_SEARCH_RESULTS)))
+        .thenReturn(new ArrayList<>());
+
+    rollbackService.rollbackIngestion(operationContext, TEST_RUN_ID, false, true, null);
+
+    InOrder pagesThenReplay = inOrder(mockEntityService);
+    pagesThenReplay
+        .verify(mockEntityService, times(2))
+        .rollbackRun(any(), any(), eq(TEST_RUN_ID), eq(true));
+    pagesThenReplay
+        .verify(mockEntityService)
+        .applyDroppedRollbackSideEffects(
+            operationContext, TEST_RUN_ID, List.of(heldBackOnFirstPage, heldBackOnSecondPage));
   }
 
   @Test(timeOut = 60_000)
