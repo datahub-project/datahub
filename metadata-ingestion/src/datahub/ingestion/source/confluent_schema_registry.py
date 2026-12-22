@@ -62,6 +62,13 @@ _AVRO_NAMED_KINDS = ("record", "error", "enum", "fixed")
 _AVRO_PRIMITIVES = frozenset(
     ("null", "boolean", "int", "long", "float", "double", "bytes", "string")
 )
+# Each reference level costs several stack frames, so a chain this deep is
+# refused as an error before it can approach Python's recursion limit.
+_MAX_AVRO_REFERENCE_DEPTH = 50
+_STORED_SCHEMA_FALLBACK_MESSAGE = (
+    "The schema is stored as the registry returned it, so the topic's schema "
+    "description, tags, owners and terms may be missing."
+)
 
 
 def _avro_fullname(name: str, namespace: str) -> str:
@@ -246,7 +253,8 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # Referenced Avro subjects as the registry returned them. Each topic resolves
         # its references twice (fields, then the stored schema), and shared types
         # recur across topics, so this keeps it to one registry call per subject
-        # whatever the client caches. One raw schema per referenced subject.
+        # whatever the client caches. One raw schema per referenced subject. Never
+        # invalidated: it lives as long as this instance, which is one ingestion run.
         self._avro_reference_schemas: Dict[str, Schema] = {}
 
     @classmethod
@@ -415,6 +423,10 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             return state.inlined[subject]
         if subject in state.resolving:
             return name
+        if len(state.resolving) >= _MAX_AVRO_REFERENCE_DEPTH:
+            raise ValueError(
+                f"Avro reference chain is deeper than {_MAX_AVRO_REFERENCE_DEPTH} subjects"
+            )
 
         reference_schema = self._get_avro_reference_schema(subject)
         # The walk rewrites nodes in place, so it needs a fresh parse on every call.
@@ -477,27 +489,36 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
 
         Resolving can fail where reading the registry text cannot. Falling back to
         that text keeps the topic and its fields; only the schema-level metadata
-        read from the stored schema is lost.
+        read from the stored schema is lost. Any failure falls back, so this never
+        makes a topic fail that would have ingested before; an unexpected one is
+        reported under its own title, with its traceback logged, as a likely bug.
         """
         raw_schema_str = schema.schema_str or ""
         if schema.schema_type != "AVRO" or not schema.references:
             return raw_schema_str
         try:
             return self.get_schema_str_replace_confluent_ref_avro(schema)
-        except (_AvroReferenceFetchError, ValueError) as e:
-            # ValueError covers unparsable JSON and a schema with no text. Anything
-            # else is a bug in the resolver and is left to fail the topic loudly.
+        except (_AvroReferenceFetchError, ValueError, RecursionError) as e:
+            # ValueError covers unparsable JSON, a schema with no text and a
+            # reference chain over the depth limit.
             logger.debug(
                 f"Falling back to the registry text for {topic}", exc_info=True
             )
             self.report.warning(
                 title="Unable to store the Avro schema with its references resolved",
-                message="The schema is stored as the registry returned it, so the topic's "
-                "schema description, tags, owners and terms may be missing.",
+                message=_STORED_SCHEMA_FALLBACK_MESSAGE,
                 context=topic,
                 exc=e,
             )
-            return raw_schema_str
+        except Exception as e:
+            logger.exception(f"Unexpected error resolving Avro references for {topic}")
+            self.report.warning(
+                title="Unexpected error storing the Avro schema with its references resolved",
+                message=_STORED_SCHEMA_FALLBACK_MESSAGE,
+                context=topic,
+                exc=e,
+            )
+        return raw_schema_str
 
     def get_schemas_from_confluent_ref_protobuf(
         self, schema: Schema, schema_seen: Optional[Set[str]] = None

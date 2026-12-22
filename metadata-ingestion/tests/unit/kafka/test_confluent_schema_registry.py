@@ -13,7 +13,10 @@ from confluent_kafka.schema_registry.schema_registry_client import (
     SchemaReference,
 )
 
-from datahub.ingestion.source.confluent_schema_registry import ConfluentSchemaRegistry
+from datahub.ingestion.source.confluent_schema_registry import (
+    _MAX_AVRO_REFERENCE_DEPTH,
+    ConfluentSchemaRegistry,
+)
 from datahub.ingestion.source.kafka.kafka import KafkaSourceConfig, KafkaSourceReport
 from datahub.metadata.schema_classes import KafkaSchemaClass
 from tests.unit.kafka.conftest import KafkaClientMocks
@@ -651,6 +654,123 @@ def test_stored_schema_falls_back_to_registry_text_when_resolution_fails(
     assert metadata.platformSchema.documentSchema == payment.schema_str
     assert [w.title for w in registry.report.warnings] == [
         "Unable to store the Avro schema with its references resolved"
+    ]
+
+
+def test_namespace_less_reference_takes_the_namespace_where_it_is_first_used(
+    make_registry: RegistryFactory,
+) -> None:
+    # Avro gives an inlined definition with no namespace the enclosing one, so the
+    # type becomes io.acryl.payments.Amount. A later use inside a record in another
+    # namespace must name it in full, or it would resolve to io.acryl.lines.Amount.
+    amount = {
+        "type": "record",
+        "name": "Amount",
+        "fields": [{"name": "units", "type": "long"}],
+    }
+    line = {
+        "type": "record",
+        "name": "Line",
+        "namespace": "io.acryl.lines",
+        "fields": [{"name": "amount", "type": "Amount"}],
+    }
+    payment = _payment_schema(
+        [{"name": "total", "type": "Amount"}, {"name": "line", "type": line}],
+        references=[SchemaReference(name="Amount", subject=AMOUNT_SUBJECT, version=1)],
+    )
+    registry = make_registry(
+        {
+            "payments-value": payment,
+            AMOUNT_SUBJECT: Schema(schema_str=json.dumps(amount), schema_type="AVRO"),
+        }
+    )
+
+    parsed = _parsed_record(registry._stored_schema_str(payment, "payments"))
+
+    total = parsed.fields_dict["total"].type
+    line_record = parsed.fields_dict["line"].type
+    assert isinstance(total, avro.schema.RecordSchema)
+    assert isinstance(line_record, avro.schema.RecordSchema)
+    assert total.fullname == "io.acryl.payments.Amount"
+    assert line_record.fields_dict["amount"].type.fullname == "io.acryl.payments.Amount"
+    assert not registry.report.warnings
+
+
+def _reference_chain(depth: int) -> Dict[str, Schema]:
+    """Subjects level-0 .. level-(depth-1), each a record that uses the next one."""
+    subjects: Dict[str, Schema] = {}
+    for i in range(depth):
+        fields: List[Dict[str, Any]] = [{"name": "units", "type": "long"}]
+        references: List[SchemaReference] = []
+        if i + 1 < depth:
+            fields.append({"name": "next", "type": f"io.acryl.chain.Level{i + 1}"})
+            references.append(
+                SchemaReference(
+                    name=f"io.acryl.chain.Level{i + 1}",
+                    subject=f"level-{i + 1}",
+                    version=1,
+                )
+            )
+        subjects[f"level-{i}"] = Schema(
+            schema_str=json.dumps(
+                {
+                    "type": "record",
+                    "name": f"Level{i}",
+                    "namespace": "io.acryl.chain",
+                    "fields": fields,
+                }
+            ),
+            schema_type="AVRO",
+            references=references,
+        )
+    return subjects
+
+
+@pytest.mark.parametrize(
+    "depth, resolved",
+    [(_MAX_AVRO_REFERENCE_DEPTH, True), (_MAX_AVRO_REFERENCE_DEPTH + 1, False)],
+    ids=["at-limit", "over-limit"],
+)
+def test_reference_chain_deeper_than_the_limit_falls_back(
+    make_registry: RegistryFactory, depth: int, resolved: bool
+) -> None:
+    payment = _payment_schema(
+        [{"name": "first", "type": "io.acryl.chain.Level0"}],
+        references=[
+            SchemaReference(name="io.acryl.chain.Level0", subject="level-0", version=1)
+        ],
+    )
+    registry = make_registry({"payments-value": payment, **_reference_chain(depth)})
+
+    stored = registry._stored_schema_str(payment, "payments")
+
+    if resolved:
+        _parsed_record(stored)
+        assert not registry.report.warnings
+    else:
+        assert stored == payment.schema_str
+        assert [w.title for w in registry.report.warnings] == [
+            "Unable to store the Avro schema with its references resolved"
+        ]
+
+
+def test_unexpected_resolver_error_still_keeps_the_topic(
+    make_registry: RegistryFactory,
+) -> None:
+    # A bug in the resolver must not turn a topic that used to ingest into one that
+    # fails; it is reported under its own title instead.
+    payment = _payment_schema([{"name": "total", "type": "io.acryl.common.Amount"}])
+    registry = _amount_registry(make_registry, payment)
+
+    with patch(
+        "datahub.ingestion.source.confluent_schema_registry._avro_definition_fullname",
+        side_effect=KeyError("name"),
+    ):
+        stored = registry._stored_schema_str(payment, "payments")
+
+    assert stored == payment.schema_str
+    assert [w.title for w in registry.report.warnings] == [
+        "Unexpected error storing the Avro schema with its references resolved"
     ]
 
 
