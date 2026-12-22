@@ -237,16 +237,64 @@ public class ClaimPlannerManualReleaseTest {
     Store store = new Store();
     store.manual("prod_a", "PROD");
     store.runIn("a", "prod_a", "PROD", "server:x");
-    store.runIn("a", "prod_a", "DEV", "server:x");
-    int writes = store.writes;
 
     ClaimPlan plan = store.runIn("b", "prod_a", "DEV", "server:y");
 
     assertNotNull(notice(plan, ClaimNotice.Kind.OUTRANKED));
     assertNotNull(notice(plan, ClaimNotice.Kind.SHARED_INSTANCE));
-    assertEquals(store.writes, writes);
     assertEquals(ClaimPlanner.envOf(store.claim()), "PROD");
-    assertFalse(holders(store.claim()).contains("b"));
+    assertEquals(holders(store.claim()), List.of("a", "b"));
+  }
+
+  @Test
+  public void testAManualClaimListsEveryRecipeThatReachesItsServer() {
+    Store store = new Store();
+    store.manual("prod_a", "PROD");
+
+    assertNotNull(notice(store.run("other", "prod_b"), ClaimNotice.Kind.REJECTED));
+    assertEquals(store.run("adhoc", null).notices(), List.of());
+
+    assertEquals(disagreeing(store.claim()), List.of("adhoc=null", "other=prod_b"));
+    assertEquals(ClaimResolution.of(store.claim()), ClaimResolution.RESOLVES);
+    assertEquals(name(store.claim().getInstance()), "prod_a");
+    assertTrue(store.run("other", "prod_b").unchanged());
+  }
+
+  @Test
+  public void testUnclaimingNoInstanceDoesNotLetARecipeWinADispute() {
+    Store store = new Store();
+    store.manual(null, null);
+    store.run("sf-prod", null);
+    store.run("other", "prod_b");
+
+    store.unclaim();
+
+    assertEquals(store.claim().getState(), DataPlatformConnectionClaimState.WITHDRAWN);
+
+    store.run("sf-prod", "prod_a");
+
+    // Neither recipe's instance ever resolved, so neither wins.
+    assertEquals(ClaimResolution.of(store.claim()), ClaimResolution.CONFLICTED);
+  }
+
+  @Test
+  public void testUnclaimGoesByWhatEachRecipeLastReportedWhilePinned() {
+    Store store = new Store();
+    store.run("sf-prod", "prod_x");
+    store.manual("prod_a", "PROD");
+
+    store.runIn("sf-prod", "prod_a", "DEV");
+    store.unclaim();
+
+    assertEquals(name(store.claim().getInstance()), "prod_a");
+    assertEquals(ClaimPlanner.envOf(store.claim()), "DEV");
+
+    store.manual("prod_a", null);
+    store.run("sf-prod", "prod_y");
+    store.unclaim();
+
+    assertEquals(name(store.claim().getInstance()), "prod_y");
+    assertEquals(holders(store.claim()), List.of("sf-prod"));
   }
 
   @Test
@@ -296,8 +344,8 @@ public class ClaimPlannerManualReleaseTest {
     pinned.manual("prod_a", "DEV");
 
     assertEquals(plan(pinned, "prod_b"), ClaimTransition.REJECTED);
-    assertEquals(plan(pinned, "prod_a"), ClaimTransition.OUTRANKED);
-    assertEquals(plan(pinned, null), ClaimTransition.DROP_OUT);
+    assertEquals(plan(pinned, "prod_a"), ClaimTransition.JOIN);
+    assertEquals(plan(pinned, null), ClaimTransition.CONFLICT);
   }
 
   @Test

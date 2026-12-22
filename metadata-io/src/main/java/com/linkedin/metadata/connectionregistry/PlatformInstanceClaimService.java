@@ -31,7 +31,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -67,8 +66,24 @@ public class PlatformInstanceClaimService {
   private record Written(
       @Nonnull ClaimPlan plan, boolean written, @Nullable DataPlatformConnectionInfo claim) {}
 
-  /** The caller may not write the claim as it now stands. */
-  private static final class NotAllowed extends Exception {}
+  /** The caller may not write the claim as it now stands; the message says why when known. */
+  private static final class NotAllowed extends Exception {
+    NotAllowed(@Nullable String reason) {
+      super(reason);
+    }
+  }
+
+  /** Whether the caller may write the claim as one attempt read it. */
+  @FunctionalInterface
+  private interface Permission {
+    void check(@Nullable DataPlatformConnectionInfo existing) throws NotAllowed;
+  }
+
+  private static void require(boolean allowed) throws NotAllowed {
+    if (!allowed) {
+      throw new NotAllowed(null);
+    }
+  }
 
   /** A planned write GMS did not store; the plan's warnings still belong in the outcome. */
   private static final class WriteFailed extends Exception {
@@ -100,15 +115,9 @@ public class PlatformInstanceClaimService {
       List<ClaimRelease> released,
       List<ClaimRelease> retired,
       List<ClaimRelease> failed,
-      List<ClaimRelease> unauthorized,
-      Map<Urn, Urn> leftClaims) {
+      List<ClaimRelease> unauthorized) {
     Releases() {
-      this(
-          new ArrayList<>(),
-          new ArrayList<>(),
-          new ArrayList<>(),
-          new ArrayList<>(),
-          new LinkedHashMap<>());
+      this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
     }
   }
 
@@ -198,7 +207,7 @@ public class PlatformInstanceClaimService {
     boolean everyClaimWritten = true;
     for (ClaimIntent claim : unique.values()) {
       ClaimOutcome outcome =
-          claimOne(caller, authorizer, pipeline, claim, clientNormalizerVersion, releases, reads);
+          claimOne(caller, authorizer, pipeline, claim, clientNormalizerVersion, reads);
       outcomes.add(outcome);
       // A claim the run could not record leaves its claim set unknown: one it still presents
       // could look abandoned. A soft-deleted connection is not among them: the run presented it,
@@ -220,12 +229,6 @@ public class PlatformInstanceClaimService {
               : unique.isEmpty()
                   ? null
                   : unique.values().stream().map(ClaimIntent::platform).collect(Collectors.toSet());
-      Prefetched released = prefetch(releases.leftClaims().keySet());
-      releases
-          .leftClaims()
-          .forEach(
-              (urn, platform) ->
-                  release(caller, authorizer, urn, pipeline, Set.of(platform), releases, released));
       releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
     }
     count(outcomes, releases);
@@ -260,7 +263,7 @@ public class PlatformInstanceClaimService {
           Prefetched reads = new Prefetched();
           if (!authorizer.mayManage(caller)
               || !authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
-            throw new NotAllowed();
+            throw new NotAllowed(null);
           }
           if (reads.isRemoved(urn)) {
             return ClaimChange.refused(intent.namespace(), ClaimStatus.DELETED, null);
@@ -272,7 +275,7 @@ public class PlatformInstanceClaimService {
                   caller,
                   reads,
                   urn,
-                  existing -> authorizer.mayUpdate(caller, urn, existing != null),
+                  existing -> require(authorizer.mayUpdate(caller, urn, existing != null)),
                   existing -> ClaimPlanner.planManualClaim(intent, existing)));
         });
   }
@@ -294,17 +297,13 @@ public class PlatformInstanceClaimService {
         "unclaim",
         () -> {
           if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
-            throw new NotAllowed();
+            throw new NotAllowed(null);
           }
           return change(
               connection.getId(),
               connection,
               write(
-                  caller,
-                  new Prefetched(),
-                  connection,
-                  existing -> true,
-                  ClaimPlanner::planUnclaim));
+                  caller, new Prefetched(), connection, existing -> {}, ClaimPlanner::planUnclaim));
         });
   }
 
@@ -323,7 +322,6 @@ public class PlatformInstanceClaimService {
       @Nonnull String pipeline,
       @Nonnull ClaimIntent claim,
       @Nullable Integer clientNormalizerVersion,
-      @Nonnull Releases releases,
       @Nonnull Prefetched reads) {
     Urn urn = claim.connectionUrn();
     if (!isKeyed(claim)) {
@@ -341,7 +339,7 @@ public class PlatformInstanceClaimService {
               // Authorized first: telling a caller who may not update it that the connection is
               // soft-deleted would reveal that it exists.
               if (!authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
-                throw new NotAllowed();
+                throw new NotAllowed(null);
               }
               // A soft-deleted claim drops out of the registry, but writing the claim does not
               // touch
@@ -355,15 +353,11 @@ public class PlatformInstanceClaimService {
                       caller,
                       reads,
                       urn,
-                      existing ->
-                          authorizer.mayUpdate(caller, urn, existing != null)
-                              && mayActFor(caller, authorizer, existing, pipeline),
+                      existing -> {
+                        require(authorizer.mayUpdate(caller, urn, existing != null));
+                        requireMayActFor(caller, authorizer, existing, pipeline);
+                      },
                       existing -> ClaimPlanner.planConnectorClaim(claim, existing, reporter));
-              if (written.plan().releaseAfter()) {
-                // Released with the run's other releases, so a run that releases nothing leaves the
-                // recipe on the claim too.
-                releases.leftClaims().put(urn, claim.platform());
-              }
               return change(claim.namespace(), urn, written);
             })
         .outcome();
@@ -419,7 +413,11 @@ public class PlatformInstanceClaimService {
     try {
       change = write.run();
     } catch (NotAllowed e) {
-      return ClaimChange.refused(namespace, ClaimStatus.UNAUTHORIZED, null);
+      // The reason says a pipeline is on the claim, which only a reader may know.
+      return ClaimChange.refused(
+          namespace,
+          ClaimStatus.UNAUTHORIZED,
+          authorizer.mayRead(caller, urn) ? e.getMessage() : null);
     } catch (WriteFailed e) {
       log.warn("Failed to {} {}", action, namespace, e);
       change = new ClaimChange(ClaimOutcome.failed(namespace, e.plan, e.reason()), null);
@@ -489,7 +487,7 @@ public class PlatformInstanceClaimService {
               caller,
               reads,
               urn,
-              existing -> mayActFor(caller, authorizer, existing, pipeline),
+              existing -> requireMayActFor(caller, authorizer, existing, pipeline),
               existing -> ClaimPlanner.planRelease(existing, pipeline, platforms));
       if (!written.written()) {
         return;
@@ -503,7 +501,7 @@ public class PlatformInstanceClaimService {
       // Refused because another actor reported the participant; the caller may still be unable
       // to read the connection, and naming it would reveal it.
       if (authorizer.mayRead(caller, urn)) {
-        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
+        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, e.getMessage()));
       }
     } catch (Exception e) {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
@@ -513,23 +511,21 @@ public class PlatformInstanceClaimService {
 
   /**
    * Reads the claim, writes what {@code decide} plans for it with {@code If-Version-Match}, and
-   * decides again when another writer got in between. {@code mayWrite} is checked against what each
-   * attempt read: a caller allowed only to create may not act on a claim made in between.
+   * decides again when another writer got in between. {@code permission} is checked against what
+   * each attempt read: a caller allowed only to create may not act on a claim made in between.
    */
   @Nonnull
   private Written write(
       @Nonnull OperationContext caller,
       @Nonnull Prefetched reads,
       @Nonnull Urn urn,
-      @Nonnull Predicate<DataPlatformConnectionInfo> mayWrite,
+      @Nonnull Permission permission,
       @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
       throws Exception {
     for (int attempt = 1; ; attempt++) {
       EnvelopedAspect envelope = attempt == 1 ? reads.take(urn) : readEnvelope(urn);
       DataPlatformConnectionInfo existing = claimOf(envelope);
-      if (!mayWrite.test(existing)) {
-        throw new NotAllowed();
-      }
+      permission.check(existing);
       ClaimPlan plan = decide.apply(existing);
       if (plan.write() == null) {
         return new Written(plan, false, existing);
@@ -591,26 +587,31 @@ public class PlatformInstanceClaimService {
   }
 
   /**
-   * Whether {@code caller} may change what {@code pipeline} reported on {@code existing}. A
+   * Refuses {@code caller} who may not change what {@code pipeline} reported on {@code existing}. A
    * pipeline name is chosen by whoever runs the recipe, so another actor reusing it could otherwise
    * move or release that recipe's claims; doing so needs the privilege to manage claims.
    */
-  private static boolean mayActFor(
+  private static void requireMayActFor(
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nullable DataPlatformConnectionInfo existing,
-      @Nonnull String pipeline) {
+      @Nonnull String pipeline)
+      throws NotAllowed {
     if (existing == null || !existing.hasParticipants()) {
-      return true;
+      return;
     }
     Urn actor = caller.getAuditStamp().getActor();
     for (DataPlatformConnectionParticipant participant : existing.getParticipants()) {
       if (pipeline.equals(participant.getPipeline())
-          && !participant.getReportedBy().equals(actor)) {
-        return authorizer.mayManage(caller);
+          && !participant.getReportedBy().equals(actor)
+          && !authorizer.mayManage(caller)) {
+        throw new NotAllowed(
+            "another user or token last reported pipeline "
+                + pipeline
+                + "; reporting it with this one needs Manage Metadata Ingestion once, or a release"
+                + " of the pipeline first");
       }
     }
-    return true;
   }
 
   @Nullable

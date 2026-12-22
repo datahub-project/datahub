@@ -132,17 +132,21 @@ public final class ClaimPlanner {
       // instance; one that never resolved stays off until the recipes agree.
       return plan(ClaimTransition.CONFLICT, existing, listedAs(existing, intent, reporter));
     }
-    // This pipeline no longer presents the stored instance, so it stops holding it: when the
-    // recipes sharing a server all change instance, the last one still listed is the only
-    // claimant and moves the claim.
-    return ClaimPlan.rejected(
-        String.format(
-            "%s: already claimed for %s (%s); this recipe claims %s",
-            intent.namespace(),
-            describe(instanceOf(existing)),
-            existing.getOrigin(),
-            describe(intent.instance())),
-        ClaimParticipants.claimants(existing).contains(reporter.pipeline()));
+    // What the operator stated stands. The recipe is listed with what it uses, so an operator sees
+    // who disagrees, and removing the manual claim goes by what each recipe last reported.
+    return plan(
+        ClaimTransition.REJECTED,
+        existing,
+        listedAs(existing, intent, reporter),
+        List.of(
+            new ClaimNotice(
+                ClaimNotice.Kind.REJECTED,
+                String.format(
+                    "%s: already claimed for %s (%s); this recipe claims %s",
+                    intent.namespace(),
+                    describe(instanceOf(existing)),
+                    existing.getOrigin(),
+                    describe(intent.instance())))));
   }
 
   /** This pipeline joins the claim on its instance, or moves a claim it alone holds. */
@@ -172,10 +176,6 @@ public final class ClaimPlanner {
                     describe(instanceOf(existing)),
                     describeEnv(env),
                     describeEnv(intent.env()))));
-        if (env != null) {
-          // Joining it would list this recipe against an env the operator stated.
-          return plan(ClaimTransition.OUTRANKED, existing, null, notices);
-        }
       }
     } else if (!Objects.equals(envOf(desired), intent.env())) {
       notices.add(
@@ -231,7 +231,8 @@ public final class ClaimPlanner {
    * changes, so the recipes' claim, those that disagree and the server each read are kept, and
    * {@code established} is settled as for any write. When no recipe holds it but those on it all
    * use one other instance, the claim becomes theirs. Otherwise there is nobody to hand it to, and
-   * a manual claim would block every recipe, so it is withdrawn.
+   * a manual claim would block every recipe, so it is withdrawn. So is one that says no instance:
+   * recipes without an instance only ever hold a withdrawn claim.
    */
   @Nonnull
   public static ClaimPlan planUnclaim(@Nullable DataPlatformConnectionInfo existing) {
@@ -246,7 +247,7 @@ public final class ClaimPlanner {
               existing.getConnectionNamespace(),
               holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
     }
-    if (ClaimParticipants.claimants(existing).isEmpty()) {
+    if (!existing.hasInstance() || ClaimParticipants.claimants(existing).isEmpty()) {
       Urn theirs = ClaimParticipants.sharedInstance(existing);
       if (theirs != null) {
         DataPlatformConnectionInfo handedOver = copy(existing);
@@ -322,30 +323,25 @@ public final class ClaimPlanner {
   }
 
   private static ClaimPlan rejected(@Nonnull String reason) {
-    return ClaimPlan.rejected(reason, false);
+    return ClaimPlan.rejected(reason);
   }
 
   /**
-   * For an address this run reaches without a platform instance. A claim this pipeline alone
-   * presents is withdrawn: consumers stop resolving the old instance, and any recipe may claim the
-   * address. On a connector claim other recipes make, the pipeline is listed as disagreeing, since
-   * no instance is a choice too; the claim keeps resolving only if it is established. From a manual
-   * claim the pipeline only drops out. Nothing is created.
+   * For an address this run reaches without a platform instance. No instance is a choice too, so
+   * the pipeline is always listed. On an address nobody claimed, that makes a withdrawn claim: it
+   * resolves like no claim, and a recipe that later claims an instance meets the disagreement
+   * instead of moving lineage that works without one. A claim no other pipeline holds is withdrawn:
+   * consumers stop resolving the old instance, and any recipe may claim the address. On a claim
+   * others hold, or a manual one, the pipeline is listed as disagreeing; a connector claim then
+   * keeps resolving only if it is established.
    */
   @Nonnull
   private static ClaimPlan planWithoutInstance(
       @Nonnull ClaimIntent intent,
       @Nullable DataPlatformConnectionInfo existing,
       @Nonnull ClaimReporter reporter) {
-    if (existing == null) {
-      return ClaimPlan.of(ClaimTransition.NOTHING);
-    }
-    if (existing.hasInstance() && isManual(existing)) {
-      return ClaimPlan.droppingOut(
-          ClaimParticipants.claimants(existing).contains(reporter.pipeline()));
-    }
-    boolean withdrawing = existing.hasInstance();
-    if (withdrawing && !isOnlyClaimant(existing, reporter.pipeline())) {
+    boolean withdrawing = existing != null && existing.hasInstance();
+    if (withdrawing && (isManual(existing) || isHeldByOthers(existing, reporter.pipeline()))) {
       return plan(ClaimTransition.CONFLICT, existing, listedAs(existing, intent, reporter));
     }
     // Every pipeline that uses no instance is listed on the claim that says so, so a recipe that
@@ -357,7 +353,9 @@ public final class ClaimPlanner {
             withParticipant(existing, intent, reporter),
             CONNECTOR,
             null,
-            withdrawing ? DataPlatformConnectionClaimState.WITHDRAWN : existing.getState());
+            existing == null || withdrawing
+                ? DataPlatformConnectionClaimState.WITHDRAWN
+                : existing.getState());
     return plan(withdrawing ? ClaimTransition.WITHDRAW : ClaimTransition.AGREE, existing, desired);
   }
 
@@ -389,7 +387,7 @@ public final class ClaimPlanner {
           new ClaimNotice(
               ClaimNotice.Kind.CONFLICTED, kept.getConnectionNamespace() + ": " + dispute));
     }
-    return new ClaimPlan(transition, write, desired != null && write == null, all, false);
+    return new ClaimPlan(transition, write, desired != null && write == null, all);
   }
 
   /**
@@ -531,6 +529,12 @@ public final class ClaimPlanner {
   private static boolean isOnlyClaimant(
       @Nonnull DataPlatformConnectionInfo existing, @Nonnull String pipeline) {
     return Set.copyOf(ClaimParticipants.claimants(existing)).equals(Set.of(pipeline));
+  }
+
+  /** Whether a pipeline other than this one holds the stored claim. */
+  private static boolean isHeldByOthers(
+      @Nonnull DataPlatformConnectionInfo existing, @Nonnull String pipeline) {
+    return ClaimParticipants.claimants(existing).stream().anyMatch(p -> !p.equals(pipeline));
   }
 
   private static String describe(@Nullable Urn instance) {

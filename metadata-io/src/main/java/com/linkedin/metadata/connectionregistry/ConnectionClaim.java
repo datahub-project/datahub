@@ -5,8 +5,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.Objects;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Builder;
@@ -25,9 +24,6 @@ public class ConnectionClaim {
   /** CONNECTOR or MANUAL. */
   @Builder.Default String origin = "CONNECTOR";
 
-  /** Fingerprints of the server the recipes holding the claim read. */
-  @Builder.Default List<String> server = List.of();
-
   /** Soft-deleted; only set on claims read for an operator's listing. */
   @Builder.Default boolean removed = false;
 
@@ -42,23 +38,14 @@ public class ConnectionClaim {
    */
   String state;
 
-  /** Pipelines that hold the claim: they presented its instance on their last run. */
-  List<String> claimedBy;
-
-  /** Pipelines that reach this connection with another platform instance, or with none. */
-  @Builder.Default List<String> conflictingPipelines = List.of();
-
-  /** The same pipelines, each with the instance it uses (null for none). */
-  @Builder.Default List<Conflict> conflicts = List.of();
+  /** Every pipeline that reaches this connection, with what its last run reported. */
+  @Builder.Default List<Participant> participants = List.of();
 
   /** What consumers do with this claim; every reader goes by it. */
   @Builder.Default ClaimResolution resolution = ClaimResolution.RESOLVES;
 
   /** Who disagrees and what that does to resolving, or null when no recipe disagrees. */
   @Nullable String dispute;
-
-  /** The day (epoch millis) each pipeline on the claim last reported it. */
-  @Builder.Default Map<String, Long> lastReported = Map.of();
 
   /** The key rules version the claim was built with. */
   int normalizerVersion;
@@ -83,58 +70,71 @@ public class ConnectionClaim {
     return List.of(urn);
   }
 
-  /** Whether the pipeline is listed on this claim, as a claimant or as a conflict. */
+  /** Whether the pipeline is on this claim, holding it or not. */
   public boolean isListing(@Nonnull String pipeline) {
-    return claimedBy.contains(pipeline) || conflictingPipelines.contains(pipeline);
+    return participants.stream().anyMatch(p -> p.getPipeline().equals(pipeline));
   }
 
   /** The stored claim {@code info} of {@code connectionUrn}. */
   @Nonnull
   public static ConnectionClaim of(
       @Nonnull Urn connectionUrn, @Nonnull DataPlatformConnectionInfo info) {
-    String instance = null;
-    if (info.hasInstance()) {
-      // urn:li:dataPlatformInstance:(urn:li:dataPlatform:<platform>,<instance id>)
-      instance = info.getInstance().getEntityKey().get(1);
-    }
-    List<DataPlatformConnectionParticipant> conflicts = ClaimParticipants.disagreeing(info);
     return ConnectionClaim.builder()
         .urn(connectionUrn)
         .platform(info.getPlatform().getId())
         .namespace(info.getConnectionNamespace())
         .origin(info.getOrigin().name())
-        .server(ClaimParticipants.identity(info).stream().sorted().toList())
-        .instance(instance)
+        .instance(instanceId(info.getInstance()))
         .env(FabricTypeNames.get(info, "env"))
         .state(info.getState().name())
-        .claimedBy(ClaimParticipants.claimants(info))
-        .conflictingPipelines(
-            conflicts.stream().map(DataPlatformConnectionParticipant::getPipeline).toList())
-        .conflicts(
-            conflicts.stream()
-                .map(
-                    c ->
-                        new Conflict(
-                            c.getPipeline(),
-                            c.hasInstance() ? c.getInstance().getEntityKey().get(1) : null))
-                .toList())
-        .lastReported(
+        .participants(
             info.getParticipants().stream()
-                .collect(
-                    Collectors.toMap(
-                        DataPlatformConnectionParticipant::getPipeline,
-                        DataPlatformConnectionParticipant::getLastReportedAt,
-                        Math::max)))
+                .map(p -> Participant.of(p, Objects.equals(p.getInstance(), info.getInstance())))
+                .toList())
         .resolution(ClaimResolution.of(info))
         .dispute(ClaimParticipants.describeDispute(info))
         .normalizerVersion(info.getNormalizerVersion())
         .build();
   }
 
-  /** A pipeline that reaches a connection with another platform instance (null for none). */
+  /** The instance id of a platform instance URN, as a recipe sets it; null for none. */
+  @Nullable
+  private static String instanceId(@Nullable Urn instance) {
+    // urn:li:dataPlatformInstance:(urn:li:dataPlatform:<platform>,<instance id>)
+    return instance == null ? null : instance.getEntityKey().get(1);
+  }
+
+  /** One pipeline on a claim, with what its last run reported. */
   @Value
-  public static class Conflict {
+  public static class Participant {
     String pipeline;
+
+    /** Instance id, or null when its recipe sets none. */
     @Nullable String instance;
+
+    @Nullable String env;
+
+    /** Identities of the server it read. */
+    List<String> fingerprints;
+
+    /** Who last reported it; another actor needs Manage Metadata Ingestion to do so. */
+    String reportedBy;
+
+    /** The day (epoch millis) it last reported the connection. */
+    long lastReportedAt;
+
+    /** Whether it uses the claim's instance; otherwise it disagrees with the claim. */
+    boolean holds;
+
+    private static Participant of(@Nonnull DataPlatformConnectionParticipant p, boolean holds) {
+      return new Participant(
+          p.getPipeline(),
+          instanceId(p.getInstance()),
+          p.getEnv(),
+          List.copyOf(p.getFingerprints()),
+          p.getReportedBy().toString(),
+          p.getLastReportedAt(),
+          holds);
+    }
   }
 }

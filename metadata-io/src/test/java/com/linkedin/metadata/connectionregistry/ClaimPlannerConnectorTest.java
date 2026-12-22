@@ -82,11 +82,38 @@ public class ClaimPlannerConnectorTest {
   }
 
   @Test
-  public void testWithoutAnInstanceNothingIsClaimed() {
+  public void testARecipeWithoutAnInstanceIsNotForgottenWhenAnotherClaimsItsServer() {
     Store store = new Store();
 
-    assertEquals(store.run("sf-prod", null).transition(), ClaimTransition.NOTHING);
-    assertNull(store.stored);
+    ClaimPlan plan = store.run("sf-prod", null);
+
+    // No recipe holds an instance, so consumers build URNs as they would without the claim.
+    assertEquals(plan.transition(), ClaimTransition.AGREE);
+    assertEquals(plan.notices(), List.of());
+    assertEquals(ClaimResolution.of(store.claim()), ClaimResolution.WITHDRAWN);
+
+    store.run("test", "prod_b");
+
+    // Lineage to sf-prod's tables works without an instance; a newcomer must not move it.
+    assertEquals(holders(store.claim()), List.of("test"));
+    assertEquals(disagreeing(store.claim()), List.of("sf-prod=null"));
+    assertEquals(ClaimResolution.of(store.claim()), ClaimResolution.CONFLICTED);
+
+    store.run("sf-prod", "prod_b");
+
+    assertEquals(ClaimResolution.of(store.claim()), ClaimResolution.RESOLVES);
+  }
+
+  @Test
+  public void testARecipeWithoutAnInstanceWithdrawsAClaimNobodyHolds() {
+    Store store = new Store();
+    store.run("gone", "prod_a");
+    store.release("gone");
+
+    // It is the only recipe left, so there is nobody to disagree with.
+    assertEquals(store.run("sf-prod", null).transition(), ClaimTransition.WITHDRAW);
+    assertEquals(ClaimResolution.of(store.claim()), ClaimResolution.WITHDRAWN);
+    assertFalse(isDisputed(store.claim()));
   }
 
   @Test
@@ -531,7 +558,7 @@ public class ClaimPlannerConnectorTest {
   public void testEachRunIsDecidedAsOneTransition() {
     Store store = new Store();
     assertEquals(plan(store, "sf-prod", "prod_a"), ClaimTransition.CREATE);
-    assertEquals(plan(store, "sf-prod", null), ClaimTransition.NOTHING);
+    assertEquals(plan(new Store(), "sf-prod", null), ClaimTransition.AGREE);
     store.run("sf-prod", "prod_a");
     assertEquals(plan(store, "sf-prod", "prod_a"), ClaimTransition.JOIN);
     assertEquals(plan(store, "sf-prod", "prod_b"), ClaimTransition.MOVE);

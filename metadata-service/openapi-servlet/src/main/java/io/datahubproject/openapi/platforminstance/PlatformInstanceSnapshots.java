@@ -149,11 +149,8 @@ public class PlatformInstanceSnapshots {
         .state(c.getState())
         .origin(c.getOrigin())
         .resolution(c.getResolution().name())
-        .claimedBy(c.getClaimedBy())
-        .conflicts(c.getConflicts())
-        .server(c.getServer())
+        .participants(c.getParticipants())
         .normalizerVersion(c.getNormalizerVersion())
-        .lastReported(c.getLastReported())
         .removed(c.isRemoved())
         .build();
   }
@@ -249,19 +246,14 @@ public class PlatformInstanceSnapshots {
     /** What consumers do with the claim: RESOLVES, RESOLVES_DISPUTED, CONFLICTED or WITHDRAWN. */
     String resolution;
 
-    /** Pipelines that hold the claim. */
-    List<String> claimedBy;
-
-    /** Pipelines that reach the connection with another instance, or with none. */
-    List<ConnectionClaim.Conflict> conflicts;
-
-    /** Fingerprints of the server the recipes holding the claim read. */
-    List<String> server;
+    /**
+     * Every pipeline that reaches the connection, with the instance, env and server its last run
+     * reported, who reported it and when. Those with {@code holds} use the claim's instance; the
+     * others disagree with it.
+     */
+    List<ConnectionClaim.Participant> participants;
 
     int normalizerVersion;
-
-    /** The day (epoch millis) each pipeline on the claim last reported it. */
-    Map<String, Long> lastReported;
 
     /** Soft-deleted: the registry does not serve it. */
     boolean removed;

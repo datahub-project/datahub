@@ -759,13 +759,18 @@ public class PlatformInstanceRegistryControllerTest {
                     .setValues(new StringArray(value))));
   }
 
-  private static ConnectionClaim claim(String platform, char key, List<String> claimedBy) {
+  private static ConnectionClaim.Participant participant(String pipeline, boolean holds) {
+    return new ConnectionClaim.Participant(
+        pipeline, holds ? "core" : null, "PROD", List.of(), "urn:li:corpuser:ingestion", 0L, holds);
+  }
+
+  private static ConnectionClaim claim(String platform, char key, List<String> holders) {
     return ConnectionClaim.builder()
         .urn(UrnUtils.getUrn("urn:li:dataPlatformConnection:" + String.valueOf(key).repeat(64)))
         .platform(platform)
         .instance("core")
         .env("PROD")
-        .claimedBy(claimedBy)
+        .participants(holders.stream().map(h -> participant(h, true)).toList())
         .normalizerVersion(1)
         .build();
   }
@@ -844,7 +849,7 @@ public class PlatformInstanceRegistryControllerTest {
   public void testConflictedClaimIsLeftOutOfTheSnapshotButListedForItsPipelines() {
     ConnectionClaim conflicted =
         claim("postgres", 'c', List.of("pg-core")).toBuilder()
-            .conflictingPipelines(List.of("pg-adhoc"))
+            .participants(List.of(participant("pg-core", true), participant("pg-adhoc", false)))
             .resolution(ClaimResolution.CONFLICTED)
             .dispute("they disagree")
             .build();
@@ -894,7 +899,7 @@ public class PlatformInstanceRegistryControllerTest {
   public void testDisputedClaimThatResolvesCarriesWhoDisagrees() {
     ConnectionClaim disputed =
         claim("postgres", 'd', List.of("pg-core")).toBuilder()
-            .conflictingPipelines(List.of("pg-adhoc"))
+            .participants(List.of(participant("pg-core", true), participant("pg-adhoc", false)))
             .dispute("they disagree")
             .resolution(ClaimResolution.RESOLVES_DISPUTED)
             .build();

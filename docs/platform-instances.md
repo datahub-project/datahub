@@ -109,8 +109,8 @@ the other sources look it up.
 ### How it works
 
 When a producer connector runs, it **claims** its connection. A claim says "this server belongs to
-platform instance `X` in env `Y`". A recipe without a `platform_instance` claims nothing. Claims are stored in DataHub
-as `dataPlatformConnection` entities. When a consumer meets a connection that its own recipe maps
+platform instance `X` in env `Y`". A recipe without a `platform_instance` claims no instance;
+DataHub only records that it reaches the server. Claims are stored in DataHub as `dataPlatformConnection` entities. When a consumer meets a connection that its own recipe maps
 to no instance, it looks the connection up in the claims and builds dataset URNs with the claimed
 instance.
 
@@ -256,14 +256,19 @@ release.
 - **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
   withdrawn, so consumers stop resolving the old one and another recipe may claim
   the server. When other recipes make the claim, no instance counts as a different instance: the
-  recipe is listed as a conflict, and the claim keeps resolving only if it already did. A recipe without an instance on a
-  server nobody has claimed creates nothing, so the conflict shows up only once a recipe with an
-  instance has claimed the server and the recipe without one runs again.
+  recipe is listed as a conflict, and the claim keeps resolving only if it already did.
+- **A recipe without a `platform_instance` ingests a server nobody has claimed.** DataHub records the
+  recipe on a claim that resolves to nothing, so consumers build URNs without an instance as before.
+  If another recipe later claims the server with an instance, for example a test source, the two
+  disagree and the claim stays off, so lineage to the first recipe's tables keeps working. It
+  resolves once both recipes use the same instance, or once the recipe without one is released. The
+  first recipe has to run once after you upgrade for DataHub to know about it.
 - **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
   again. Hard-delete it to let the next run claim the address anew.
 
 A claim written by hand (origin `MANUAL`) takes precedence over claims made by connectors: a
-connector's claim never replaces it, even a retired one. Make one with the Python SDK, which
+connector's claim never replaces it, even a retired one. Every recipe that reaches the server is
+still listed on it with the instance it uses, so you can see who disagrees. Make one with the Python SDK, which
 computes the connection's key the way connectors do:
 
 ```python
@@ -300,12 +305,14 @@ is refused, so no client can store a claim that breaks these rules.
 - A pipeline on a claim is tied to the user or token that last reported it. Changing or releasing
   it with another one needs **Manage Metadata Ingestion**, so a token cannot take over a pipeline
   name another team's token reports. Running a recipe with a new token therefore needs that
-  privilege once, or a release of the old pipeline first.
+  privilege once, or a release of the old pipeline first; until then its run warns
+  `Platform instance claim not authorized` and says so.
 - Deleting a claim, or soft-deleting or restoring it, needs **Manage Metadata Ingestion**.
 
 `GET /openapi/v3/platform-instances/claims` lists the claims the caller may read, with what
-consumers do with each (resolves, resolves while disputed, conflicted or withdrawn), the server
-each recipe read, the day each recipe last reported, and the recipes that disagree. Filter it with
+consumers do with each (resolves, resolves while disputed, conflicted or withdrawn), and its
+`participants`: every recipe that reaches the server, with its instance and env, the server it read,
+who last reported it and on which day, and whether it holds the claim. Filter it with
 `pipeline` and `platforms`, or read one connection with `connection=<urn>`. Adding
 `includeRemoved=true` includes soft-deleted claims and needs **Manage Metadata Ingestion**. The `datahub platform-instance` CLI reads it.
 

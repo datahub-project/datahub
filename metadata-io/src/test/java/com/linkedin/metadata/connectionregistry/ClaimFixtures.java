@@ -147,14 +147,9 @@ final class ClaimFixtures {
     /** A run that uses {@code env}. */
     ClaimPlan runIn(
         String pipeline, @Nullable String instance, @Nullable String env, String... fingerprints) {
-      ClaimPlan plan =
-          apply(
-              ClaimPlanner.planConnectorClaim(
-                  intent(instance, env, fingerprints), stored, reporter(pipeline)));
-      if (plan.releaseAfter()) {
-        release(pipeline);
-      }
-      return plan;
+      return apply(
+          ClaimPlanner.planConnectorClaim(
+              intent(instance, env, fingerprints), stored, reporter(pipeline)));
     }
 
     /** The pipeline stops presenting this connection. */

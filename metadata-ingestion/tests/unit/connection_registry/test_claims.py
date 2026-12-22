@@ -148,16 +148,17 @@ def test_a_run_reports_each_outcome() -> None:
                 _outcome("snowflake://same", "UNCHANGED", "AGREE"),
                 _outcome("snowflake://withdrawn", "WRITTEN", "WITHDRAW"),
                 _outcome(
-                    "snowflake://rejected", "SKIPPED", "REJECTED", REJECTED="by hand"
+                    "snowflake://rejected", "UNCHANGED", "REJECTED", REJECTED="by hand"
                 ),
                 _outcome(
                     "snowflake://outranked",
-                    "SKIPPED",
-                    "OUTRANKED",
+                    "WRITTEN",
+                    "JOIN",
                     OUTRANKED="kept PROD",
                 ),
                 _outcome("snowflake://deleted", "DELETED"),
                 _outcome("snowflake://refused", "UNAUTHORIZED"),
+                _outcome("snowflake://moved-token", "UNAUTHORIZED", ERROR="not yours"),
                 _outcome("snowflake://BAD", "REJECTED_KEY", ERROR="not canonical"),
                 _outcome("snowflake://lost", "FAILED", "MOVE", ERROR="see the log"),
                 _outcome(
@@ -182,12 +183,15 @@ def test_a_run_reports_each_outcome() -> None:
         _claim("prod_a", host="created"),
         _claim("prod_b", host="moved"),
         _claim("prod_a", host="same"),
+        _claim("prod_b", host="rejected"),
+        _claim("prod_a", host="outranked"),
     )
 
     # A run that disagrees is listed on the claim, not given it: it is reported as conflicted.
     assert list(report.claims_written) == [
         "snowflake://created -> prod_a",
         "snowflake://moved -> prod_b",
+        "snowflake://outranked -> prod_a",
     ]
     assert report.claims_unchanged == 1
     assert list(report.claims_retired) == [
@@ -204,6 +208,7 @@ def test_a_run_reports_each_outcome() -> None:
     # Each refusal is reported once, under the heading that says why.
     assert list(report.claims_unauthorized) == [
         "snowflake://refused",
+        "snowflake://moved-token: not yours",
         "snowflake://not-mine",
     ]
     assert list(report.claims_failed) == [

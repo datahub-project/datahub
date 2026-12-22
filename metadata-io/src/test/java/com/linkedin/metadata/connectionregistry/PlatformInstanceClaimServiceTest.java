@@ -347,28 +347,19 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
-  public void testARunThatReleasesNothingKeepsItsRecipeOnAManualClaimItLeft() {
+  public void testARecipeThatLeavesAManualClaimsInstanceIsListedWithTheOneItUses() {
     ClaimIntent pinned = intent(ClaimFixtures.NAMESPACE, "prod_a");
-    ClaimIntent refused = intent(OTHER_NAMESPACE, "prod_a");
     service.claimManually(CALLER, ANYONE, pinned);
     run("sf-prod", true, pinned);
+    refreshCache();
 
-    // The recipe now reports another instance for the pinned server, but another claim of the
-    // run is refused, so the run releases nothing.
-    RunResult result =
-        service.reportRun(
-            CALLER,
-            (caller, connection, exists) -> !connection.equals(refused.connectionUrn()),
-            "sf-prod",
-            List.of(intent(ClaimFixtures.NAMESPACE, "prod_b"), refused),
-            true,
-            null,
-            null);
+    RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
 
-    assertNotNull(result.notReleased());
+    assertEquals(result.claims().get(0).transition(), ClaimTransition.REJECTED);
     assertTrue(result.released().isEmpty());
-    assertTrue(result.retired().isEmpty());
-    assertEquals(holders(stored.get(pinned.connectionUrn())), List.of("sf-prod"));
+    DataPlatformConnectionInfo claim = stored.get(pinned.connectionUrn());
+    assertEquals(name(claim.getInstance()), "prod_a");
+    assertEquals(ClaimFixtures.disagreeing(claim), List.of("sf-prod=prod_b"));
   }
 
   @Test
@@ -563,6 +554,39 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(
         name(stored.get(intent(ClaimFixtures.NAMESPACE, null).connectionUrn()).getInstance()),
         "prod_a");
+    // The usual cause is a recipe moved to a new token, which no entity privilege fixes.
+    assertNotNull(result.claims().get(0).notice(ClaimNotice.Kind.ERROR));
+  }
+
+  @Test
+  public void testARefusalSaysNothingAboutAClaimTheCallerMayNotRead() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    ClaimAuthorizer writeOnly =
+        new ClaimAuthorizer() {
+          @Override
+          public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+            return true;
+          }
+
+          @Override
+          public boolean mayRead(OperationContext caller, Urn connection) {
+            return false;
+          }
+        };
+
+    RunResult result =
+        service.reportRun(
+            OTHER,
+            writeOnly,
+            "sf-prod",
+            List.of(intent(ClaimFixtures.NAMESPACE, "prod_a")),
+            true,
+            null,
+            null);
+
+    // Otherwise a caller could find out which pipelines are on a connection by trying names.
+    assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
+    assertEquals(result.claims().get(0).notices(), List.of());
   }
 
   @Test
@@ -576,6 +600,7 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(writes.size(), written);
     assertEquals(result.released(), List.of());
     assertEquals(result.retired(), List.of());
+    assertNotNull(result.unauthorized().get(0).reason());
   }
 
   @Test
@@ -647,7 +672,7 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(again.outcome().status(), ClaimStatus.UNCHANGED);
     assertEquals(again.claim(), pinned.claim());
     assertEquals(removed.claim().getInstance(), "prod_a");
-    assertEquals(removed.claim().getClaimedBy(), List.of("sf-prod"));
+    assertTrue(removed.claim().getParticipants().get(0).isHolds());
   }
 
   @Test

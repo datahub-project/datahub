@@ -18,7 +18,6 @@ import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipant;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionParticipantArray;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import javax.annotation.Nullable;
 import org.testng.annotations.Test;
 
@@ -65,9 +64,18 @@ public class ConnectionClaimTest {
     assertEquals(claim.getKey(), LIVE.getId());
     assertEquals(claim.getInstance(), "prod_a");
     assertEquals(claim.getEnv(), "PROD");
-    assertEquals(claim.getClaimedBy(), List.of("snowflake-prod"));
+    assertEquals(
+        claim.getParticipants(),
+        List.of(
+            new ConnectionClaim.Participant(
+                "snowflake-prod",
+                "prod_a",
+                null,
+                List.of(),
+                ClaimFixtures.ACTOR.toString(),
+                ClaimFixtures.DAY,
+                true)));
     assertEquals(claim.getNormalizerVersion(), 1);
-    assertEquals(claim.getLastReported(), Map.of("snowflake-prod", ClaimFixtures.DAY));
     assertEquals(claim.getDispute(), null);
     assertEquals(claim.getNamespace(), "snowflake://myorg-acct1");
     assertEquals(claim.getOrigin(), "CONNECTOR");
@@ -91,7 +99,8 @@ public class ConnectionClaimTest {
     ConnectionClaim claim = ConnectionClaim.of(LIVE, otherInstance);
 
     assertTrue(claim.getResolution() == ClaimResolution.CONFLICTED);
-    assertEquals(claim.getConflictingPipelines(), List.of("other"));
+    assertEquals(
+        claim.getParticipants().stream().map(p -> p.isHolds()).toList(), List.of(true, false));
     assertTrue(claim.isListing("other"));
     assertTrue(claim.isListing("sf-prod"));
     assertTrue(ConnectionClaim.of(LIVE, noInstance).getResolution() == ClaimResolution.CONFLICTED);
@@ -124,7 +133,6 @@ public class ConnectionClaimTest {
 
     // A newcomer that disagrees does not take away the instance consumers use.
     assertFalse(claim.getResolution() == ClaimResolution.CONFLICTED);
-    assertEquals(claim.getConflicts(), List.of(new ConnectionClaim.Conflict("adhoc", null)));
     assertTrue(claim.getDispute().contains("adhoc uses no instance"), claim.getDispute());
     // Once no pipeline holds it, the recipe still using no instance wins.
     DataPlatformConnectionInfo retired =
@@ -134,6 +142,26 @@ public class ConnectionClaimTest {
             .setEstablished(true)
             .setState(DataPlatformConnectionClaimState.RETIRED);
     assertTrue(ConnectionClaim.of(LIVE, retired).getResolution() == ClaimResolution.CONFLICTED);
+  }
+
+  @Test
+  public void testEachParticipantSaysWhichServerItRead() {
+    DataPlatformConnectionInfo info =
+        ClaimFixtures.claim(
+            "acct1",
+            DataPlatformConnectionClaimOrigin.CONNECTOR,
+            ClaimFixtures.participant("one", "acct1", "PROD", "aws:account:1"),
+            ClaimFixtures.participant("two", "acct2", "DEV", "aws:account:2"));
+
+    ConnectionClaim claim = ConnectionClaim.of(LIVE, info);
+
+    // Two servers behind one address turn a claim off, so an operator must see the other one.
+    ConnectionClaim.Participant two = claim.getParticipants().get(1);
+    assertEquals(two.getPipeline(), "two");
+    assertEquals(two.getInstance(), "acct2");
+    assertEquals(two.getEnv(), "DEV");
+    assertEquals(two.getFingerprints(), List.of("aws:account:2"));
+    assertFalse(two.isHolds());
   }
 
   @Test

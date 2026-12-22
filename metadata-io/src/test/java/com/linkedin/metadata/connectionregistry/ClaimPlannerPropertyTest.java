@@ -188,10 +188,9 @@ public class ClaimPlannerPropertyTest {
       DataPlatformConnectionInfo info = store.stored;
       String context = steps + " -> " + info;
       if (info == null) {
-        // Nothing was claimed yet, and a release or a run with no instance creates nothing.
+        // No recipe or operator has reached the server yet.
         assertNull(before, context);
-        assertFalse(step instanceof Manual, context);
-        assertTrue(!(step instanceof Run run) || run.instance() == null, context);
+        assertFalse(step instanceof Manual || step instanceof Run, context);
         continue;
       }
 
@@ -200,25 +199,12 @@ public class ClaimPlannerPropertyTest {
       if (step instanceof Release release) {
         seen.remove(release.pipeline());
       } else if (step instanceof Run run) {
-        if (manual && !Objects.equals(instance(run.instance()), claimed)) {
-          // A manual claim outranks the recipe. One that held the claim is released; one already
-          // listed as disagreeing keeps its entry until the claim is handed back.
-          if (before != null && ClaimParticipants.claimants(before).contains(run.pipeline())) {
-            seen.remove(run.pipeline());
-          }
-        } else if (manual
-            && run.instance() != null
-            && !run.env().equals(ClaimPlanner.envOf(info))) {
-          // Confirming a manual claim on another env would clear the env an operator set: the
-          // write is skipped and reported, and the claim is unchanged.
-        } else {
-          Seen last = seen.get(run.pipeline());
-          Set<String> servers = new HashSet<>(SERVERS.get(run.server()));
-          if (servers.isEmpty() && last != null) {
-            servers = last.servers();
-          }
-          seen.put(run.pipeline(), new Seen(instance(run.instance()), servers, run.env()));
+        Seen last = seen.get(run.pipeline());
+        Set<String> servers = new HashSet<>(SERVERS.get(run.server()));
+        if (servers.isEmpty() && last != null) {
+          servers = last.servers();
         }
+        seen.put(run.pipeline(), new Seen(instance(run.instance()), servers, run.env()));
       }
 
       List<String> claimedBy = ClaimParticipants.claimants(info);
@@ -256,6 +242,11 @@ public class ClaimPlannerPropertyTest {
       holders.values().forEach(identity::addAll);
       if (manual) {
         assertFalse(isConflicted(info), context);
+        // No recipe changes what an operator stated.
+        if (step instanceof Run && before != null) {
+          assertEquals(claimed, ClaimPlanner.instanceOf(before), context);
+          assertEquals(ClaimPlanner.envOf(info), ClaimPlanner.envOf(before), context);
+        }
         continue;
       }
 
@@ -291,6 +282,15 @@ public class ClaimPlannerPropertyTest {
       }
       if (conflicts.isEmpty()) {
         assertFalse(isConflicted(info), context);
+      }
+
+      // A recipe's first claim of an instance never resolves over one that already reached the
+      // server another way: those tables' lineage works without it.
+      if (step instanceof Run
+          && claimed != null
+          && !conflicts.isEmpty()
+          && (before == null || ClaimPlanner.instanceOf(before) == null)) {
+        assertTrue(isConflicted(info), context);
       }
       assertEquals(isDisputed(info), !conflicts.isEmpty(), context);
 

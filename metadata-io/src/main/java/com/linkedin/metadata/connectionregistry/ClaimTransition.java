@@ -15,16 +15,18 @@ public enum ClaimTransition {
   MOVE,
   /** This pipeline is listed as using another instance (or none); the claim stays. */
   CONFLICT,
-  /** A higher-precedence claim says another instance; nothing is written. */
+  /**
+   * Refused. A run that a manual claim for another instance outranks is still listed on that claim;
+   * an operator's change that is refused writes nothing.
+   */
   REJECTED,
-  /** A higher-precedence claim for this instance has another env or state; it is left as is. */
-  OUTRANKED,
-  /** A run without an instance on a claim that has none: this pipeline is listed on it. */
+  /**
+   * A run without an instance on a claim that has none: this pipeline is listed on it. The first
+   * such run makes that claim, which resolves like no claim.
+   */
   AGREE,
   /** Nobody holds an instance on it any more: it resolves like no claim. */
   WITHDRAW,
-  /** A run without an instance on a manual claim: it stops holding it. */
-  DROP_OUT,
   /** This pipeline no longer presents the claim: taken off it. */
   RELEASE,
   /** As RELEASE, and no pipeline presents the claim any more: retired. */

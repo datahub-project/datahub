@@ -15,7 +15,7 @@ enum DataPlatformConnectionClaimState {
    */
   RETIRED
   /**
-   * No pipeline holds an instance on it: the recipe that held it dropped its platform instance, a
+   * No pipeline holds an instance on it: only recipes without a platform instance reach it, a
    * manual claim no recipe held was removed, or an alias was removed. It resolves like no claim, and
    * any recipe or alias may take it over. Pipelines that still reach the connection stay listed, so
    * whoever takes it over meets their disagreement.

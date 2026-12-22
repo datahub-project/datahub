@@ -476,11 +476,11 @@ step dataJobs.
 
 ### Ingestion: connectors claim their connections for automatic platform instance resolution ([#21903](https://github.com/datahub-project/datahub/pull/21903))
 
-**Affected:** recipes that set `platform_instance` and `pipeline_name` for a source that claims its
-connections (SQL sources with `host_port`, Snowflake), run with a token that has no privileges on the
-new `dataPlatformConnection` entity type.
+**Affected:** recipes that set `pipeline_name`, with or without a `platform_instance`, for a source that
+claims its connections (SQL sources with `host_port`, Snowflake), run with a token that has no
+privileges on the new `dataPlatformConnection` entity type.
 
-**Now:** each run reports which server it ingested and under which platform instance, so other
+**Now:** each run reports which server it ingested and under which platform instance, if any, so other
 sources can look the instance up (see
 [Automatic Platform Instance Resolution](../platform-instances.md#automatic-platform-instance-resolution)).
 DataHub writes the claim. A token without **Create Entity** and **Edit Entity** on

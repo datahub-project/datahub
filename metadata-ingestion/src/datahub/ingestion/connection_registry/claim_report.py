@@ -49,14 +49,14 @@ class ConnectionClaimReport(Report):
     claims_shared_instance: LossyList[str] = field(default_factory=LossyList)
     # Addresses this recipe reaches without a platform_instance. A connector never holds
     # a claim with no instance. A claim this pipeline alone held is withdrawn; on a claim
-    # other recipes make, the recipe is listed as a conflict.
+    # other recipes make, the recipe is listed as a conflict; on an address nobody
+    # claimed, it is listed on a claim that resolves to nothing.
     addresses_without_instance: LossyList[str] = field(default_factory=LossyList)
     # Connections an operator soft-deleted. They no longer resolve, and the connector
     # does not claim them again: undoing an operator's removal is the operator's call.
     claims_deleted: LossyList[str] = field(default_factory=LossyList)
-    # Claims a higher-precedence origin (usually a person) made for this instance with
-    # another env, or retired. This run leaves them as they are: a connector must not
-    # undo a decision made by hand.
+    # Manual claims for this instance with another env. The recipe joins them, but their
+    # env stays: a connector must not undo a decision made by hand.
     claims_outranked: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
     # The subset of claims_failed that DataHub refused with 401 or 403.
@@ -153,7 +153,10 @@ def record_result(
     for entry in result.get("failed", []):
         report.claims_failed.append(f"{_release_name(entry)}: {entry.get('reason')}")
     for entry in result.get("unauthorized", []):
-        report.claims_unauthorized.append(_release_name(entry))
+        reason = entry.get("reason")
+        report.claims_unauthorized.append(
+            f"{_release_name(entry)}: {reason}" if reason else _release_name(entry)
+        )
     not_released = result.get("notReleased")
     if not_released and not report.claims_incomplete:
         report.claims_incomplete = not_released
@@ -192,13 +195,16 @@ def _record_outcome(
             getattr(report, field_name).append(notice["text"])
         elif notice["kind"] == "ERROR":
             error = notice["text"]
-    # A run without an instance never counts as an unchanged claim: it holds none.
-    if status == "UNCHANGED" and instance is not None:
+    # A run without an instance never counts as an unchanged claim: it holds none. Nor
+    # does one a manual claim outranks: it is only listed on that claim.
+    if status == "UNCHANGED" and instance is not None and transition != "REJECTED":
         report.claims_unchanged += 1
     if status == "DELETED":
         report.claims_deleted.append(namespace)
     elif status == "UNAUTHORIZED":
-        report.claims_unauthorized.append(namespace)
+        report.claims_unauthorized.append(
+            f"{namespace}: {error}" if error else namespace
+        )
     elif status in ("REJECTED_KEY", "FAILED"):
         report.claims_failed.append(f"{namespace}: {error}")
     elif status == "WRITTEN" and transition == "WITHDRAW":
@@ -236,9 +242,10 @@ _NOTICES: Tuple[_Notice, ...] = (
         warning=True,
         title="Platform instance claim not authorized",
         message=(
-            "DataHub refused a connection claim for lack of permission. Check "
-            "that the ingestion token may create and edit dataPlatformConnection "
-            "entities."
+            "DataHub refused a connection claim for lack of permission. The context "
+            "gives the reason when the recipe was last run by another user or token; "
+            "otherwise check that the ingestion token may create and edit "
+            "dataPlatformConnection entities."
         ),
     ),
     _Notice(
@@ -256,9 +263,9 @@ _NOTICES: Tuple[_Notice, ...] = (
         title="Platform instance not claimed without an instance",
         message=(
             "This recipe sets no platform_instance, so its connections were "
-            "not claimed: consumers keep building URNs without one. Where another "
-            "recipe claims the same server with an instance, this recipe is listed as "
-            "disagreeing with that claim."
+            "not claimed for one: consumers keep building URNs without one. DataHub "
+            "records that the recipe reaches them, so a recipe that claims the same "
+            "server with an instance is reported as disagreeing."
         ),
     ),
     _Notice(
@@ -297,9 +304,7 @@ _NOTICES: Tuple[_Notice, ...] = (
         title="Platform instance claim left as made by hand",
         message=(
             "This connection is claimed for the same platform instance by hand "
-            "(or by a higher-precedence origin) with a different env, or that claim is "
-            "retired. This run left its env and state as they are; edit the claim to "
-            "change them."
+            "with a different env. The claim keeps its env; edit the claim to change it."
         ),
     ),
     _Notice(

@@ -41,9 +41,10 @@ record DataPlatformConnectionInfo {
    * Every ingestion pipeline that presents this connection, with the instance, env and server
    * its last run reported. The participants whose instance is the claim's hold it; the others
    * reach the connection with a different platform instance, or with none. One server should have
-   * one platform instance (see the platform instances guide), so each run of a pipeline that
-   * disagrees warns. Whether the claim still resolves then depends on established. A pipeline
-   * leaves this list when it stops presenting the connection.
+   * one platform instance (see the platform instances guide), so a disagreement is noted in each
+   * pipeline's run report. Whether the claim still resolves then depends on established. A manual
+   * claim lists them too, though none of them changes it. A pipeline leaves this list when it stops
+   * presenting the connection.
    */
   participants: array[DataPlatformConnectionParticipant] = []
 
@@ -53,7 +54,8 @@ record DataPlatformConnectionInfo {
    * established ACTIVE connector claim keeps resolving when a participant disagrees, so a
    * newcomer cannot take away an instance consumers already use. A connector claim that is not
    * established does not resolve while any participant disagrees: consumers build URNs exactly as
-   * they would without a claim. An established claim does not resolve either while a disagreeing
+   * they would without a claim. On an address known to be shared by several servers, such as
+   * Athena's region endpoint, an established claim does not resolve either while a disagreeing
    * participant's fingerprints name a server none of the holders read; that is read from the
    * participants, so it ends when they do. A manual claim always resolves. Set on every write.
    */
