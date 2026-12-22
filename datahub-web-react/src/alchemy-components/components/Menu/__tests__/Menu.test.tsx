@@ -46,6 +46,33 @@ describe('Menu', () => {
         expect(isSubmenuOpen()).toBe(false);
     });
 
+    it('closes an open submenu as soon as the owner closes the menu', async () => {
+        const { rerender } = render(renderMenu(true));
+
+        fireEvent.mouseEnter(screen.getByText('Parent').closest('.ant-dropdown-menu-submenu-title')!);
+        await waitFor(() => expect(isSubmenuOpen()).toBe(true));
+
+        rerender(renderMenu(false));
+
+        await waitFor(() => expect(isSubmenuOpen()).toBe(false));
+    });
+
+    it('keeps the submenu closed when the pointer re-enters it after the menu closes', async () => {
+        const { rerender } = render(renderMenu(true));
+        const submenuTitle = screen.getByText('Parent').closest('.ant-dropdown-menu-submenu-title')!;
+
+        fireEvent.mouseEnter(submenuTitle);
+        await waitFor(() => expect(isSubmenuOpen()).toBe(true));
+
+        rerender(renderMenu(false));
+        fireEvent.mouseEnter(submenuTitle);
+        await new Promise((resolve) => {
+            setTimeout(resolve, 300);
+        });
+
+        expect(isSubmenuOpen()).toBe(false);
+    });
+
     it('stays open when an item is clicked, leaving closing to the owner', () => {
         const onOpenChange = vi.fn();
         const onClick = vi.fn();
