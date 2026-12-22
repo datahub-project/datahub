@@ -10,6 +10,7 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
@@ -175,7 +176,11 @@ public final class VersionSnapshotMarker {
     if (!mightBeSnapshot(registry, urn)) {
       return false;
     }
-    final String keyAspect = registry.getEntitySpec(urn.getEntityType()).getKeyAspectName();
+    final String keyAspect =
+        registry.findEntitySpec(urn.getEntityType()).map(EntitySpec::getKeyAspectName).orElse(null);
+    if (keyAspect == null) {
+      return false;
+    }
     final SystemAspect key = retriever.getLatestSystemAspect(ctx, urn, keyAspect);
     return key != null && hasMarker(key.getSystemMetadata());
   }
