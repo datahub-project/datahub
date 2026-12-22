@@ -134,13 +134,9 @@ in the UI first, then the latest one that was not propagated, then a propagated 
 stored, and one of them shows when the value ahead of it is removed. So setting a single-valued
 property without a source does not replace a value set in the UI.
 
-The REST emitter and `DataHubGraph` check whether the server stores values by source. An older server
-gets requests it accepts instead: sets and adds replace the property's value, and a remove for one
-source removes the property if that source wrote it. Removing a single value raises an error there.
-The Kafka emitter can't check, so use these calls through it only with a server that stores values by
-source.
-
-`DataHubGraph.add_structured_property_values` appends to a multi-valued property on older servers too:
+The calls that add values, or remove values set without a source or one value at a time, need a server
+that stores values by source. `DataHubGraph.add_structured_property_values` appends to a multi-valued
+property on older servers too:
 
 ```python
 {{ inline /metadata-ingestion/examples/library/dataset_append_structured_property_values.py show_path_as_comment }}

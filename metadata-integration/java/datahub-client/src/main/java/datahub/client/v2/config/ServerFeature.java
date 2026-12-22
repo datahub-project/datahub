@@ -26,9 +26,6 @@ public enum ServerFeature {
   /** Server supports async API tracing for request tracking */
   API_TRACING,
 
-  /** Server keeps the structured property values of each source */
-  STRUCTURED_PROPERTY_SOURCES,
-
   /** Server is running DataHub Cloud (vs self-hosted) */
   DATAHUB_CLOUD
 }

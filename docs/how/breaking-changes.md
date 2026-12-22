@@ -311,11 +311,11 @@ For example, "Retention" holds one value. A person sets it to "30 days" in the U
 - An immutable property now also rejects a value from a second source once it is set.
 - SDKs released before this one keep working, and their `add_structured_property` still replaces. `attribution_source` on a set from one of them is ignored: the write counts as one without a source. Before, GMS did not record that source either, and rejected the patch if the property already had a value. Upgrade the SDK to keep the source.
 - A patch whose attribution has no actor or no time is rejected.
-- The SDKs check whether GMS keeps values by source (`structuredPropertySourcesCapable` in `/config`) and send an older GMS the requests it accepts: adds and sets replace the property's value, as before, and a remove for one source removes the property if that source wrote it. Removing a single value has no equivalent there and raises an error. The Kafka emitters, the Java `RestEmitter` and other clients that cannot read `/config` do not adapt the request. In Java, `StructuredPropertyCompat` does it for them.
+- A patch builder given writes with an attribution source along with other structured property operations sends them as separate requests. In Java, use `buildAll()`; `build()` throws `IllegalStateException` on such a builder.
 
 **Rollback:** a release before this one does not know `allAttributedValues`. If it writes to an asset's structured properties, the values that are stored but not shown, and the record of who set each value, can be lost for that asset. The values that are shown are kept.
 
-**Action:** if you send structured properties through Kafka or the Java `RestEmitter`, upgrade GMS before the SDK if you use an attribution source, `add_structured_property`, `add_structured_property_manual` or `remove_structured_property_values`. Otherwise the SDK and GMS can be upgraded in either order; until GMS is upgraded, adds and sets replace the property's value, whoever set it. If you call `add_structured_property` to replace a value, change it to `set_structured_property`. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
+**Action:** upgrade GMS before the SDK if you use `add_structured_property`, `add_structured_property_manual` or `remove_structured_property_values`, because they need GMS from this release. If you call `add_structured_property` to replace a value, change it to `set_structured_property`. Other calls work in either order; until GMS is upgraded, a set with `attribution_source` replaces the property's value, whoever set it. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
@@ -323,16 +323,17 @@ For example, "Retention" holds one value. A person sets it to "30 days" in the U
 
 **Before:** SDKs from v1.6.0 up to this release key these writes on the property urn plus the attribution source. If the property already has a value from a different source, including one set in the UI or by an action, the write adds a second value assignment and GMS rejects the whole patch, so the other properties in it are not written either. Sent asynchronously, the failure appears only in the GMS or MCE consumer logs, not to the caller. SDKs older than v1.6.0 key these writes on the property urn alone and are not affected.
 
-**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. An attribution source on a write is covered by "Structured properties keep each source's value" above.
+**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. See the next entry for how a builder orders requests. A write with an attribution source is also keyed on the property urn, but sent as its own request; see "Structured properties keep each source's value" above.
 
-**Action:** if you use an SDK from v1.6.0 up to this release, upgrade it; SDK writes need no server change. If you use forms, upgrade GMS.
+**Action:** if you use an SDK from v1.6.0 up to this release, upgrade it; SDK writes need no server change. If you use forms, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` or `setStringProperty` along with other operations needs `buildAll()` instead of `build()`: `build()` on such a builder now throws `IllegalStateException` at run time, which the compiler does not catch. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
 
 ### SDK: patch builders send requests in call order ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python patch builders (`DatasetPatchBuilder` and the other entity builders) that, in one builder, mix operations on one aspect that use different array keys:
 
 - tags: `add_tag` with a `remove_tag` that has no `attribution_source`, which removes the tag from every source;
-- terms: `add_term` with `set_terms_for_source`.
+- terms: `add_term` with `set_terms_for_source`;
+- structured properties: writes without a source with writes or removes that have one.
 
 Links are affected the same way, without attribution: `add_institutional_memory` with the `_by_url_and_label` methods.
 

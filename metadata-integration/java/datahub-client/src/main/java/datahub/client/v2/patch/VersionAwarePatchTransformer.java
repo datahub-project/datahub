@@ -2,7 +2,6 @@ package datahub.client.v2.patch;
 
 import com.linkedin.mxe.MetadataChangeProposal;
 import datahub.client.v2.config.ServerConfig;
-import datahub.client.v2.config.ServerFeature;
 import datahub.client.v2.operations.EntityClient;
 import java.util.ArrayList;
 import java.util.List;
@@ -111,14 +110,6 @@ public class VersionAwarePatchTransformer implements PatchTransformer {
 
         results.add(new TransformResult(fullMcp, retryFn));
         log.debug("Added mlModelProperties TransformResult with retry function");
-        continue;
-      }
-
-      if (StructuredPropertyCompat.isPatchBySource(patch)
-          && !serverConfig.supportsFeature(ServerFeature.STRUCTURED_PROPERTY_SOURCES)) {
-        for (MetadataChangeProposal part : StructuredPropertyCompat.toWholePropertyPatches(patch)) {
-          results.add(new TransformResult(part, null));
-        }
         continue;
       }
 

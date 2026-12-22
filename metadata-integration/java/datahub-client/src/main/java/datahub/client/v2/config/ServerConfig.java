@@ -193,9 +193,6 @@ public class ServerConfig {
         return rawConfig.has("supportsImpactAnalysis")
             && rawConfig.get("supportsImpactAnalysis").asBoolean(false);
 
-      case STRUCTURED_PROPERTY_SOURCES:
-        return rawConfig.path("structuredPropertySourcesCapable").asBoolean(false);
-
       case DATAHUB_CLOUD:
         return isCloud();
 

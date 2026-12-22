@@ -10,13 +10,10 @@ import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
-import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.mxe.MetadataChangeProposal;
-import com.linkedin.structured.PrimitivePropertyValue;
 import datahub.client.v2.config.ServerConfig;
 import datahub.client.v2.operations.EntityClient;
 import java.net.URISyntaxException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.Before;
@@ -250,79 +247,5 @@ public class VersionAwarePatchTransformerTest {
     ownershipPatch.setAspectName("ownership");
     ownershipPatch.setChangeType(ChangeType.PATCH);
     return ownershipPatch;
-  }
-
-  private static final String PROPERTY = "urn:li:structuredProperty:test";
-  private static final String SOURCE = "urn:li:dataHubAction:test";
-
-  private List<String> sentStructuredProperties(
-      ServerConfig serverConfig, StructuredPropertiesPatchBuilder builder) throws Exception {
-    builder.urn(Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,t,PROD)"));
-    List<String> sent = new ArrayList<>();
-    for (TransformResult result : transformer.transform(builder.buildAll(), serverConfig)) {
-      sent.add(result.getMcp().getAspect().getValue().asString(StandardCharsets.UTF_8));
-    }
-    return sent;
-  }
-
-  @Test
-  public void testTransform_structuredPropertySources_sentAsIsWhenSupported() throws Exception {
-    ObjectNode config = OBJECT_MAPPER.createObjectNode();
-    config.put("structuredPropertySourcesCapable", true);
-    StructuredPropertiesPatchBuilder builder =
-        new StructuredPropertiesPatchBuilder()
-            .removePropertyValue(
-                Urn.createFromString(PROPERTY),
-                PrimitivePropertyValue.create("a"),
-                Urn.createFromString(SOURCE));
-
-    List<String> sent = sentStructuredProperties(ServerConfig.fromJson(config), builder);
-
-    assertEquals(1, sent.size());
-    assertTrue(sent.get(0).contains("/allAttributedValues/" + SOURCE + "/a"));
-  }
-
-  @Test
-  public void testTransform_structuredPropertySources_rewrittenForOlderServer() throws Exception {
-    Urn property = Urn.createFromString(PROPERTY);
-    Urn source = Urn.createFromString(SOURCE);
-    List<String> sent =
-        sentStructuredProperties(
-            createCoreServerConfig("v1.10.0"),
-            new StructuredPropertiesPatchBuilder()
-                .removeProperty(property, source)
-                .setStringProperty(property, "a", source)
-                .addPropertyValue(property, PrimitivePropertyValue.create("b"), null));
-
-    assertEquals(2, sent.size());
-    assertEquals(
-        "{\"arrayPrimaryKeys\":{\"properties\":[\"propertyUrn\",\"attribution\u241fsource\"]},"
-            + "\"patch\":[{\"op\":\"remove\",\"path\":\"/properties/"
-            + PROPERTY
-            + "/"
-            + SOURCE
-            + "\",\"value\":null}]}",
-        sent.get(0));
-    assertEquals(
-        "{\"arrayPrimaryKeys\":{\"properties\":[\"propertyUrn\"]},"
-            + "\"patch\":[{\"op\":\"add\",\"path\":\"/properties/"
-            + PROPERTY
-            + "\",\"value\":{\"propertyUrn\":\""
-            + PROPERTY
-            + "\",\"values\":[{\"string\":\"a\"},{\"string\":\"b\"}]}}]}",
-        sent.get(1));
-  }
-
-  @Test
-  public void testTransform_removingOneStructuredPropertyValue_failsOnOlderServer()
-      throws Exception {
-    StructuredPropertiesPatchBuilder builder =
-        new StructuredPropertiesPatchBuilder()
-            .removePropertyValue(
-                Urn.createFromString(PROPERTY), PrimitivePropertyValue.create("a"), null);
-    ServerConfig serverConfig = createCoreServerConfig("v1.10.0");
-
-    assertThrows(
-        UnsupportedOperationException.class, () -> sentStructuredProperties(serverConfig, builder));
   }
 }

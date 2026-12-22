@@ -527,6 +527,31 @@ public class StructuredPropertiesTemplateTest {
   }
 
   @Test
+  public void testWritesOfASourceHaveTheSameResultOnBothPaths() throws Exception {
+    String property = "/properties/" + PROP;
+    String source = property + "/allAttributedValues/" + SOURCE;
+    StructuredProperties stored =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"), ops(add(source + "/old", item("{\"string\":\"old\"}"))));
+
+    StructuredProperties set =
+        TEMPLATE.applyPatch(
+            stored, ops(add(source, "{\"new\":" + item("{\"string\":\"new\"}") + "}")));
+    Assert.assertEquals(
+        bySource(set.getProperties().get(0)),
+        Map.of("none", List.of("30 days"), SOURCE, List.of("new")));
+    Assert.assertEquals(
+        bySource(
+            TEMPLATE.applyPatch(stored, ops(add(property, sourced("new")))).getProperties().get(0)),
+        bySource(set.getProperties().get(0)));
+
+    StructuredProperties removed = TEMPLATE.applyPatch(stored, ops(remove(source)));
+    Assert.assertEquals(
+        bySource(removed.getProperties().get(0)), Map.of("none", List.of("30 days")));
+    Assert.assertEquals(TEMPLATE.applyPatch(stored, ops(remove(property + "/" + SOURCE))), removed);
+  }
+
+  @Test
   public void testNumberIsMatchedHoweverItWasWritten() throws Exception {
     String ninety = sourced("x").replace("{\"string\":\"x\"}", "{\"double\":90.0}");
     StructuredProperties stored =

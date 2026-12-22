@@ -17,24 +17,27 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
- * Rewrites the structured property patches that don't say what happens to each source's values into
- * plain JSON Patch on the paths {@code StructuredPropertiesTemplate} exposes.
+ * Supports the structured property patch patterns of older SDKs, including the ones current SDKs
+ * still send so that they also work on servers without {@code allAttributedValues}. Rewrites them
+ * into plain JSON Patch on the paths {@code StructuredPropertiesTemplate} exposes.
  *
- * <p>Operations on the whole property, from current and older SDKs:
+ * <p>Sent by current SDKs, and by older ones where noted. The Python SDK sends the two with a
+ * source only when it doesn't know that the server stores {@code allAttributedValues}:
  *
  * <ul>
- *   <li>{@code add /properties/<urn>}, no source: sets the property to exactly these values. They
- *       are stored without a source, and {@code StructuredPropertiesSyncMutator} drops the other
- *       values that applied to a multi-valued property.
- *   <li>{@code remove /properties/<urn>}: removes every source's values.
+ *   <li>{@code add /properties/<urn>}, no source (also before v1.6.0): sets the property to exactly
+ *       these values. They are stored without a source, and {@code StructuredPropertiesSyncMutator}
+ *       drops the other values that applied to a multi-valued property.
+ *   <li>{@code add /properties/<urn>}, source in the value's attribution: sets all of that source's
+ *       values. An older server replaces the property instead.
+ *   <li>{@code remove /properties/<urn>} (also from older SDKs): removes every source's values.
+ *   <li>{@code remove /properties/<urn>/<source>} (also from v1.6.0): removes all of that source's
+ *       values.
  * </ul>
  *
- * <p>Only from older SDKs, or from current ones that took the server for an older one:
+ * <p>Sent only by older SDKs, from v1.6.0:
  *
  * <ul>
- *   <li>{@code add /properties/<urn>}, source in the value's attribution: sets all of that source's
- *       values.
- *   <li>{@code remove /properties/<urn>/<source>}: removes all of that source's values.
  *   <li>{@code add /properties/<urn>/}, no source: the same as without the trailing slash.
  *   <li>{@code add /properties/<urn>/<source>}, with an attribution: sets all of that source's
  *       values.
@@ -42,8 +45,9 @@ import javax.annotation.Nullable;
  *       nothing says who wrote the value or when, and the write counts as having no source.
  * </ul>
  *
- * <p>Current SDKs address the values of one source at {@code
- * /properties/<urn>/allAttributedValues/<source>}, which is left as it is.
+ * <p>New patches should use {@code /properties/<urn>/allAttributedValues/<source>}, or {@code
+ * .../<source>/<value>} for a single value. They need no translation and are left as they are. Once
+ * servers without that field are no longer supported, SDKs should send only these for a source.
  */
 final class StructuredPropertiesPatchTranslator {
 
