@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -47,6 +48,7 @@ import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.connectionregistry.RunResult;
+import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.DataHubResourceFilter;
@@ -543,24 +545,23 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testARunWithoutAPipelineIs400() {
-    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    EntityService<?> entityService = mock(EntityService.class);
     PlatformInstanceRegistryController controller = controller("no-pipeline", r -> true);
-    ReflectionTestUtils.setField(controller, "claimService", service);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
 
     ResponseEntity<?> response =
         controller.reportRun(
             new MockHttpServletRequest(), new RunReport(" ", true, null, List.of(), null));
 
     assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
-    verify(service, never())
-        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any(), any());
+    verifyNoInteractions(entityService);
   }
 
   @Test
   public void testARunWithAMalformedClaimIs400() {
-    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    EntityService<?> entityService = mock(EntityService.class);
     PlatformInstanceRegistryController controller = controller("malformed-run", r -> true);
-    ReflectionTestUtils.setField(controller, "claimService", service);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
     java.util.List<String> nullFingerprint = new java.util.ArrayList<>();
     nullFingerprint.add(null);
 
@@ -576,15 +577,14 @@ public class PlatformInstanceRegistryControllerTest {
               new RunReport("pg_recipe", true, null, List.of(malformed), null));
       assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
     }
-    verify(service, never())
-        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any(), any());
+    verifyNoInteractions(entityService);
   }
 
   @Test
   public void testAnOversizedOrMalformedRunIs400() {
-    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    EntityService<?> entityService = mock(EntityService.class);
     PlatformInstanceRegistryController controller = controller("oversized-run", r -> true);
-    ReflectionTestUtils.setField(controller, "claimService", service);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
     RunReport.ReportedClaim claim =
         new RunReport.ReportedClaim(
             "postgres", "postgres://pg.internal:5432", "pg_a", "PROD", null);
@@ -613,13 +613,14 @@ public class PlatformInstanceRegistryControllerTest {
           controller.reportRun(new MockHttpServletRequest(), report).getStatusCode(),
           HttpStatus.BAD_REQUEST);
     }
-    verify(service, never())
-        .reportRun(any(), any(), anyString(), any(List.class), anyBoolean(), any(), any());
+    verifyNoInteractions(entityService);
   }
 
   @Test
   public void testABadRequestSaysWhatIsWrong() {
     PlatformInstanceRegistryController controller = controller("explains-400", r -> true);
+    ReflectionTestUtils.setField(
+        controller, "claimService", claimService(mock(EntityService.class)));
 
     ResponseEntity<?> response =
         controller.reportRun(
@@ -631,9 +632,9 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testAMalformedManualClaimIs400() {
-    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    EntityService<?> entityService = mock(EntityService.class);
     PlatformInstanceRegistryController controller = controller("malformed-manual", r -> true);
-    ReflectionTestUtils.setField(controller, "claimService", service);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
 
     ResponseEntity<?> response =
         controller.claimManually(
@@ -641,7 +642,7 @@ public class PlatformInstanceRegistryControllerTest {
             new RunReport.ReportedClaim("postgres", " ", "pg_a", "PROD", List.of()));
 
     assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
-    verify(service, never()).claimManually(any(), any(), any());
+    verifyNoInteractions(entityService);
   }
 
   private static final RunReport.ReportedClaim MANUAL_CLAIM =
@@ -1038,6 +1039,15 @@ public class PlatformInstanceRegistryControllerTest {
         "systemOperationContext",
         TestOperationContexts.systemContextNoSearchAuthorization());
     return controller;
+  }
+
+  /** The real service, for requests it must refuse before it reads storage. */
+  private static PlatformInstanceClaimService claimService(EntityService<?> entityService) {
+    return new PlatformInstanceClaimService(
+        TestOperationContexts.systemContextNoSearchAuthorization(),
+        entityService,
+        mock(PlatformInstanceRegistryCache.class),
+        (platform, namespace) -> true);
   }
 
   private static void setRestApiAuthorizationEnabled(boolean enabled) throws Exception {

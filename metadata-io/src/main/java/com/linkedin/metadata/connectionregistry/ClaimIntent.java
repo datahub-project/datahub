@@ -19,7 +19,42 @@ public record ClaimIntent(
     @Nonnull List<String> fingerprints) {
 
   public ClaimIntent {
+    ClaimLimits.required("platform", platform.getId());
+    ClaimLimits.required("namespace", namespace);
+    ClaimLimits.optional("env", env);
+    ClaimLimits.atMost(ClaimLimits.MAX_FINGERPRINTS, "fingerprints per claim", fingerprints);
+    fingerprints.forEach(fingerprint -> ClaimLimits.required("fingerprint", fingerprint));
     fingerprints = List.copyOf(fingerprints);
+  }
+
+  /**
+   * What a client reports about one connection, as it sends it.
+   *
+   * @param instance the instance id; null or blank for none
+   * @throws InvalidClaimRequest when a field is missing or too large
+   */
+  @Nonnull
+  public static ClaimIntent of(
+      @Nullable String platform,
+      @Nullable String namespace,
+      @Nullable String instance,
+      @Nullable String env,
+      @Nullable List<String> fingerprints) {
+    Urn platformUrn = platformUrn(platform);
+    return new ClaimIntent(
+        platformUrn,
+        namespace,
+        ClaimLimits.optional("instance", instance) == null || instance.isBlank()
+            ? null
+            : Urn.createFromTuple("dataPlatformInstance", platformUrn.toString(), instance),
+        env,
+        fingerprints == null ? List.of() : fingerprints);
+  }
+
+  /** The URN of a platform a client names by id. */
+  @Nonnull
+  public static Urn platformUrn(@Nullable String platform) {
+    return Urn.createFromTuple("dataPlatform", ClaimLimits.required("platform", platform));
   }
 
   /** The connection entity this intent is about: keyed by the hash of platform and namespace. */

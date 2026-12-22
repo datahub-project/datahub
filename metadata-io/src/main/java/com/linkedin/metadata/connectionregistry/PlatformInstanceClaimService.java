@@ -176,6 +176,7 @@ public class PlatformInstanceClaimService {
    *     platforms the run presented, or on every platform when it presented nothing
    * @param clientNormalizerVersion the key rules the client built its namespaces with, so a
    *     rejected namespace says which side to upgrade
+   * @throws InvalidClaimRequest when the report has no pipeline name or is too large
    */
   @Nonnull
   public RunResult reportRun(
@@ -186,6 +187,9 @@ public class PlatformInstanceClaimService {
       boolean complete,
       @Nullable Set<Urn> platforms,
       @Nullable Integer clientNormalizerVersion) {
+    ClaimLimits.required("pipeline name", pipeline);
+    ClaimLimits.atMost(ClaimLimits.MAX_CLAIMS, "claims", claims);
+    ClaimLimits.atMost(ClaimLimits.MAX_PLATFORMS, "platforms", platforms);
     Map<Urn, ClaimIntent> unique = new LinkedHashMap<>();
     claims.forEach(claim -> unique.putIfAbsent(claim.connectionUrn(), claim));
     List<ClaimOutcome> outcomes = new ArrayList<>();

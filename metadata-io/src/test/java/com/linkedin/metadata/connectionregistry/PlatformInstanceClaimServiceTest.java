@@ -834,4 +834,31 @@ public class PlatformInstanceClaimServiceTest {
     assertEquals(result.claims().get(0).status(), ClaimStatus.UNAUTHORIZED);
     assertEquals(holders(stored.get(claim.connectionUrn())), List.of("other"));
   }
+
+  @Test
+  public void testAnOversizedOrUnnamedRunIsRefusedBeforeStorageIsRead() {
+    List<ClaimIntent> tooMany =
+        java.util.stream.IntStream.range(0, 1_001)
+            .mapToObj(
+                i -> ClaimIntent.of("postgres", "postgres://h" + i + ":5432", "a", null, null))
+            .toList();
+    Set<Urn> tooManyPlatforms =
+        java.util.stream.IntStream.range(0, 101)
+            .mapToObj(i -> ClaimIntent.platformUrn("p" + i))
+            .collect(java.util.stream.Collectors.toSet());
+    org.mockito.Mockito.clearInvocations(entityService);
+
+    for (org.testng.Assert.ThrowingRunnable run :
+        List.<org.testng.Assert.ThrowingRunnable>of(
+            () -> service.reportRun(CALLER, ANYONE, " ", List.of(), true, null, null),
+            () -> service.reportRun(CALLER, ANYONE, null, List.of(), true, null, null),
+            () -> service.reportRun(CALLER, ANYONE, "p".repeat(2_000), List.of(), true, null, null),
+            () -> service.reportRun(CALLER, ANYONE, "sf-prod", tooMany, true, null, null),
+            () ->
+                service.reportRun(
+                    CALLER, ANYONE, "sf-prod", List.of(), true, tooManyPlatforms, null))) {
+      org.testng.Assert.assertThrows(InvalidClaimRequest.class, run);
+    }
+    org.mockito.Mockito.verifyNoInteractions(entityService);
+  }
 }

@@ -11,6 +11,7 @@ import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
 import com.linkedin.metadata.connectionregistry.ConnectionClaim;
 import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
+import com.linkedin.metadata.connectionregistry.InvalidClaimRequest;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import io.datahubproject.metadata.context.OperationContext;
@@ -26,6 +27,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -154,31 +156,24 @@ public class PlatformInstanceRegistryController {
           "Report the connections one ingestion run read. The server decides and writes the claims, "
               + "releases those a complete run no longer presents, and returns what it did.")
   public ResponseEntity<?> reportRun(HttpServletRequest request, @RequestBody RunReport report) {
-    if (!isWellFormed(report)) {
-      return badRequest(
-          "A run report needs a pipeline name and, for each claim, a platform and a namespace;"
-              + " its lists and fields are bounded in size.");
-    }
-    List<ClaimIntent> intents =
-        Stream.ofNullable(report.claims())
-            .flatMap(List::stream)
-            .map(PlatformInstanceRegistryController::toIntent)
-            .toList();
-    Set<Urn> platforms =
-        report.platforms() == null
-            ? null
-            : report.platforms().stream()
-                .map(PlatformInstanceRegistryController::platformUrn)
-                .collect(Collectors.toSet());
-    return ResponseEntity.ok(
-        claimService.reportRun(
-            session(request, "reportPlatformInstanceRun"),
-            ClaimAuthorizer.POLICIES,
-            report.pipeline(),
-            intents,
-            report.complete(),
-            platforms,
-            report.normalizerVersion()));
+    OperationContext caller = session(request, "reportPlatformInstanceRun");
+    return answer(
+        () ->
+            claimService.reportRun(
+                caller,
+                ClaimAuthorizer.POLICIES,
+                report.pipeline(),
+                Stream.ofNullable(report.claims())
+                    .flatMap(List::stream)
+                    .map(PlatformInstanceRegistryController::toIntent)
+                    .toList(),
+                report.complete(),
+                report.platforms() == null
+                    ? null
+                    : report.platforms().stream()
+                        .map(ClaimIntent::platformUrn)
+                        .collect(Collectors.toSet()),
+                report.normalizerVersion()));
   }
 
   @PostMapping(
@@ -195,12 +190,10 @@ public class PlatformInstanceRegistryController {
     if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
-    if (!isWellFormed(claim)) {
-      return badRequest("A manual claim needs a platform and a namespace, within the size limits.");
-    }
-    return ResponseEntity.ok(
-        ClaimChangeResponse.of(
-            claimService.claimManually(caller, ClaimAuthorizer.POLICIES, toIntent(claim))));
+    return answer(
+        () ->
+            ClaimChangeResponse.of(
+                claimService.claimManually(caller, ClaimAuthorizer.POLICIES, toIntent(claim))));
   }
 
   @PostMapping(
@@ -235,6 +228,15 @@ public class PlatformInstanceRegistryController {
     return ResponseEntity.badRequest().body(new BadRequest(error));
   }
 
+  /** Runs a write on claims; a request the claim types refuse is the client's error. */
+  private static ResponseEntity<?> answer(@Nonnull Supplier<Object> write) {
+    try {
+      return ResponseEntity.ok(write.get());
+    } catch (InvalidClaimRequest e) {
+      return badRequest(e.getMessage());
+    }
+  }
+
   @Nullable
   private static Urn connectionUrn(@Nullable ConnectionRef ref) {
     if (ref == null || ref.connection() == null || ref.connection().isBlank()) {
@@ -248,58 +250,12 @@ public class PlatformInstanceRegistryController {
     }
   }
 
-  /*
-   * A run presents one entry per server it read, so real reports sit far below these limits; they
-   * bound how much one request can make GMS read and write.
-   */
-  private static final int MAX_CLAIMS = 1_000;
-  private static final int MAX_PLATFORMS = 100;
-  private static final int MAX_FINGERPRINTS = 32;
-  private static final int MAX_TEXT_LENGTH = 1_024;
-
-  private static boolean isWellFormed(@Nullable RunReport report) {
-    return report != null
-        && isText(report.pipeline())
-        && (report.platforms() == null
-            || (report.platforms().size() <= MAX_PLATFORMS
-                && report.platforms().stream()
-                    .allMatch(PlatformInstanceRegistryController::isText)))
-        && (report.claims() == null
-            || (report.claims().size() <= MAX_CLAIMS
-                && report.claims().stream()
-                    .allMatch(PlatformInstanceRegistryController::isWellFormed)));
-  }
-
-  private static boolean isWellFormed(@Nullable RunReport.ReportedClaim claim) {
-    return claim != null
-        && isText(claim.platform())
-        && isText(claim.namespace())
-        && (claim.instance() == null || claim.instance().length() <= MAX_TEXT_LENGTH)
-        && (claim.env() == null || claim.env().length() <= MAX_TEXT_LENGTH)
-        && (claim.fingerprints() == null
-            || (claim.fingerprints().size() <= MAX_FINGERPRINTS
-                && claim.fingerprints().stream()
-                    .allMatch(PlatformInstanceRegistryController::isText)));
-  }
-
-  private static boolean isText(@Nullable String value) {
-    return value != null && !value.isBlank() && value.length() <= MAX_TEXT_LENGTH;
-  }
-
-  private static ClaimIntent toIntent(RunReport.ReportedClaim claim) {
-    Urn platform = platformUrn(claim.platform());
-    return new ClaimIntent(
-        platform,
-        claim.namespace(),
-        claim.instance() == null || claim.instance().isBlank()
-            ? null
-            : Urn.createFromTuple("dataPlatformInstance", platform.toString(), claim.instance()),
-        claim.env(),
-        claim.fingerprints() == null ? List.of() : claim.fingerprints());
-  }
-
-  private static Urn platformUrn(String platform) {
-    return Urn.createFromTuple("dataPlatform", platform);
+  private static ClaimIntent toIntent(@Nullable RunReport.ReportedClaim claim) {
+    if (claim == null) {
+      throw new InvalidClaimRequest("A claim is empty.");
+    }
+    return ClaimIntent.of(
+        claim.platform(), claim.namespace(), claim.instance(), claim.env(), claim.fingerprints());
   }
 
   /** The claims are read from the cache as the system, so this is the only check. */
