@@ -192,6 +192,7 @@ def test_server_address_brackets_ipv6_and_keeps_one_port() -> None:
 def test_sql_server_host_comma_port_reads_as_host_and_port() -> None:
     # Tableau reports a SQL Server on a non-default port the way SQL Server writes it.
     assert database_server_address("db.example.com,1533") == "db.example.com:1533"
+    assert database_server_address("[2001:db8::1],1533") == "[2001:db8::1]:1533"
     # Two hosts are a list: the registry reads each, a recipe hostname key neither.
     assert (
         database_server_address("db1.example.com,db2.example.com")

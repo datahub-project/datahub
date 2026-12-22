@@ -15,6 +15,7 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
 )
 from datahub.ingestion.connection_registry.resolver import (
+    NOT_DATABASE_SERVERS,
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
 )
@@ -563,10 +564,28 @@ def test_a_consumer_with_only_streaming_or_storage_claims_skips_the_registry() -
     graph = _graph_serving(_entry("kafka", "kafka://b1.internal:9092", "kafka_core"))
 
     resolver = PlatformInstanceResolver.for_consumer(
-        graph, _ConsumerConfig(), PlatformInstanceRegistryReport()
+        graph,
+        _ConsumerConfig(),
+        PlatformInstanceRegistryReport(),
+        ignore_platforms=NOT_DATABASE_SERVERS,
     )
 
     assert resolver is None
+
+
+def test_a_consumer_sees_every_claim_unless_it_ignores_the_platform() -> None:
+    # A consumer that reads topics or files, unlike Tableau and LookML, needs these.
+    graph = _graph_serving(_entry("kafka", "kafka://b1.internal:9092", "kafka_core"))
+
+    resolver = PlatformInstanceResolver.for_consumer(
+        graph, _ConsumerConfig(), PlatformInstanceRegistryReport()
+    )
+
+    assert resolver is not None
+    assert (
+        resolver.resolve("kafka", "kafka://b1.internal:9092", label="topic").instance
+        == "kafka_core"
+    )
 
 
 def test_a_consumer_with_a_database_claim_resolves() -> None:
@@ -576,7 +595,10 @@ def test_a_consumer_with_a_database_claim_resolves() -> None:
     )
 
     resolver = PlatformInstanceResolver.for_consumer(
-        graph, _ConsumerConfig(), PlatformInstanceRegistryReport()
+        graph,
+        _ConsumerConfig(),
+        PlatformInstanceRegistryReport(),
+        ignore_platforms=NOT_DATABASE_SERVERS,
     )
 
     assert resolver is not None

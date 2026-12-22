@@ -27,7 +27,10 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import SourceCapability
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.connection_registry.resolver import PlatformInstanceResolver
+from datahub.ingestion.connection_registry.resolver import (
+    NOT_DATABASE_SERVERS,
+    PlatformInstanceResolver,
+)
 from datahub.ingestion.source.common.subtypes import (
     BIContainerSubTypes,
     DatasetSubTypes,
@@ -631,6 +634,7 @@ class LookMLSource(StatefulIngestionSourceBase):
             self.source_config,
             report=self.reporter.platform_instance_registry,
             source_report=self.reporter,
+            ignore_platforms=NOT_DATABASE_SERVERS,
         )
         self._registry_checked_connections: Set[str] = set()
 

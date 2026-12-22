@@ -16,6 +16,7 @@ from datahub.configuration.common import ConfigModel
 from datahub.ingestion.connection_registry.address_grammar import (
     ORACLE_THIN_PREFIX,
     UnreadableAddress,
+    colon_port,
     is_ipv6,
     read_authority,
     server_address,
@@ -910,12 +911,9 @@ def _split_server_list(
     server = (server or "").strip()
     if not server:
         return []
-    authority = read_authority(server)
-    sql_server_port = re.fullmatch(r"([^,:\[\]]+),([0-9]{1,5})", authority)
-    if sql_server_port:
-        # SQL Server's own way to give a port, host,port: how Tableau reports a SQL
-        # Server on a port other than the default.
-        authority = f"{sql_server_port.group(1)}:{sql_server_port.group(2)}"
+    # Tableau reports a SQL Server on a port other than the default as host,port. The
+    # platform is not known here, but no other server is named by a number alone.
+    authority = colon_port(read_authority(server))
     body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
     lowercase = "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
     return [_split_authority(part, lowercase) for part in authority.split(",")]
