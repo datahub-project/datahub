@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,13 +36,18 @@ import org.springframework.core.io.support.ResourcePatternResolver;
 /**
  * The default version snapshot policies, read once from YAML: the classpath file {@code
  * boot/version_snapshot_policies.yaml}, then the optional classpath overlay {@code
- * boot/version_snapshot_policies_overlay.yaml}, then every {@code .yaml} file under the plugin
- * path. A later entry replaces an earlier one with the same policy id.
+ * boot/version_snapshot_policies_overlay.yaml}, then every {@code .yaml} and {@code .yml} file
+ * under the plugin path. A later entry replaces an earlier one with the same policy id.
  *
  * <p>Every entry is checked at load against the policy model and the entity registry, and all
  * problems of a file are reported together. A problem in the shipped file or the overlay fails
  * startup, since both ship with the image. A plugin file with any problem is logged and ignored as
- * a whole, so a half-applied file never changes some types and not others.
+ * a whole, so a half-applied file never changes some types and not others; the types it names are
+ * remembered as rejected (every type, when its ids can't be read), so a snapshot of one fails with
+ * INVALID_SNAPSHOT_POLICY instead of quietly using the shipped default. A type some valid plugin
+ * file defines is never reported as rejected, whatever the file order: its default is the one the
+ * operator configured. The global policy doesn't feed any type's snapshot rule, so a rejected
+ * global entry fails only the types its file names.
  *
  * <p>Nothing here is written to storage. A stored {@code versionSnapshotPolicy} for a type replaces
  * that type's default entirely, so a changed default reaches every type nobody overrode on the next
@@ -52,10 +58,11 @@ public class VersionSnapshotPolicyDefaults {
 
   static final String DEFAULT_RESOURCE = "classpath:boot/version_snapshot_policies.yaml";
   static final String OVERLAY_RESOURCE = "classpath:boot/version_snapshot_policies_overlay.yaml";
-  private static final String PLUGIN_EXTENSION = "yaml";
+  private static final List<String> PLUGIN_EXTENSIONS = List.of("yaml", "yml");
   private static final String GLOBAL_FIELD = "global";
   private static final String ENTITIES_FIELD = "entities";
   private static final Set<String> TOP_LEVEL_FIELDS = Set.of(GLOBAL_FIELD, ENTITIES_FIELD);
+  private static final String EVERY_TYPE = "*";
   private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
   private static final ValidationOptions STRICT_VALIDATION =
       new ValidationOptions(
@@ -66,8 +73,18 @@ public class VersionSnapshotPolicyDefaults {
   private final Map<String, VersionSnapshotPolicyInfo> policies;
 
   /**
+   * Rejected plugin files by each policy id they name, or under {@link #EVERY_TYPE} when their ids
+   * couldn't be read.
+   */
+  private final Map<String, String> rejectedFiles = new LinkedHashMap<>();
+
+  /** Ids defined by a plugin file that loaded; these are never reported as rejected. */
+  private final Set<String> pluginIds = new HashSet<>();
+
+  /**
    * @param resolver resolves the classpath files and the plugin path files
-   * @param pluginPath directory searched recursively for {@code .yaml} files; empty for none
+   * @param pluginPath directory searched recursively for {@code .yaml} and {@code .yml} files;
+   *     empty for none
    * @param entityRegistry the registry every entry must fit
    * @throws IllegalArgumentException when the shipped file or the overlay has any problem
    * @throws UncheckedIOException when the plugin path can't be listed
@@ -96,17 +113,34 @@ public class VersionSnapshotPolicyDefaults {
     return Optional.ofNullable(policies.get(id));
   }
 
+  /**
+   * The rejected plugin file that would have defined {@code entityType}'s policy, if any. Such a
+   * type has no trustworthy default, so snapshot create must fail rather than use another one.
+   */
+  @Nonnull
+  public Optional<String> rejectedPolicyFile(@Nonnull final String entityType) {
+    if (pluginIds.contains(entityType)) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(rejectedFiles.get(entityType))
+        .or(() -> Optional.ofNullable(rejectedFiles.get(EVERY_TYPE)));
+  }
+
   /** Every default policy by id, in load order. */
   @Nonnull
   public Map<String, VersionSnapshotPolicyInfo> all() {
     return policies;
   }
 
-  /** The policies of one file and every problem found in it, one message per problem. */
+  /**
+   * The policies of one file, every problem found in it (one message per problem), and the ids of
+   * every entry it names, valid or not.
+   */
   record PolicyFile(
       @Nonnull String source,
       @Nonnull Map<String, VersionSnapshotPolicyInfo> policies,
-      @Nonnull List<String> problems) {
+      @Nonnull List<String> problems,
+      @Nonnull Set<String> namedIds) {
 
     @Nonnull
     String describeProblems() {
@@ -118,7 +152,7 @@ public class VersionSnapshotPolicyDefaults {
 
   /**
    * Plugin path patterns use AntPathMatcher, which reads {@code {a,b}} as a URI template variable
-   * rather than a brace alternation, so the pattern names the one extension read.
+   * rather than a brace alternation, so each extension gets its own pattern.
    */
   @Nonnull
   private static List<Resource> pluginResources(
@@ -126,12 +160,17 @@ public class VersionSnapshotPolicyDefaults {
     if (pluginPath.isEmpty()) {
       return List.of();
     }
-    try {
-      return List.of(resolver.getResources("file:" + pluginPath + "/**/*." + PLUGIN_EXTENSION));
-    } catch (IOException e) {
-      throw new UncheckedIOException(
-          "Could not list the version snapshot policy plugin path " + pluginPath, e);
+    final List<Resource> resources = new ArrayList<>();
+    for (String extension : PLUGIN_EXTENSIONS) {
+      try {
+        resources.addAll(
+            List.of(resolver.getResources("file:" + pluginPath + "/**/*." + extension)));
+      } catch (IOException e) {
+        throw new UncheckedIOException(
+            "Could not list the version snapshot policy plugin path " + pluginPath, e);
+      }
     }
+    return resources;
   }
 
   @Nonnull
@@ -145,14 +184,24 @@ public class VersionSnapshotPolicyDefaults {
   }
 
   @Nonnull
-  private static Map<String, VersionSnapshotPolicyInfo> loadPlugin(
+  private Map<String, VersionSnapshotPolicyInfo> loadPlugin(
       @Nonnull final Resource resource, @Nonnull final EntityRegistry entityRegistry) {
     final PolicyFile file = read(resource, entityRegistry);
     if (!file.problems().isEmpty()) {
-      log.error("{}\nNone of its policies are loaded.", file.describeProblems());
+      log.error(
+          "{}\nNone of its policies are loaded, and snapshots of the types it names fail until it"
+              + " is fixed.",
+          file.describeProblems());
+      rememberRejected(file);
       return Map.of();
     }
+    pluginIds.addAll(file.policies().keySet());
     return file.policies();
+  }
+
+  private void rememberRejected(@Nonnull final PolicyFile file) {
+    final Set<String> ids = file.namedIds().isEmpty() ? Set.of(EVERY_TYPE) : file.namedIds();
+    ids.forEach(id -> rejectedFiles.putIfAbsent(id, file.source()));
   }
 
   /** Reads one file, collecting every problem instead of stopping at the first. */
@@ -160,7 +209,8 @@ public class VersionSnapshotPolicyDefaults {
   static PolicyFile read(
       @Nonnull final Resource resource, @Nonnull final EntityRegistry entityRegistry) {
     final PolicyFile file =
-        new PolicyFile(resource.getDescription(), new LinkedHashMap<>(), new ArrayList<>());
+        new PolicyFile(
+            resource.getDescription(), new LinkedHashMap<>(), new ArrayList<>(), new HashSet<>());
     if (!resource.exists()) {
       return file;
     }
@@ -197,6 +247,7 @@ public class VersionSnapshotPolicyDefaults {
     if (isAbsent(global)) {
       return;
     }
+    file.namedIds().add(VERSION_SNAPSHOT_GLOBAL_POLICY_ID);
     addIfValid(
         GLOBAL_FIELD,
         VERSION_SNAPSHOT_GLOBAL_POLICY_ID,
@@ -230,6 +281,7 @@ public class VersionSnapshotPolicyDefaults {
       @Nonnull final EntityRegistry entityRegistry,
       @Nonnull final PolicyFile file) {
     final String entry = ENTITIES_FIELD + "." + entityType;
+    file.namedIds().add(entityType);
     if (VERSION_SNAPSHOT_GLOBAL_POLICY_ID.equals(entityType)) {
       file.problems()
           .add(

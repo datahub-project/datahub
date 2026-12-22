@@ -11,14 +11,15 @@
 # Implicit rules, not listed here: versionProperties and status are never copied, status is always
 # writable on a snapshot, and key and timeseries aspects are never copied.
 #
-# Each type excludes the aspects that describe HEAD rather than its content (forms, siblings, data
-# product membership, test results and computed features) that it actually has.
+# Each type excludes the aspects that describe HEAD rather than its content (deprecation, forms,
+# siblings, data product membership, test results and computed features) that it actually has.
 global:
   settings: {}
 entities:
   dataset:
     urnKeyField: name
     excludedAspects:
+      - deprecation
       - forms
       - dataProducts
       - siblings
@@ -28,21 +29,25 @@ entities:
     # A dataset snapshot also copies each schemaField entity its schemaMetadata names.
     columns:
       excludedAspects:
+        - deprecation
         - forms
         - testResults
   dataProduct:
     urnKeyField: id
     excludedAspects:
+      - deprecation
       - forms
       - testResults
   glossaryTerm:
     urnKeyField: name
     excludedAspects:
+      - deprecation
       - forms
       - testResults
   mlModel:
     urnKeyField: name
     excludedAspects:
+      - deprecation
       - forms
       - dataProducts
       - testResults

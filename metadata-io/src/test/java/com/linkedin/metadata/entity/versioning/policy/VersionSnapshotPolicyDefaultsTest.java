@@ -56,7 +56,9 @@ public class VersionSnapshotPolicyDefaultsTest {
         defaults.get("dataset").get().getPolicy().getEntitySnapshotPolicy();
     assertEquals(dataset.getUrnKeyField(), "name");
     assertTrue(dataset.getExcludedAspects().contains("siblings"));
-    assertEquals(dataset.getColumns().getExcludedAspects(), List.of("forms", "testResults"));
+    assertTrue(dataset.getExcludedAspects().contains("deprecation"));
+    assertEquals(
+        dataset.getColumns().getExcludedAspects(), List.of("deprecation", "forms", "testResults"));
     assertFalse(defaults.get("chart").isPresent());
   }
 
@@ -100,16 +102,68 @@ public class VersionSnapshotPolicyDefaultsTest {
   }
 
   @Test
-  public void testYmlPluginFilesAreIgnored() throws Exception {
+  public void testYmlPluginFilesAreRead() throws Exception {
     Path plugins = Files.createTempDirectory("snapshot-policies");
     Files.writeString(plugins.resolve("api.yml"), "entities:\n  api:\n    urnKeyField: id\n");
 
     VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
 
-    assertEquals(
-        defaults.get("api").get().getPolicy().getEntitySnapshotPolicy().getExcludedAspects(),
-        List.of("dataProducts", "semanticContent"),
-        "the shipped api default stays");
+    assertTrue(
+        defaults
+            .get("api")
+            .get()
+            .getPolicy()
+            .getEntitySnapshotPolicy()
+            .getExcludedAspects()
+            .isEmpty());
+  }
+
+  @Test
+  public void testRejectedPluginFileIsRememberedForTheTypesItNames() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(plugins.resolve("bad.yaml"), BAD_PLUGIN);
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertTrue(defaults.rejectedPolicyFile("glossaryTerm").get().contains("bad.yaml"));
+    assertTrue(defaults.rejectedPolicyFile("api").isPresent());
+    assertFalse(defaults.rejectedPolicyFile("dataset").isPresent(), "not named in the file");
+  }
+
+  @Test
+  public void testUnreadablePluginFileIsRememberedForEveryType() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(plugins.resolve("broken.yml"), "entities: [unclosed");
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertTrue(defaults.rejectedPolicyFile("dataset").get().contains("broken.yml"));
+  }
+
+  @Test
+  public void testRejectedGlobalEntryFailsOnlyTheTypesItsFileNames() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(
+        plugins.resolve("bad.yaml"),
+        "global:\n  notAField: true\nentities:\n  api:\n    urnKeyField: id\n");
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertTrue(defaults.rejectedPolicyFile("api").get().contains("bad.yaml"));
+    assertFalse(defaults.rejectedPolicyFile("dataset").isPresent(), "not named in the file");
+  }
+
+  @Test
+  public void testTypeAValidPluginFileDefinesIsNotRejected() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(plugins.resolve("a-bad.yaml"), BAD_PLUGIN);
+    Files.writeString(plugins.resolve("z-good.yaml"), "entities:\n  api:\n    urnKeyField: id\n");
+    Files.writeString(plugins.resolve("broken.yml"), "entities: [unclosed");
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertFalse(defaults.rejectedPolicyFile("api").isPresent());
+    assertTrue(defaults.rejectedPolicyFile("glossaryTerm").isPresent());
   }
 
   @Test
@@ -128,7 +182,7 @@ public class VersionSnapshotPolicyDefaultsTest {
             .getPolicy()
             .getEntitySnapshotPolicy()
             .getExcludedAspects(),
-        List.of("forms", "testResults"),
+        List.of("deprecation", "forms", "testResults"),
         "the valid entry of the bad file is not loaded either");
     assertEquals(
         defaults.get("api").get().getPolicy().getEntitySnapshotPolicy().getExcludedAspects(),

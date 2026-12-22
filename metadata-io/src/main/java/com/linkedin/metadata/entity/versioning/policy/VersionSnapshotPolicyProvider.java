@@ -76,6 +76,9 @@ public class VersionSnapshotPolicyProvider implements VersionSnapshotRules {
   public Optional<SnapshotRule> rule(@Nonnull String entityType) {
     final OperationContext opContext = systemOperationContext.get();
     final Optional<VersionSnapshotPolicyInfo> stored = stored(opContext, entityType);
+    if (stored.isEmpty()) {
+      failIfDefaultRejected(entityType);
+    }
     final Optional<VersionSnapshotPolicyInfo> fallback = defaults.get(entityType);
     final VersionSnapshotPolicyInfo info = stored.or(() -> fallback).orElse(null);
     if (info == null) {
@@ -97,6 +100,24 @@ public class VersionSnapshotPolicyProvider implements VersionSnapshotRules {
       warnIfOverrideCopiesDefaultExclusions(entityType, stored.get(), fallback.get());
     }
     return Optional.of(VersionSnapshotPolicy.rule(info.getPolicy().getEntitySnapshotPolicy()));
+  }
+
+  /**
+   * A plugin file meant to define the type's default was rejected at startup, so the default left
+   * in place is not the one the operator configured; a stored policy still takes precedence.
+   */
+  private void failIfDefaultRejected(@Nonnull String entityType) {
+    defaults
+        .rejectedPolicyFile(entityType)
+        .ifPresent(
+            file -> {
+              throw new VersionSnapshotException(
+                  Code.INVALID_SNAPSHOT_POLICY,
+                  String.format(
+                      "The version snapshot policy file %s, which defines %s's default, was"
+                          + " rejected at startup; fix it and restart, or store a policy %s",
+                      file, entityType, policyUrn(entityType)));
+            });
   }
 
   @Nonnull

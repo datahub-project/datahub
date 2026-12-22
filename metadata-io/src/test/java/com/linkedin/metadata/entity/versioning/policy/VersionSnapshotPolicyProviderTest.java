@@ -23,6 +23,8 @@ import com.linkedin.versionset.EntitySnapshotPolicy;
 import com.linkedin.versionset.VersionSnapshotPolicyInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -96,6 +98,27 @@ public class VersionSnapshotPolicyProviderTest {
   @Test
   public void testNoStoredPolicyAndNoDefaultIsNotSnapshottable() throws Exception {
     assertFalse(provider(Map.of(), shippedDefaults()).rule("chart").isPresent());
+  }
+
+  @Test
+  public void testTypeOfARejectedPluginFileIsAnInvalidPolicyUnlessStored() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(
+        plugins.resolve("bad.yaml"), "entities:\n  dataset:\n    urnKeyField: noSuchField\n");
+    VersionSnapshotPolicyDefaults defaults =
+        new VersionSnapshotPolicyDefaults(
+            new PathMatchingResourcePatternResolver(),
+            plugins.toString(),
+            OP_CONTEXT.getEntityRegistry());
+
+    VersionSnapshotException e =
+        expectThrows(
+            VersionSnapshotException.class, () -> provider(Map.of(), defaults).rule("dataset"));
+    assertEquals(e.getCode(), VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY);
+    assertTrue(e.getMessage().contains("bad.yaml"), e.getMessage());
+    assertTrue(
+        provider(Map.of(DATASET_POLICY, entity("name")), defaults).rule("dataset").isPresent(),
+        "a stored policy still applies");
   }
 
   @Test
