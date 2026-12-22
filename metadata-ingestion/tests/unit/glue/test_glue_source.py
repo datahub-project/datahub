@@ -2016,6 +2016,35 @@ def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
     assert len(unmapped[0].context) == 2
 
 
+def test_database_resource_link_unmapped_owner_counts_each_table_once_grouped() -> None:
+    # Every table under a database link with an unmapped owner loses its origin URN: the counter
+    # says how many, while the report keeps one grouped entry naming each table.
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    second_table = copy.deepcopy(tables_response["TableList"][0])
+    second_table["Name"] = "orders"
+    tables_response["TableList"].append(second_table)
+
+    source, _, wus = _ingest_database_resource_link({}, tables_response)
+
+    for name in ("transactions", "orders"):
+        link_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:glue,"
+            f"consumer_inst.resource-link-test-database.{name},PROD)"
+        )
+        custom_properties = _aspect_of(
+            wus, link_urn, models.DatasetPropertiesClass
+        ).customProperties
+        assert "shared_copy_origin_urn" not in custom_properties
+    assert source.report.num_resource_link_origin_unlinked == 2
+    unlinked = [
+        w
+        for w in source.report.warnings
+        if w.title == "Resource link origin not linked"
+    ]
+    assert len(unlinked) == 1
+    assert len(unlinked[0].context) == 2
+
+
 AspectT = TypeVar("AspectT", bound=models._Aspect)
 
 

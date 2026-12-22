@@ -222,8 +222,7 @@ def _table_record(
         "subtype": str(DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE),
         "table_type": table_type,
         CATALOG_ID_FACT: table.get("CatalogId") or "",
-        # As get_tables_from_database tests it: a missing, null or empty
-        # TargetTable is not a link.
+        # As get_tables_from_database tests it.
         RESOURCE_LINK_FACT: is_resource_link(table),
         "column_count": len(descriptor.get("Columns") or [])
         + len(table.get("PartitionKeys") or []),
