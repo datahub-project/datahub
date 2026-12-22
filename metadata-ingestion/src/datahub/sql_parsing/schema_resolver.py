@@ -89,10 +89,11 @@ class SchemaResolverReport(Report):
     # The counters below count each table once, as the SQL spells it, on its first
     # lookup that completes in a resolver; a resolver rebuilt for the same tables
     # counts them again.
-    # Shadow only: tables compared, and where v2's answer differs from v1's, on
-    # (URN, schema found). Samples read "v1_urn -> v2_urn (rule)". A table whose
-    # v1 fetch or v2 search failed is not compared but counted in
-    # num_v2_comparisons_skipped.
+    # Shadow only: tables compared, and where v2's answer differs from v1's: one
+    # found a schema and the other did not, or both did on different URNs. Two
+    # answers without a schema are no difference, whatever their URNs. Samples read
+    # "v1_urn -> v2_urn (rule)". A table whose v1 fetch or v2 search failed is not
+    # compared but counted in num_v2_comparisons_skipped.
     num_v2_comparisons: int = 0
     num_v2_found_v1_missed: int = 0
     v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
@@ -159,7 +160,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
         self.graph = graph
         self.report = report if report is not None else SchemaResolverReport()
-        # URNs whose v1 fetch failed, so shadow leaves their tables uncompared.
+        # Shadow only: URNs whose v1 fetch failed, so their tables stay uncompared.
         self._v1_failed_urns: Set[str] = set()
 
         # Init cache, potentially restoring from a previous run. Without a filename
@@ -357,7 +358,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
                 except GMS_LOOKUP_ERRORS as e:
                     self.report.num_v1_fetch_failures += 1
-                    self._v1_failed_urns.update(urns_to_fetch)
+                    if self._lookup_version == "shadow":
+                        self._v1_failed_urns.update(urns_to_fetch)
                     logger.warning(
                         f"Batch schema fetch failed ({type(e).__name__}): {e}. "
                         f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
@@ -725,7 +727,7 @@ class _AliasLookup:
                 "Deciding on the casings registered in this run.",
                 exc_info=store.report.num_v2_search_failures == 1,
             )
-            self._add_casings(key, [], searched=True, search_failed=True)
+            self._add_casings(key, searched=True, search_failed=True)
             return
 
         for urn, schema_metadata in results:

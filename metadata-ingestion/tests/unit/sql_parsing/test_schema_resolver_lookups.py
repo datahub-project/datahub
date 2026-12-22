@@ -756,6 +756,7 @@ def test_shadow_counts_how_v2_differs_from_v1_once_per_table(
         resolver.resolve_table(_table("db.s.Orders"))
 
     report = resolver.report
+    assert (report.num_v2_comparisons, report.num_v2_comparisons_skipped) == (1, 0)
     fields = ["v2_found_v1_missed", "v1_found_v2_missed", "v2_picked_other_dataset"]
     assert {f: getattr(report, f"num_{f}") for f in fields} == {
         f: int(f == counted) for f in fields
@@ -886,3 +887,20 @@ def test_v2_counts_a_schemaless_pick_after_a_failed_search() -> None:
     assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
     assert resolver.report.num_v2_search_failures == 1
     assert resolver.report.num_v2_picked_schemaless_over_schema == 1
+
+
+def test_shadow_compares_a_table_v1_answers_despite_an_earlier_failed_fetch() -> None:
+    gms = _gms_for({"orders": "a"})
+    graph = gms.graph()
+    graph.get_entities.side_effect = TimeoutError("timed out")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=graph, lookup_version="shadow"
+    )
+    resolver.resolve_table(_table("db.s.Orders"))
+    # `orders` failed, but its schema arrives later, so v1's next answer is real.
+    resolver.add_graphql_schema_metadata(_urn("db.s.orders"), _schema("a"))
+
+    resolver.resolve_table(_table("db.s.ORDERS"))
+
+    assert resolver.report.num_v2_comparisons_skipped == 1
+    assert resolver.report.num_v2_comparisons == 1
