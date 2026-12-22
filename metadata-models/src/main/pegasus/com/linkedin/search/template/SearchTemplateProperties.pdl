@@ -29,17 +29,23 @@ import com.linkedin.common.Urn
  * Unset keeps the parent default. A record with a template replaces it. A record with no
  * template clears it.
  * {@code matchedFields} is inherited. When no template in the chain sets it, it resolves to true.
+ * {@code profiles} applies its operations to the inherited set, and {@code useDefault} drops
+ * them. Unset {@code scope} keeps the parent scope. A non-empty {@code scope} replaces it, and an
+ * explicitly present empty {@code scope} drops it.
  *
  * {@code apiVersion} is the template and Mustache-context contract. Unset keeps the parent
- * version. When no ancestor sets it, the resolved version is 1. A value other than 1 is rejected
- * when the template is written and when it is loaded. An accepted write stores 1 when the caller
+ * version. When no ancestor sets it, the resolved version is 1. Version 2 is required for the
+ * semantic fields. Any other value is rejected when the template is written and when it is loaded. An accepted write stores 1 when the caller
  * omits it. {@code capabilities} names features this body requires. Unset keeps the parent list.
  * An empty list drops it. A non-empty list replaces it. A name this release does not implement is
  * rejected when the template is written and when it is loaded.
  *
- * {@code dialect}, {@code apiVersion}, {@code parent}, and {@code editable} are searchable with
- * {@code queryByDefault} false. A write uses {@code parent} to find its children; the other
- * fields support template administration filters. {@code aspectJson} stores this aspect's JSON,
+ * {@code name} and {@code description} are searchable by default, with the {@code name} and
+ * {@code description} search labels, so a template can be found by its name or description.
+ * {@code dialect}, {@code apiVersion}, {@code parent}, {@code editable}, {@code type}, and
+ * {@code referencedTemplates} are searchable with {@code queryByDefault} false. A write uses
+ * {@code parent} to find its children and {@code referencedTemplates} to find every template that
+ * references it; the other fields support template administration filters. {@code aspectJson} stores this aspect's JSON,
  * the same JSON stored in SQL, at
  * {@code _aspects.searchTemplateProperties._aspectJson} without indexing it, so a template
  * reload can read the body from search. Write time and actor stay on system metadata
@@ -50,17 +56,45 @@ import com.linkedin.common.Urn
 @Aspect = {
   "name": "searchTemplateProperties",
   "aspectJson": true,
-  "schemaVersion": 4
+  "schemaVersion": 8
 }
 record SearchTemplateProperties {
   /**
-   * Display name.
+   * Display name. Searchable by default, with the {@code name} search label, as a View's name is.
    */
+  @Searchable = {
+    "fieldType": "TEXT_PARTIAL",
+    "boostScore": 10.0,
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "name",
+      "lowercase": true,
+      "mappings": [
+        { "type": "KEYWORD" },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
   name: string
 
   /**
-   * What this template ranks or matches. Not searchable.
+   * What this template ranks or matches. Searchable by default, with the {@code description}
+   * search label, as a View's description is.
    */
+  @Searchable = {
+    "fieldType": "TEXT",
+    "hasValuesFieldName": "hasDescription",
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "description",
+      "mappings": [
+        { "type": "KEYWORD", "index": false, "docValues": false },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
   description: optional string
 
   /**
@@ -78,8 +112,11 @@ record SearchTemplateProperties {
   } = "ELASTICSEARCH"
 
   /**
-   * Template and Mustache-context contract. This release implements 1. Unset inherits the parent
-   * version, or 1 when no ancestor sets it. Any other value is rejected at write and at load.
+   * Template and Mustache-context contract. This release implements 1 and 2. Version 2 adds the
+   * semantic fields: retrieval combine, querySource, anchor, profileScore, minSimilarity, and
+   * vectorBody, plus profiles, scope, and route match. A template that sets one must resolve to 2.
+   * Unset inherits the parent version, or 1 when no ancestor sets it. A child cannot lower the
+   * version its parents resolve to. Any other value is rejected at write and at load.
    */
   @Searchable = {
     "fieldName": "apiVersion",
@@ -95,8 +132,14 @@ record SearchTemplateProperties {
    * {@code structuredPropertyQuery}, {@code fieldValueScores}, {@code fieldFactors},
    * {@code termWeights}, {@code entityTypeBoosts},
    * {@code normalization}, {@code fieldOverrides},
-   * {@code highlights}, {@code sort}, {@code boosts}, {@code queryFragments}, and
-   * {@code component}. Any other name is rejected at write and at load.
+   * {@code highlights}, {@code sort}, {@code boosts}, {@code queryFragments},
+   * {@code component}, and the ranking capabilities {@code rankingSignals},
+   * {@code rankingFormula}, and {@code rankingRescore}. Any other name is rejected at write and
+   * at load. A write of one template requires each ranking capability in that template's own
+   * list when it sets the matching ranking field, so a template that sets a ranking field and
+   * inherits its capabilities is rejected. A load accepts the capabilities in effect: the merged
+   * list for the window stage, and for each {@code ranking.rescore} section the list in effect at
+   * the template that set it.
    */
   capabilities: optional array[string]
 
@@ -165,26 +208,51 @@ record SearchTemplateProperties {
 
   /**
    * Mustache JSON for one rescore clause ({@code window_size}, {@code query}). Unset means no
-   * rescore.
+   * rescore. This is a raw engine stage: a template cannot set it together with
+   * {@code ranking.rescore}. Across a parent chain the engine stage nearer the served template
+   * wins, and an explicitly present empty {@code ranking.rescore} drops this one too. A non-empty
+   * value drops an inherited {@code sort} other than {@code _score} descending, and such a sort set
+   * by a child drops this one; a template that sets both keeps both, and its write is rejected
+   * when the sort renders a clause other than {@code _score} descending.
+   *
+   * A write of a template that sets this beside a {@code ranking.template} whose target has an
+   * engine stage is rejected; if the target gains one later, a load keeps this rescore and the
+   * target's window stage and drops the target's engine stage. Under an inherited raw rescore, a
+   * write of a template whose {@code ranking.template} brings an engine stage that scores no signal,
+   * with or without its own {@code ranking.rescore}, is rejected; if the target's engine stage
+   * loses its signals later, a load keeps the raw rescore. So neither edit of the target fails the
+   * referring template's load.
    */
   rescore: optional string
 
   /**
-   * Mustache JSON for document rerank weights: {@code keyword_weight} and {@code vector_weight}.
-   * {@code k} and {@code num_candidates} are unused; the candidates are the keyword rows already
-   * returned. Unset means this template stays in keyword order. An explicit empty value drops an
-   * inherited section, so a child keeps the parent's clauses and functionScore. Applied only when
-   * semantic read is on and the request includes document entities.
+   * Mustache JSON for the rerank blend. With {@code retrieval.combine: keywordRerank} it holds
+   * {@code vectorWeight} (0 to 1), {@code lexical} ({@code inputMin}, {@code inputMax},
+   * {@code steepness}), {@code blendFloor} (0 to 1, the minimum normalized vector score for a row to
+   * be blended), and {@code others: keepKeywordPlaces}. A section with no {@code combine} keeps the
+   * earlier shape: {@code field} is required, with {@code keyword_weight} and
+   * {@code vector_weight}. {@code k} and {@code num_candidates} are unused; the candidates are the
+   * keyword rows already returned. Unset means this template stays in keyword order. An explicit
+   * empty value drops an inherited section, so a child keeps the parent's clauses and
+   * functionScore. A section with no {@code combine} fails the search unless semantic read is on
+   * and the request includes document entities.
    */
   knn: optional string
 
   /**
    * Service ranking. Unset keeps the parent section. An explicit empty value drops it. A
-   * reference ({@code template}) or an inline signal list, never both. {@code add} and
-   * {@code remove} patch the inherited signals by name and may sit beside a reference. OSS runs
-   * {@code preset none} and {@code windowSizer fixed} only, and does not ship ranking signals.
-   * Capability {@code rankingSignals} is required when signals or {@code ranking.template} are
-   * set. Capability {@code rankingFormula} is required when {@code formula} is set.
+   * reference ({@code template}) or an inline signal list, never both. {@code add},
+   * {@code remove} and {@code rescore} may sit beside a reference. The top-level signals are the
+   * window stage, which a post-process component runs; the built-in component does not score
+   * them. {@code rescore} is the engine stage, which this release compiles into a native rescore.
+   * This release runs {@code preset none} only, and a window-stage {@code windowSizer} of
+   * {@code fixed} only; the engine stage also runs {@code tokenCurve}. Capability
+   * {@code rankingSignals} is required when signals or {@code ranking.template} are set,
+   * {@code rankingFormula} when {@code formula} is set, and {@code rankingRescore} when
+   * {@code rescore} sets any value. A template that sets a non-empty {@code rescore} cannot set a
+   * {@code sort} other than {@code _score} descending. Across a parent chain such a sort and an
+   * engine stage do not merge: the one nearer the served template wins, so a merged template never
+   * holds both.
    */
   ranking: optional SearchTemplateRanking
 
@@ -202,6 +270,19 @@ record SearchTemplateProperties {
   retrieval: optional SearchTemplateRetrieval
 
   /**
+   * Embedding profiles the vector leg uses. Unset inherits the parent. Each entity resolves to
+   * its registry default when no template in the chain selects a profile. A keyword rung rejects
+   * this section unless its body cites the native embedding placeholders.
+   */
+  profiles: optional SearchTemplateProfiles
+
+  /**
+   * Static entity scope. Unset inherits the parent. An explicit empty value drops an inherited
+   * scope, which means the whole request.
+   */
+  scope: optional SearchTemplateScope
+
+  /**
    * Selection, stop, and the next template. Unset means this template is one query. An explicit
    * empty value drops an inherited ladder.
    */
@@ -215,7 +296,15 @@ record SearchTemplateProperties {
 
   /**
    * Mustache JSON array of sort clauses. Unset, or an explicit empty value, keeps the Java
-   * default of {@code _score} descending then {@code urn} ascending.
+   * default of {@code _score} descending then {@code urn} ascending. A sort that orders by more
+   * than {@code _score} descending replaces the engine stage on a search. Across a parent chain
+   * such a sort, and one that does not parse as written (such as one with Mustache tags), does not
+   * merge with an engine stage (a raw
+   * {@code rescore}, a {@code ranking.rescore} that sets a value, or one a
+   * {@code ranking.template} brings): the one nearer the served template wins and the other is
+   * dropped. A write of a template that sets such a sort beside a {@code ranking.template} whose
+   * target has an engine stage is rejected; if the target gains one later, a load keeps the sort
+   * and drops the target's engine stage. An explicit empty value drops only the inherited sort.
    */
   sort: optional string
 
@@ -276,6 +365,14 @@ record SearchTemplateProperties {
   parameters: optional map[string, string]
 
   /**
+   * Named word lists, by list name. A name matches {@code [A-Za-z_][A-Za-z0-9_]*}. Unset keeps the
+   * parent's lists. Each name merges with the parent's list of that name; see
+   * {@code SearchTemplateWordList}. A list does nothing on its own: a section that names it reads
+   * it.
+   */
+  lists: optional map[string, SearchTemplateWordList]
+
+  /**
    * List-membership weights. Each entry names a field, an injectable list, and a weight. An empty
    * array drops an inherited list. A child that sets this replaces the parent's list.
    */
@@ -318,4 +415,36 @@ record SearchTemplateProperties {
     "queryByDefault": false
   }
   editable: boolean = true
+
+  /**
+   * Who the template belongs to. Unset means GLOBAL. A personal template is changed only by its
+   * owners, in the {@code ownership} aspect. A system template is never PERSONAL.
+   */
+  @Searchable = {
+    "fieldName": "type",
+    "fieldType": "KEYWORD",
+    "queryByDefault": false
+  }
+  type: optional SearchTemplateType
+
+  /**
+   * The templates this template names itself, in {@code parent}, {@code routes},
+   * {@code defaultRoute}, {@code ladder.next}, {@code ladder.parallel}, and
+   * {@code ranking.template}. Computed on every write and replaces whatever the writer sent.
+   * Indexed so a delete, or a change to PERSONAL, can find the templates that reference this one.
+   */
+  @Relationship = {
+    "/*": {
+      "name": "ReferencesTemplate",
+      "entityTypes": [ "searchTemplate" ]
+    }
+  }
+  @Searchable = {
+    "/*": {
+      "fieldName": "referencedTemplates",
+      "fieldType": "URN",
+      "queryByDefault": false
+    }
+  }
+  referencedTemplates: optional array[Urn]
 }

@@ -20,6 +20,7 @@ import {
     DisplayProperties,
     Documentation,
     DomainAssociation,
+    EditablePrimaryKeys,
     EditableSchemaMetadata,
     EditableSchemaMetadataUpdate,
     Embed,
@@ -120,6 +121,8 @@ export type EntityTab = {
     properties?: any;
     id?: string;
     getCount?: (GenericEntityProperties, T, loading: boolean) => number | undefined;
+    // Use instead of getCount when the count needs a tooltip computed from the same data.
+    getCountWithTooltip?: (GenericEntityProperties, T, loading: boolean) => { count?: number; tooltip?: string };
     supportsFullsize?: boolean; // As per TabFullsizedContext
 };
 
@@ -188,6 +191,7 @@ export type GenericEntityProperties = {
     entityTypeOverride?: Maybe<string>; // to indicate something is a Stream, View instead of Dataset... etc
     /** Dataset specific- TODO, migrate these out */
     editableSchemaMetadata?: Maybe<EditableSchemaMetadata>;
+    editablePrimaryKeys?: Maybe<EditablePrimaryKeys>;
     editableProperties?: Maybe<DatasetEditableProperties>;
     autoRenderAspects?: Maybe<Array<RawAspect>>;
     lineageUrn?: string; // If set, render this urn's lineage instead if not in separate siblings mode

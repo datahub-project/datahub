@@ -9,8 +9,10 @@ import com.linkedin.search.template.SearchTemplateBoostArray;
 import com.linkedin.search.template.SearchTemplateBoostMode;
 import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateNormalization;
+import com.linkedin.search.template.SearchTemplateProfiles;
 import com.linkedin.search.template.SearchTemplateRanking;
 import com.linkedin.search.template.SearchTemplateRetrieval;
+import com.linkedin.search.template.SearchTemplateScope;
 import com.linkedin.search.template.SearchTemplateScoreMode;
 import com.linkedin.search.template.SearchTemplateSearchType;
 import com.linkedin.search.template.StructuredPropertyQuery;
@@ -63,9 +65,29 @@ public class MergedSearchTemplate {
 
   @Nullable String rescore;
   @Nullable String knn;
+
+  /** True when {@code knn} comes from an ancestor rather than the template itself. */
+  boolean knnInherited;
+
   @Nullable SearchTemplateRanking ranking;
   @Nullable com.linkedin.search.template.SearchTemplateComponent component;
   @Nullable SearchTemplateRetrieval retrieval;
+
+  /**
+   * Embedding profile selection merged root-first. Null resolves each entity to its registry
+   * default.
+   */
+  @Nullable SearchTemplateProfiles profiles;
+
+  /**
+   * True when a template in the chain set {@code profiles}, a {@code useDefault} reset included. A
+   * reset merges to a null selection, and it still supersedes the deprecated model and field names.
+   */
+  @Builder.Default boolean profilesSet = false;
+
+  /** Static entity scope. Null means the whole request. */
+  @Nullable SearchTemplateScope scope;
+
   @Nullable SearchTemplateLadder ladder;
   @Nullable String aggregations;
   @Nullable String sort;
@@ -85,6 +107,19 @@ public class MergedSearchTemplate {
   @Nullable HighlightFieldOverrides highlightFields;
   @Builder.Default boolean matchedFields = true;
   @Nonnull Map<String, String> parameters;
+
+  /**
+   * Named word lists merged root-first by name, in the order they were first set. Ranking list
+   * references are already resolved into {@link #ranking}. Empty when the template sets none.
+   */
+  @Builder.Default @Nonnull Map<String, List<String>> lists = Map.of();
+
+  /** {@link #lists}, each encoded once as a JSON array, for {@code listsJson}. */
+  @Builder.Default @Nonnull Map<String, String> listsJson = Map.of();
+
+  /** Synonym lines of the lists {@code normalization.synonymLists} names, parsed once. */
+  @Builder.Default @Nonnull
+  SearchTemplateSynonyms.Groups synonymGroups = SearchTemplateSynonyms.Groups.NONE;
 
   /**
    * Latest {@code systemMetadata.aspectModified} time on this template and its parents. Zero when

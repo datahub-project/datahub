@@ -4,12 +4,15 @@ import static com.linkedin.metadata.Constants.GRAPH_SERVICE_INDEX;
 import static com.linkedin.metadata.aspect.models.graph.Edge.*;
 import static com.linkedin.metadata.graph.elastic.utils.GraphFilterUtils.getUrnStatusFieldName;
 import static com.linkedin.metadata.graph.elastic.utils.GraphFilterUtils.getUrnStatusQuery;
+import static com.linkedin.metadata.search.utils.QueryUtils.newFilter;
+import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.SetMode;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
@@ -40,7 +43,7 @@ import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
-import com.linkedin.metadata.shared.ElasticSearchIndexed;
+import com.linkedin.metadata.shared.MigratableIndexed;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.util.Pair;
@@ -56,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -75,7 +79,7 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 
 @Slf4j
 @RequiredArgsConstructor
-public class ElasticSearchGraphService implements GraphService, ElasticSearchIndexed {
+public class ElasticSearchGraphService implements GraphService, MigratableIndexed {
   private final LineageRegistry lineageRegistry;
   private final ESBulkProcessor esBulkProcessor;
   private final IndexConvention indexConvention;
@@ -163,6 +167,16 @@ public class ElasticSearchGraphService implements GraphService, ElasticSearchInd
     return indexBuilder;
   }
 
+  /**
+   * Flushes pending edge writes and waits until the cluster acknowledged them. Acknowledged edges
+   * are still not searchable until the graph index refreshes.
+   *
+   * @return true when every pending write was acknowledged without failures
+   */
+  public boolean flushAndAwaitWrites() {
+    return !esBulkProcessor.flushAndAwait().hasFailures();
+  }
+
   @Override
   public LineageRegistry getLineageRegistry() {
     return lineageRegistry;
@@ -234,7 +248,8 @@ public class ElasticSearchGraphService implements GraphService, ElasticSearchInd
         .setStart(offset)
         .setCount(count)
         .setTotal(lineageResponse.getTotal())
-        .setPartial(lineageResponse.isPartial());
+        .setPartial(lineageResponse.isPartial())
+        .setPartialReason(lineageResponse.getPartialReason(), SetMode.REMOVE_IF_NULL);
   }
 
   @Nonnull
@@ -263,7 +278,8 @@ public class ElasticSearchGraphService implements GraphService, ElasticSearchInd
         .setStart(0)
         .setCount(lineageResponse.getLineageRelationships().size())
         .setTotal(lineageResponse.getTotal())
-        .setPartial(lineageResponse.isPartial());
+        .setPartial(lineageResponse.isPartial())
+        .setPartialReason(lineageResponse.getPartialReason(), SetMode.REMOVE_IF_NULL);
   }
 
   private static Filter createUrnFilter(@Nonnull final Urn urn) {
@@ -286,6 +302,29 @@ public class ElasticSearchGraphService implements GraphService, ElasticSearchInd
 
     // Delete all edges where this entity is a lifecycle owner
     graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, urn.toString());
+  }
+
+  @Override
+  public void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    graphWriteDAO.deleteByQuery(opContext, GraphFilters.ALL, lifecycleOwner.toString());
+  }
+
+  @Override
+  public void removeOutgoingEdgesBySource(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final String edgeSource,
+      @Nonnull final Collection<Edge> kept) {
+    graphWriteDAO.deleteByQueryExcept(
+        opContext,
+        GraphFilters.from(
+            createUrnFilter(urn),
+            Set.of(),
+            newRelationshipFilter(
+                newFilter(EDGE_FIELD_PROPERTIES + ".source", edgeSource),
+                RelationshipDirection.OUTGOING)),
+        kept.stream().map(edge -> edge.toDocId(idHashAlgo)).collect(Collectors.toSet()));
   }
 
   @Override
@@ -342,12 +381,29 @@ public class ElasticSearchGraphService implements GraphService, ElasticSearchInd
       @Nonnull final OperationContext opContext,
       Collection<Pair<Urn, StructuredPropertyDefinition>> properties)
       throws IOException {
+    return buildReindexConfigsFor(opContext, properties, indexBuilder, UnaryOperator.identity());
+  }
+
+  @Override
+  public List<ReindexConfig> buildReindexConfigsFor(
+      @Nonnull final OperationContext opContext,
+      Collection<Pair<Urn, StructuredPropertyDefinition>> properties,
+      @Nonnull final ESIndexBuilder targetBuilder,
+      @Nonnull final UnaryOperator<String> nameRewriter)
+      throws IOException {
     return List.of(
-        indexBuilder.buildReindexState(
+        targetBuilder.buildReindexState(
             opContext,
-            indexConvention.getIndexName(opContext, SearchComponent.GRAPH, INDEX_NAME),
+            nameRewriter.apply(
+                indexConvention.getIndexName(opContext, SearchComponent.GRAPH, INDEX_NAME)),
             GraphRelationshipMappingsBuilder.getMappings(),
             Collections.emptyMap()));
+  }
+
+  @Nonnull
+  @Override
+  public Set<String> getGlobalIndexNames(@Nonnull OperationContext opContext) {
+    return Set.of(indexConvention.getIndexName(opContext, SearchComponent.GRAPH, INDEX_NAME));
   }
 
   @Override
@@ -425,6 +481,34 @@ public class ElasticSearchGraphService implements GraphService, ElasticSearchInd
         .numResults(totalCount)
         .scrollId(nextScrollId)
         .build();
+  }
+
+  /**
+   * {@inheritDoc} The point-in-time stays open until its keep-alive when a caller reads one page
+   * and stops, so a count closes it here. A close that fails is logged: the keep-alive still
+   * expires it, and the count that opened it has already been read.
+   */
+  @Override
+  public void closeRelatedEntitiesScroll(
+      @Nonnull final OperationContext opContext, @Nullable final String scrollId) {
+    if (scrollId == null) {
+      return;
+    }
+    final String pitId;
+    try {
+      pitId = SearchAfterWrapper.fromScrollId(scrollId).getPitId();
+    } catch (RuntimeException e) {
+      log.warn("Could not read graph scroll to close its point-in-time", e);
+      return;
+    }
+    if (pitId == null) {
+      return;
+    }
+    try {
+      graphReadDAO.cleanupPointInTime(opContext, pitId);
+    } catch (RuntimeException e) {
+      log.warn("Could not close the graph point-in-time opened to count referrers", e);
+    }
   }
 
   /**

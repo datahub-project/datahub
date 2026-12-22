@@ -6,6 +6,7 @@ import { useHistory, useLocation } from 'react-router';
 
 import { isValidAssertionUrnFormat } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/assertionUrnUtils';
 import { getQueryParams } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
+import { copyTextToClipboard } from '@app/utils/copyTextToClipboard';
 
 import {
     DeleteAssertionMutation,
@@ -44,30 +45,6 @@ export const getAssertionUrl = (urn: string, baseUrl: string) => {
     const queryParams = new URLSearchParams();
     queryParams.set('assertion_urn', urn);
     return `${baseUrl}?${queryParams.toString()}`;
-};
-
-export const copyTextToClipboard = async (text: string): Promise<void> => {
-    if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        return;
-    }
-
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-
-    try {
-        if (!document.execCommand('copy')) {
-            throw new Error('Browser rejected clipboard copy');
-        }
-    } finally {
-        document.body.removeChild(textarea);
-    }
 };
 
 export const useAssertionURNCopyLink = (urn: string) => {

@@ -1,12 +1,16 @@
 package io.datahubproject.openapi.v3.controller;
 
+import static com.linkedin.metadata.Constants.ASSERTION_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.ASSERTION_RUN_EVENT_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.CORP_USER_CREDENTIALS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.CORP_USER_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROFILE_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOCUMENT_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.INVITE_TOKEN_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_SUBJECTS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.SECRETS_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
@@ -38,6 +42,10 @@ import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.assertion.AssertionRunEvent;
+import com.linkedin.assertion.AssertionRunStatus;
+import com.linkedin.assertion.AssertionType;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
@@ -128,6 +136,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.http.HttpStatus;
@@ -1055,6 +1064,147 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
               MockMvcResultMatchers.jsonPath("$.entities[0].urn")
                   .value(allowedQueryUrn.toString()));
     }
+  }
+
+  /**
+   * The type-level search gate reads {@code AuthUtil}'s private flag directly, so a static mock of
+   * the getter does not turn it on; the field itself has to be set.
+   */
+  private static final class RestApiAuthorization implements AutoCloseable {
+    private final java.lang.reflect.Field field;
+    private final Object previous;
+
+    private RestApiAuthorization(java.lang.reflect.Field field, Object previous) {
+      this.field = field;
+      this.previous = previous;
+    }
+
+    static RestApiAuthorization enable() throws Exception {
+      java.lang.reflect.Field field =
+          AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+      field.setAccessible(true);
+      RestApiAuthorization restore = new RestApiAuthorization(field, field.get(null));
+      field.set(null, true);
+      return restore;
+    }
+
+    @Override
+    public void close() throws Exception {
+      field.set(null, previous);
+    }
+  }
+
+  /** Read privileges of entity types a default non-admin can't read (secrets, invite tokens). */
+  private static final Set<String> RESTRICTED_READ_PRIVILEGES =
+      Set.of("MANAGE_SECRETS", "MANAGE_USER_CREDENTIALS");
+
+  /** Allows everything except the given privileges, as for a user who lacks them. */
+  private void stubAuthorizationDenying(Set<String> deniedPrivileges) {
+    reset(authorizerChain);
+    org.mockito.stubbing.Answer<AuthorizationResult> answer =
+        invocation -> {
+          AuthorizationRequest authRequest = invocation.getArgument(0);
+          return new AuthorizationResult(
+              authRequest,
+              deniedPrivileges.contains(authRequest.getPrivilege())
+                  ? AuthorizationResult.Type.DENY
+                  : AuthorizationResult.Type.ALLOW,
+              "restricted entity type scroll test");
+        };
+    when(authorizerChain.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+    when(authorizerChain.authorize(
+            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+        .thenAnswer(answer);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Collection<String> scrollWithoutEntityTypes(Set<String> deniedPrivileges)
+      throws Exception {
+    Urn datasetUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,untyped-scroll,PROD)");
+    when(mockSearchService.scrollAcrossEntities(
+            any(OperationContext.class),
+            any(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt()))
+        .thenReturn(
+            new ScrollResult()
+                .setNumEntities(1)
+                .setEntities(
+                    new SearchEntityArray(List.of(new SearchEntity().setEntity(datasetUrn))))
+                .setMetadata(new SearchResultMetadata()));
+
+    try (RestApiAuthorization ignored = RestApiAuthorization.enable()) {
+      stubAuthorizationDenying(deniedPrivileges);
+
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post("/openapi/v3/entity/scroll")
+                  .content("{}")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().is2xxSuccessful());
+    }
+
+    ArgumentCaptor<Collection<String>> entities = ArgumentCaptor.forClass(Collection.class);
+    verify(mockSearchService)
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            entities.capture(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt());
+    return entities.getValue();
+  }
+
+  @Test
+  public void testScrollWithoutEntityTypesSkipsTypesTheCallerCannotRead() throws Exception {
+    Collection<String> searched = scrollWithoutEntityTypes(RESTRICTED_READ_PRIVILEGES);
+
+    assertTrue(searched.contains(DATASET_ENTITY_NAME));
+    assertFalse(searched.contains(SECRETS_ENTITY_NAME));
+    assertFalse(searched.contains(INVITE_TOKEN_ENTITY_NAME));
+  }
+
+  @Test
+  public void testScrollWithoutEntityTypesSearchesEveryTypeForAdmin() throws Exception {
+    Collection<String> searched = scrollWithoutEntityTypes(Set.of());
+
+    assertTrue(searched.contains(DATASET_ENTITY_NAME));
+    assertTrue(searched.contains(SECRETS_ENTITY_NAME));
+    assertTrue(searched.contains(INVITE_TOKEN_ENTITY_NAME));
+  }
+
+  @Test
+  public void testScrollNamingRestrictedEntityTypeIsDenied() throws Exception {
+    try (RestApiAuthorization ignored = RestApiAuthorization.enable()) {
+      stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post("/openapi/v3/entity/scroll")
+                  .content(String.format("{\"entities\": [\"%s\"]}", SECRETS_ENTITY_NAME))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isForbidden());
+    }
+    verify(mockSearchService, never())
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            any(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt());
   }
 
   @Test
@@ -2634,6 +2784,94 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
         .deleteAspect(any(), anyString(), anyString(), anyMap(), anyBoolean());
   }
 
+  /**
+   * Deleting an assertion's run history removes timeseries values without an aspect write the
+   * assertion validator sees, so the endpoint itself requires Edit Assertions on the assets the
+   * assertion checks, as deleting the assertion does.
+   */
+  @Test
+  public void testDeleteAssertionRunEventNeedsEditAssertionsOnTarget() throws Exception {
+    Urn assertionUrn = UrnUtils.getUrn("urn:li:assertion:run-history-delete");
+    Urn datasetUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,run_history,PROD)");
+    reset(mockEntityService, mockTimeseriesAspectService);
+    when(testAspectRetriever.getLatestAspectObjects(
+            any(), eq(Set.of(assertionUrn)), eq(Set.of(ASSERTION_INFO_ASPECT_NAME))))
+        .thenReturn(
+            Map.of(
+                assertionUrn,
+                Map.of(
+                    ASSERTION_INFO_ASPECT_NAME,
+                    new Aspect(
+                        new AssertionInfo()
+                            .setType(AssertionType.DATASET)
+                            .setEntityUrn(datasetUrn)
+                            .data()))));
+    // A live target; run history of an assertion whose target is gone may be deleted freely.
+    when(testAspectRetriever.entityExists(any(), eq(Set.of(datasetUrn))))
+        .thenReturn(Map.of(datasetUrn, true));
+    com.linkedin.metadata.aspect.EnvelopedAspect latest =
+        new com.linkedin.metadata.aspect.EnvelopedAspect()
+            .setAspect(
+                com.linkedin.metadata.utils.GenericRecordUtils.serializeAspect(
+                    new AssertionRunEvent()
+                        .setTimestampMillis(1234L)
+                        .setRunId("run")
+                        .setAssertionUrn(assertionUrn)
+                        .setAsserteeUrn(datasetUrn)
+                        .setStatus(AssertionRunStatus.COMPLETE)));
+    when(mockTimeseriesAspectService.getLatestTimeseriesAspectValues(
+            any(), eq(Set.of(assertionUrn)), eq(Set.of(ASSERTION_RUN_EVENT_ASPECT_NAME)), any()))
+        .thenReturn(Map.of(assertionUrn, Map.of(ASSERTION_RUN_EVENT_ASPECT_NAME, latest)));
+    String path =
+        "/openapi/v3/entity/assertion/" + assertionUrn + "/" + ASSERTION_RUN_EVENT_ASPECT_NAME;
+
+    try (MockedStatic<AuthUtil> authUtil =
+        Mockito.mockStatic(AuthUtil.class, Mockito.CALLS_REAL_METHODS)) {
+      authUtil.when(AuthUtil::isRestApiAuthorizationEnabled).thenReturn(true);
+      // Delete Entity on the assertion, but no Edit Assertions or Edit Entity on the dataset.
+      stubAuthorizer(
+          request ->
+              !(request.getResourceSpec().isPresent()
+                  && datasetUrn.toString().equals(request.getResourceSpec().get().getEntity())
+                  && (PoliciesConfig.EDIT_ENTITY_PRIVILEGE.getType().equals(request.getPrivilege())
+                      || PoliciesConfig.EDIT_ENTITY_ASSERTIONS_PRIVILEGE
+                          .getType()
+                          .equals(request.getPrivilege()))));
+      mockMvc
+          .perform(MockMvcRequestBuilders.delete(path).accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isForbidden());
+      verify(mockTimeseriesAspectService, never())
+          .deleteAspectValues(any(), anyString(), anyString(), any(Filter.class));
+
+      stubAuthorizer(request -> true);
+      mockMvc
+          .perform(MockMvcRequestBuilders.delete(path).accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isOk());
+      verify(mockTimeseriesAspectService)
+          .deleteAspectValues(
+              any(), eq("assertion"), eq(ASSERTION_RUN_EVENT_ASPECT_NAME), any(Filter.class));
+    }
+  }
+
+  private void stubAuthorizer(java.util.function.Predicate<AuthorizationRequest> allowed) {
+    reset(authorizerChain);
+    org.mockito.stubbing.Answer<AuthorizationResult> answer =
+        invocation -> {
+          AuthorizationRequest request = invocation.getArgument(0);
+          return new AuthorizationResult(
+              request,
+              allowed.test(request)
+                  ? AuthorizationResult.Type.ALLOW
+                  : AuthorizationResult.Type.DENY,
+              "");
+        };
+    when(authorizerChain.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+    when(authorizerChain.authorize(
+            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+        .thenAnswer(answer);
+  }
+
   @Test
   public void testCreateEntityUnknownAspectReturns400() throws Exception {
     String body =
@@ -2765,6 +3003,34 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
         + "      }\n"
         + "    }\n"
         + "]";
+  }
+
+  @Test
+  public void testCreateAspectSkippedByIfEntityExistsReturnsNoContent() throws Exception {
+    reset(authorizerChain);
+    AuthorizerChainTestSupport.stubAllowViaOperationContextAuthorizer(authorizerChain);
+    reset(mockEntityService);
+    when(mockEntityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(List.of());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.post(
+                    "/openapi/v3/entity/dataset/urn:li:dataset:(urn:li:dataPlatform:testPlatform,missing,PROD)/status")
+                .content(
+                    "{\"value\":{\"removed\":false},\"headers\":{\"If-Entity-Exists\":\"true\"}}")
+                .contentType(MediaType.APPLICATION_JSON)
+                .param("async", "false")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isNoContent());
+
+    ArgumentCaptor<AspectsBatch> batchCaptor = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService)
+        .ingestProposal(any(OperationContext.class), batchCaptor.capture(), eq(false));
+    assertEquals(
+        batchCaptor.getValue().getMCPItems().get(0).getHeader("If-Entity-Exists"),
+        Optional.of("true"));
   }
 
   private void stubIngestProposalReturningUrn(Urn urn) {

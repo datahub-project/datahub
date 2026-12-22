@@ -1,2 +1,30 @@
-# LinkedIn Owners.
-@linkedin/datahub-reviewers
+# Ingestion: the ingestion team owns everything by default. Later rules win,
+# so the field team connectors below must stay after this rule.
+/metadata-ingestion/src/ @datahub-project/ingestion-reviewers
+
+# Connectors maintained by the field team. Both teams are requested, and one
+# approval from either team is enough.
+# Commented out until @datahub-project/field-reviewers exists and has write
+# access to this repo. Until then these connectors fall under the default
+# rule above.
+# /metadata-ingestion/src/datahub/ingestion/source/airbyte/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/aws_messaging/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/azure_analysis_services/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/bigid/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/cube/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/dremio/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/gitlab_documents/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/grafana/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/informix/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/matillion_dpc/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/microstrategy/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/odcs/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/rdf/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sac/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sqlmesh/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sql/db2.py @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sql/doris/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sql/hana/ @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sql/mariadb.py @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sql/mysql.py @datahub-project/ingestion-reviewers @datahub-project/field-reviewers
+# /metadata-ingestion/src/datahub/ingestion/source/sql/timescaledb.py @datahub-project/ingestion-reviewers @datahub-project/field-reviewers

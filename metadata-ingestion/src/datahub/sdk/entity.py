@@ -176,13 +176,34 @@ class Entity:
             )
         return mcps
 
+    def _extra_mcps(
+        self,
+        change_type: Union[str, models.ChangeTypeClass] = models.ChangeTypeClass.UPSERT,
+    ) -> List[models.MetadataChangeProposalClass]:
+        """Raw proposals, such as patches, to send along with :meth:`as_mcps`.
+
+        :meth:`as_mcps` only returns whole aspects; an entity that also needs a
+        patch returns it here. ``as_workunits`` and the entity client's
+        ``create``, ``upsert`` and ``update`` send both.
+        """
+        return []
+
     def as_workunits(self) -> List[MetadataWorkUnit]:
         """Convert the entity's aspects to MetadataWorkUnits.
 
         Returns:
             A list of MetadataWorkUnit objects.
         """
-        return [mcp.as_workunit() for mcp in self.as_mcps()]
+        from datahub.ingestion.api.workunit import MetadataWorkUnit
+
+        workunits = [mcp.as_workunit() for mcp in self.as_mcps()]
+        for i, mcp in enumerate(self._extra_mcps()):
+            workunits.append(
+                MetadataWorkUnit(
+                    id=f"{mcp.entityUrn}-{mcp.aspectName}-extra-{i}", mcp_raw=mcp
+                )
+            )
+        return workunits
 
     def _set_extra_aspects(self, extra_aspects: ExtraAspectsType) -> None:
         """Set additional aspects on the entity.

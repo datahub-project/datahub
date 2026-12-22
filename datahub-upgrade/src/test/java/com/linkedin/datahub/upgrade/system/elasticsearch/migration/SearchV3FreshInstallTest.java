@@ -108,7 +108,7 @@ public class SearchV3FreshInstallTest {
                 harness.opContext,
                 harness.entityService,
                 List.of(harness.searchService),
-                Set.of(),
+                Set::of,
                 FIRST_DEPLOY,
                 harness.buildIndicesConfig,
                 harness.aspectIndexLoader(),
@@ -131,10 +131,11 @@ public class SearchV3FreshInstallTest {
                 harness.entityService,
                 harness.aspectDao,
                 List.of(harness.searchService),
-                Set.of(),
+                Set::of,
                 FIRST_DEPLOY,
                 harness.buildIndicesConfig,
-                mock(UpdateIndicesService.class)));
+                mock(UpdateIndicesService.class),
+                harness.config.getEntityIndex()));
 
     assertEquals(catchUpResult.result(), DataHubUpgradeState.SUCCEEDED);
     Map<String, String> catchUpState = harness.catchUpState(FIRST_DEPLOY);
