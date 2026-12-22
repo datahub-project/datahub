@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nonnull;
+import org.testng.annotations.Listeners;
 import org.testng.annotations.Test;
 
 /**
@@ -19,10 +20,14 @@ import org.testng.annotations.Test;
  * tiers by how well a plainly typed query matches an asset's name or alternative name: an exact
  * match, a prefix match, an all-words match, a path match, then any-word matches. The {@code flood}
  * group checks that a flood of weaker matches does not push a stronger one down. Probes name the
- * stored template the pack carries. Default ranking is unchanged: the core tests run here too, on
- * the shipped templates. The template reads only fields and variables the stock mapping and render
- * context have, so the profile holds the probes that such a template passes.
+ * stored template the pack carries. Default ranking is unchanged. The template reads only fields
+ * and variables the stock mapping and render context have, so the profile holds the probes that
+ * such a template passes.
+ *
+ * <p>The profile's classes run the profile's tests only: {@link ProfileTestsOnly} leaves out the
+ * core tests this class inherits, which the core engine classes run.
  */
+@Listeners(ProfileTestsOnly.class)
 public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
     extends SearchQualityV3TestBase {
   private static final String EXACT_AS_TYPED = "exact-as-typed";
@@ -35,12 +40,6 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
   @Override
   protected String profile() {
     return BUSINESS_NAME_ORIENTED_TIERS;
-  }
-
-  @Nonnull
-  @Override
-  protected Set<String> profileGroups() {
-    return Set.of(EXACT_AS_TYPED, BUSINESS_NAME_ORIENTED_TIERS, FLOOD, PAGING, NAME_ORDER);
   }
 
   /** The headline case: a name typed exactly as it is stored is an exact match and comes first. */
@@ -62,25 +61,23 @@ public abstract class SearchQualityBusinessNameOrientedTiersV3TestBase
   /**
    * The long-tail queries of the core pack under the stored template. Each probe lists the {@link
    * NameOrderChecks} it asks for, read from the names its first twenty results matched on. The
-   * probes that name assets are scored as every other probe is.
+   * probes that name assets are scored as every other probe is, on the first ten of the same
+   * results: each probe is searched once.
    */
   @Test
   public void testNameOrderProbes() throws Exception {
-    assertProbeGroup(NAME_ORDER, 34);
-    List<String> failures = new ArrayList<>();
-    for (JsonNode probe : judgments(NAME_ORDER)) {
-      if (!probe.path("nameOrder").isArray()) {
-        continue;
-      }
-      List<String> asked = new ArrayList<>();
-      probe.path("nameOrder").forEach(check -> asked.add(check.asText()));
-      failures.addAll(
-          NameOrderChecks.failures(
-              probe.path("query").asText(),
-              asked,
-              page(probe, 0, NameOrderChecks.WINDOW).getHits()));
-    }
-    assertTrue(failures.isEmpty(), String.join("\n", failures));
+    assertProbeGroup(
+        NAME_ORDER,
+        34,
+        NameOrderChecks.WINDOW,
+        (probe, hits) -> {
+          if (!probe.path("nameOrder").isArray()) {
+            return List.of();
+          }
+          List<String> asked = new ArrayList<>();
+          probe.path("nameOrder").forEach(check -> asked.add(check.asText()));
+          return NameOrderChecks.failures(probe.path("query").asText(), asked, hits);
+        });
   }
 
   /**

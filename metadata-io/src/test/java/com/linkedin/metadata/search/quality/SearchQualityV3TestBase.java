@@ -118,6 +118,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ForkJoinPool;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -136,6 +137,7 @@ import org.testng.annotations.Test;
 public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContextTests {
   private static final long PACK_TIME = 1700000000000L;
   private static final Urn ACTOR = UrnUtils.getUrn("urn:li:corpuser:datahub");
+  private static final int PROBE_PAGE = 10;
 
   private final List<String> createdIndices = new ArrayList<>();
   private final List<String> indexedEntityTypes = new ArrayList<>();
@@ -173,15 +175,6 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
   @Nonnull
   protected SearchTemplateComponentRegistry componentRegistry() {
     return SearchTemplateComponentRegistry.empty();
-  }
-
-  /**
-   * Groups a profile scores in its own tests. The benchmark test leaves them out, so each group
-   * fails and reports under its name.
-   */
-  @Nonnull
-  protected Set<String> profileGroups() {
-    return Set.of();
   }
 
   @BeforeClass
@@ -459,8 +452,7 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
           || "autocomplete".equals(group)
           || "entity-boost".equals(group)
           || "entity-search".equals(group)
-          || "quickstart-search".equals(group)
-          || profileGroups().contains(group)) {
+          || "quickstart-search".equals(group)) {
         continue;
       }
       if ("benchmark".equals(group)) {
@@ -678,6 +670,20 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
   }
 
   protected void assertProbeGroup(String group, int expected) throws Exception {
+    assertProbeGroup(group, expected, PROBE_PAGE, (judgment, hits) -> List.of());
+  }
+
+  /**
+   * Scores a group with one search of {@code size} results for each probe. A probe's own
+   * expectations read the first ten results, as they do for every group. {@code rules} reads all of
+   * them and returns what does not hold.
+   */
+  protected void assertProbeGroup(
+      String group,
+      int expected,
+      int size,
+      BiFunction<JsonNode, List<RankedSearchHit>, List<String>> rules)
+      throws Exception {
     JsonNode file = judgments();
     List<String> failures = new ArrayList<>();
     List<SearchQualityReport.ProbeScore> probes = new ArrayList<>();
@@ -687,11 +693,22 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         continue;
       }
       seen++;
-      SearchQualityReport.ProbeScore probe = SearchQualityReport.probe(judgment, run(judgment));
+      RankedSearchResult result = run(judgment, false, 0, size);
+      List<RankedSearchHit> hits = result.getHits();
+      RankedSearchResult firstPage =
+          hits.size() <= PROBE_PAGE
+              ? result
+              : new RankedSearchResult(
+                  result.getQueryId(),
+                  result.getSurface(),
+                  result.getQuery(),
+                  hits.subList(0, PROBE_PAGE));
+      SearchQualityReport.ProbeScore probe = SearchQualityReport.probe(judgment, firstPage);
       probes.add(probe);
       if (!probe.passed()) {
         failures.add(probe.message());
       }
+      failures.addAll(rules.apply(judgment, hits));
     }
     Path report = writeReport(group, 0.0, List.of(), probes);
     assertEquals(seen, expected, group + " probes were not loaded");
@@ -752,7 +769,7 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
   }
 
   private RankedSearchResult run(JsonNode judgment, boolean javaBuilder) throws Exception {
-    return run(judgment, javaBuilder, 0, 10);
+    return run(judgment, javaBuilder, 0, PROBE_PAGE);
   }
 
   /** One page of a judgment's query on the template path. */
