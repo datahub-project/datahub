@@ -123,7 +123,10 @@ def test_provider_in_shadow_keeps_schemaless_datasets_out_of_v1(
     assert resolver.report.v2_rule_counts == {"only_casing": 1}
 
 
-def test_aggregator_report_carries_the_resolver_report() -> None:
+def test_aggregator_report_carries_the_resolver_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
     aggregator = SqlParsingAggregator(
         platform="snowflake",
         generate_lineage=True,
@@ -132,7 +135,7 @@ def test_aggregator_report_carries_the_resolver_report() -> None:
         generate_operations=False,
     )
     assert aggregator.report.schema_resolver is aggregator._schema_resolver.report
-    assert aggregator.report.as_obj()["schema_resolver"]["lookup_version"] == "v1"
+    assert aggregator.report.as_obj()["schema_resolver"]["lookup_version"] == "v2"
     aggregator.close()
 
 

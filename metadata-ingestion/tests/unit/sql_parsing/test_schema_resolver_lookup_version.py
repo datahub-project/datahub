@@ -232,14 +232,20 @@ def test_graph_client_resolver_without_its_graph_follows_the_marker(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
     graph = _graph()
-    with patch.object(graph, "get_aspect", return_value=None):
+    with patch.object(
+        graph,
+        "get_aspect",
+        return_value=DataHubUpgradeResultClass(
+            timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+        ),
+    ):
         resolver = graph._make_schema_resolver(
             platform="snowflake",
             platform_instance=None,
             env="PROD",
             include_graph=False,
         )
-    assert resolver.lookup_version == "v1"
+    assert resolver.lookup_version == "v2"
     assert resolver.graph is None
 
 
