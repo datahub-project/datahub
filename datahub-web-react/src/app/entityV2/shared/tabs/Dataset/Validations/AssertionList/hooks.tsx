@@ -34,6 +34,25 @@ const CategoryType = styled.div`
     font-size: 14px;
 `;
 
+const CategoryWithCustomType = styled.div`
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+`;
+
+const CustomType = styled.div`
+    font-family: Mulish;
+    color: ${(props) => props.theme.colors.textSecondary};
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    /* Fill the cell without widening the column, so long values truncate at the cell's width. */
+    width: 0;
+    min-width: 100%;
+    font-size: 12px;
+`;
+
 const LastRun = styled(Typography.Text)`
     font-family: Mulish;
     color: ${(props) => props.theme.colors.text};
@@ -73,14 +92,18 @@ export const useAssertionsTableColumns = ({
         if (record.groupName || !record?.type) {
             return null;
         }
-        const category = <CategoryType key={record.urn}>{getAssertionGroupName(record.type)}</CategoryType>;
+        const categoryName = getAssertionGroupName(record.type);
         const customType = getCustomAssertionType(record.assertion);
-        return customType ? (
+        if (!customType) {
+            return <CategoryType key={record.urn}>{categoryName}</CategoryType>;
+        }
+        return (
             <Tooltip key={record.urn} placement="topLeft" title={customType}>
-                {category}
+                <CategoryWithCustomType>
+                    <CategoryType>{categoryName}</CategoryType>
+                    <CustomType>{customType}</CustomType>
+                </CategoryWithCustomType>
             </Tooltip>
-        ) : (
-            category
         );
     }, []);
 

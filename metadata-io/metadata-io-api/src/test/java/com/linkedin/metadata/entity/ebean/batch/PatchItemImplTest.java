@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.GLOBAL_TAGS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.GLOSSARY_TERMS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
@@ -194,6 +195,59 @@ public class PatchItemImplTest {
     assertNotNull(roundTripped.getGenericJsonPatch());
     assertEquals(
         roundTripped.getGenericJsonPatch().getArrayPrimaryKeys(), Map.of("tags", List.of("tag")));
+  }
+
+  @Test
+  public void testWithIfEntityExistsKeepsHeadersAndReplacesOtherCasing() {
+    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+    patchOp.setOp("remove");
+    patchOp.setPath("/tags/urn:li:tag:tag1");
+    MetadataChangeProposal mcp =
+        PatchItemImpl.builder()
+            .urn(urn)
+            .aspectName(GLOBAL_TAGS_ASPECT_NAME)
+            .auditStamp(auditStamp)
+            .patch(
+                GenericJsonPatch.builder()
+                    .patch(List.of(patchOp))
+                    .arrayPrimaryKeys(Map.of("tags", List.of("tag")))
+                    .build())
+            .build(entityRegistry)
+            .getMetadataChangeProposal();
+    mcp.setHeaders(new StringMap(Map.of("X-Other-Header", "kept", "if-entity-exists", "false")));
+    PatchItemImpl item = PatchItemImpl.builder().build(mcp, auditStamp, entityRegistry);
+
+    PatchItemImpl guarded = PatchItemImpl.withIfEntityExists(item, entityRegistry);
+
+    assertEquals(
+        guarded.getHeaders(),
+        Map.of("X-Other-Header", "kept", IF_ENTITY_EXISTS_HEADER_NAME, "true"));
+    assertEquals(guarded.getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    assertEquals(guarded.getPatch(), item.getPatch());
+    assertEquals(
+        guarded.getGenericJsonPatch().getArrayPrimaryKeys(), Map.of("tags", List.of("tag")));
+  }
+
+  @Test
+  public void testWithIfEntityExistsSharesSystemMetadata() {
+    PatchItemImpl item =
+        PatchItemImpl.builder()
+            .urn(urn)
+            .aspectName(GLOBAL_TAGS_ASPECT_NAME)
+            .auditStamp(auditStamp)
+            .patch(Json.createPatchBuilder().remove("/tags/urn:li:tag:tag1").build())
+            .build(entityRegistry);
+
+    PatchItemImpl guarded = PatchItemImpl.withIfEntityExists(item, entityRegistry);
+
+    assertEquals(guarded.getPatch(), item.getPatch());
+    assertSame(guarded.getSystemMetadata(), item.getSystemMetadata());
+    // Callers tag the system metadata after guarding (e.g. with a cascade id); the tag must reach
+    // the proposal that is written.
+    guarded.getSystemMetadata().setProperties(new StringMap(Map.of("tag", "value")));
+    assertEquals(
+        guarded.getMetadataChangeProposal().getSystemMetadata().getProperties().get("tag"),
+        "value");
   }
 
   @Test

@@ -26,6 +26,7 @@ public final class SearchTemplateMetrics {
   public static final String CACHE = "search.template.cache";
   public static final String SHADOW = "search.template.shadow";
   public static final String VIEW_TEMPLATE_SKIPPED = "search.template.viewTemplateSkipped";
+  public static final String NEUTRAL_SIGNAL = "search.template.ranking.neutralSignal";
 
   public static final String SLOT_CALLER = "caller";
 
@@ -71,6 +72,18 @@ public final class SearchTemplateMetrics {
 
   public static void renderFailure(@Nonnull OperationContext opContext, @Nonnull String stage) {
     counter(opContext, RENDER_FAILURE, "stage", stage);
+  }
+
+  /**
+   * An engine-stage signal added no function for this search, by reason: {@code noDefinition} or
+   * {@code notNumber} for a structured property, {@code classpath} for a structured property in
+   * classpath mode, which reads no stored definition, {@code unmapped} for a field a searched index
+   * does not map with the type the signal reads, and {@code mappingError} when the mapping of a
+   * searched index could not be read. Counted once per property or field per compile, however many
+   * formula terms read it.
+   */
+  public static void neutralSignal(@Nonnull OperationContext opContext, @Nonnull String reason) {
+    counter(opContext, NEUTRAL_SIGNAL, "reason", reason);
   }
 
   public static void routeDepth(@Nonnull OperationContext opContext, int depth) {

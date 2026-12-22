@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
@@ -10,6 +11,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
@@ -187,6 +189,30 @@ public class PatchItemImpl implements PatchMCP {
               }
             });
     return stored;
+  }
+
+  /**
+   * Returns {@code item} rebuilt with {@code If-Entity-Exists: true}, so the write is dropped when
+   * the entity no longer exists instead of re-creating it with a new key aspect. Meant for cleanup
+   * patches that are applied asynchronously and can reach an entity deleted in the meantime.
+   *
+   * <p>Other headers are kept. The rebuilt item shares the system metadata instance of {@code
+   * item}, so changes made to it afterwards reach the proposal that is written.
+   */
+  @Nonnull
+  public static PatchItemImpl withIfEntityExists(
+      @Nonnull PatchItemImpl item, @Nonnull EntityRegistry entityRegistry) {
+    MetadataChangeProposal mcp = item.getMetadataChangeProposal();
+    // Header lookups ignore case and take any match, so a differently-cased copy must not survive.
+    Map<String, String> headers = new HashMap<>();
+    if (mcp.getHeaders() != null) {
+      mcp.getHeaders().entrySet().stream()
+          .filter(entry -> !IF_ENTITY_EXISTS_HEADER_NAME.equalsIgnoreCase(entry.getKey()))
+          .forEach(entry -> headers.put(entry.getKey(), entry.getValue()));
+    }
+    headers.put(IF_ENTITY_EXISTS_HEADER_NAME, Boolean.toString(true));
+    mcp.setHeaders(new StringMap(headers));
+    return PatchItemImpl.builder().build(mcp, item.getAuditStamp(), entityRegistry);
   }
 
   public ChangeItemImpl applyPatch(RecordTemplate recordTemplate, AspectRetriever aspectRetriever) {

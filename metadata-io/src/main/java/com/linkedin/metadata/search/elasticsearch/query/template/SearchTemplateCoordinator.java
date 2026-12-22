@@ -62,6 +62,7 @@ import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.rescore.QueryRescorerBuilder;
 
 /** Selects and renders templates when keyword read and {@code templates.enabled} are both on. */
 @Slf4j
@@ -171,6 +172,8 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   /**
    * Resolves and renders the template the request would serve. The rendered body is discarded.
    * Nothing is sent to the search engine. Failures are counted and do not fail the Java query.
+   * Unless it scrolls, the rescorer is attached as on a page in relevance order, so one over the
+   * leaf limit, or an engine stage this build cannot run, counts as a shadow failure.
    *
    * @param walks the request walks a ladder, as a page search does. A filter, aggregation, or count
    *     does not, so, as when it executes, a scope that leaves out a requested type fails it. A
@@ -195,7 +198,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       for (EntitySpec entitySpec : entitySpecs) {
         names.add(entitySpec.getName());
       }
-      SearchTemplateDryRender preview = preview(rendered, query, names, scroll, null);
+      SearchTemplateDryRender preview = preview(rendered, query, names, scroll, null, true);
       if (!walks || scroll) {
         SearchTemplateCapabilities.requireWholeScope(
             loader.load(rendered, preview.resolvedUrn()), names);
@@ -340,7 +343,11 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   /**
    * Resolves and renders a template for {@code query} without executing search. {@code engineType}
-   * null uses the engine on the operation context, the same choice a live search would make.
+   * null uses the engine on the operation context, the same choice a live search would make. Unless
+   * it scrolls, a template whose sections this build runs attaches its rescorer as a page in
+   * relevance order does: one over the leaf limit fails the preview, and the clause count includes
+   * the rescorer's leaves. An engine stage this build cannot run is reported by the {@code
+   * sections} decision instead.
    */
   @Nonnull
   public SearchTemplateDryRender preview(
@@ -349,6 +356,23 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       @Nonnull List<String> entityNames,
       boolean scroll,
       @Nullable SearchClientShim.SearchEngineType engineType) {
+    return preview(opContext, query, entityNames, scroll, engineType, false);
+  }
+
+  /**
+   * The dry render, for a caller or for a shadow.
+   *
+   * @param shadow attach the rescorer whatever the sections decision, so a shadow fails where the
+   *     search, which rejects such sections at bind, would fail
+   */
+  @Nonnull
+  private SearchTemplateDryRender preview(
+      @Nonnull OperationContext opContext,
+      @Nonnull String query,
+      @Nonnull List<String> entityNames,
+      boolean scroll,
+      @Nullable SearchClientShim.SearchEngineType engineType,
+      boolean shadow) {
     if (entityNames.isEmpty()) {
       throw new SearchTemplateException("Search template preview requires an entity type");
     }
@@ -399,7 +423,18 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     capabilities.add(
         new SearchTemplateDryRender.CapabilityDecision(
             "sections", rejection == null, rejection == null ? "runnable" : rejection));
+    // As a page in relevance order attaches it, so a rescorer over the leaf limit fails the preview
+    // as it would fail the search
+    QueryRescorerBuilder rescorer =
+        scroll || rendered.engineStage() == null || (rejection != null && !shadow)
+            ? null
+            : rendered.engineStage().attach();
     String dsl = rendered.query().toString();
+    int leaves =
+        SearchTemplateJson.countLeaves(dsl)
+            + (rescorer == null
+                ? 0
+                : SearchTemplateJson.countLeaves(rescorer.getRescoreQuery().toString()));
     return new SearchTemplateDryRender(
         resolved.getUrn(),
         template.getChain(),
@@ -407,7 +442,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
         resolved.getEngineSlot() == null ? "default" : resolved.getEngineSlot(),
         dsl,
         rendered.queriedFields(),
-        SearchTemplateJson.countLeaves(dsl),
+        leaves,
         rendered.estimatedClauses(),
         capabilities,
         rungs);

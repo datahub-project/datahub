@@ -10,22 +10,34 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
+import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
+import com.linkedin.metadata.config.search.SearchTemplateSource;
 import com.linkedin.metadata.config.search.SearchV3Configuration;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.template.MergedSearchTemplate;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateBootstrap;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateComponentRegistry;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateException;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFixtures;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateGates;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
 import com.linkedin.metadata.search.hybrid.HybridSearchResultReranker;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
+import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateWordList;
+import com.linkedin.search.template.SearchTemplateWordListMap;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ForkJoinPool;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -72,6 +84,52 @@ public class ESSearchDAOAutocompleteV3Test {
 
     assertFalse(query.contains("name.lowercase"), query);
     assertTrue(query.contains("\"email\""), query);
+  }
+
+  /** The autocomplete body renders with the template's word lists, as a search body does. */
+  @Test
+  public void testTheAutocompleteBodyReadsTheTemplateWordLists() {
+    Map<String, SearchTemplateProperties> catalog = new HashMap<>();
+    for (String urn : SearchTemplateBootstrap.urns()) {
+      catalog.put(urn, SearchTemplateBootstrap.get(urn));
+    }
+    String autocompleteUrn = "urn:li:searchTemplate:autocomplete";
+    SearchTemplateProperties autocomplete = SearchTemplateBootstrap.get(autocompleteUrn);
+    autocomplete.setLists(
+        new SearchTemplateWordListMap(
+            Map.of(
+                "marks",
+                new SearchTemplateWordList()
+                    .setValues(new StringArray(List.of("alpha", "beta"))))));
+    autocomplete.setQuery("{ \"terms\": { \"urn\": {{&listsJson.marks}} } }");
+    catalog.put(autocompleteUrn, autocomplete);
+    SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
+    templates.setEnabled(true);
+    SearchTemplateFixtures.setShippedLimits(templates);
+    OperationContext listed =
+        opContext.withSearchTemplateRuntime(
+            new SearchTemplateCoordinator(
+                TEST_OS_SEARCH_CONFIG.toBuilder()
+                    .search(
+                        TEST_OS_SEARCH_CONFIG.getSearch().toBuilder()
+                            .v3(new SearchV3Configuration().setTemplates(templates))
+                            .build())
+                    .build(),
+                null,
+                new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH, catalog),
+                ForkJoinPool.commonPool(),
+                SearchTemplateComponentRegistry.empty(),
+                SearchTemplateGates.none()));
+
+    String query =
+        dao(withAutocomplete(autocompleteUrn))
+            .buildV3AutocompleteRequest(
+                listed, Constants.DATASET_ENTITY_NAME, "orders", null, null, 10)
+            .source()
+            .query()
+            .toString();
+
+    assertTrue(query.contains("alpha") && query.contains("beta"), query);
   }
 
   private String prefixQuery(String field) {
