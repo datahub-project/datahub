@@ -5,20 +5,15 @@ from typing import Iterator
 from unittest.mock import patch
 
 import pytest
-from requests import HTTPError, Response
 
-from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import DatahubClientConfig, DataHubGraph
-from datahub.metadata.schema_classes import (
-    DataHubUpgradeResultClass,
-    DataHubUpgradeStateClass,
-)
 from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver_provider import (
     SchemaResolverProvider,
     provide_schema_resolver,
 )
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
+from datahub.utilities.server_config_util import RestServiceConfig
 
 _ENV_VAR = "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"
 
@@ -37,15 +32,13 @@ def _table(name: str) -> _TableName:
     return _TableName(database=database, db_schema=db_schema, table=table)
 
 
-def _graph() -> DataHubGraph:
+def _graph(version: str = "v1.8.0") -> DataHubGraph:
     with patch("datahub.emitter.rest_emitter.DataHubRestEmitter.test_connection"):
-        return DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
-
-
-def _http_error(status: int) -> HTTPError:
-    response = Response()
-    response.status_code = status
-    return HTTPError(f"{status} error", response=response)
+        graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    graph._server_config = RestServiceConfig(
+        raw_config={"versions": {"acryldata/datahub": {"version": version}}}
+    )
+    return graph
 
 
 @pytest.fixture
@@ -61,22 +54,11 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
     monkeypatch: pytest.MonkeyPatch, ready: bool
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
-    graph = _graph()
+    graph = _graph("v1.8.0" if ready else "v1.7.0")
     customers_schema = {"fields": [{"fieldPath": "id", "nativeDataType": "INT"}]}
     customers = (_urn("db.s.customers"), customers_schema)
     rows = [(_urn("db.s.ORDERS"), None), customers]
-    with (
-        patch.object(
-            graph,
-            "get_aspect",
-            return_value=DataHubUpgradeResultClass(
-                timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
-            )
-            if ready
-            else None,
-        ),
-        patch.object(graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)),
-    ):
+    with patch.object(graph, "_bulk_fetch_dataset_schemas", return_value=iter(rows)):
         resolver = SchemaResolverProvider(graph=graph).get(
             platform="snowflake", platform_instance=None, env="PROD"
         )
@@ -97,19 +79,10 @@ def test_provider_in_shadow_keeps_schemaless_datasets_out_of_v1(
 ) -> None:
     monkeypatch.setenv(_ENV_VAR, "shadow")
     graph = _graph()
-    with (
-        patch.object(
-            graph,
-            "get_aspect",
-            return_value=DataHubUpgradeResultClass(
-                timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
-            ),
-        ),
-        patch.object(
-            graph,
-            "_bulk_fetch_dataset_schemas",
-            return_value=iter([(_urn("db.s.ORDERS"), None)]),
-        ),
+    with patch.object(
+        graph,
+        "_bulk_fetch_dataset_schemas",
+        return_value=iter([(_urn("db.s.ORDERS"), None)]),
     ):
         resolver = SchemaResolverProvider(graph=graph).get(
             platform="snowflake", platform_instance=None, env="PROD"
@@ -137,39 +110,3 @@ def test_aggregator_report_carries_the_resolver_report(
     assert aggregator.report.schema_resolver is aggregator._schema_resolver.report
     assert aggregator.report.as_obj()["schema_resolver"]["lookup_version"] == "v2"
     aggregator.close()
-
-
-@pytest.mark.usefixtures("_clear_provider_cache")
-def test_provider_fails_when_the_marker_is_unreadable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(_ENV_VAR, "true")
-    graph = _graph()
-    with (
-        patch.object(graph, "get_aspect", side_effect=_http_error(500)),
-        patch.object(graph, "_bulk_fetch_dataset_schemas") as bulk_fetch,
-        pytest.raises(GraphError, match="DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2"),
-    ):
-        SchemaResolverProvider(graph=graph).get(
-            platform="snowflake", platform_instance=None, env="PROD"
-        )
-    bulk_fetch.assert_not_called()
-
-
-@pytest.mark.usefixtures("_clear_provider_cache")
-def test_provider_in_shadow_loads_v1_when_the_marker_is_unreadable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(_ENV_VAR, "shadow")
-    graph = _graph()
-    with (
-        patch.object(graph, "get_aspect", side_effect=_http_error(500)),
-        patch.object(
-            graph, "_bulk_fetch_dataset_schemas", return_value=iter([])
-        ) as bulk_fetch,
-    ):
-        resolver = SchemaResolverProvider(graph=graph).get(
-            platform="snowflake", platform_instance=None, env="PROD"
-        )
-    bulk_fetch.assert_called_once()
-    assert resolver.report.lookup_version == "v1"
