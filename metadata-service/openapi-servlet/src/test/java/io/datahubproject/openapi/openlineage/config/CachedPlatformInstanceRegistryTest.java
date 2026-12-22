@@ -25,7 +25,6 @@ public class CachedPlatformInstanceRegistryTest {
         .platform("postgres")
         .instance(instance)
         .env("PROD")
-        .claimedBy(List.of())
         .build();
   }
 
@@ -56,7 +55,6 @@ public class CachedPlatformInstanceRegistryTest {
             .urn(UrnUtils.getUrn("urn:li:dataPlatformConnection:" + id))
             .platform("postgres")
             .state("RETIRED")
-            .claimedBy(List.of())
             .resolution(ClaimResolution.WITHDRAWN)
             .build();
     when(cache.getClaims()).thenReturn(List.of(withdrawn));
