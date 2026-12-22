@@ -17,6 +17,7 @@ from datahub.ingestion.connection_registry.admin import (
 )
 from datahub.ingestion.connection_registry.namespace import NORMALIZER_VERSION
 from datahub.ingestion.graph.client import (
+    PlatformInstanceClaimParticipant,
     PlatformInstanceListedClaim,
     get_default_graph,
 )
@@ -143,15 +144,15 @@ def resolve_command(address: str, platform: Optional[str], output_format: str) -
         raise SystemExit(1)
 
 
+def _participant_detail(participant: PlatformInstanceClaimParticipant) -> str:
+    day = datetime.fromtimestamp(participant["lastReportedAt"] / 1000, tz=timezone.utc)
+    detail = [f"last reported {day:%Y-%m-%d}"]
+    if participant["fingerprints"]:
+        detail.append(f"server {', '.join(participant['fingerprints'])}")
+    return f" ({', '.join(detail)})"
+
+
 def _echo_claim(claim: PlatformInstanceListedClaim) -> None:
-    reported = claim.get("lastReported", {})
-
-    def pipeline_line(pipeline: str) -> str:
-        if pipeline not in reported:
-            return pipeline
-        day = datetime.fromtimestamp(reported[pipeline] / 1000, tz=timezone.utc)
-        return f"{pipeline} (last reported {day:%Y-%m-%d})"
-
     instance = claim.get("instance") or "no instance"
     state_color = "green" if claim["state"] == "ACTIVE" else "yellow"
     deleted = click.style("  (soft-deleted)", fg="red") if claim.get("removed") else ""
@@ -161,13 +162,19 @@ def _echo_claim(claim: PlatformInstanceListedClaim) -> None:
         f"  state         {click.style(claim['state'], fg=state_color)}   "
         f"origin {claim['origin']}"
     )
-    holders = ", ".join(pipeline_line(p) for p in claim["claimedBy"])
-    click.echo(f"  claimed by    {holders or '-'}")
-    for other in claim["conflicts"]:
-        click.echo(
-            f"  conflict      {pipeline_line(other['pipeline'])} uses "
-            f"{other.get('instance') or 'no instance'}"
-        )
+    holders = [p for p in claim["participants"] if p["holds"]]
+    # Recipes on a claim with no instance reach the server without claiming it.
+    label = "claimed by" if claim.get("instance") else "reached by"
+    if not holders:
+        click.echo(f"  {label}    -")
+    for holder in holders:
+        click.echo(f"  {label}    {holder['pipeline']}{_participant_detail(holder)}")
+    for other in claim["participants"]:
+        if not other["holds"]:
+            click.echo(
+                f"  conflict      {other['pipeline']} uses "
+                f"{other.get('instance') or 'no instance'}{_participant_detail(other)}"
+            )
     if claim["resolution"] == "CONFLICTED":
         click.secho(
             "  not resolved  recipes disagree on the platform instance", fg="red"
@@ -177,7 +184,10 @@ def _echo_claim(claim: PlatformInstanceListedClaim) -> None:
             f"  disputed      recipes disagree; the claim keeps resolving to {instance}",
             fg="yellow",
         )
-    click.echo(f"  server        {', '.join(claim.get('server', [])) or '-'}")
+    elif claim["resolution"] == "WITHDRAWN":
+        click.secho(
+            "  not resolved  no recipe on it sets a platform instance", fg="yellow"
+        )
     click.echo(click.style(f"  {claim['urn']}", dim=True))
 
 

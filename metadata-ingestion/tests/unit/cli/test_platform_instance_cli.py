@@ -20,6 +20,7 @@ from datahub.ingestion.connection_registry.namespace import (
 )
 from datahub.ingestion.graph.client import (
     PlatformInstanceClaimListing,
+    PlatformInstanceClaimParticipant,
     PlatformInstanceListedClaim,
     PlatformInstanceRunResult,
     PlatformInstanceSnapshot,
@@ -30,6 +31,20 @@ def _key(address: str) -> ConnectionKey:
     key = make_connection_key(address, platform="postgres")
     assert key is not None
     return key
+
+
+def _participant(
+    pipeline: str, instance: Optional[str], holds: bool
+) -> PlatformInstanceClaimParticipant:
+    return {
+        "pipeline": pipeline,
+        "instance": instance,
+        "env": "PROD",
+        "fingerprints": [],
+        "reportedBy": "urn:li:corpuser:ingestion",
+        "lastReportedAt": 1767312000000,
+        "holds": holds,
+    }
 
 
 def _claim(
@@ -51,12 +66,14 @@ def _claim(
         "state": state,
         "origin": "CONNECTOR",
         "resolution": resolution,
-        "claimedBy": claimed_by if claimed_by is not None else ["pipeline-a"],
-        "conflicts": [
-            {"pipeline": pipeline, "instance": other}
+        "participants": [
+            _participant(pipeline, instance, holds=True)
+            for pipeline in (claimed_by if claimed_by is not None else ["pipeline-a"])
+        ]
+        + [
+            _participant(pipeline, other, holds=False)
             for pipeline, other in (conflicts or {}).items()
         ],
-        "server": ["postgres:sysid:1"],
         "normalizerVersion": NORMALIZER_VERSION,
         "removed": False,
     }
@@ -116,8 +133,7 @@ class _FakeGraph:
             and (not platforms or claim["platform"] in platforms)
             and (
                 pipeline is None
-                or pipeline in claim["claimedBy"]
-                or pipeline in [c["pipeline"] for c in claim["conflicts"]]
+                or pipeline in [p["pipeline"] for p in claim["participants"]]
             )
         ]
         return {
@@ -283,7 +299,10 @@ def test_list_shows_and_filters_servers_recipes_disagree_on() -> None:
 
     assert row["namespace"] == "postgres://pg-b.internal:5432"
     assert row["resolution"] == "CONFLICTED"
-    assert row["conflicts"] == [{"pipeline": "pipeline-adhoc", "instance": None}]
+    assert [(p["pipeline"], p["holds"]) for p in row["participants"]] == [
+        ("pipeline-a", True),
+        ("pipeline-adhoc", False),
+    ]
     assert [r["namespace"] for r in by_pipeline] == ["postgres://pg-b.internal:5432"]
     assert "pipeline-adhoc uses no instance" in text
 
@@ -339,7 +358,7 @@ def test_resolve_explains_a_withdrawn_claim() -> None:
     )
 
     assert resolution["claim"]["resolution"] == "WITHDRAWN"
-    assert "dropped its platform instance" in resolution["verdict"]
+    assert "sets a platform instance" in resolution["verdict"]
 
 
 def _release(graph: _FakeGraph, pipeline: str) -> Any:
@@ -447,16 +466,71 @@ def test_list_shows_when_each_pipeline_last_reported() -> None:
     graph = _FakeGraph()
     claim = _conflicted("pg.internal:5432")
     # 2026-01-02 and 2026-03-04, midnight UTC.
-    claim["lastReported"] = {
-        "pipeline-a": 1767312000000,
-        "pipeline-adhoc": 1772582400000,
-    }
+    holder, other = claim["participants"]
+    holder["lastReportedAt"] = 1767312000000
+    other["lastReportedAt"] = 1772582400000
     graph.add(claim, in_snapshot=False)
 
     text = _run(graph, "list").output
 
     assert "2026-01-02" in text
     assert "2026-03-04" in text
+
+
+def test_list_shows_which_server_each_recipe_read() -> None:
+    # Two recipes that read different servers are a likely reason for a dispute.
+    graph = _FakeGraph()
+    claim = _conflicted("pg.internal:5432")
+    holder, other = claim["participants"]
+    holder["fingerprints"] = ["postgres:sysid:1"]
+    other["fingerprints"] = ["postgres:sysid:2"]
+    graph.add(claim, in_snapshot=False)
+
+    lines = _run(graph, "list").output.splitlines()
+
+    [holder_line] = [line for line in lines if "postgres:sysid:1" in line]
+    [other_line] = [line for line in lines if "postgres:sysid:2" in line]
+    assert "pipeline-a" in holder_line
+    assert "pipeline-adhoc" in other_line
+
+
+def test_list_explains_a_claim_only_recipes_without_an_instance_reach() -> None:
+    graph = _FakeGraph()
+    graph.add(
+        _claim(
+            "pg.internal:5432",
+            None,
+            "WITHDRAWN",
+            claimed_by=["pipeline-a"],
+            resolution="WITHDRAWN",
+        ),
+        in_snapshot=False,
+    )
+
+    text = _run(graph, "list").output
+
+    # The recipe reaches the server but claimed nothing.
+    assert "reached by    pipeline-a" in text
+    assert "claimed by" not in text
+    assert "not resolved" in text
+
+
+def test_a_refused_release_says_why() -> None:
+    graph = _FakeGraph()
+    claim = _conflicted("pg.internal:5432")
+    graph.add(claim, in_snapshot=False)
+    graph.release_result = {
+        "unauthorized": [
+            {
+                "urn": claim["urn"],
+                "namespace": claim["namespace"],
+                "reason": "another token last reported it",
+            }
+        ]
+    }
+
+    with pytest.raises(RegistryAdminError, match="another token last reported it"):
+        release_pipeline(graph, "pg.internal", "pipeline-adhoc", "postgres")
 
 
 def test_release_needs_a_server_with_the_registry() -> None:
