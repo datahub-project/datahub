@@ -311,8 +311,10 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter("dataProduct", List.of(dataProductUrn.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter("dataProduct", List.of(dataProductUrn.toString())));
     List<MCPItem> removes = new ArrayList<>();
     try {
       String scrollId = null;
