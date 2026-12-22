@@ -56,7 +56,8 @@ on:
   pull_request:
     # labeled: adding docker-free:pytests or docker-free:playwright starts the Docker-free
     # lane (see docker_free).
-    types: [opened, synchronize, reopened, labeled]
+    # ready_for_review: draft PRs skip every lane (see setup), so run them once the PR is ready.
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
     branches:
       - "**"
     paths:
@@ -106,13 +107,16 @@ permissions:
 
 jobs:
   # What classify_pr reads, and whether the Docker-free lane runs. Each lane
-  # computes its own change flags.
+  # computes its own change flags. Draft PRs skip it, and so every lane, until the PR is
+  # marked ready for review; the ci:run-on-draft label opts a draft in.
   setup:
     runs-on: depot-ubuntu-24.04-small
     if: >-
       ${{ github.event_name == 'pull_request'
         && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests'
-          || github.event.label.name == 'docker-free:playwright') }}
+          || github.event.label.name == 'docker-free:playwright')
+        && (!github.event.pull_request.draft
+          || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft')) }}
     outputs:
       backend_change: ${{ steps.ci-optimize.outputs.backend-change == 'true' }}
       ingestion_only: ${{ steps.ci-optimize.outputs.ingestion-only == 'true' }}
@@ -329,7 +333,8 @@ jobs:
           retention-days: 7
 
   # Runs on push, release and dispatch, and when classify_pr is skipped or fails: the
-  # lane treats empty classifier inputs as smart testing off. Not on the schedule.
+  # lane treats empty classifier inputs as smart testing off. Not on the schedule, and not on
+  # a draft PR (see setup): a skipped classify_pr would otherwise run the full lane.
   docker:
     needs: [classify_pr]
     # Adding docker-free:pytests or docker-free:playwright restarts the whole run (it shares
@@ -339,7 +344,9 @@ jobs:
         && github.event_name != 'schedule'
         && (github.event_name != 'workflow_dispatch' || inputs.lane != 'docker-free')
         && (github.event.action != 'labeled' || github.event.label.name == 'docker-free:pytests'
-          || github.event.label.name == 'docker-free:playwright') }}
+          || github.event.label.name == 'docker-free:playwright')
+        && (github.event_name != 'pull_request' || !github.event.pull_request.draft
+          || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft')) }}
     # A called workflow cannot raise its caller's permissions: this is the
     # union of what docker-unified's jobs and its reusable workflows request.
     permissions:
