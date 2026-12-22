@@ -215,10 +215,7 @@ class PlatformInstanceClaimsCleanup:
 
 def _pipelines(claim: PlatformInstanceListedClaim) -> List[str]:
     """Every pipeline on a claim: those that hold it and those that disagree."""
-    return [
-        *claim.get("claimedBy", []),
-        *(c["pipeline"] for c in claim.get("conflicts", [])),
-    ]
+    return [p["pipeline"] for p in claim.get("participants", [])]
 
 
 def _source_urn(pipeline: str) -> Optional[DataHubIngestionSourceUrn]:
