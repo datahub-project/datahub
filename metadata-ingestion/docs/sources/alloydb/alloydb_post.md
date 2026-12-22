@@ -4,6 +4,7 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 ### Limitations
 
+- This source is Alpha. It has been run against one AlloyDB instance (PostgreSQL 16) through the AlloyDB Auth Proxy, covering databases, schemas, tables, views, columns, view lineage, the default deny lists, a `CONNECT`-only login and an IAM login with `--auto-iam-authn`. Profiling, query lineage and usage from `pg_stat_statements`, and stateful deletion come from the Postgres source and have not yet been tested on AlloyDB.
 - One recipe covers one AlloyDB instance. The source does not discover instances; run a recipe per instance, each with its own `platform_instance`.
 - The source has no Google IAM login of its own. Use the AlloyDB Auth Proxy with `--auto-iam-authn` for IAM database users.
 - Overriding `schema_pattern`, `table_pattern` or `view_pattern` replaces the AlloyDB defaults. Keep their deny entries in your own pattern, or AlloyDB's system schemas and extension views come back.
