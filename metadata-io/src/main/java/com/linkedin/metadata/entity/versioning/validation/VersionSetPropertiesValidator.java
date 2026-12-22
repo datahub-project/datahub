@@ -3,9 +3,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
-import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
-import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -15,10 +13,12 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -37,51 +37,89 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return validatePropertiesUpserts(
-        operationContext,
-        mcpItems.stream()
-            .filter(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
-            .collect(Collectors.toList()),
-        retrieverContext);
+    return Stream.empty();
   }
 
+  /** Checks run on the merged value, so patches are covered. */
   @Override
   protected Stream<AspectValidationException> validatePreCommitAspects(
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.empty();
+    return validatePropertiesUpserts(
+        operationContext,
+        changeMCPs.stream()
+            .filter(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
+            .collect(Collectors.toList()));
   }
 
+  /**
+   * Rejects a change of the versioning scheme, and, outside the snapshot service and system-update
+   * rewrites, a change of the server-managed fields.
+   *
+   * @param operationFingerprint the write's context; the snapshot service marks it exempt
+   * @param changeMCPs versionSetProperties writes, with their stored value
+   * @return one exception per rejected write
+   */
   @VisibleForTesting
   public static Stream<AspectValidationException> validatePropertiesUpserts(
-      OperationFingerprint operationFingerprint,
-      @Nonnull Collection<? extends BatchItem> mcpItems,
-      @Nonnull RetrieverContext retrieverContext) {
-    ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    for (BatchItem mcpItem : mcpItems) {
-      VersionSetProperties versionSetProperties = mcpItem.getAspect(VersionSetProperties.class);
-      Optional<Aspect> aspect =
-          Optional.ofNullable(
-              retrieverContext
-                  .getAspectRetriever()
-                  .getLatestAspectObject(
-                      operationFingerprint, mcpItem.getUrn(), VERSION_SET_PROPERTIES_ASPECT_NAME));
-      if (aspect.isPresent()) {
-        VersionSetProperties previousVersionSetProperties =
-            RecordUtils.toRecordTemplate(VersionSetProperties.class, aspect.get().data());
-        if (!previousVersionSetProperties
-            .getVersioningScheme()
-            .equals(versionSetProperties.getVersioningScheme())) {
-          exceptions.addException(
-              mcpItem,
-              "Versioning Scheme cannot change. Expected Scheme: "
-                  + previousVersionSetProperties.getVersioningScheme()
-                  + " Provided Scheme: "
-                  + versionSetProperties.getVersioningScheme());
-        }
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<ChangeMCP> changeMCPs) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
+    for (ChangeMCP item : changeMCPs) {
+      final VersionSetProperties proposed = item.getAspect(VersionSetProperties.class);
+      if (proposed == null) {
+        continue;
+      }
+      final VersionSetProperties stored = item.getPreviousAspect(VersionSetProperties.class);
+      // A system-update rewrite (upgrade or restore) puts the stored server fields back as they
+      // were.
+      if (!snapshotWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
+        serverFieldChange(stored, proposed)
+            .ifPresent(
+                field ->
+                    exceptions.addException(
+                        item,
+                        field
+                            + " is managed by the snapshot service and cannot be set or changed;"
+                            + " send the stored value or leave the set unchanged."));
+      }
+      if (stored != null && !stored.getVersioningScheme().equals(proposed.getVersioningScheme())) {
+        exceptions.addException(
+            item,
+            "Versioning Scheme cannot change. Expected Scheme: "
+                + stored.getVersioningScheme()
+                + " Provided Scheme: "
+                + proposed.getVersioningScheme());
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * The first server-managed field (head, urnKeyField, lastServerLabel) whose proposed value
+   * differs from the stored one, absent counting as a value. Only the snapshot service writes them,
+   * through an exempt context; other writes that copy the stored set keep them unchanged.
+   */
+  @Nonnull
+  private static Optional<String> serverFieldChange(
+      @Nullable VersionSetProperties stored, @Nonnull VersionSetProperties proposed) {
+    if (!Objects.equals(
+        stored != null && stored.hasHead() ? stored.getHead() : null,
+        proposed.hasHead() ? proposed.getHead() : null)) {
+      return Optional.of("head");
+    }
+    if (!Objects.equals(
+        stored != null && stored.hasUrnKeyField() ? stored.getUrnKeyField() : null,
+        proposed.hasUrnKeyField() ? proposed.getUrnKeyField() : null)) {
+      return Optional.of("urnKeyField");
+    }
+    if (!Objects.equals(
+        stored != null && stored.hasLastServerLabel() ? stored.getLastServerLabel() : null,
+        proposed.hasLastServerLabel() ? proposed.getLastServerLabel() : null)) {
+      return Optional.of("lastServerLabel");
+    }
+    return Optional.empty();
   }
 }
