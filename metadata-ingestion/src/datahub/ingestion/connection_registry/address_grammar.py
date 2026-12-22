@@ -33,6 +33,7 @@ The parts a key is built from::
     server        = host [ ":" port ]
     host          = name-chars [ "\\" name-chars ] / "[" ipv6-chars "]"
     port          = 1*5DIGIT
+    comma-port    = host "," port               ; SQL Server's spelling of one server
 
 User info is the one part the grammars cannot delimit. Drivers end it at the last
 ``@`` before the query or properties; a URL parser ends it at the last ``@`` before the
@@ -194,6 +195,17 @@ def server_list(text: str) -> Optional[List[Server]]:
         if text[j] != ",":
             return None
         i = j + 1
+
+
+def colon_port(authority: str) -> str:
+    """SQL Server's ``host,port`` spelled ``host:port``; anything else as it is. Only for
+    a server known to be SQL Server's: elsewhere ``host,port`` is a list of two."""
+    host, _, port = authority.partition(",")
+    if not (0 < len(port) <= 5 and all(c in _DIGITS for c in port)):
+        return authority
+    if ":" in (host.rpartition("]")[2] if host.startswith("[") else host):
+        return authority
+    return f"{host}:{port}"
 
 
 def is_ipv6(text: str) -> bool:

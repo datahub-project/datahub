@@ -24,6 +24,7 @@ from datahub.ingestion.connection_registry.address_grammar import (
     UnreadableAddress,
     abs_authority,
     ascii_lower,
+    colon_port,
     oracle_thin_authority,
     scheme_authority,
     server_list,
@@ -44,6 +45,7 @@ class _PlatformData:
     transport_schemes: FrozenSet[str]
     default_ports: Dict[str, int]
     host_only_platforms: FrozenSet[str]
+    comma_port_platforms: FrozenSet[str]
     no_key_platforms: FrozenSet[str]
     authority_kinds: Dict[str, str]
     arn_platforms: Tuple[str, ...]
@@ -65,6 +67,7 @@ def _load_platform_data() -> _PlatformData:
             str(k): int(v) for k, v in raw["defaultPorts"]["values"].items()
         },
         host_only_platforms=frozenset(raw["hostOnlyPlatforms"]["values"]),
+        comma_port_platforms=frozenset(raw["commaPortPlatforms"]["values"]),
         no_key_platforms=frozenset(raw["noKeyPlatforms"]["values"]),
         authority_kinds={
             str(k): str(v) for k, v in raw["authorityKinds"]["values"].items()
@@ -304,6 +307,8 @@ def _normalize_snowflake_host(authority: str) -> str:
 def _normalize_servers(platform: str, authority: str) -> str:
     """The canonical server list, or "" when ``authority`` is not one. A multi-host
     address names one cluster whichever order its hosts are listed in."""
+    if platform in _PLATFORMS.comma_port_platforms:
+        authority = colon_port(authority)
     servers = _servers(authority)
     if servers is None:
         return ""

@@ -71,6 +71,10 @@
     "description": "Platforms keyed by host alone: the port is not part of their identity.",
     "values": ["snowflake", "databricks", "athena", "s3", "gcs"]
   },
+  "commaPortPlatforms": {
+    "description": "Platforms whose clients write a server's port after a comma, host,port. For them a host and a number is one server; for every other platform it is a list of two.",
+    "values": ["mssql"]
+  },
   "noKeyPlatforms": {
     "description": "Platforms that get no key. BigQuery and Pub/Sub put the project in the dataset name and in-memory datasets have no connection, so none of them needs an instance. Box, FileNet and SharePoint name the tenant in the path of a shared host: a host-only key would map every tenant to one instance.",
     "values": ["bigquery", "pubsub", "inmemory", "box", "filenet", "mssharepoint"]

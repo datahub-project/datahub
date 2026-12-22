@@ -478,6 +478,45 @@
       "expected": "mssql://db.corp:1433"
     },
     {
+      "input": "db.corp,1444",
+      "platform": "mssql",
+      "expected": "mssql://db.corp:1444"
+    },
+    {
+      "input": "DB.corp,1433",
+      "platform": "mssql",
+      "expected": "mssql://db.corp:1433"
+    },
+    {
+      "input": "mssql://db.corp,1444",
+      "expected": "mssql://db.corp:1444"
+    },
+    {
+      "input": "db.corp\\sales,1444",
+      "platform": "mssql",
+      "expected": "mssql://db.corp\\sales:1444"
+    },
+    {
+      "input": "[2001:DB8::1],1444",
+      "platform": "mssql",
+      "expected": "mssql://[2001:db8::1]:1444"
+    },
+    {
+      "input": "db.corp,70000",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "db1.corp,db2.corp",
+      "platform": "mssql",
+      "expected": "mssql://db1.corp:1433,db2.corp:1433"
+    },
+    {
+      "input": "db.corp,5433",
+      "platform": "postgres",
+      "expected": "postgres://5433:5432,db.corp:5432"
+    },
+    {
       "input": "trino://trino.internal",
       "expected": "trino://trino.internal:8080"
     },
