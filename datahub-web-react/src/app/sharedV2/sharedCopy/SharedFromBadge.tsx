@@ -34,13 +34,17 @@ type Props = {
     subTypes?: Maybe<SubTypes>;
 };
 
-function SharedCopyOriginDetails({ origin }: { origin: SharedCopyOrigin }) {
+type OriginDetailsProps = {
+    origin: SharedCopyOrigin;
+};
+
+function SharedCopyOriginDetails({ origin }: OriginDetailsProps) {
     const { t } = useTranslation('entity.shared.components');
     const entityRegistry = useEntityRegistry();
 
     return (
         <OriginDetails data-testid="shared-copy-origin">
-            <span>
+            <span data-testid="shared-copy-origin-name">
                 {origin.urn ? (
                     <Trans
                         t={t}

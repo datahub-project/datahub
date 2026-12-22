@@ -1340,6 +1340,63 @@ def test_glue_ingest_cross_account_and_resource_links(
     )
 
 
+def test_table_resource_link_unmapped_owner_names_origin_without_linking() -> None:
+    # A table-level link (Glue returns the TargetTable itself) whose owning account is not in
+    # catalog_to_platform_instance: the badge still names the origin, but its URN would guess an
+    # instance, so it is left out and reported.
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="consumer_domain",
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+        ),
+    )
+
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response(
+            "get_databases", get_databases_response_with_mixed_database, {}
+        )
+        glue_stubber.add_response(
+            "get_tables",
+            get_tables_response_for_mixed_database,
+            {"DatabaseName": "mixed-database"},
+        )
+        glue_stubber.add_response(
+            "get_table",
+            {"Table": {"Name": "transactions", "DatabaseName": "test-database"}},
+            {
+                "CatalogId": "432143214321",
+                "DatabaseName": "test-database",
+                "Name": "transactions",
+            },
+        )
+        wus = list(source.get_workunits())
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_domain.mixed-database.shared-transactions,PROD)"
+    )
+    assert _aspect_of(wus, link_urn, models.SubTypesClass).typeNames == [
+        "Table",
+        "Shared Copy",
+    ]
+    custom_properties = _aspect_of(
+        wus, link_urn, models.DatasetPropertiesClass
+    ).customProperties
+    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
+    assert source.report.num_resource_link_origin_unlinked == 1
+    assert (
+        sum(
+            w.title == "Resource link origin not linked" for w in source.report.warnings
+        )
+        == 1
+    )
+
+
 def test_extract_urns_from_query_applies_target_platform_instance():
     source = GlueSource(
         ctx=PipelineContext(run_id="glue-source-test"),

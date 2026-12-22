@@ -1267,13 +1267,13 @@ class GlueSource(StatefulIngestionSourceBase):
         return owner_urn
 
     def _resource_link_properties(
-        self, table: Mapping[str, Any], owner_urn: Optional[str], dataset_urn: str
+        self, table: Mapping[str, Any], upstream_urn: Optional[str], dataset_urn: str
     ) -> Dict[str, str]:
         """Custom properties identifying the shared table a resource link points at.
 
-        Each TargetTable identifier is written when Glue returns it. The owner URN is written only
-        when it is not the link itself and its catalog is resolvable (see
-        ``_owner_catalog_is_resolvable``); otherwise it is reported.
+        Each TargetTable identifier is written when Glue returns it. ``upstream_urn`` is the owner
+        URN ``_resource_link_upstream_urn`` accepted, so never the link itself; it is written only
+        when its catalog is resolvable (see ``_owner_catalog_is_resolvable``), otherwise reported.
         """
         target = _resource_link_target(table)
         if target is None:
@@ -1288,14 +1288,14 @@ class GlueSource(StatefulIngestionSourceBase):
             )
             if target.get(field)
         }
-        if owner_urn is None:
+        if upstream_urn is None:
             # Already reported by _resource_link_upstream_urn.
             return props
-        # A non-None owner_urn means the target has a CatalogId (see _resource_link_owner_urn).
+        # A non-None upstream_urn means the target has a CatalogId (see _resource_link_owner_urn).
         if self._owner_catalog_is_resolvable(
             target["CatalogId"], table.get("CatalogId")
         ):
-            props[SHARED_COPY_ORIGIN_URN_PROP] = owner_urn
+            props[SHARED_COPY_ORIGIN_URN_PROP] = upstream_urn
         else:
             # A database-level link hits this for every table it exposes; the warning is grouped
             # by title/message.

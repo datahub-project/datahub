@@ -73,7 +73,7 @@ describe('SharedFromBadge', () => {
 
         fireEvent.mouseEnter(getByTestId('shared-from-badge'));
         const details = await findByTestId('shared-copy-origin');
-        expect(details.firstElementChild).toHaveTextContent('111122223333');
+        expect(getByTestId('shared-copy-origin-name')).toHaveTextContent('111122223333');
         // Named once: no separate account line repeating it.
         expect(details.textContent?.match(/111122223333/g)).toHaveLength(1);
     });
@@ -85,7 +85,7 @@ describe('SharedFromBadge', () => {
 
         fireEvent.mouseEnter(getByTestId('shared-from-badge'));
         const details = await findByTestId('shared-copy-origin');
-        expect(details.firstElementChild).toHaveTextContent('db.orders');
+        expect(getByTestId('shared-copy-origin-name')).toHaveTextContent('db.orders');
         expect(details.querySelector('a')).toBeNull();
     });
 
