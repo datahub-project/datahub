@@ -3,7 +3,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, Dict, List, Literal, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Set, Union
 
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
@@ -105,6 +105,9 @@ class Workspace:
     # Dataflow Gen2 items; populated only with extract_dataflows in
     # workspace_apis mode.
     dataflows: Dict[str, "Dataflow"] = field(default_factory=dict)  # key = dataflow id
+    # `datasourceInstances` of the scan response that returned this workspace.
+    # The scan lists them once for all its workspaces.
+    datasource_instances: List[Dict[str, Any]] = field(default_factory=list)
 
     def format_name_for_logger(self) -> str:
         return f"{self.name} ({self.id})"
@@ -511,8 +514,8 @@ class PowerBIDataset:
     # by an earlier enriched run.
     definition_fetch_failed: bool = False
 
-    # External Analysis Services models. Internal Power BI dataset bindings
-    # (pbiazure + sobe_wowvirtualserver-) are not included.
+    # Azure Analysis Services models this dataset is connected to. A live
+    # connection has one of these and no tables.
     analysis_services_models: List["AnalysisServicesModel"] = field(
         default_factory=list
     )
@@ -737,85 +740,60 @@ class ReportDatasource:
         return None
 
 
+# Azure Analysis Services. `powerbi://` and `pbiazure://` servers are Power BI
+# semantic models, and any other server is an on-premises SSAS instance.
+AZURE_ANALYSIS_SERVICES_SCHEME = "asazure://"
+
+
+def is_azure_analysis_services_server(server: str) -> bool:
+    return server.strip().lower().startswith(AZURE_ANALYSIS_SERVICES_SCHEME)
+
+
 @dataclass(frozen=True)
 class AnalysisServicesModel:
-    """An Analysis Services model named by a Power BI datasource row.
-
-    ``database`` is the model catalog and becomes the dataset name. ``server``
-    is the connection server: ``asazure://`` is Azure Analysis Services,
-    ``powerbi://`` is the Power BI XMLA endpoint. ``datasource_type`` is the
-    Power BI type, normally ``AnalysisServices``.
-    """
+    """An Azure Analysis Services model. ``database`` is the model catalog,
+    which is the name of the dataset the Analysis Services connector emits."""
 
     server: str
     database: str
-    datasource_type: str
 
 
 def analysis_services_models_from_rows(
     rows: List[Dict[str, Any]],
 ) -> List[AnalysisServicesModel]:
-    """External AAS models from datasource API rows.
-
-    An internal Power BI semantic-model binding (``pbiazure`` plus a
-    ``sobe_wowvirtualserver-`` database) is not an Analysis Services model.
-    """
+    """Azure Analysis Services models among datasource API rows."""
     models: List[AnalysisServicesModel] = []
-    seen: Set[Tuple[str, str]] = set()
     for raw in rows:
         parsed = ReportDatasource.from_raw(raw)
         if (
             parsed is None
-            or parsed.powerbi_dataset_id is not None
             or parsed.datasource_type.replace(" ", "") != "AnalysisServices"
+            or not is_azure_analysis_services_server(parsed.server)
             or not parsed.database
         ):
             continue
-        key = (parsed.server, parsed.database)
-        if key in seen:
-            continue
-        seen.add(key)
-        models.append(
-            AnalysisServicesModel(
-                server=parsed.server,
-                database=parsed.database,
-                datasource_type=parsed.datasource_type,
-            )
-        )
+        model = AnalysisServicesModel(server=parsed.server, database=parsed.database)
+        if model not in models:
+            models.append(model)
     return models
 
 
 def analysis_services_models_from_scan(
-    scan_result: Optional[dict], dataset_raw: dict
+    datasource_instances: List[Dict[str, Any]], dataset_raw: Dict[str, Any]
 ) -> List[AnalysisServicesModel]:
-    """External AAS models a scanned dataset is connected to.
+    """Azure Analysis Services models a scanned dataset is connected to.
 
-    The admin scan lists workspace datasources separately from datasets and
-    links them with ``datasourceUsages[].datasourceInstanceId``. Those usages
-    are on the dataset for a live connection and on each table otherwise.
+    The scan response lists `datasourceInstances` next to `workspaces`, and a
+    dataset names the ones it uses in `datasourceUsages`.
     """
-    if not scan_result:
-        return []
-
-    usages: List[Any] = list(dataset_raw.get("datasourceUsages") or [])
-    for table in dataset_raw.get("tables") or []:
-        if isinstance(table, dict):
-            usages.extend(table.get("datasourceUsages") or [])
     usage_ids = {
         usage.get("datasourceInstanceId")
-        for usage in usages
-        if isinstance(usage, dict) and usage.get("datasourceInstanceId")
+        for usage in dataset_raw.get("datasourceUsages") or []
+        if usage.get("datasourceInstanceId")
     }
-    if not usage_ids:
-        return []
-
-    linked = [
-        raw
-        for raw in scan_result.get("datasources") or []
-        if isinstance(raw, dict)
-        and (raw.get("datasourceId") or raw.get("datasourceInstanceId")) in usage_ids
-    ]
-    return analysis_services_models_from_rows(linked)
+    return analysis_services_models_from_rows(
+        [raw for raw in datasource_instances if raw.get("datasourceId") in usage_ids]
+    )
 
 
 @dataclass

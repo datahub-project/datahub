@@ -1,10 +1,12 @@
 import json
 import re
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from urllib.parse import unquote, urlparse
 
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
+    AnalysisServicesModel,
     RemoteModelReference,
+    is_azure_analysis_services_server,
 )
 
 # Power BI Desktop names the shared expression of a "DirectQuery to Power BI
@@ -133,6 +135,33 @@ def analysis_services_targets(
         if is_analysis_services_expression(expression):
             targets[name] = parse_remote_model_reference(name, expression)
     return targets
+
+
+def azure_analysis_services_models(
+    expression: str, connected_models: List[AnalysisServicesModel]
+) -> List[AnalysisServicesModel]:
+    """Azure Analysis Services models an M expression reads.
+
+    `connected_models` are the models of the whole dataset. They are used when
+    the expression reads Analysis Services without naming the server and
+    database literally (parameters, or a shared `DirectQuery to AS`
+    expression). A table with any other source reads none of them."""
+    expression = _without_comments(expression)
+    literal = [
+        AnalysisServicesModel(
+            server=_m_text(match.group("url")).strip(),
+            database=_m_text(match.group("database")).strip(),
+        )
+        for match in ANALYSIS_SERVICES_DATABASE_RE.finditer(expression)
+    ]
+    if literal:
+        return [m for m in literal if is_azure_analysis_services_server(m.server)]
+    if (
+        "AnalysisServices.Database" in expression
+        or REMOTE_MODEL_EXPRESSION_PREFIX in expression
+    ):
+        return connected_models
+    return []
 
 
 def remote_model_key(workspace_name: str, model_name: str) -> str:

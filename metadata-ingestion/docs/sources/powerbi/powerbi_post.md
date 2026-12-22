@@ -176,9 +176,20 @@ PowerBI Source will extract lineage for the below listed PowerBI Data Sources:
 10. Starburst / Trino
 11. Azure Analysis Services
 
-An external Analysis Services connection (admin-scan `datasourceUsages`, or a paginated report datasource that is not a binding back to a Power BI semantic model) is emitted as upstream lineage to the model. A live connection whose dataset has no tables still links the report and its pages to that model. The admin scan often omits `datasourceUsages` for that dataset, so the connector also reads `GET /groups/{workspaceId}/datasets/{datasetId}/datasources`, or `GET /admin/datasets/{datasetId}/datasources` when `admin_apis_only` is set. The dataset name is the connection database, which is the model catalog, on platform `azure-analysis-services`. That matches the model dataset emitted by the Azure Analysis Services connector. Set `server_to_platform_instance` for the Analysis Services server when the Analysis Services recipe uses a `platform_instance`, so the two URNs carry the same instance. If that model is not in DataHub yet, Power BI writes it as a hidden dataset (`status.removed`) so the lineage edge is kept. Its subtypes are Cube and Semantic Model, matching the model dataset written by the Azure Analysis Services connector. That dataset's custom properties record the connection `server` and `datasourceType`. An `asazure://` server is Azure Analysis Services; a `powerbi://` server is the Power BI XMLA endpoint. The ingestion log includes both values. Once the Analysis Services connector ingests the model, that dataset is left as the connector wrote it. A connection whose server starts with `pbiazure` and whose database starts with `sobe_wowvirtualserver-` is a Power BI semantic model and is not treated as Analysis Services.
-
 Native SQL query parsing is supported for `Snowflake`, `Amazon Redshift`, `Oracle`, and ODBC data sources.
+
+#### Azure Analysis Services
+
+Reports, pages and dashboard tiles that are live-connected to an Azure Analysis Services model get lineage to that model. So do tables that read one with `AnalysisServices.Database`. The upstream is the model dataset emitted by the `azure-analysis-services` source, named after the model's database. Only `asazure://` servers are supported: a `powerbi://` or `pbiazure://` server is a Power BI semantic model, and on-premises Analysis Services gets no lineage.
+
+For the two sources to produce the same URN:
+
+- **Casing:** Power BI lowercases lineage URNs by default (`convert_lineage_urns_to_lowercase`), and the Azure Analysis Services source keeps the original casing by default. Set `convert_urns_to_lowercase: true` in the Azure Analysis Services recipe if a model name has upper-case letters.
+- **Platform instance and environment:** if the Azure Analysis Services recipe sets `platform_instance` or an `env` other than `PROD`, set the same values for its server in `server_to_platform_instance`.
+
+If DataHub does not have the model yet, Power BI writes a hidden placeholder dataset so the edge is kept. The Azure Analysis Services source replaces it when it ingests the model. No placeholder is written when the recipe has no DataHub connection, for example with a file sink.
+
+The connection comes from the admin scan. For a dataset the scan returns without tables or a usable datasource, the connector calls the dataset datasources API. If that call fails, the run reports `Dataset Datasources Not Fetched`. Live connections are not resolved with `metadata_api_mode: workspace_apis`.
 
 #### ODBC Hierarchical Navigation
 

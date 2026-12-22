@@ -881,7 +881,8 @@ class PowerBiDashboardSourceConfig(
         description="Whether to emit direct lineage between Power BI reports and their input tables. "
         "When false, the next ingestion run removes all direct report-to-table edges on non-paginated reports, "
         "including edges added manually or by other sources. "
-        "Page lineage is unchanged. Paginated reports keep their direct edges because they have no pages.",
+        "Page lineage is unchanged. Paginated reports, and reports without ingested pages that are live-connected to "
+        "Azure Analysis Services, keep their direct edges because no page carries that lineage.",
     )
     # Enable/Disable extracting endorsements to tags. Please notice this may overwrite
     # any existing tags defined to those entities

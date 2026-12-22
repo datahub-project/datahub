@@ -1064,23 +1064,19 @@ class PowerBiAPI:
             dataset_id = dataset_dict[Constant.ID]
             dataset_instance = new_powerbi_dataset(workspace, dataset_dict)
             dataset_instance.analysis_services_models = (
-                analysis_services_models_from_scan(scan_result, dataset_dict)
+                analysis_services_models_from_scan(
+                    workspace.datasource_instances, dataset_dict
+                )
             )
-            if not dataset_instance.analysis_services_models:
+            # Only a live connection has no tables. The endpoint is rate limited
+            # (300 requests/hour for the admin API), so other datasets skip it.
+            if not dataset_instance.analysis_services_models and not dataset_dict.get(
+                Constant.TABLES
+            ):
                 dataset_instance.analysis_services_models = (
                     self._analysis_services_models_from_dataset_api(
                         workspace.id, dataset_id
                     )
-                )
-            if dataset_instance.analysis_services_models:
-                logger.info(
-                    "Dataset %s is connected to Analysis Services model(s): %s",
-                    dataset_id,
-                    ", ".join(
-                        f"{model.database} (server={model.server}, "
-                        f"datasourceType={model.datasource_type})"
-                        for model in dataset_instance.analysis_services_models
-                    ),
                 )
 
             # fetch + set dataset parameters
@@ -1174,33 +1170,21 @@ class PowerBiAPI:
     def _analysis_services_models_from_dataset_api(
         self, workspace_id: str, dataset_id: str
     ) -> List[AnalysisServicesModel]:
-        """Ask the dataset datasources API when the scan did not name a model.
-
-        A live connection has no tables, and the admin scan then often has no
-        ``datasourceUsages`` to join. ``GET .../datasets/{id}/datasources``
-        still returns the Analysis Services server and database.
-        """
-        resolver = self._get_resolver()
-        get_datasources = getattr(resolver, "get_dataset_datasources", None)
-        if not callable(get_datasources):
-            return []
+        """Models of a dataset the scan returned without tables and without a
+        usable datasource."""
         try:
-            rows = get_datasources(workspace_id, dataset_id)
-        except Exception as exc:
-            logger.info(
-                "Unable to fetch datasources for dataset %s in workspace %s: %s",
-                dataset_id,
-                workspace_id,
-                exc,
+            rows = self._get_resolver().get_dataset_datasources(
+                workspace_id, dataset_id
+            )
+        except Exception as e:
+            self.reporter.warning(
+                title="Dataset Datasources Not Fetched",
+                message="The datasources of a dataset without tables could not be fetched. If it is a live connection to Azure Analysis Services, its reports get no lineage to the model.",
+                context=f"workspace-id={workspace_id}, dataset-id={dataset_id}",
+                exc=e,
             )
             return []
-        models = analysis_services_models_from_rows(rows)
-        if not models:
-            logger.info(
-                "Dataset %s datasources API returned no external Analysis Services model",
-                dataset_id,
-            )
-        return models
+        return analysis_services_models_from_rows(rows)
 
     def get_app(
         self,
@@ -2750,6 +2734,9 @@ class PowerBiAPI:
                 continue
 
             cur_workspace.scan_result = workspace_metadata
+            cur_workspace.datasource_instances = (
+                scan_result.get("datasourceInstances") or []
+            )
             cur_workspace.fabric_artifacts = self._parse_fabric_artifacts(
                 workspace_metadata
             )
