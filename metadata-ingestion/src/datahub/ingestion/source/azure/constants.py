@@ -60,9 +60,7 @@ ADF_LINKED_SERVICE_PLATFORM_MAP: Dict[str, str] = {
     "MongoDbAtlas": "mongodb",
     "CosmosDbMongoDbApi": "mongodb",
     "SapHana": "hana",
-    # SAP ERP tables
     "SapTable": "saptable",
-    # SAP Open Hub
     "SapOpenHub": "sapopenhub",
     # Data Warehouses
     "Hive": "hive",

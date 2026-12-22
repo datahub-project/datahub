@@ -163,6 +163,8 @@ class TestLinkedServicePlatformMapping:
             "Informix": "informix",
             "Presto": "presto",
             "SapHana": "hana",
+            "SapTable": "saptable",
+            "SapOpenHub": "sapopenhub",
             "MongoDb": "mongodb",
             "MongoDbV2": "mongodb",
             "MongoDbAtlas": "mongodb",
@@ -669,6 +671,22 @@ class TestExpressionParameterResolution:
             factory_key="rg/factory",
         )
         assert result == "orders"
+
+    def test_extract_table_name_reads_sap_open_hub_destination(self) -> None:
+        """Open Hub datasets name their target in "openHubDestinationName"."""
+        source = self._make_source()
+        dataset = SimpleNamespace(
+            properties=SimpleNamespace(
+                open_hub_destination_name="ZOH_SALES", parameters={}
+            )
+        )
+        result = source._extract_table_name(
+            dataset,
+            linked_service=None,
+            dataset_name="MyDataset",
+            factory_key="rg/factory",
+        )
+        assert result == "ZOH_SALES"
 
     def test_data_flow_source_forwards_activity_dataset_parameters(self) -> None:
         """Regression test: Copy/Lookup activities already forward their

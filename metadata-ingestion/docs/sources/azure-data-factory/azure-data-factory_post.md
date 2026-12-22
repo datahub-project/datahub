@@ -86,6 +86,8 @@ The connector automatically maps ADF linked service types to DataHub platforms. 
 | Cassandra                | `cassandra`      |
 | Couchbase                | `couchbase`      |
 | SapHana                  | `hana`           |
+| SapTable                 | `saptable`       |
+| SapOpenHub               | `sapopenhub`     |
 | MongoDb                  | `mongodb`        |
 | MongoDbV2                | `mongodb`        |
 | MongoDbAtlas             | `mongodb`        |
