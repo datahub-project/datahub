@@ -15,10 +15,33 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
- * Rewrites the structured property patches that servers without {@code allAttributedValues} also
- * accept into plain JSON Patch operations on {@code
- * /properties/<urn>/allAttributedValues/<source>}, which {@code StructuredPropertiesTemplate}
- * exposes. Operations already on {@code allAttributedValues} are left as they are.
+ * Supports the structured property patch patterns of older SDKs, including the ones current SDKs
+ * still send so that they also work on servers without {@code allAttributedValues}. Rewrites them
+ * into plain JSON Patch on the paths {@code StructuredPropertiesTemplate} exposes.
+ *
+ * <p>Sent by current SDKs, and by older ones where noted:
+ *
+ * <ul>
+ *   <li>{@code add} or {@code remove /properties/<urn>}, no source (also before v1.6.0): applied as
+ *       is, to the whole property.
+ *   <li>{@code add /properties/<urn>}, source in the value's attribution: sets all of that source's
+ *       values. An older server replaces the property instead.
+ *   <li>{@code remove /properties/<urn>/<source>} (also from v1.6.0): removes all of that source's
+ *       values.
+ * </ul>
+ *
+ * <p>Sent only by older SDKs, from v1.6.0:
+ *
+ * <ul>
+ *   <li>{@code add /properties/<urn>/}, no source: the same as without the trailing slash.
+ *   <li>{@code add /properties/<urn>/<source>}, with an attribution: sets all of that source's
+ *       values.
+ *   <li>{@code add /properties/<urn>/<source>}, without an attribution: the source is ignored, as
+ *       nothing says who wrote the value or when, and the write counts as having no source.
+ * </ul>
+ *
+ * <p>Patches on {@code /properties/<urn>/allAttributedValues/...}, such as the SDKs' adds and
+ * removes of a single value, need no translation and are left as they are.
  */
 final class StructuredPropertiesPatchTranslator {
 
