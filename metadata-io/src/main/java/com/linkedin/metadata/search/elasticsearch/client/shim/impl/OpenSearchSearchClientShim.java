@@ -225,13 +225,23 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     this.writeConnectionManager = write.connectionManager();
 
     if (readPool != null) {
-      ClientWithPool read =
-          createLowLevelClient(
-              readPool.threadCount(),
-              readPool.maxConnections(),
-              readPool.connectionRequestTimeout(),
-              readPool.socketTimeout(),
-              SearchConnectionPoolMetrics.POOL_READ);
+      ClientWithPool read;
+      try {
+        read =
+            createLowLevelClient(
+                readPool.threadCount(),
+                readPool.maxConnections(),
+                readPool.connectionRequestTimeout(),
+                readPool.socketTimeout(),
+                SearchConnectionPoolMetrics.POOL_READ);
+      } catch (Throwable t) {
+        try {
+          this.writeClient.close();
+        } catch (Throwable closeEx) {
+          t.addSuppressed(closeEx);
+        }
+        throw t;
+      }
       this.readClient = read.client();
       this.readConnectionManager = read.connectionManager();
     } else {

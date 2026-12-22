@@ -110,7 +110,7 @@ public class SearchReadPoolConfigurationTest {
   }
 
   @Test
-  public void normalizeClustersRejectsZeroOrNegativeReadPoolValues() {
+  public void normalizeClustersRejectsInvalidReadPoolValues() {
     ElasticSearchConfiguration badThreads = baseConfig();
     badThreads.setReadPool(
         SearchReadPoolConfiguration.builder().enabled(true).threadCount(0).build());
@@ -123,13 +123,43 @@ public class SearchReadPoolConfigurationTest {
 
     ElasticSearchConfiguration badConnTimeout = baseConfig();
     badConnTimeout.setReadPool(
-        SearchReadPoolConfiguration.builder().enabled(true).connectionRequestTimeout(0).build());
+        SearchReadPoolConfiguration.builder().enabled(true).connectionRequestTimeout(-1).build());
     assertThrows(IllegalArgumentException.class, badConnTimeout::normalizeClusters);
 
     ElasticSearchConfiguration badSocketTimeout = baseConfig();
     badSocketTimeout.setReadPool(
         SearchReadPoolConfiguration.builder().enabled(true).socketTimeout(-5).build());
     assertThrows(IllegalArgumentException.class, badSocketTimeout::normalizeClusters);
+  }
+
+  @Test
+  public void zeroTimeoutsAllowedWhenInheritedOrExplicit() {
+    ElasticSearchConfiguration inheritedZero = baseConfig();
+    inheritedZero.setConnectionRequestTimeout(0);
+    inheritedZero.setSocketTimeout(0);
+    inheritedZero.setReadPool(SearchReadPoolConfiguration.builder().enabled(true).build());
+
+    ShimConfiguration.ReadPoolSettings read =
+        SearchClientShimFactory.resolveReadPoolSettings(
+            inheritedZero, inheritedZero.getPrimaryCluster());
+    assertNotNull(read);
+    assertEquals(read.connectionRequestTimeout(), 0);
+    assertEquals(read.socketTimeout(), 0);
+
+    ElasticSearchConfiguration explicitZero = baseConfig();
+    explicitZero.setReadPool(
+        SearchReadPoolConfiguration.builder()
+            .enabled(true)
+            .connectionRequestTimeout(0)
+            .socketTimeout(0)
+            .build());
+    explicitZero.normalizeClusters();
+    ShimConfiguration.ReadPoolSettings readExplicit =
+        SearchClientShimFactory.resolveReadPoolSettings(
+            explicitZero, explicitZero.getPrimaryCluster());
+    assertNotNull(readExplicit);
+    assertEquals(readExplicit.connectionRequestTimeout(), 0);
+    assertEquals(readExplicit.socketTimeout(), 0);
   }
 
   private static ElasticSearchConfiguration baseConfig() {

@@ -233,13 +233,14 @@ public interface SearchClientShim<T> extends Closeable, IndexSettingsComparison 
           throw new IllegalArgumentException(
               "readPool.maxConnections must be positive: " + maxConnections);
         }
-        if (connectionRequestTimeout <= 0) {
+        if (connectionRequestTimeout < 0) {
           throw new IllegalArgumentException(
-              "readPool.connectionRequestTimeout must be positive: " + connectionRequestTimeout);
+              "readPool.connectionRequestTimeout must be non-negative: "
+                  + connectionRequestTimeout);
         }
-        if (socketTimeout <= 0) {
+        if (socketTimeout < 0) {
           throw new IllegalArgumentException(
-              "readPool.socketTimeout must be positive: " + socketTimeout);
+              "readPool.socketTimeout must be non-negative: " + socketTimeout);
         }
       }
     }

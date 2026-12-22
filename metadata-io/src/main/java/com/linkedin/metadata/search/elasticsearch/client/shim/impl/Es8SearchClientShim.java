@@ -320,14 +320,24 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     this.writeConnectionManager = write.connectionManager();
 
     if (readPool != null) {
-      ClientWithPool read =
-          createEs8Client(
-              config,
-              readPool.threadCount(),
-              readPool.maxConnections(),
-              readPool.connectionRequestTimeout(),
-              readPool.socketTimeout(),
-              SearchConnectionPoolMetrics.POOL_READ);
+      ClientWithPool read;
+      try {
+        read =
+            createEs8Client(
+                config,
+                readPool.threadCount(),
+                readPool.maxConnections(),
+                readPool.connectionRequestTimeout(),
+                readPool.socketTimeout(),
+                SearchConnectionPoolMetrics.POOL_READ);
+      } catch (Throwable t) {
+        try {
+          this.writeClient.shutdown();
+        } catch (Throwable closeEx) {
+          t.addSuppressed(closeEx);
+        }
+        throw t;
+      }
       this.readClient = read.client();
       this.readConnectionManager = read.connectionManager();
     } else {

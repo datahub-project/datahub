@@ -46,7 +46,7 @@ public class SearchReadPoolConfiguration {
    */
   @Nullable private Integer socketTimeout;
 
-  /** Validates that any explicitly configured sizes or timeouts are positive. */
+  /** Validates that any explicitly configured sizes are positive and timeouts are non-negative. */
   public void validate() {
     if (threadCount != null && threadCount <= 0) {
       throw new IllegalArgumentException(
@@ -56,14 +56,14 @@ public class SearchReadPoolConfiguration {
       throw new IllegalArgumentException(
           "elasticsearch.readPool.maxConnections must be positive, got: " + maxConnections);
     }
-    if (connectionRequestTimeout != null && connectionRequestTimeout <= 0) {
+    if (connectionRequestTimeout != null && connectionRequestTimeout < 0) {
       throw new IllegalArgumentException(
-          "elasticsearch.readPool.connectionRequestTimeout must be positive, got: "
+          "elasticsearch.readPool.connectionRequestTimeout must be non-negative, got: "
               + connectionRequestTimeout);
     }
-    if (socketTimeout != null && socketTimeout <= 0) {
+    if (socketTimeout != null && socketTimeout < 0) {
       throw new IllegalArgumentException(
-          "elasticsearch.readPool.socketTimeout must be positive, got: " + socketTimeout);
+          "elasticsearch.readPool.socketTimeout must be non-negative, got: " + socketTimeout);
     }
   }
 }
