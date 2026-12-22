@@ -84,6 +84,10 @@ def _avro_definition_fullname(
     return _avro_fullname(name, namespace)
 
 
+class _AvroReferenceFetchError(Exception):
+    """Fetching a referenced subject from the registry failed."""
+
+
 @dataclass
 class _AvroInlineState:
     """What one resolution of a schema has defined so far, in Avro parse order."""
@@ -413,6 +417,8 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             return name
 
         reference_schema = self._get_avro_reference_schema(subject)
+        # The walk rewrites nodes in place, so it needs a fresh parse on every call.
+        # Only the registry's Schema is cached; never cache this parsed tree.
         definition: AvroSchemaNode = json.loads(
             self._require_schema_str(reference_schema, "AVRO schema")
         )
@@ -448,9 +454,15 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             logger.warning(
                 f"{subject} is not present in the list of registered subjects with schema registry!"
             )
-        reference_schema = self.schema_registry_client.get_latest_version(
-            subject_name=subject,
-        ).schema
+        try:
+            reference_schema = self.schema_registry_client.get_latest_version(
+                subject_name=subject,
+            ).schema
+        except Exception as e:
+            # The client raises its own errors, OS errors and httpx or httpx2 transport
+            # errors depending on what is installed. One type lets the caller fall back
+            # on any registry failure without also hiding a bug in the resolver.
+            raise _AvroReferenceFetchError(subject) from e
         logger.debug(f"ref for {subject} is {reference_schema.schema_str}")
         self._avro_reference_schemas[subject] = reference_schema
         return reference_schema
@@ -472,7 +484,12 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             return raw_schema_str
         try:
             return self.get_schema_str_replace_confluent_ref_avro(schema)
-        except Exception as e:
+        except (_AvroReferenceFetchError, ValueError) as e:
+            # ValueError covers unparsable JSON and a schema with no text. Anything
+            # else is a bug in the resolver and is left to fail the topic loudly.
+            logger.debug(
+                f"Falling back to the registry text for {topic}", exc_info=True
+            )
             self.report.warning(
                 title="Unable to store the Avro schema with its references resolved",
                 message="The schema is stored as the registry returned it, so the topic's "

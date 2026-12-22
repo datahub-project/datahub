@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import avro.schema
 import pytest
+from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.schema_registry.schema_registry_client import (
     RegisteredSchema,
     Schema,
@@ -384,13 +385,19 @@ def make_registry(kafka_clients: KafkaClientMocks) -> RegistryFactory:
     def _make(subjects: Dict[str, Schema]) -> ConfluentSchemaRegistry:
         client = kafka_clients.registry.return_value
         client.get_subjects.return_value = list(subjects)
-        client.get_latest_version.side_effect = lambda subject_name: RegisteredSchema(
-            schema_id=1,
-            guid=None,
-            schema=subjects[subject_name],
-            subject=subject_name,
-            version=1,
-        )
+
+        def get_latest_version(subject_name: str) -> RegisteredSchema:
+            if subject_name not in subjects:
+                raise SchemaRegistryError(404, 40401, "Subject not found")
+            return RegisteredSchema(
+                schema_id=1,
+                guid=None,
+                schema=subjects[subject_name],
+                subject=subject_name,
+                version=1,
+            )
+
+        client.get_latest_version.side_effect = get_latest_version
         return ConfluentSchemaRegistry.create(
             KafkaSourceConfig.model_validate(
                 {
