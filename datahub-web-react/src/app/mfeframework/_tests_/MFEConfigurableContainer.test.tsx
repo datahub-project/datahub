@@ -426,3 +426,51 @@ describe('MFEBaseConfigurablePage', () => {
         expect(screen.getByText(`${yaml.label} is disabled.`)).toBeInTheDocument();
     });
 });
+
+describe('MFEMount onError', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+
+    const tile = {
+        id: 'tile',
+        label: 'Tile',
+        remoteEntry: 'http://localhost:3002/remoteEntry.js',
+        module: 'tile/mount',
+        flags: { enabled: true },
+        placement: { slot: 'home.tile', contractVersion: '1.0.0' },
+    };
+    const ctx = { slot: 'home.tile', contractVersion: '1.0.0', navigate: () => {} } as const;
+
+    const renderMount = (onError?: () => void) =>
+        render(
+            <MemoryRouter>
+                <ThemeProvider theme={sampleTheme as any}>
+                    <MFEMount config={tile as any} ctx={ctx} onError={onError} />
+                </ThemeProvider>
+            </MemoryRouter>,
+        );
+
+    it('calls onError instead of showing the error panel when the remote fails', async () => {
+        getRemoteMock.mockRejectedValue(new Error('remote down'));
+        const onError = vi.fn();
+
+        await act(async () => {
+            renderMount(onError);
+        });
+
+        await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+        expect(screen.queryByText('Tile is not available at this time')).toBeNull();
+    });
+
+    it('still shows the error panel when no onError is given', async () => {
+        getRemoteMock.mockRejectedValue(new Error('remote down'));
+
+        await act(async () => {
+            renderMount();
+        });
+
+        await vi.waitFor(() => expect(screen.getByText('Tile is not available at this time')).toBeInTheDocument());
+    });
+});

@@ -16,9 +16,11 @@
  */
 
 /**
- * Slots the host currently exposes. `nav.page` is the original full-page MFE surface; the
- * `entity.summary.*` slots are inline regions at the top and bottom of an entity's Summary tab, and
- * `entity.sidebar.section` is a section of the entity's right-hand sidebar.
+ * Slots the host currently exposes. `nav.page` is the original full-page MFE surface; `entity.detail.tab`
+ * adds a tab to an entity page; the `entity.summary.*` slots are inline regions at the top and bottom of an
+ * entity's Summary tab; `entity.sidebar.section` is a section of the entity's right-hand sidebar;
+ * `schemaField.drawer.section` is a section of the column drawer; `home.tile` is a module-styled tile above
+ * the home page modules.
  */
 export type MFESlotId =
     | 'nav.page'
@@ -26,7 +28,8 @@ export type MFESlotId =
     | 'entity.summary.top'
     | 'entity.summary.bottom'
     | 'entity.sidebar.section'
-    | 'schemaField.drawer.section';
+    | 'schemaField.drawer.section'
+    | 'home.tile';
 
 export const MFE_SLOT_IDS: readonly MFESlotId[] = [
     'nav.page',
@@ -35,6 +38,7 @@ export const MFE_SLOT_IDS: readonly MFESlotId[] = [
     'entity.summary.bottom',
     'entity.sidebar.section',
     'schemaField.drawer.section',
+    'home.tile',
 ];
 
 /** Inline regions on an entity page: the Summary tab's top and bottom, and sidebar sections. */
@@ -97,6 +101,17 @@ export type SchemaFieldDrawerContextV1 = SlotBaseContext & {
 };
 
 /**
+ * Context for an MFE rendered as a tile on the standard home page, above the modules — v1. The tile spans
+ * the width of two modules and its height follows its content.
+ */
+export type HomeTileContextV1 = SlotBaseContext & {
+    slot: 'home.tile';
+    contractVersion: '1.0.0';
+    /** Navigates inside DataHub without a page reload, e.g. `navigate('/search?query=orders')`. */
+    navigate: (path: string) => void;
+};
+
+/**
  * Every versioned context the host can emit for a slot. Widen these unions as new versions ship
  * (e.g. `NavPageContextV1 | NavPageContextV2`). Adding an optional field to a shipped version is fine;
  * removing one, or changing its type or meaning, needs a new version.
@@ -105,6 +120,7 @@ export type NavPageContext = NavPageContextV1;
 export type EntityDetailTabContext = EntityDetailTabContextV1;
 export type EntityRegionContext = EntityRegionContextV1;
 export type SchemaFieldDrawerContext = SchemaFieldDrawerContextV1;
+export type HomeTileContext = HomeTileContextV1;
 
 export type SlotContextMap = {
     'nav.page': NavPageContext;
@@ -113,6 +129,7 @@ export type SlotContextMap = {
     'entity.summary.bottom': EntityRegionContext;
     'entity.sidebar.section': EntityRegionContext;
     'schemaField.drawer.section': SchemaFieldDrawerContext;
+    'home.tile': HomeTileContext;
 };
 
 export type SlotContext = SlotContextMap[MFESlotId];

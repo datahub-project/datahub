@@ -4,6 +4,7 @@ import {
     EntityDetailTabContextV1,
     EntityRegionContextV1,
     EntityRegionSlotId,
+    HomeTileContextV1,
     MFESlotId,
     NavPageContextV1,
     SchemaFieldDrawerContextV1,
@@ -23,6 +24,8 @@ export type SlotContextBuilderArgs = {
     principal?: { user: string };
     /** The column a field-scoped slot is showing (schemaField.drawer.section only). */
     fieldPath?: string;
+    /** In-app navigation without a page reload (home.tile only). */
+    navigate?: (path: string) => void;
 };
 
 /** Returns `null` when the host lacks something the contract requires, so the MFE is not mounted. */
@@ -81,6 +84,15 @@ function buildSchemaFieldDrawerContextV1({
     };
 }
 
+function buildHomeTileContextV1({ principal, navigate }: SlotContextBuilderArgs): HomeTileContextV1 {
+    return {
+        slot: 'home.tile',
+        contractVersion: '1.0.0',
+        navigate: navigate ?? ((path: string) => window.location.assign(path)),
+        ...(principal ? { principal } : {}),
+    };
+}
+
 /**
  * The context shapes this host can produce, keyed by `placement.contractVersion` then by slot.
  *
@@ -97,6 +109,7 @@ export const SLOT_CONTEXT_BUILDERS: Record<string, Partial<Record<MFESlotId, Slo
         'entity.summary.bottom': buildEntityRegionContextV1('entity.summary.bottom'),
         'entity.sidebar.section': buildEntityRegionContextV1('entity.sidebar.section'),
         'schemaField.drawer.section': buildSchemaFieldDrawerContextV1,
+        'home.tile': buildHomeTileContextV1,
     },
 };
 

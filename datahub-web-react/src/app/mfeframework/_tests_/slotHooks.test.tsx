@@ -820,3 +820,43 @@ describe('sidebar sections (entity.sidebar.section)', () => {
         expect(gated.display?.visible({ platform: {} } as any, null, TabContextType.PROFILE_SIDEBAR)).toBe(true);
     });
 });
+
+describe('home page tiles (home.tile)', () => {
+    beforeEach(() => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const tileYaml = (id: string, enabled = true) => `  - id: ${id}
+    label: ${id}
+    remoteEntry: http://localhost:3002/remoteEntry.js
+    module: tile/mount
+    flags:
+      enabled: ${enabled}
+      showInNav: false
+    placement:
+      slot: home.tile
+      contractVersion: "1.0.0"
+`;
+
+    it('loads a home.tile entry, which needs no path, navIcon or entityTypes', () => {
+        expect(isMFESlotId('home.tile')).toBe(true);
+        const schema = loadMFEConfigFromYAML(`subNavigationMode: false\nmicroFrontends:\n${tileYaml('welcome')}`);
+        expect(schema.microFrontends.map((e) => e.id)).toEqual(['welcome']);
+    });
+
+    it('resolves enabled tiles in config order without an entity type, and skips disabled ones', () => {
+        const schema = loadMFEConfigFromYAML(
+            `subNavigationMode: false\nmicroFrontends:\n${tileYaml('first')}${tileYaml('off', false)}${tileYaml('second')}`,
+        );
+        const { result } = renderHook(() => useResolveSlot('home.tile'), {
+            wrapper: ({ children }: { children: React.ReactNode }) => (
+                <MFEConfigContext.Provider value={{ provided: true, config: schema, loading: false }}>
+                    {children}
+                </MFEConfigContext.Provider>
+            ),
+        });
+        expect(result.current.map((e) => e.id)).toEqual(['first', 'second']);
+    });
+});

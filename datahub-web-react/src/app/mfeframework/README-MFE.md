@@ -159,6 +159,7 @@ instead be placed into a named, host-owned region of an existing page — a _slo
 | `entity.summary.top`     | Inline, at the top of the Summary tab of the entity types it lists    | `entity: { urn, type }`         |
 | `entity.summary.bottom`  | Inline, at the bottom of the Summary tab of the entity types it lists | `entity: { urn, type }`         |
 | `entity.sidebar.section` | A section of the right-hand sidebar of the entity types it lists      | `entity: { urn, type }`         |
+| `home.tile`              | A tile above the home page modules, two modules wide                  | `navigate(path)`                |
 
 An entry declares one placement, but that placement can cover several pages: `entityTypes` is a list, so a
 single tab entry can appear on datasets, charts and dashboards at once. To put the same remote in more than
@@ -259,6 +260,26 @@ section directly above the built-in Logical Parent / Physical Children section.
 
 Like the built-in sections, placed sections also appear in the search-result preview and the lineage drawer,
 which reuse the entity's sidebar.
+
+### Home page tiles
+
+`home.tile` adds a tile to the standard home page, between the header and the modules, so it sits above the
+fold for every user without anyone adding it. The host draws the card like a home page module (border,
+radius, shadow), two modules wide; the tile's height follows its content. Several entries stack in config
+order. `entityTypes` and `visibleWhen` do not apply. The context carries `navigate(path)` for in-app links
+without a page reload. A tile whose remote fails to load is left out rather than showing an error.
+
+```yaml
+microFrontends:
+    - id: welcome-tile
+      label: Welcome
+      remoteEntry: https://mfe.example.com/welcome/remoteEntry.js
+      module: welcomeTile/mount
+      flags: { enabled: true, showInNav: false }
+      placement:
+          contractVersion: '1.0.0'
+          slot: home.tile
+```
 
 ### Tab position
 

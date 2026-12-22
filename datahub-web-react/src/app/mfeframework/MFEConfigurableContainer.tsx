@@ -209,6 +209,11 @@ type MFEMountProps = {
     minHeight?: number;
     /** Remote-module load timeout. Omitted => the shared config's `loadTimeoutMs`, else the default. */
     loadTimeoutMs?: number;
+    /**
+     * Called instead of showing the error panel when the remote fails, so the caller can leave it out.
+     * Memoize it: a new function remounts the remote.
+     */
+    onError?: () => void;
 };
 
 /**
@@ -220,6 +225,7 @@ export const MFEMount = ({
     ctx,
     minHeight = DEFAULT_MOUNT_MIN_HEIGHT,
     loadTimeoutMs: loadTimeoutMsProp,
+    onError,
 }: MFEMountProps) => {
     const { t } = useTranslation('misc');
     // Slot hosts don't thread the timeout through, so fall back to the config every MFE shares.
@@ -239,7 +245,7 @@ export const MFEMount = ({
             config,
             ctx,
             containerElement: box.current,
-            onError: () => setHasError(true),
+            onError: onError ?? (() => setHasError(true)),
             aliveRef: alive,
             loadTimeoutMs,
         }).then((cleanupFn) => {
@@ -264,7 +270,7 @@ export const MFEMount = ({
                 }
             }
         };
-    }, [config, ctx, history, loadTimeoutMs]);
+    }, [config, ctx, history, loadTimeoutMs, onError]);
 
     if (hasError) {
         return <ErrorComponent message={t('mfeframework.notAvailableError', { label: config.label })} />;

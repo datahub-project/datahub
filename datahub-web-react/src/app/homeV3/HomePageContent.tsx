@@ -5,6 +5,7 @@ import EditDefaultTemplateBar from '@app/homeV3/settings/EditDefaultTemplateBar'
 import HomePageSettingsButtonWrapper from '@app/homeV3/settings/HomePageSettingsButtonWrapper';
 import { CenteredContainer, ContentContainer, ContentDiv } from '@app/homeV3/styledComponents';
 import Template from '@app/homeV3/template/Template';
+import HomeTiles from '@app/homeV3/tiles/HomeTiles';
 
 const HomePageContent = () => {
     return (
@@ -13,6 +14,7 @@ const HomePageContent = () => {
                 <ContentDiv>
                     <HomePageSettingsButtonWrapper />
                     <Announcements />
+                    <HomeTiles />
                     <Template />
                     <EditDefaultTemplateBar />
                 </ContentDiv>
