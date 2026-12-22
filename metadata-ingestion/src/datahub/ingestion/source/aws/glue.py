@@ -1292,9 +1292,8 @@ class GlueSource(StatefulIngestionSourceBase):
             # Already reported by _resource_link_upstream_urn.
             return props
         # A non-None upstream_urn means the target has a CatalogId (see _resource_link_owner_urn).
-        if self._owner_catalog_is_resolvable(
-            target["CatalogId"], table.get("CatalogId")
-        ):
+        owner_catalog_id = target["CatalogId"]
+        if self._owner_catalog_is_resolvable(owner_catalog_id, table.get("CatalogId")):
             props[SHARED_COPY_ORIGIN_URN_PROP] = upstream_urn
         else:
             # A database-level link hits this for every table it exposes; the warning is grouped
@@ -1309,7 +1308,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 "ingested. Map the owning account (arn:<partition>:glue:<region>:<account_id>) "
                 "in catalog_to_platform_instance to the platform_instance/env its own Glue "
                 "ingestion uses.",
-                context=f"{dataset_urn} -> owning catalog {target.get('CatalogId')}",
+                context=f"{dataset_urn} -> owning catalog {owner_catalog_id}",
             )
         return props
 

@@ -140,6 +140,10 @@ def _aspect_of(
     return aspects[0]
 
 
+def _custom_properties(wus: List[MetadataWorkUnit], urn: str) -> Dict[str, str]:
+    return _aspect_of(wus, urn, models.DatasetPropertiesClass).customProperties
+
+
 def glue_source(
     platform_instance: Optional[str] = None,
     mock_datahub_graph_instance: Optional[DataHubGraph] = None,
@@ -581,9 +585,7 @@ def test_database_resource_link_without_owner_catalog_reports_missing_target() -
         "Table",
         "Shared Copy",
     ]
-    custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, link_urn)
     assert "shared_copy_origin_urn" not in custom_properties
     assert "shared_copy_origin_account" not in custom_properties
     assert custom_properties["shared_copy_origin_table"] == "transactions"
@@ -1383,9 +1385,7 @@ def test_table_resource_link_unmapped_owner_names_origin_without_linking() -> No
         "Table",
         "Shared Copy",
     ]
-    custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, link_urn)
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert source.report.num_resource_link_origin_unlinked == 1
@@ -1678,9 +1678,7 @@ def test_resource_link_to_view_lineage(
         "View",
         "Shared Copy",
     ]
-    custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, link_urn)
     assert custom_properties.get("shared_copy_origin_urn") == expected_origin_urn
 
 
@@ -1735,9 +1733,7 @@ def test_same_account_resource_link_links_origin_without_mapping() -> None:
         "consumer_inst.link_db.events_link,PROD)"
     )
     assert origin_urn in {wu.get_urn() for wu in wus}
-    custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, link_urn)
     assert custom_properties["shared_copy_origin_urn"] == origin_urn
     assert source.report.num_resource_link_origin_unlinked == 0
 
@@ -2037,9 +2033,7 @@ def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None
     ]
     # That fallback URN borrows the consumer's instance and names no ingested dataset, so the
     # shared copy must not link to it; the raw identifiers still name the origin.
-    custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, link_urn)
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["shared_copy_origin_table"] == "transactions"
@@ -2102,9 +2096,7 @@ def test_database_resource_link_unmapped_owner_counts_each_table_once_grouped() 
             "urn:li:dataset:(urn:li:dataPlatform:glue,"
             f"consumer_inst.resource-link-test-database.{name},PROD)"
         )
-        custom_properties = _aspect_of(
-            wus, link_urn, models.DatasetPropertiesClass
-        ).customProperties
+        custom_properties = _custom_properties(wus, link_urn)
         assert "shared_copy_origin_urn" not in custom_properties
     assert source.report.num_resource_link_origin_unlinked == 2
     unlinked = [
@@ -2123,9 +2115,7 @@ def test_database_resource_link_marked_as_shared_copy() -> None:
         "Table",
         "Shared Copy",
     ]
-    custom_properties = _aspect_of(
-        wus, DB_LINK_URN, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, DB_LINK_URN)
     assert custom_properties["shared_copy_origin_urn"] == OWNER_TABLE_URN
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["shared_copy_origin_database"] == "test-database"
@@ -2143,9 +2133,7 @@ def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
     }
     source, _, wus = _ingest_database_resource_link({}, tables_response)
 
-    custom_properties = _aspect_of(
-        wus, DB_LINK_URN, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, DB_LINK_URN)
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["classification"] == "parquet"
@@ -2180,9 +2168,7 @@ def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
         "consumer_inst.test-database.transactions,PROD)"
     )
-    custom_properties = _aspect_of(
-        wus, table_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, table_urn)
     assert not any(key.startswith("shared_copy_origin_") for key in custom_properties)
     assert custom_properties["classification"] == "parquet"
     assert (
@@ -2215,9 +2201,7 @@ def test_resource_link_with_self_referential_owner_omits_origin_urn() -> None:
         "Table",
         "Shared Copy",
     ]
-    custom_properties = _aspect_of(
-        wus, link_urn, models.DatasetPropertiesClass
-    ).customProperties
+    custom_properties = _custom_properties(wus, link_urn)
     assert "shared_copy_origin_urn" not in custom_properties
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
 
