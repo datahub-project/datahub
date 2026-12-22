@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from generate_search_quality_pack import (
     TIER_SHARD,
     bootstrap_platform_aspects,
     business_name_oriented_tiers_profile,
+    business_name_oriented_tiers_template,
     cranfield_relevance,
     pack_dir,
     parse_cranfield_queries,
@@ -435,3 +437,33 @@ def test_deep_flood_walk_spans_thirty_pages_with_uneven_tiers() -> None:
     # Some tiers end on a page edge and some inside a page.
     assert 0 in boundaries and any(boundaries)
     assert walks["tier-paging-deep-flood-pages-of-20"]["tiers"] == walk["tiers"]
+
+
+def test_profile_template_patterns_begin_with_the_typed_text() -> None:
+    # A pattern that begins with a wildcard reads every value of its field. Every
+    # pattern here begins with the query's first word, and no clause is a regexp.
+    query = business_name_oriented_tiers_template()["query"]
+    patterns = re.findall(r'"wildcard": \{"[^"]+": \{"value": "([^"]*)"', query)
+    assert patterns
+    assert query.count('"wildcard"') == len(patterns)
+    for pattern in patterns:
+        typed = next(
+            variable
+            for variable in ("{{separatedPattern}}", "{{normalizedKeyword}}")
+            if pattern.startswith(variable)
+        )
+        assert pattern[len(typed) :] in ("", "*", "*.*"), pattern
+    assert '"regexp"' not in query
+
+
+def test_profile_template_keeps_the_as_typed_tiers() -> None:
+    # The tiers that match by words stand beside the tiers that match the query as
+    # typed, each inside the section its variable opens, so a query with no letter or
+    # digit renders without them.
+    query = business_name_oriented_tiers_template()["query"]
+    assert '"_name": "tier:name-exact"' in query
+    assert '"_name": "tier:name-exact-any-separator"' in query
+    for found in re.finditer(r'"value": "[^"]*separatedPattern[^"]*"', query):
+        opened = query.rfind("{{#separatedPattern}}", 0, found.start())
+        closed = query.rfind("{{/separatedPattern}}", 0, found.start())
+        assert opened > closed
