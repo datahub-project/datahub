@@ -23,6 +23,15 @@ record EntitySnapshotPolicy {
   writableAspects: array[string] = [ ]
 
   /**
+   * Relationships a snapshot keeps in the graph when they point at another snapshot (allow list),
+   * e.g. DataProductContains for a data product. VersionOf is always kept; every other edge of a
+   * snapshot (lineage, edges to live entities, unlisted relationships) is dropped. Lineage
+   * relationships and VersionOf can't be listed. Read when an edge is indexed, so a change reaches
+   * existing snapshots only when they are reindexed.
+   */
+  includedRelationships: array[string] = [ ]
+
+  /**
    * How a snapshot copies the schemaField entities its schemaMetadata names. Unset: columns are not
    * copied.
    */

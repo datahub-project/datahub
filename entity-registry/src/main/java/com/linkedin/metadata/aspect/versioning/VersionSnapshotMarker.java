@@ -1,9 +1,17 @@
 package com.linkedin.metadata.aspect.versioning;
 
+import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+
+import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import java.net.URISyntaxException;
@@ -150,6 +158,54 @@ public final class VersionSnapshotMarker {
     return isSnapshotWrite(urn, systemMetadata) || isSnapshotWrite(urn, previousSystemMetadata);
   }
 
+  /**
+   * True when {@code urn}, any entity, is a version snapshot or a snapshot's column copy: its
+   * stored KEY row carries the marker. For plugins that decide about another entity than the
+   * event's own (e.g. an edge's destination). Costs one key-aspect read per call when {@code urn}
+   * passes {@link #mightBeSnapshot}, and nothing otherwise; nothing is cached. MCP/MCL hooks
+   * deciding about the event's own row should use {@link #isSnapshotRow} or {@link
+   * #isSnapshotEvent} instead, which read no storage.
+   *
+   * @param ctx operation context passed to the retriever
+   * @param retriever reads the key row
+   * @param urn any URN
+   */
+  public static boolean isSnapshot(
+      @Nonnull OperationFingerprint ctx, @Nonnull AspectRetriever retriever, @Nonnull Urn urn) {
+    final EntityRegistry registry = retriever.getEntityRegistry();
+    if (!mightBeSnapshot(registry, urn)) {
+      return false;
+    }
+    final String keyAspect =
+        registry.findEntitySpec(urn.getEntityType()).map(EntitySpec::getKeyAspectName).orElse(null);
+    if (keyAspect == null) {
+      return false;
+    }
+    final SystemAspect key = retriever.getLatestSystemAspect(ctx, urn, keyAspect);
+    return key != null && hasMarker(key.getSystemMetadata());
+  }
+
+  /**
+   * Pre-filter only: false means certainly not a snapshot, true means "read the key row". The URN
+   * must contain {@link #URN_SEPARATOR} and be of a snapshottable type (its spec has {@code
+   * versionProperties}, or it is a {@code schemaField} whose parent contains the separator).
+   *
+   * @param registry the entity registry
+   * @param urn any URN
+   */
+  public static boolean mightBeSnapshot(@Nonnull EntityRegistry registry, @Nonnull Urn urn) {
+    if (!urn.toString().contains(URN_SEPARATOR)) {
+      return false;
+    }
+    if (SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType())) {
+      return urn.getEntityKey().size() > 0 && urn.getEntityKey().get(0).contains(URN_SEPARATOR);
+    }
+    return registry
+        .findEntitySpec(urn.getEntityType())
+        .map(spec -> spec.hasAspect(VERSION_PROPERTIES_ASPECT_NAME))
+        .orElse(false);
+  }
+
   /** The HEAD URN recorded on a key row's system metadata, or null when absent / unparseable. */
   @Nullable
   public static Urn headOf(@Nullable SystemMetadata systemMetadata) {
@@ -197,7 +253,10 @@ public final class VersionSnapshotMarker {
    */
   @Nullable
   public static SystemMetadata strip(@Nullable SystemMetadata systemMetadata) {
-    if (systemMetadata == null || !systemMetadata.hasProperties()) {
+    if (systemMetadata == null
+        || !systemMetadata.hasProperties()
+        || (!systemMetadata.getProperties().containsKey(SYSTEM_METADATA_KEY)
+            && !systemMetadata.getProperties().containsKey(HEAD_KEY))) {
       return systemMetadata;
     }
     StringMap properties = new StringMap(systemMetadata.getProperties());
