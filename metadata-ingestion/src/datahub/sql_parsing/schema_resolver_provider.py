@@ -212,11 +212,11 @@ class SchemaResolverProvider:
                 f"{timer.elapsed_seconds()} seconds"
             )
 
-        if count == 0 and schemaless == 0:
+        if count == 0:
             logger.warning(
-                f"Bulk schema fetch returned 0 results for platform={platform}, "
+                f"Bulk schema fetch returned no schemas for platform={platform}, "
                 f"platform_instance={platform_instance}, env={env}. "
-                "Schema resolver will be empty — SQL lineage may be incomplete."
+                "SQL lineage may be incomplete."
             )
         return resolver
 
