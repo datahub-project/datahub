@@ -21,18 +21,7 @@ import boto3
 import requests
 from boto3.session import Session
 from botocore.config import DEFAULT_TIMEOUT, Config
-from botocore.exceptions import (
-    BotoCoreError,
-    ClientError,
-    ConnectionError as BotoConnectionError,
-    CredentialRetrievalError,
-    HTTPClientError,
-    NoCredentialsError,
-    PartialCredentialsError,
-    SSOTokenLoadError,
-    TokenRetrievalError,
-    UnauthorizedSSOTokenError,
-)
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from botocore.utils import fix_s3_host
 from pydantic import PrivateAttr
 from pydantic.fields import Field
@@ -828,67 +817,6 @@ def aws_error_code(e: Union[ClientError, BotoCoreError]) -> str:
     # BotoCoreError subclasses don't carry a structured code; the class name
     # (e.g. "NoCredentialsError") is the next-best stable identifier.
     return type(e).__name__
-
-
-_AUTH_ERROR_CODES = frozenset(
-    {
-        "SignatureDoesNotMatch",
-        "InvalidAccessKeyId",
-        "InvalidSecurity",
-        "ExpiredToken",
-        "InvalidToken",
-        "TokenRefreshRequired",
-        "InvalidClientTokenId",
-        "ExpiredTokenException",
-    }
-)
-# AwsConnectionConfig resolves credentials -- and assumes aws_role -- inside
-# get_session, which first runs on the first request. STS refusing the role
-# rejects the credential; it does not deny the request.
-_CREDENTIAL_OPERATIONS = frozenset(
-    {
-        "AssumeRole",
-        "AssumeRoleWithWebIdentity",
-        "AssumeRoleWithSAML",
-        "GetCallerIdentity",
-    }
-)
-_CREDENTIAL_LOAD_ERRORS = (
-    NoCredentialsError,
-    PartialCredentialsError,
-    CredentialRetrievalError,
-    TokenRetrievalError,
-    SSOTokenLoadError,
-    UnauthorizedSSOTokenError,
-)
-
-
-def is_aws_credential_error(exc: BaseException) -> bool:
-    # A missing or rejected credential fails every request made with it, unlike a
-    # denial of one request.
-    if isinstance(exc, _CREDENTIAL_LOAD_ERRORS):
-        return True
-    if not isinstance(exc, ClientError):
-        return False
-    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-    return (
-        exc.operation_name in _CREDENTIAL_OPERATIONS
-        or aws_error_code(exc) in _AUTH_ERROR_CODES
-        or status == 401
-    )
-
-
-# One refused or dropped storage request. With virtual-hosted addressing each
-# bucket has its own host, so a connection or TLS error can be one bucket's alone.
-# Credential and configuration errors, and a skewed clock that fails the signature
-# of every request, are not skippable.
-def is_skippable_aws_request_error(exc: BaseException) -> bool:
-    if isinstance(exc, ClientError):
-        return (
-            not is_aws_credential_error(exc)
-            and aws_error_code(exc) != "RequestTimeTooSkewed"
-        )
-    return isinstance(exc, (BotoConnectionError, HTTPClientError))
 
 
 def aws_probe_error_code(exc: BaseException) -> Optional[str]:

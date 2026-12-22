@@ -17,6 +17,8 @@ export class AutocompletePage extends BasePage {
   readonly autocompleteDropdown: Locator;
   readonly autocompleteOptions: Locator;
   readonly entityHeader: Locator;
+  readonly entityTypeFilter: Locator;
+  readonly entityTypeFilterDropdown: Locator;
 
   constructor(page: Page, logger?: DataHubLogger, logDir?: string) {
     super(page, logger, logDir);
@@ -24,6 +26,8 @@ export class AutocompletePage extends BasePage {
     this.autocompleteDropdown = page.getByTestId('search-bar-dropdown');
     this.autocompleteOptions = this.autocompleteDropdown.getByRole('option');
     this.entityHeader = page.getByTestId('entity-header-test-id');
+    this.entityTypeFilter = this.autocompleteDropdown.getByTestId('filter-entity-type-base');
+    this.entityTypeFilterDropdown = page.getByTestId('filter-entity-type-dropdown');
   }
 
   /**
@@ -100,6 +104,21 @@ export class AutocompletePage extends BasePage {
     await this.expectAutocompleteVisible();
     await this.expectAutocompleteItemsVisible(1);
     await this.expectAutocompleteResultByUrn(entityUrn);
+  }
+
+  async openEntityTypeFilter(): Promise<void> {
+    this.logger?.step('openEntityTypeFilter');
+    await this.entityTypeFilter.click({ timeout: TIMEOUTS.MEDIUM });
+    await expect(this.entityTypeFilterDropdown).toBeVisible({ timeout: TIMEOUTS.MEDIUM });
+  }
+
+  async expectEntityTypeFilterOptions(entityTypes: string[]): Promise<void> {
+    this.logger?.step('expectEntityTypeFilterOptions', { count: entityTypes.length });
+    for (const entityType of entityTypes) {
+      await expect(this.entityTypeFilterDropdown.getByTestId(`child-option-${entityType}`)).toBeAttached({
+        timeout: TIMEOUTS.MEDIUM,
+      });
+    }
   }
 
   async searchAndNavigateToEntity(entityName: string, entityUrn: string): Promise<void> {
