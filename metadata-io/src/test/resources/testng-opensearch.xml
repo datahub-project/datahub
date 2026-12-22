@@ -78,6 +78,7 @@
             <class name="com.linkedin.metadata.aspect.consistency.check.assertion.AssertionTypeMismatchCheckTest"/>
             <class name="com.linkedin.metadata.entity.EbeanEntityServiceTest"/>
             <class name="com.linkedin.metadata.entity.retention.buffer.RetentionDrainerTest"/>
+            <class name="com.linkedin.metadata.structuredproperties.validators.StructuredPropertiesValidatorTest"/>
             <class name="com.linkedin.metadata.search.query.ESSearchDAORawEntityTest"/>
             <class name="com.linkedin.metadata.service.UpdateGraphIndicesServiceTest"/>
             <class name="com.linkedin.metadata.search.elasticsearch.index.entity.v3.MultiEntityMappingsBuilderTest"/>
