@@ -304,24 +304,33 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Collection<? extends BatchItem> mcpItems) {
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
     for (BatchItem mcpItem : mcpItems) {
       if (mcpItem instanceof PatchItemImpl) {
         throw new IllegalStateException("Patch item must have change type of PATCH.");
       }
-      VersionProperties versionProperties = mcpItem.getAspect(VersionProperties.class);
-      // Validate isLatest not set
-      if (versionProperties.hasIsLatest()) {
+      final VersionProperties versionProperties = mcpItem.getAspect(VersionProperties.class);
+      final boolean ordinaryCaller = !mayWriteServerFields(operationFingerprint, mcpItem);
+      if (ordinaryCaller && versionProperties.hasIsLatest()) {
         exceptions.addException(
             mcpItem, "IsLatest should not be specified, this is a computed field.");
       }
-      // Only the snapshot service marks a version as a snapshot; a client-set flag would make the
-      // side effects treat an ordinary version as one.
-      if (versionProperties.hasIsSnapshot() && !snapshotWriter) {
+      // A client-set flag would make the side effects treat an ordinary version as a snapshot.
+      if (ordinaryCaller && versionProperties.hasIsSnapshot()) {
         exceptions.addException(
             mcpItem, "IsSnapshot should not be specified, it is set by the snapshot service.");
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * True when the write may carry the server-computed fields isLatest and isSnapshot: a snapshot
+   * writer, or a system-update replay (an upgrade step or restore) of stored rows, which hold the
+   * values the side effects computed.
+   */
+  private static boolean mayWriteServerFields(
+      @Nullable OperationFingerprint operationFingerprint, @Nonnull BatchItem item) {
+    return VersionSnapshotWriters.isExempt(operationFingerprint)
+        || VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
   }
 }

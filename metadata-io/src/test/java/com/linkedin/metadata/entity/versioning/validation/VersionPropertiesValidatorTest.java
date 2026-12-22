@@ -14,10 +14,12 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
@@ -26,6 +28,7 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
@@ -311,6 +314,80 @@ public class VersionPropertiesValidatorTest {
                 TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
             .findAny()
             .isEmpty());
+  }
+
+  /**
+   * Restore and system-update replay stored versionProperties, which carry the isLatest and
+   * isSnapshot values the side effects computed. Goes through the validator's entry point, as
+   * AspectsBatchImpl.build does.
+   */
+  @Test
+  public void testSystemUpdateMayReplayServerFields() {
+    VersionProperties stored = new VersionProperties();
+    stored.setVersionSet(MANAGED_VERSION_SET_URN);
+    stored.setSortId("ABCDEFGH");
+    stored.setIsLatest(true);
+    stored.setIsSnapshot(true);
+    OperationFingerprint system = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    Assert.assertTrue(
+        validator()
+            .validateProposed(
+                system, List.of(itemFrom(stored, SYSTEM_UPDATE_SOURCE)), retrieverContext, null)
+            .findAny()
+            .isEmpty());
+    Assert.assertEquals(
+        validator()
+            .validateProposed(system, List.of(itemFrom(stored, "ui")), retrieverContext, null)
+            .count(),
+        2);
+  }
+
+  @Test
+  public void testClientCannotSetIsLatest() {
+    VersionProperties properties = new VersionProperties();
+    properties.setVersionSet(MANAGED_VERSION_SET_URN);
+    properties.setSortId("ABCDEFGH");
+    properties.setIsLatest(true);
+
+    Assert.assertTrue(
+        validator()
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()),
+                retrieverContext,
+                null)
+            .findAny()
+            .isPresent());
+  }
+
+  /** Registered as in {@code SpringStandardPluginConfiguration}. */
+  private static VersionPropertiesValidator validator() {
+    return new VersionPropertiesValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionPropertiesValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of("UPSERT", "UPDATE", "PATCH", "CREATE", "CREATE_ENTITY"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName("*")
+                            .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  private static TestMCP itemFrom(VersionProperties properties, String appSource) {
+    TestMCP item =
+        (TestMCP)
+            TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry())
+                .iterator()
+                .next();
+    item.setSystemMetadata(
+        new SystemMetadata().setProperties(new StringMap(Map.of(APP_SOURCE, appSource))));
+    return item;
   }
 
   private static VersionProperties labelled(String label) {
