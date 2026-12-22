@@ -92,6 +92,38 @@ def test_provider_loads_schemaless_datasets_only_for_v2(
     assert resolver.resolve_table(_table("db.s.Orders")) == (expected, None)
 
 
+@pytest.mark.usefixtures("_clear_provider_cache")
+def test_provider_in_shadow_keeps_schemaless_datasets_out_of_v1(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "shadow")
+    graph = _graph()
+    with (
+        patch.object(
+            graph,
+            "get_aspect",
+            return_value=DataHubUpgradeResultClass(
+                timestampMs=0, state=DataHubUpgradeStateClass.SUCCEEDED
+            ),
+        ),
+        patch.object(
+            graph,
+            "_bulk_fetch_dataset_schemas",
+            return_value=iter([(_urn("db.s.ORDERS"), None)]),
+        ),
+    ):
+        resolver = SchemaResolverProvider(graph=graph).get(
+            platform="snowflake", platform_instance=None, env="PROD"
+        )
+
+    # Not even as a None entry: shadow must not grow v1's cache.
+    assert _urn("db.s.ORDERS") not in resolver._schema_cache
+    # v1 never saw the schemaless ORDERS and answers with the miss URN; v2,
+    # running alongside, picks it.
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
+    assert resolver.report.v2_rule_counts == {"only_casing": 1}
+
+
 def test_aggregator_report_carries_the_resolver_report() -> None:
     aggregator = SqlParsingAggregator(
         platform="snowflake",
