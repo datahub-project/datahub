@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -152,7 +153,8 @@ public class VersionSnapshotPolicyDefaults {
 
   /**
    * Plugin path patterns use AntPathMatcher, which reads {@code {a,b}} as a URI template variable
-   * rather than a brace alternation, so each extension gets its own pattern.
+   * rather than a brace alternation, so each extension gets its own pattern. The files are sorted
+   * by path so that when two files define the same id, the same one wins on every pod.
    */
   @Nonnull
   private static List<Resource> pluginResources(
@@ -170,6 +172,7 @@ public class VersionSnapshotPolicyDefaults {
             "Could not list the version snapshot policy plugin path " + pluginPath, e);
       }
     }
+    resources.sort(Comparator.comparing(Resource::getDescription));
     return resources;
   }
 

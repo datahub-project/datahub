@@ -102,6 +102,27 @@ public class VersionSnapshotPolicyDefaultsTest {
   }
 
   @Test
+  public void testPluginFilesApplyInPathOrderWhateverTheirExtension() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(
+        plugins.resolve("a.yml"),
+        "entities:\n  api:\n    urnKeyField: id\n    writableAspects: [globalTags]\n");
+    Files.writeString(plugins.resolve("b.yaml"), "entities:\n  api:\n    urnKeyField: id\n");
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertTrue(
+        defaults
+            .get("api")
+            .get()
+            .getPolicy()
+            .getEntitySnapshotPolicy()
+            .getWritableAspects()
+            .isEmpty(),
+        "b.yaml sorts after a.yml, so its entry wins");
+  }
+
+  @Test
   public void testYmlPluginFilesAreRead() throws Exception {
     Path plugins = Files.createTempDirectory("snapshot-policies");
     Files.writeString(plugins.resolve("api.yml"), "entities:\n  api:\n    urnKeyField: id\n");
