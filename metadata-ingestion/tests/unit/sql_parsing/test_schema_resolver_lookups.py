@@ -310,6 +310,27 @@ def test_lowercase_casing_prefers_the_recipe_instance_spelling(
     assert v2.report.v2_rule_counts == {"lowercase_casing": 1}
 
 
+@pytest.mark.parametrize("platform", ["snowflake", "bigquery"])
+@pytest.mark.parametrize("mode", ["lazy", "preloaded"])
+def test_lowercase_casing_skips_a_spelling_without_a_schema(
+    platform: str, mode: str
+) -> None:
+    gms = _FakeGms(
+        {
+            _urn("Prod.db.s.orders", platform): None,
+            _urn("prod.db.s.orders", platform): "a",
+            _urn("Prod.db.s.ORDERS", platform): "c",
+        }
+    )
+    v2 = _v2_resolver(mode, gms, platform=platform, platform_instance="Prod")
+
+    assert v2.resolve_table(_table("db.s.Orders")) == (
+        _urn("prod.db.s.orders", platform),
+        {"a": "INT"},
+    )
+    assert v2.report.v2_rule_counts == {"lowercase_casing": 1}
+
+
 @pytest.mark.parametrize("mode", ["lazy", "preloaded"])
 def test_lowercase_casing_written_by_convert_urns_to_lowercase(mode: str) -> None:
     # `convert_urns_to_lowercase` lowercases the escaped name too: `%2c`, not `%2C`.
