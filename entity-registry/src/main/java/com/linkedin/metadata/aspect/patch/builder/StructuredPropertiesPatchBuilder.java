@@ -11,7 +11,9 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,8 +47,11 @@ public class StructuredPropertiesPatchBuilder
   private static final Map<String, List<String>> PROPERTY_APK =
       Collections.singletonMap("properties", Collections.singletonList(URN_KEY));
 
-  /** A source-scoped remove keys on the source too, so it only matches that source's entry. */
-  private static final Map<String, List<String>> SOURCE_REMOVE_APK =
+  /**
+   * A source-scoped remove, and an add of one value, key on the source too, so they only match what
+   * that source assigned.
+   */
+  private static final Map<String, List<String>> SOURCE_APK =
       Collections.singletonMap(
           "properties",
           Collections.unmodifiableList(Arrays.asList(URN_KEY, ATTRIBUTION_SOURCE_KEY)));
@@ -94,8 +99,68 @@ public class StructuredPropertiesPatchBuilder
                 + encodeValue(attributionSource.toString()),
             null);
     pathValues.add(op);
-    sourceScopedKeys.put(op, SOURCE_REMOVE_APK);
+    sourceScopedKeys.put(op, SOURCE_APK);
     return this;
+  }
+
+  /**
+   * Adds a value to the ones {@code attributionSource} assigns to the property, and keeps its other
+   * values and those of other sources. On a single-valued property only one value applies; the
+   * others are stored as backups. Needs a server with per-source values.
+   */
+  public StructuredPropertiesPatchBuilder addPropertyValue(
+      @Nonnull Urn propertyUrn,
+      @Nonnull PrimitivePropertyValue value,
+      @Nonnull Urn attributionSource) {
+    ObjectNode newProperty = instance.objectNode();
+    newProperty.put(URN_KEY, propertyUrn.toString());
+    newProperty.set(VALUES_KEY, instance.arrayNode().add(toNode(value)));
+    newProperty.set("attribution", attributionNode(attributionSource));
+    return addSourceScoped(
+        PatchOperationType.ADD, valuePath(propertyUrn, attributionSource, value), newProperty);
+  }
+
+  /** Removes one of the values {@code attributionSource} assigns to the property. */
+  public StructuredPropertiesPatchBuilder removePropertyValue(
+      @Nonnull Urn propertyUrn,
+      @Nonnull PrimitivePropertyValue value,
+      @Nonnull Urn attributionSource) {
+    return addSourceScoped(
+        PatchOperationType.REMOVE, valuePath(propertyUrn, attributionSource, value), null);
+  }
+
+  private StructuredPropertiesPatchBuilder addSourceScoped(
+      PatchOperationType operation, String path, @Nullable JsonNode value) {
+    ImmutableTriple<String, String, JsonNode> op =
+        ImmutableTriple.of(operation.getValue(), path, value);
+    pathValues.add(op);
+    sourceScopedKeys.put(op, SOURCE_APK);
+    return this;
+  }
+
+  private static String valuePath(Urn propertyUrn, Urn source, PrimitivePropertyValue value) {
+    Object member = value.isString() ? value.getString() : value.getDouble();
+    return String.join(
+        "/",
+        BASE_PATH,
+        encodeValueUrn(propertyUrn),
+        encodeValueUrn(source),
+        encodeValue(StructuredPropertyUtils.getValueKey(member)));
+  }
+
+  private static ObjectNode toNode(PrimitivePropertyValue value) {
+    ObjectNode node = instance.objectNode();
+    return value.isString()
+        ? node.put("string", value.getString())
+        : node.put("double", value.getDouble());
+  }
+
+  private static ObjectNode attributionNode(Urn source) {
+    return instance
+        .objectNode()
+        .put("source", source.toString())
+        .put(ACTOR_KEY, SYSTEM_ACTOR)
+        .put(TIME_KEY, System.currentTimeMillis());
   }
 
   /**
@@ -114,11 +179,7 @@ public class StructuredPropertiesPatchBuilder
     valuesNode.add(propertyValueNode);
     newProperty.set(VALUES_KEY, valuesNode);
 
-    ObjectNode attribution = instance.objectNode();
-    attribution.put("source", attributionSource.toString());
-    attribution.put(ACTOR_KEY, SYSTEM_ACTOR);
-    attribution.put(TIME_KEY, System.currentTimeMillis());
-    newProperty.set("attribution", attribution);
+    newProperty.set("attribution", attributionNode(attributionSource));
 
     ImmutableTriple<String, String, JsonNode> op =
         ImmutableTriple.of(
@@ -222,13 +283,7 @@ public class StructuredPropertiesPatchBuilder
     ArrayNode valuesNode = instance.arrayNode();
     propertyValues.forEach(
         propertyValue -> {
-          ObjectNode propertyValueNode = instance.objectNode();
-          if (propertyValue.isString()) {
-            propertyValueNode.set("string", instance.textNode(propertyValue.getString()));
-          } else {
-            propertyValueNode.set("double", instance.numberNode(propertyValue.getDouble()));
-          }
-          valuesNode.add(propertyValueNode);
+          valuesNode.add(toNode(propertyValue));
         });
     newProperty.set(VALUES_KEY, valuesNode);
 
@@ -258,10 +313,10 @@ public class StructuredPropertiesPatchBuilder
 
   /**
    * Builds one MCP per {@code arrayPrimaryKeys}: the operations without a source in one, the
-   * source-scoped sets in another and the source-scoped removes in a third. Operations on different
-   * properties commute, so each joins the earliest MCP with its key that keeps it after every
-   * earlier operation on the same property; an extra MCP is only needed when one property
-   * alternates between the kinds.
+   * source-scoped sets in another and the source-scoped removes and one-value adds in a third.
+   * Operations on different properties commute, so each joins the earliest MCP with its key that
+   * keeps it after every earlier operation on the same property; an extra MCP is only needed when
+   * one property alternates between the kinds.
    */
   @Override
   public List<MetadataChangeProposal> buildAll() {
@@ -309,7 +364,7 @@ public class StructuredPropertiesPatchBuilder
     return sourceScopedKeys.getOrDefault(op, PROPERTY_APK);
   }
 
-  // The encoded property urn in /properties/<urn>[/<source>].
+  // The encoded property urn in /properties/<urn>[/<source>[/<value>]].
   private static String propertySegment(String path) {
     return path.split("/", -1)[2];
   }

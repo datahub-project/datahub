@@ -308,6 +308,8 @@ not, once for each property and source:
 The parameters describe that source only:
 
 - `propertyValues`: the source's values after the change, or, for `REMOVE`, the ones it had.
+- `removedPropertyValues`: on `MODIFY` only, the values the source had before the change and no longer
+  has.
 - `attributionSource`: the source. Left out for values set without one, such as in the UI.
 - `sourceDetails`: the source details stored with the values. If they differ between values, those of the
   value written last.

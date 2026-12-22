@@ -1417,18 +1417,37 @@ public class StructuredPropertiesValidatorTest {
                 numberDef)
             > 0,
         "an unapplied value of the wrong type is rejected");
+    assertEquals(
+        validate(
+            withAttributedValues(
+                propertyUrn,
+                List.of(30.0),
+                attributed(null, 30.0),
+                attributed(SOURCE_A, 60.0),
+                attributed(SOURCE_A, 90.0)),
+            propertyUrn,
+            numberDef),
+        0L,
+        "a source can store several values for a single-valued property");
+    assertTrue(
+        validate(
+                withAttributedValues(
+                    propertyUrn, List.of(30.0), attributed(null, 30.0), attributed(null, 60.0)),
+                propertyUrn,
+                numberDef)
+            > 0,
+        "a single-valued property allows one value without a source");
     assertTrue(
         validate(
                 withAttributedValues(
                     propertyUrn,
-                    List.of(30.0),
-                    attributed(null, 30.0),
+                    List.of(60.0, 90.0),
                     attributed(SOURCE_A, 60.0),
                     attributed(SOURCE_A, 90.0)),
                 propertyUrn,
                 numberDef)
             > 0,
-        "a single-valued property allows one value per source");
+        "only one value of a single-valued property applies");
     assertEquals(
         validate(
             withAttributedValues(

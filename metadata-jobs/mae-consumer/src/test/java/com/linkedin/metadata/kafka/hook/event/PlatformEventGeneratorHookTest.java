@@ -2252,7 +2252,9 @@ public class PlatformEventGeneratorHookTest {
                 "propertyValues",
                 "[\"newValue\"]",
                 "sourceDetails",
-                "{}"),
+                "{}",
+                "removedPropertyValues",
+                "[\"oldValue\"]"),
             actorUrn);
 
     verifyProducePlatformEvent(mockProducer, platformEvent, false);

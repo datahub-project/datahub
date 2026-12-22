@@ -37,9 +37,9 @@ record StructuredPropertyValueAssignment {
   /**
    * Every value each attribution source assigned, with that source's attribution. This can include
    * backup values: ones that are not applied at the moment, so are not in values, but apply if the
-   * values ahead of them are removed. At most one item per source and value, and for a
-   * single-valued property at most one item per source, with the applied one first. Kept in sync
-   * with values by a mutation hook.
+   * values ahead of them are removed. At most one item per source and value. For a single-valued
+   * property a source can still hold several, but only one item is applied, and it is first. Kept
+   * in sync with values by a mutation hook.
    */
   allAttributedValues: optional array[AttributedPropertyValue]
 }

@@ -30,6 +30,7 @@ import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
+import java.math.BigDecimal;
 import java.sql.Date;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -713,6 +714,7 @@ public class StructuredPropertyUtils {
   }
 
   private static final String PROPAGATED_KEY = "propagated";
+  private static final String PROPAGATION_DEPTH_KEY = "propagation_depth";
 
   /**
    * Every value each attribution source assigned to the property of {@code entry}, one item per
@@ -768,14 +770,29 @@ public class StructuredPropertyUtils {
   }
 
   /**
+   * What a patch path calls {@code value}, a string or a number, among the values of one source:
+   * the string itself, or the number in plain decimal form without trailing zeros. The Python SDK
+   * writes the same form.
+   */
+  @Nonnull
+  public static String getValueKey(@Nonnull Object value) {
+    return value instanceof Number number
+        ? new BigDecimal(Double.toString(number.doubleValue())).stripTrailingZeros().toPlainString()
+        : value.toString();
+  }
+
+  /**
    * Orders {@code items} by precedence: values set directly first, then other sources, then
-   * propagated ones; within each, the given order is kept.
+   * propagated ones, those that came through the fewest hops first; within each, the given order is
+   * kept.
    */
   @Nonnull
   public static List<AttributedPropertyValue> sortByPrecedence(
       @Nonnull Collection<AttributedPropertyValue> items) {
     final List<AttributedPropertyValue> sorted = new ArrayList<>(items);
-    sorted.sort(Comparator.comparingInt(StructuredPropertyUtils::precedenceRank));
+    sorted.sort(
+        Comparator.comparingInt(StructuredPropertyUtils::precedenceRank)
+            .thenComparingInt(StructuredPropertyUtils::propagationDepth));
     return sorted;
   }
 
@@ -784,6 +801,19 @@ public class StructuredPropertyUtils {
       return 1;
     }
     return isPropagated(item.getAttribution()) ? 3 : 2;
+  }
+
+  /** The hops a propagated value came through, or 0 for others. Unreadable depths sort last. */
+  private static int propagationDepth(@Nonnull AttributedPropertyValue item) {
+    if (!isPropagated(item.getAttribution())) {
+      return 0;
+    }
+    final String depth = item.getAttribution().getSourceDetail().get(PROPAGATION_DEPTH_KEY);
+    try {
+      return depth == null ? Integer.MAX_VALUE : Integer.parseInt(depth.trim());
+    } catch (NumberFormatException e) {
+      return Integer.MAX_VALUE;
+    }
   }
 
   public static long attributionTime(@Nonnull AttributedPropertyValue item) {

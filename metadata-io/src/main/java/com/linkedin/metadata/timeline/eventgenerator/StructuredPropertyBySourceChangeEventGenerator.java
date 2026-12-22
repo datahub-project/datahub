@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -58,11 +59,14 @@ public class StructuredPropertyBySourceChangeEventGenerator
       List<AttributedPropertyValue> old = before.get(key);
       List<AttributedPropertyValue> current = after.get(key);
       if (old == null) {
-        events.add(buildEvent(ChangeOperation.ADD, "set", key, current, urn, auditStamp));
+        events.add(buildEvent(ChangeOperation.ADD, "set", key, current, null, urn, auditStamp));
       } else if (current == null) {
-        events.add(buildEvent(ChangeOperation.REMOVE, "removed", key, old, urn, auditStamp));
+        events.add(buildEvent(ChangeOperation.REMOVE, "removed", key, old, null, urn, auditStamp));
       } else if (!detailsByValue(old).equals(detailsByValue(current))) {
-        events.add(buildEvent(ChangeOperation.MODIFY, "changed", key, current, urn, auditStamp));
+        List<PrimitivePropertyValue> removed = values(old);
+        removed.removeAll(values(current));
+        events.add(
+            buildEvent(ChangeOperation.MODIFY, "changed", key, current, removed, urn, auditStamp));
       }
     }
     return events;
@@ -100,17 +104,24 @@ public class StructuredPropertyBySourceChangeEventGenerator
     return detailsByValue;
   }
 
+  private static List<PrimitivePropertyValue> values(@Nonnull List<AttributedPropertyValue> items) {
+    return items.stream()
+        .map(AttributedPropertyValue::getValue)
+        .collect(Collectors.toCollection(ArrayList::new));
+  }
+
   private static ChangeEvent buildEvent(
       @Nonnull ChangeOperation operation,
       @Nonnull String verb,
       @Nonnull Key key,
       @Nonnull List<AttributedPropertyValue> items,
+      @Nullable List<PrimitivePropertyValue> removedValues,
       @Nonnull Urn entityUrn,
       @Nonnull AuditStamp auditStamp) {
-    PrimitivePropertyValueArray values = new PrimitivePropertyValueArray();
-    items.forEach(item -> values.add(item.getValue()));
     StructuredPropertyValueAssignment assignment =
-        new StructuredPropertyValueAssignment().setPropertyUrn(key.propertyUrn()).setValues(values);
+        new StructuredPropertyValueAssignment()
+            .setPropertyUrn(key.propertyUrn())
+            .setValues(new PrimitivePropertyValueArray(values(items)));
     MetadataAttribution newest =
         items.stream()
             .max(Comparator.comparingLong(StructuredPropertyUtils::attributionTime))
@@ -137,6 +148,7 @@ public class StructuredPropertyBySourceChangeEventGenerator
         .auditStamp(auditStamp)
         .structuredPropertyValueAssignment(assignment)
         .attributionSource(key.source().orElse(null))
+        .removedPropertyValues(removedValues)
         .build();
   }
 }

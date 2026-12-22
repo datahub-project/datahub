@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.linkedin.metadata.aspect.patch.template.ArrayMergingTemplate;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import java.util.Collections;
@@ -47,8 +48,8 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
       ObjectNode bySource = instance.objectNode();
       for (JsonNode item : allAttributedValues(entry)) {
         bySource
-            .withArrayProperty(item.path(ATTRIBUTION_FIELD_NAME).path("source").asText(""))
-            .add(item);
+            .withObjectProperty(item.path(ATTRIBUTION_FIELD_NAME).path("source").asText(""))
+            .set(valueKey(item.path("value")), item);
       }
       ((ObjectNode) entry).set(ALL_ATTRIBUTED_VALUES_FIELD_NAME, bySource);
     }
@@ -66,7 +67,7 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
         continue;
       }
       ArrayNode items = instance.arrayNode();
-      bySource.forEach(sourceItems -> items.addAll((ArrayNode) sourceItems));
+      bySource.forEach(sourceItems -> sourceItems.forEach(items::add));
       if (items.isEmpty() && !entry.has(VALUES_FIELD_NAME)) {
         // A remove for a property the aspect doesn't have; only its path was created.
         entries.remove();
@@ -77,6 +78,11 @@ public class StructuredPropertiesTemplate implements ArrayMergingTemplate<Struct
     }
     return transformedMapToArray(
         rebased, PROPERTIES_FIELD_NAME, Collections.singletonList(URN_FIELD_NAME));
+  }
+
+  private static String valueKey(JsonNode value) {
+    return StructuredPropertyUtils.getValueKey(
+        value.has("double") ? value.get("double").numberValue() : value.path("string").asText());
   }
 
   /** The entry's items or, for one stored before the field existed, one per value. */

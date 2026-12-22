@@ -473,4 +473,48 @@ public class StructuredPropertiesTemplateTest {
         TEMPLATE.applyPatch(legacyEntry("30 days"), ops(remove("/properties/" + PROP + "/")));
     Assert.assertTrue(result.getProperties().isEmpty());
   }
+
+  @Test
+  public void testOneValueOfASourceIsAddedAndRemovedOnItsOwn() throws Exception {
+    String source = "/properties/" + PROP + "/" + SOURCE;
+    StructuredProperties stored =
+        TEMPLATE.applyPatch(
+            legacyEntry("30 days"),
+            ops(add(source + "/a~1b", sourced("a/b")), add(source + "/c", sourced("c"))));
+    Assert.assertEquals(
+        bySource(stored.getProperties().get(0)),
+        Map.of("none", List.of("30 days"), SOURCE, List.of("a/b", "c")));
+
+    stored = TEMPLATE.applyPatch(stored, ops(add(source + "/c", sourced("c"))));
+    Assert.assertEquals(
+        bySource(stored.getProperties().get(0)).get(SOURCE), List.of("a/b", "c"), "added twice");
+
+    stored =
+        TEMPLATE.applyPatch(
+            stored, ops(remove(source + "/a~1b"), remove(source + "/never-assigned")));
+    Assert.assertEquals(
+        bySource(stored.getProperties().get(0)),
+        Map.of("none", List.of("30 days"), SOURCE, List.of("c")));
+  }
+
+  @Test
+  public void testNumberIsMatchedHoweverItWasWritten() throws Exception {
+    String source = "/properties/" + PROP + "/" + SOURCE;
+    String ninety = sourced("x").replace("{\"string\":\"x\"}", "{\"double\":90}");
+    StructuredProperties stored =
+        TEMPLATE.applyPatch(TEMPLATE.getDefault(), ops(add(source + "/90", ninety)));
+    Assert.assertEquals(
+        stored.getProperties().get(0).getAllAttributedValues().get(0).getValue().getDouble(), 90.0);
+
+    StructuredPropertyValueAssignment entry =
+        TEMPLATE.applyPatch(stored, ops(remove(source + "/90"))).getProperties().get(0);
+    Assert.assertTrue(entry.getAllAttributedValues().isEmpty());
+  }
+
+  @Test
+  public void testAddingAValueTakesExactlyOne() {
+    Assert.assertThrows(
+        IllegalArgumentException.class,
+        () -> ops(add("/properties/" + PROP + "/" + SOURCE + "/a", sourced("a", "b"))));
+  }
 }

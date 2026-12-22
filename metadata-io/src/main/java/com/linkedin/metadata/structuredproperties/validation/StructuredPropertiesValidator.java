@@ -54,7 +54,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -402,8 +401,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * At most one {@code allAttributedValues} item per source and value, and per source for a
-   * single-valued property; every item's value has the property's type.
+   * At most one {@code allAttributedValues} item per source and value, and for a single-valued
+   * property at most one without a source; every item's value has the property's type.
    */
   private static List<AspectValidationException> validateAttributedValues(
       @Nonnull BatchItem item,
@@ -418,7 +417,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     boolean singleValued = definition.getCardinality() == PropertyCardinality.SINGLE;
     List<AspectValidationException> failures = new ArrayList<>();
     Set<Pair<Optional<Urn>, PrimitivePropertyValue>> seen = new HashSet<>();
-    Map<Optional<Urn>, Set<PrimitivePropertyValue>> valuesBySource = new LinkedHashMap<>();
+    Set<PrimitivePropertyValue> valuesWithoutSource = new LinkedHashSet<>();
     for (AttributedPropertyValue attributed : assignment.getAllAttributedValues()) {
       Optional<Urn> source = Optional.ofNullable(StructuredPropertyUtils.getSource(attributed));
       PrimitivePropertyValue value = attributed.getValue();
@@ -431,7 +430,9 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
                         + " value %s",
                     propertyUrn, source.orElse(null), value)));
       }
-      valuesBySource.computeIfAbsent(source, key -> new LinkedHashSet<>()).add(value);
+      if (source.isEmpty()) {
+        valuesWithoutSource.add(value);
+      }
       validateType(item, propertyUrn, definition, value).ifPresent(failures::add);
       // A backup value no reader sees must not block writes to the rest of the aspect after the
       // definition changes. A patch has no applied values yet, so what it adds is always checked.
@@ -447,19 +448,14 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             .ifPresent(failures::add);
       }
     }
-    if (singleValued) {
-      valuesBySource.forEach(
-          (source, values) -> {
-            if (values.size() > 1) {
-              failures.add(
-                  AspectValidationException.forItem(
-                      item,
-                      String.format(
-                          "Property: %s has cardinality 1, but source %s assigned multiple"
-                              + " values: %s",
-                          propertyUrn, source.orElse(null), values)));
-            }
-          });
+    if (singleValued && valuesWithoutSource.size() > 1) {
+      failures.add(
+          AspectValidationException.forItem(
+              item,
+              String.format(
+                  "Property: %s has cardinality 1, but multiple values were assigned without a"
+                      + " source: %s",
+                  propertyUrn, valuesWithoutSource)));
     }
     return failures;
   }

@@ -124,8 +124,13 @@ a source take precedence over a source's values on a single-valued property, and
 that do not apply are stored until the values ahead of them are removed. A multi-valued property
 applies every source's values.
 
+To change one value of a source and keep its others, use
+`add_structured_property(key, value, attribution_source=...)` and
+`remove_structured_property(key, attribution_source=..., value=...)`. A source can hold several values
+for a single-valued property too; one of them applies at a time.
+
 A patch without a source sets the whole value list of a structured property, so
-`add_structured_property` replaces the values a property already has. To append values to a
+`add_structured_property` without `attribution_source` replaces the values a property already has. To append values to a
 multi-valued property and keep the existing ones, use `DataHubGraph.add_structured_property_values`:
 
 ```python

@@ -168,9 +168,7 @@ def _payloads(builder: DatasetPatchBuilder) -> list:
         lambda b: b.set_structured_property_manual(
             _assignment(str(PROP_A), ["x"], SOURCE)
         ),
-        lambda b: b.add_structured_property_manual(
-            _assignment(str(PROP_A), ["x"], SOURCE)
-        ),
+        lambda b: b.add_structured_property_manual(_assignment(str(PROP_A), ["x"])),
     ],
     ids=[
         "set",
@@ -178,7 +176,7 @@ def _payloads(builder: DatasetPatchBuilder) -> list:
         "add",
         "set-manual",
         "set-manual-attributed",
-        "add-manual-attributed",
+        "add-manual",
     ],
 )
 def test_writes_replace_the_entry_whoever_wrote_it(write: Any) -> None:
@@ -304,3 +302,31 @@ def test_writes_with_and_without_a_source_go_out_separately_in_call_order() -> N
         [(op["op"], "attribution" in op["value"]) for op in payload["patch"]]
         for payload in _payloads(builder)
     ] == [[("remove", False)], [("add", True)], [("add", False)]]
+
+
+def test_adding_and_removing_one_value_of_a_source_go_out_together() -> None:
+    (payload,) = _payloads(
+        DatasetPatchBuilder(ENTITY_URN)
+        .remove_structured_property(
+            str(PROP_A), attribution_source=SOURCE, value="30/days"
+        )
+        .add_structured_property(str(PROP_A), [31, 2.50], attribution_source=SOURCE)
+    )
+    assert payload["arrayPrimaryKeys"] == {
+        "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
+    }
+    base = f"/properties/{PROP_A}/{SOURCE}"
+    assert [
+        (op["op"], op["path"], op["value"].get("values")) for op in payload["patch"]
+    ] == [
+        ("remove", f"{base}/30~1days", None),
+        ("add", f"{base}/31", [{"double": 31}]),
+        ("add", f"{base}/2.5", [{"double": 2.5}]),
+    ]
+
+
+def test_removing_one_value_needs_its_source() -> None:
+    with pytest.raises(ValueError, match="attribution_source"):
+        DatasetPatchBuilder(ENTITY_URN).remove_structured_property(
+            str(PROP_A), value="x"
+        )

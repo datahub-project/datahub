@@ -516,6 +516,39 @@
       }
     ]
   },
+  "structuredProperties_replace_one_value": {
+    "arrayPrimaryKeys": {
+      "properties": [
+        "propertyUrn",
+        "attribution\u241fsource"
+      ]
+    },
+    "patch": [
+      {
+        "op": "remove",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource/2.5",
+        "value": {}
+      },
+      {
+        "op": "add",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource/90",
+        "value": {
+          "attribution": {
+            "actor": "urn:li:corpuser:datahub",
+            "source": "urn:li:dataHubAction:testSource",
+            "sourceDetail": {},
+            "time": 0
+          },
+          "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
+          "values": [
+            {
+              "double": 90.0
+            }
+          ]
+        }
+      }
+    ]
+  },
   "structuredProperties_setNumber": {
     "arrayPrimaryKeys": {
       "properties": [

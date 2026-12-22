@@ -276,9 +276,7 @@ public class StructuredPropertiesSyncMutatorTest {
       @Nullable StructuredProperties stored, StructuredPropertiesPatchBuilder builder)
       throws Exception {
     JsonPatch jsonPatch =
-        PatchOperationUtils.translateClientPatch(
-                STRUCTURED_PROPERTIES_ASPECT_NAME, builder.urn(ENTITY).getJsonPatch())
-            .getJsonPatch();
+        PatchOperationUtils.convertToJsonPatch(builder.urn(ENTITY).build()).getFirst();
     StructuredProperties proposed =
         template.applyPatch(stored != null ? stored : template.getDefault(), jsonPatch);
     return write(stored, proposed);
@@ -392,5 +390,62 @@ public class StructuredPropertiesSyncMutatorTest {
     } catch (CloneNotSupportedException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  private static AttributedPropertyValue copyFrom(String value, String depth, long time) {
+    return item(
+        value,
+        attribution(AUTOMATION, time)
+            .setSourceDetail(
+                new StringMap(
+                    depth == null
+                        ? Map.of("propagated", "true")
+                        : Map.of("propagated", "true", "propagation_depth", depth))));
+  }
+
+  private StructuredProperties addItem(StructuredProperties stored, AttributedPropertyValue item) {
+    StructuredPropertyValueAssignment entry =
+        stored == null ? assignment(RETENTION, List.of()) : copy(entry(stored, RETENTION));
+    List<AttributedPropertyValue> items = StructuredPropertyUtils.getAllAttributedValues(entry);
+    items.add(item);
+    return write(
+        stored, aspect(entry.setAllAttributedValues(new AttributedPropertyValueArray(items))));
+  }
+
+  @Test
+  public void testPropagatedValueThatCameThroughTheFewestHopsApplies() {
+    StructuredProperties stored = addItem(null, copyFrom("near", "2", 1L));
+    stored = addItem(stored, copyFrom("far", "10", 2L));
+    stored = addItem(stored, copyFrom("unknown", null, 3L));
+
+    StructuredPropertyValueAssignment entry = entry(stored, RETENTION);
+    assertEquals(strings(entry.getValues()), List.of("near"));
+    assertEquals(
+        sourceValues(entry), Map.of(AUTOMATION.toString(), List.of("near", "far", "unknown")));
+    assertEquals(entry.getAttribution().getSourceDetail().get("propagation_depth"), "2");
+
+    stored = addItem(stored, copyFrom("same distance, later", "2", 4L));
+    assertEquals(strings(entry(stored, RETENTION).getValues()), List.of("same distance, later"));
+  }
+
+  @Test
+  public void testRemovingOneValueOfASourceAppliesItsNext() throws Exception {
+    StructuredProperties stored =
+        patch(null, builder().addPropertyValue(RETENTION, value("30 days"), AUTOMATION));
+    stored = patch(stored, builder().addPropertyValue(RETENTION, value("90 days"), AUTOMATION));
+    assertEquals(strings(entry(stored, RETENTION).getValues()), List.of("90 days"));
+    assertEquals(
+        sourceValues(entry(stored, RETENTION)),
+        Map.of(AUTOMATION.toString(), List.of("90 days", "30 days")));
+
+    stored = patch(stored, builder().removePropertyValue(RETENTION, value("90 days"), AUTOMATION));
+    assertEquals(strings(entry(stored, RETENTION).getValues()), List.of("30 days"));
+
+    stored = patch(stored, builder().removePropertyValue(RETENTION, value("30 days"), AUTOMATION));
+    assertNull(entry(stored, RETENTION));
+  }
+
+  private static PrimitivePropertyValue value(String value) {
+    return PrimitivePropertyValue.create(value);
   }
 }

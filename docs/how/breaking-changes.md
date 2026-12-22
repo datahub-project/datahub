@@ -294,14 +294,15 @@ A structured property on an asset can now hold a value from each source that set
 
 For example, "Retention" holds one value. A person sets it to "30 days". An automation then sets "90 days". The asset keeps showing "30 days", and "90 days" is stored behind it. If the person removes their value, "90 days" is shown.
 
-**Which value is shown:** for a property that holds one value, a value set in the UI or by an SDK write without a source comes first, then values from other sources, the most recently written first, then propagated values. For a property that holds several values, every source's values are shown together.
+**Which value is shown:** for a property that holds one value, a value set in the UI or by an SDK write without a source comes first, then values from other sources, then propagated values, the ones that came through the fewest hops first. The most recently written wins a tie. For a property that holds several values, every source's values are shown together.
 
 **What changes for you:**
 
 - An automation or ingestion source that writes with an attribution source no longer replaces a value set in the UI. Before, the last write won.
 - A write without a source still replaces the values that are shown. Values another source set stay stored, and one of them is shown again if the shown value is removed.
 - Removing a property, in the UI or with `remove_structured_property(key)`, removes the values that are shown. A value another source set is then shown, if there is one. `remove_structured_property(key, attribution_source=...)` removes only that source's values.
-- The `attribution_source` argument of the Python `set_structured_property` and `add_structured_property`, and the Java `setStringProperty(urn, value, attributionSource)`, work again: they set that source's value. `set_structured_property_manual` does the same when the assignment's attribution has a source.
+- The `attribution_source` argument of the Python `set_structured_property`, and the Java `setStringProperty(urn, value, attributionSource)`, work again: they replace that source's values. `set_structured_property_manual` does the same when the assignment's attribution has a source.
+- `add_structured_property` and `add_structured_property_manual` with an attribution source now add to that source's values instead of replacing them. `remove_structured_property(key, attribution_source=..., value=...)` removes one of them. The Java builder has `addPropertyValue` and `removePropertyValue`. These need GMS from this release.
 - The `structuredProperties` aspect gets a new field, `allAttributedValues`, on each property: one item per value each source set, with who set it, when and why. `values` still holds the values that are shown, so search, lineage and the UI read it as before. The `attribution` field on a property is deprecated: it is set only when the shown values all come from one source.
 - Search on who set a structured property, and when (`structuredPropertyAttributionSources`, `structuredPropertyAttributionActors`, `structuredPropertyAttributionDates`), now reads each value in `allAttributedValues`, including values that are stored but not shown, instead of the deprecated `attribution`. A property stored before this release is found this way only after its next write.
 - `STRUCTURED_PROPERTY` entity change events still fire only when the values that are shown change. A new category, `STRUCTURED_PROPERTY_BY_SOURCE`, fires once for each source whose values change, shown or not. A consumer that handles every category will now receive both. See [Entity Change Event](../actions/events/entity-change-event.md).
@@ -313,7 +314,7 @@ For example, "Retention" holds one value. A person sets it to "30 days". An auto
 
 **Rollback:** a release before this one does not know `allAttributedValues`. If it writes to an asset's structured properties, the values that are stored but not shown, and the record of who set each value, can be lost for that asset. The values that are shown are kept.
 
-**Action:** none required. GMS and SDKs can be upgraded in either order; until GMS is upgraded, a write with `attribution_source` replaces the property's value, whoever set it. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
+**Action:** none required. GMS and SDKs can be upgraded in either order, except for the calls that add or remove one value of a source, which need GMS upgraded first; until GMS is upgraded, a set with `attribution_source` replaces the property's value, whoever set it. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 

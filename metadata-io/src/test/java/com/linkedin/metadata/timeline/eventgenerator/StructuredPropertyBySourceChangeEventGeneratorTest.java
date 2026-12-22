@@ -20,6 +20,7 @@ import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.testng.annotations.Test;
@@ -95,6 +96,13 @@ public class StructuredPropertyBySourceChangeEventGeneratorTest {
         source);
   }
 
+  private static Map<String, Object> modifyParameters(
+      String values, String removedValues, String details) {
+    Map<String, Object> parameters = new HashMap<>(parameters(AUTOMATION, values, details));
+    parameters.put("removedPropertyValues", removedValues);
+    return parameters;
+  }
+
   @Test
   public void testValueBehindTheShownOne() {
     StructuredProperties directOnly = retention("30 days", direct("30 days"));
@@ -168,7 +176,7 @@ public class StructuredPropertyBySourceChangeEventGeneratorTest {
     assertEvent(
         newValue.get(0),
         ChangeOperation.MODIFY,
-        parameters(AUTOMATION, "[\"b\"]", "{\"rule\":\"r1\"}"));
+        modifyParameters("[\"b\"]", "[\"a\"]", "{\"rule\":\"r1\"}"));
 
     List<ChangeEvent> newDetails =
         diff(before, retention("a", from(AUTOMATION, "a", 2, Map.of("rule", "r2"))));
@@ -176,7 +184,7 @@ public class StructuredPropertyBySourceChangeEventGeneratorTest {
     assertEvent(
         newDetails.get(0),
         ChangeOperation.MODIFY,
-        parameters(AUTOMATION, "[\"a\"]", "{\"rule\":\"r2\"}"));
+        modifyParameters("[\"a\"]", "[]", "{\"rule\":\"r2\"}"));
   }
 
   @Test

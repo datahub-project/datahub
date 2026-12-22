@@ -59,9 +59,9 @@ import lombok.extern.slf4j.Slf4j;
  * </ul>
  *
  * <p>A single-valued property applies the value that takes precedence: values set directly, then
- * other sources, then propagated ones, and the latest write among those. A multi-valued property
- * applies every value. An entry whose property definition cannot be found is left as the writer
- * sent it.
+ * other sources, then propagated ones by fewest hops, and the latest write among those. A
+ * multi-valued property applies every value. An entry whose property definition cannot be found is
+ * left as the writer sent it.
  */
 @Slf4j
 @Getter
@@ -284,8 +284,9 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
   }
 
   /**
-   * The attribution to keep in the deprecated field: that of the newest item of the one source
-   * whose items hold every applied value, when no item without a source holds an applied value.
+   * The attribution to keep in the deprecated field: that of the newest applied item of the one
+   * source whose items hold every applied value, when no item without a source holds an applied
+   * value.
    */
   @Nullable
   private static MetadataAttribution soleSourceAttribution(
@@ -315,6 +316,7 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
     }
     return sorted.stream()
         .filter(item -> holder.equals(StructuredPropertyUtils.getSource(item)))
+        .filter(item -> applied.contains(item.getValue()))
         .max(Comparator.comparingLong(StructuredPropertyUtils::attributionTime))
         .map(AttributedPropertyValue::getAttribution)
         .orElse(null);
