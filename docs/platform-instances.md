@@ -402,12 +402,14 @@ whose recipes disagree on the instance when you know which one is right:
 datahub platform-instance claim pg.internal --platform postgres --instance orders_prod
 ```
 
-A manual claim outranks recipes and resolves even while they disagree. Recipes that reach the
-server stay listed on it, so `datahub platform-instance unclaim <address>` hands the claim back to
-those that use its instance. If none does but the recipes on it agree on another instance, the claim
-becomes theirs. Otherwise `unclaim` withdraws the claim: it resolves like
-no claim, and the next recipe to run claims the server again. Use `--no-instance` to state that the server's datasets have no
-platform instance.
+A manual claim outranks recipes and resolves even while they disagree. Recipes that were on the
+claim when you made it stay listed on it, and recipes that use its instance and env join it, so
+`datahub platform-instance unclaim <address>` hands the claim back to those that use its instance. If
+none does but the recipes on it agree on another instance, the claim becomes theirs. Otherwise
+`unclaim` withdraws the claim: it resolves like no claim, and the next recipe to run claims the server
+again. A recipe that first reaches the server after the manual claim, with another instance, is
+rejected with a warning and is not listed, so `unclaim` cannot hand the claim to it. Use
+`--no-instance` to state that the server's datasets have no platform instance.
 
 ### Aliases: one server, several addresses
 
