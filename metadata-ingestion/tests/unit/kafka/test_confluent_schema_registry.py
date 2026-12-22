@@ -355,6 +355,12 @@ AMOUNT_TYPE = {
     "precision": 22,
     "scale": 10,
 }
+AMOUNT_RECORD = {
+    "type": "record",
+    "name": "Amount",
+    "namespace": "io.acryl.common",
+    "fields": [{"name": "units", "type": "long"}],
+}
 AMOUNT_REF = SchemaReference(
     name="io.acryl.common.Amount", subject=AMOUNT_SUBJECT, version=1
 )
@@ -603,29 +609,67 @@ def test_referenced_avro_schema_is_stored_self_contained(
     assert metadata.hash == md5(payment.schema_str.encode()).hexdigest()
 
 
+def test_named_type_inside_an_unnamed_reference_used_twice_is_defined_once(
+    make_registry: RegistryFactory,
+) -> None:
+    # The referenced subject is an array, so it has no name to stand in for it and
+    # is inlined at each use. The record it holds may be defined only once.
+    amounts = {"type": "array", "items": AMOUNT_RECORD}
+    payment = _payment_schema(
+        [{"name": "debits", "type": "Amounts"}, {"name": "credits", "type": "Amounts"}],
+        references=[
+            SchemaReference(name="Amounts", subject="common.amounts", version=1)
+        ],
+    )
+    registry = make_registry(
+        {
+            "payments-value": payment,
+            "common.amounts": Schema(
+                schema_str=json.dumps(amounts), schema_type="AVRO"
+            ),
+        }
+    )
+
+    parsed = _parsed_record(registry._stored_schema_str(payment, "payments"))
+
+    debits = parsed.fields_dict["debits"].type
+    credits = parsed.fields_dict["credits"].type
+    assert isinstance(debits, avro.schema.ArraySchema)
+    assert isinstance(credits, avro.schema.ArraySchema)
+    assert debits.items.fullname == credits.items.fullname == "io.acryl.common.Amount"
+    assert not registry.report.warnings
+
+
 def test_batch_keeps_registry_schema_and_stores_it_self_contained(
     make_registry: RegistryFactory, kafka_clients: KafkaClientMocks
 ) -> None:
     payment = _payment_schema([{"name": "total", "type": "io.acryl.common.Amount"}])
     registry = _amount_registry(make_registry, payment)
 
-    value = registry.get_schema_and_fields_batch(["payments"])["payments"]
-    metadata = registry.build_schema_metadata_with_key(
-        topic="payments",
-        platform_urn="urn:li:dataPlatform:kafka",
-        value_schema=value.schema,
-        value_fields=value.fields,
-        key_schema=None,
-        key_fields=[],
-    )
+    with patch.object(
+        registry,
+        "get_schema_str_replace_confluent_ref_avro",
+        wraps=registry.get_schema_str_replace_confluent_ref_avro,
+    ) as resolve:
+        value = registry.get_schema_and_fields_batch(["payments"])["payments"]
+        metadata = registry.build_schema_metadata_with_key(
+            topic="payments",
+            platform_urn="urn:li:dataPlatform:kafka",
+            value_schema=value.schema,
+            value_fields=value.fields,
+            key_schema=None,
+            key_fields=[],
+        )
 
     # The registry's Schema comes back as is, references and all.
     assert value.schema is payment
     assert metadata is not None
     assert isinstance(metadata.platformSchema, KafkaSchemaClass)
     _parsed_record(metadata.platformSchema.documentSchema)
-    # The field parse and the stored schema both resolve the reference; the
+    # The schema is resolved once, for its fields, and that text is stored; the
     # registry is asked for the referenced subject once, whatever the client caches.
+    assert resolve.call_count == 1
+    assert not registry._resolved_avro_for_storage
     get_latest_version = kafka_clients.registry.return_value.get_latest_version
     assert [c.kwargs for c in get_latest_version.call_args_list].count(
         {"subject_name": AMOUNT_SUBJECT}

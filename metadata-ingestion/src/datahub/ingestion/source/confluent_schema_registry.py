@@ -95,6 +95,18 @@ class _AvroReferenceFetchError(Exception):
     """Fetching a referenced subject from the registry failed."""
 
 
+_ResolvedAvroKey = Tuple[
+    str, Tuple[Tuple[Optional[str], Optional[str], Optional[int]], ...]
+]
+
+
+def _resolved_avro_key(schema: Schema) -> _ResolvedAvroKey:
+    return (
+        schema.schema_str or "",
+        tuple((ref.name, ref.subject, ref.version) for ref in schema.references or []),
+    )
+
+
 @dataclass
 class _AvroInlineState:
     """What one resolution of a schema has defined so far, in Avro parse order."""
@@ -256,6 +268,10 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         # whatever the client caches. One raw schema per referenced subject. Never
         # invalidated: it lives as long as this instance, which is one ingestion run.
         self._avro_reference_schemas: Dict[str, Schema] = {}
+        # Avro text resolved for a topic's fields, left for its stored schema so the
+        # walk runs once per schema. Taken out when the schema is stored, so it only
+        # holds topics whose fields are read and not yet emitted.
+        self._resolved_avro_for_storage: Dict[_ResolvedAvroKey, str] = {}
 
     @classmethod
     def create(
@@ -386,6 +402,11 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         kind = node.get("type")
         fullname = _avro_definition_fullname(node, namespace)
         if fullname is not None:
+            if fullname in state.defined:
+                # Reached again through a referenced schema that is not itself a
+                # named type (an array, map or union holding one), which is inlined
+                # at every use. Avro rejects a second definition, so name it.
+                return fullname
             # Defined before its fields, so a field may refer back to it.
             state.defined.add(fullname)
             if kind in ("record", "error"):
@@ -496,6 +517,9 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         raw_schema_str = schema.schema_str or ""
         if schema.schema_type != "AVRO" or not schema.references:
             return raw_schema_str
+        resolved = self._resolved_avro_for_storage.pop(_resolved_avro_key(schema), None)
+        if resolved is not None:
+            return resolved
         try:
             return self.get_schema_str_replace_confluent_ref_avro(schema)
         except (_AvroReferenceFetchError, ValueError, RecursionError) as e:
@@ -731,6 +755,10 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
         fields: List[SchemaField] = []
         if schema.schema_type == "AVRO":
             cleaned_str: str = self.get_schema_str_replace_confluent_ref_avro(schema)
+            if schema.references:
+                self._resolved_avro_for_storage[_resolved_avro_key(schema)] = (
+                    cleaned_str
+                )
             avro_schema = avro.schema.parse(
                 cleaned_str,
                 validate_names=False,
