@@ -3119,6 +3119,7 @@ class GlueSource(StatefulIngestionSourceBase):
         )
 
         dataset_properties = self._get_dataset_properties(table)
+        # Keep this order: drop Glue's reserved keys first, then add ingestion's own.
         self._drop_reserved_custom_properties(
             dataset_properties.customProperties, dataset_urn
         )
