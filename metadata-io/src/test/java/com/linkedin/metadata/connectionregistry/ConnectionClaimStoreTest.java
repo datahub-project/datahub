@@ -442,8 +442,10 @@ public class ConnectionClaimStoreTest {
         ConnectionClaimStore.resolveAliases(
             List.of(
                 claim(disputed, "snowflake", "prod_a", null).toBuilder()
-                    .claimedBy(List.of("recipe_a"))
-                    .conflictingPipelines(List.of("recipe_b"))
+                    .participants(
+                        List.of(
+                            participant("recipe_a", "prod_a", true),
+                            participant("recipe_b", "prod_b", false)))
                     .resolution(ClaimResolution.RESOLVES_DISPUTED)
                     .dispute("recipe_b uses prod_b")
                     .build(),
@@ -461,13 +463,18 @@ public class ConnectionClaimStoreTest {
     return UrnUtils.getUrn("urn:li:dataPlatformConnection:" + String.valueOf(id).repeat(64));
   }
 
+  private static ConnectionClaim.Participant participant(
+      String pipeline, String instance, boolean holds) {
+    return new ConnectionClaim.Participant(
+        pipeline, instance, "PROD", List.of(), "urn:li:corpuser:ingestion", 0L, holds);
+  }
+
   private static ConnectionClaim claim(Urn urn, String platform, String instance, Urn aliasOf) {
     return ConnectionClaim.builder()
         .urn(urn)
         .platform(platform)
         .instance(instance)
         .env(aliasOf == null ? "PROD" : null)
-        .claimedBy(List.of())
         .aliasOf(aliasOf)
         .build();
   }

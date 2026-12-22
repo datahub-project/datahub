@@ -261,7 +261,7 @@ public class PlatformInstanceSnapshots {
 
     /**
      * The connection this address is an alias of. An alias is listed in its target's state, as
-     * consumers resolve it; an alias whose target is gone is not listed.
+     * consumers resolve it; an alias whose target is gone is listed as withdrawn.
      */
     @Nullable String aliasOf;
   }

@@ -332,7 +332,7 @@ public final class ClaimPlanner {
               holders.isEmpty() ? existing.getOrigin().name() : String.join(", ", holders)));
     }
     if (existing != null && target.equals(existing.getAliasOf())) {
-      return new ClaimPlan(ClaimTransition.NOTHING, null, true, List.of(), false);
+      return new ClaimPlan(ClaimTransition.NOTHING, null, true, List.of());
     }
     DataPlatformConnectionInfo alias =
         new DataPlatformConnectionInfo()
