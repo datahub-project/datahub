@@ -3865,7 +3865,7 @@ def _tier_exact_then_prefix(c: _TierCatalog) -> None:
                 # The exact-as-typed case defines this dataset.
                 dataset_urn("petshop", "shop.den.big_dog"),
                 c.table("shop.den.big_dog_walks"),
-                c.table("shop.den.big_blue_dog_walks"),
+                c.table("shop.den.big_green_dog_walks"),
             ],
         ),
         (
@@ -3874,7 +3874,7 @@ def _tier_exact_then_prefix(c: _TierCatalog) -> None:
             [
                 c.table("shop.den.ledger_s", "big dog"),
                 c.table("shop.den.ledger_r", "big dog walks"),
-                dataset_urn("petshop", "shop.den.big_blue_dog_walks"),
+                dataset_urn("petshop", "shop.den.big_green_dog_walks"),
             ],
         ),
         (
@@ -3883,7 +3883,7 @@ def _tier_exact_then_prefix(c: _TierCatalog) -> None:
             [
                 c.table("shop.den.ledger_l", business="Big Dog"),
                 c.table("shop.den.ledger_k", business="Big Dog Walks"),
-                c.table("shop.den.ledger_j", business="Big Blue Dog Walks"),
+                c.table("shop.den.ledger_j", business="Big Green Dog Walks"),
             ],
         ),
         (
@@ -3892,7 +3892,7 @@ def _tier_exact_then_prefix(c: _TierCatalog) -> None:
             [
                 c.table("shop.den.ledger_o", business="big_dog"),
                 c.table("shop.den.ledger_n", business="big_dog_walks"),
-                c.table("shop.den.ledger_m", business="big_blue_dog_walks"),
+                c.table("shop.den.ledger_m", business="big_green_dog_walks"),
             ],
         ),
     )
