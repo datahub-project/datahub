@@ -56,6 +56,14 @@ public final class VersionSnapshotMarker {
    */
   public static final String NAMING_HINT_KEY = "versionSnapshotNaming";
 
+  /**
+   * System metadata property the snapshot create call puts on the snapshot's versionProperties item
+   * when the request names an expected latest: the set's latest as the create read it (HEAD when
+   * the set has none yet). The versionProperties side effect re-checks it against the set in the
+   * write transaction. Never copied to other rows.
+   */
+  public static final String EXPECTED_LATEST_KEY = "versionSnapshotExpectedLatest";
+
   private VersionSnapshotMarker() {}
 
   /**
