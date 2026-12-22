@@ -764,7 +764,7 @@ quickstart_configs.each { taskName, config ->
             buildCmd << "depot"
             buildCmd += bakeCmdArgs
             buildCmd += ['--save', '--metadata-file', "${rootProject.buildDir}/build-metadata.json"]
-            if (project.properties.getOrDefault("dockerPush", false)){
+            if ((project.findProperty("dockerPush") ?: false).toString().toBoolean()) {
                 buildCmd << "--push"
             }
         } else {

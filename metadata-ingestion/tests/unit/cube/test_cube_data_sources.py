@@ -356,3 +356,27 @@ def test_single_data_source_makes_no_sql_requests() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:postgres,public.events,PROD)"
     ]
     assert source.report.data_source_resolution_failures == 0
+
+
+def test_unknown_data_source_without_list_warns_once() -> None:
+    # No data source list (it could not be fetched): a cube naming another
+    # data source still gets the default warehouse, but no longer silently.
+    builder = CubeLineageBuilder(
+        config=_config(),
+        ctx=PipelineContext(run_id="test"),
+        warehouse_platform="snowflake",
+        warehouse_database="main_db",
+        report=CubeSourceReport(),
+    )
+
+    assert _upstreams(builder.build(_cube("orders", "default"))) == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,main_db.public.orders,PROD)"
+    ]
+    assert not builder.report.warnings
+    for name in ("a", "b"):
+        assert _upstreams(builder.build(_cube(name, "bigquery_src"))) == [
+            f"urn:li:dataset:(urn:li:dataPlatform:snowflake,main_db.public.{name},PROD)"
+        ]
+    assert [w.title for w in builder.report.warnings] == [
+        "Unknown warehouse for Cube data source"
+    ]

@@ -15,10 +15,11 @@ interface Props {
     fieldNames: FieldName[] | FieldName;
     query: string;
     viewUrn?: string | null;
+    maxAggValues?: number;
     onFacetsUpdated: (facets: FieldToFacetStateMap) => void;
 }
 
-export function FacetsUpdater({ fieldNames, query, viewUrn, onFacetsUpdated }: Props) {
+export function FacetsUpdater({ fieldNames, query, viewUrn, maxAggValues, onFacetsUpdated }: Props) {
     const [facets, setFacets] = useState<FacetMetadata[]>([]);
     const [isInitialized, setIsInitialized] = useState<boolean>(false);
     const { fieldToAppliedFiltersMap } = useSearchFiltersContext();
@@ -45,13 +46,14 @@ export function FacetsUpdater({ fieldNames, query, viewUrn, onFacetsUpdated }: P
                             orFilters: generateOrFilters(UnionType.AND, filters),
                             facets: wrappedFieldNames,
                             viewUrn,
+                            searchFlags: maxAggValues ? { maxAggValues } : undefined,
                         },
                     },
                 });
             }
         },
         DEBOUNCE_MS,
-        [aggregateAcrossEntities, query, viewUrn, filters, wrappedFieldNames],
+        [aggregateAcrossEntities, query, viewUrn, filters, wrappedFieldNames, maxAggValues],
     );
 
     useEffect(() => {

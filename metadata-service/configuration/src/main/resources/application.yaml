@@ -2315,6 +2315,7 @@ featureFlags:
   showNavBarRedesign: ${SHOW_NAV_BAR_REDESIGN:true} # If turned on, show the newly designed nav bar in the V2 experience
   showAutoCompleteResults: ${SHOW_AUTO_COMPLETE_RESULTS:true} # If turned on, show the auto complete results in the search bar
   entityVersioning: ${ENTITY_VERSIONING_ENABLED:false} # Enables entity versioning APIs, validators, and side effects
+  entitySnapshotting: ${ENTITY_SNAPSHOTTING_ENABLED:false} # Gates the version snapshot service (create, resolve, list current versions); the snapshot APIs check entityVersioning as well. Also turns on stamping the snapshot marker on writes and replays of snapshot rows, so once snapshots exist it must stay on and be set on every component (GMS, consumers, system-update). Authorization and search authorize snapshots as their HEAD, and search returns snapshots a filter names by URN, only while it is on; other code that only reads markers already on snapshot data runs regardless of this flag.
   showHasSiblingsFilter: ${SHOW_HAS_SIBLINGS_FILTER:false} # If turned on, the "has siblings" filter will be visible in search results page
   # Sort and filter ingestion sources by their latest run. The fields come from the run event hook, so this follows it unless set.
   showIngestionSourceLastRunControls: ${SHOW_INGESTION_SOURCE_LAST_RUN_CONTROLS:${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true}}
@@ -2387,6 +2388,13 @@ searchCard:
 
 searchFlags:
   defaultSkipHighlighting: ${DEFAULT_SKIP_HIGHLIGHTING:false}
+
+# Max quick filters shown under the search bar. Entity type quick filters are taken in the order of
+# elasticsearch.search.prioritizedSourceEntityTypes / prioritizedDatahubEntityTypes.
+searchQuickFilters:
+  platformCount: ${SEARCH_QUICK_FILTERS_PLATFORM_COUNT:5}
+  sourceEntityCount: ${SEARCH_QUICK_FILTERS_SOURCE_ENTITY_COUNT:3}
+  datahubEntityCount: ${SEARCH_QUICK_FILTERS_DATAHUB_ENTITY_COUNT:2}
 
 homePage:
   firstInPersonalSidebar: ${FIRST_IN_PERSONAL_SIDEBAR:YOUR_ASSETS}
@@ -2488,6 +2496,8 @@ cache:
           telemetryClientId: 86400 # 1 day
         dataHubRetention:
           dataHubRetentionConfig: 21600 # 6hrs
+        versionSnapshotPolicy:
+          versionSnapshotPolicyInfo: 30 # stored policy changes reach every pod within this time
         dataPlatform:
           dataPlatformInfo: 86400 # 1 day
         dataPlatformInstance:
@@ -2796,6 +2806,28 @@ trace:
         mcpFailed: ${TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCP_FAILED:trace-reader-mcp-failed}
         mclVersioned: ${TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCL_VERSIONED:trace-reader-mcl-versioned}
         mclTimeseries: ${TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCL_TIMESERIES:trace-reader-mcl-timeseries}
+
+entityVersioning:
+  snapshotPolicy:
+    # Default snapshot policies come from boot/version_snapshot_policies.yaml, read by GMS at
+    # startup. A stored versionSnapshotPolicy for a type replaces that type's default entirely.
+    # Directory searched for extra policy files (*.yaml only), read after the defaults; entries
+    # replace them by id. A plugin file with any problem is logged and ignored as a whole.
+    pluginPath: ${VERSION_SNAPSHOT_POLICY_PLUGIN_PATH:}
+  snapshot:
+    # createVersionSnapshot refuses a snapshot above these sizes with SNAPSHOT_TOO_LARGE.
+    maxColumns: ${VERSION_SNAPSHOT_MAX_COLUMNS:5000} # columns with metadata copied per snapshot
+    maxAspects: ${VERSION_SNAPSHOT_MAX_ASPECTS:50000} # aspect rows written per snapshot, columns included
+    # Aspect rows that snapshot creates on one GMS pod may write at once. A create reserves an
+    # estimate of its rows before it reads HEAD's columns (HEAD's aspects plus 5 rows per column the
+    # schema names), waits in a queue until they fit, then fails with the retryable
+    # CREATE_LIMIT_REACHED after the timeout. A create that writes more than its estimate doesn't
+    # wait for the difference, so the limit is approximate: typical schemas stay under it, but
+    # creates whose columns carry nearly every copyable aspect can write up to about 4x it.
+    # The limit is per pod: the cluster can write pods x this many rows at once, so size it with
+    # the replica count in mind. Must be at least maxAspects.
+    maxConcurrentAspectWrites: ${VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES:100000}
+    writeQueueTimeoutSeconds: ${VERSION_SNAPSHOT_WRITE_QUEUE_TIMEOUT_SECONDS:60}
 
 icebergCatalog:
   enablePublicRead: ${ENABLE_PUBLIC_READ:false}
