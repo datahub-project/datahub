@@ -93,6 +93,9 @@ class SqlmeshSourceBase:
     _rendered_key_cache: Dict[Tuple[str, NameContext, str], Optional[str]]
     _warned_column_lineage_unavailable: bool
     _warned_missing_gateways: set
+    _snapshots_cache: Optional[Dict[str, "Snapshot"]]
+    _snapshots_cache_ctx_id: Optional[int]
+    _snapshots_cache_error: Optional[Exception]
 
     def _effective_from_config(self) -> _EffectiveProjectConfig:
         """Build the base _EffectiveProjectConfig straight from ``self.config``.
@@ -825,14 +828,37 @@ class SqlmeshSourceBase:
         kind_name = getattr(kind, "model_kind_name", None)
         return str(kind_name) if kind_name is not None else None
 
+    def _clear_snapshots_cache(self) -> None:
+        self._snapshots_cache = None
+        self._snapshots_cache_ctx_id = None
+        self._snapshots_cache_error = None
+
     def _lookup_snapshot(
         self, model: "SqlmeshModel", sqlmesh_ctx: "SqlmeshContextType"
     ) -> Optional["Snapshot"]:
+        # SQLMesh's ``Context.snapshots`` is an uncached property that
+        # recomputes snapshots and queries state sync on every access. Cache
+        # the resolved mapping once per Context so multi-model projects don't
+        # pay O(N^2) state-read overhead across ``_emit_pipeline_operation``,
+        # ``_is_fingerprint_stale``, and ``_emit_row_count_profile``.
         # SQLMesh state keys snapshots by fqn, but older/renamed models are
         # sometimes only reachable by name — try both. Raises on a state-read
         # failure so each caller picks its own reporting level (hard warning vs
         # soft debug fallback).
-        snapshots = sqlmesh_ctx.snapshots
+        ctx_id = id(sqlmesh_ctx)
+        if self._snapshots_cache_ctx_id != ctx_id:
+            self._clear_snapshots_cache()
+            self._snapshots_cache_ctx_id = ctx_id
+            try:
+                self._snapshots_cache = dict(sqlmesh_ctx.snapshots)
+            except Exception as e:
+                self._snapshots_cache_error = e
+                raise
+
+        if self._snapshots_cache_error is not None:
+            raise self._snapshots_cache_error
+
+        snapshots = self._snapshots_cache or {}
         return snapshots.get(str(getattr(model, "fqn", "") or "")) or snapshots.get(
             str(getattr(model, "name", ""))
         )
