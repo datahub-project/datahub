@@ -22,6 +22,9 @@ final class ClaimFixtures {
   static final Urn PLATFORM = UrnUtils.getUrn("urn:li:dataPlatform:postgres");
   static final String NAMESPACE = "postgres://pg.internal:5432";
 
+  /** An address many servers share: every AWS account in the region uses this endpoint. */
+  static final String SHARED_NAMESPACE = "athena://athena.us-east-1.amazonaws.com";
+
   static final Urn ACTOR = UrnUtils.getUrn("urn:li:corpuser:ingestion");
   static final long DAY = 20_000L * 86_400_000L;
 
@@ -112,8 +115,22 @@ final class ClaimFixtures {
    * for a single key.
    */
   static final class Store {
+    private final String namespace;
     @Nullable DataPlatformConnectionInfo stored;
     int writes;
+
+    Store() {
+      this(NAMESPACE);
+    }
+
+    Store(String namespace) {
+      this.namespace = namespace;
+    }
+
+    private ClaimIntent intent(
+        @Nullable String instance, @Nullable String env, String... fingerprints) {
+      return new ClaimIntent(PLATFORM, namespace, instance(instance), env, List.of(fingerprints));
+    }
 
     ClaimPlan apply(ClaimPlan plan) {
       if (plan.write() != null) {

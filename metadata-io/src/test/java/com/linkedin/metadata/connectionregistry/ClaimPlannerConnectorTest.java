@@ -329,7 +329,7 @@ public class ClaimPlannerConnectorTest {
 
   @Test
   public void testADifferentServerBehindTheSameAddressSwitchesTheClaimOff() {
-    Store store = new Store();
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
     store.run("first", "prod_a", "server:one");
 
     store.run("second", "prod_b", "server:two");
@@ -338,19 +338,27 @@ public class ClaimPlannerConnectorTest {
   }
 
   @Test
-  public void testAClaimResolvesAgainOnceBothRecipesReadTheReplacementServer() {
+  public void testAReplacedServerKeepsItsClaimWhileAPausedRecipeStillListsTheOldOne() {
     Store store = new Store();
     store.run("first", "prod_a", "server:one");
-    store.run("second", "prod_b", "server:one");
-    assertFalse(isConflicted(store.claim()));
+    store.run("paused", "prod_b", "server:one");
 
-    // The server is replaced: until both recipes ran again, one reports the old identity.
-    store.run("second", "prod_b", "server:two");
-    assertTrue(isConflicted(store.claim()));
+    // The database is rebuilt behind its host name. Only the holder has run since.
     store.run("first", "prod_a", "server:two");
 
-    assertTrue(isDisputed(store.claim()));
-    assertFalse(isConflicted(store.claim()));
+    assertTrue(isDisputed(store.claim()) && !isConflicted(store.claim()));
+  }
+
+  @Test
+  public void testAClaimOnASharedAddressResolvesAgainOnceTheRecipesReadOneServer() {
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
+    store.run("first", "prod_a", "aws:account:x");
+    store.run("second", "prod_b", "aws:account:y");
+    assertTrue(isConflicted(store.claim()));
+
+    store.run("second", "prod_b", "aws:account:x");
+
+    assertTrue(isDisputed(store.claim()) && !isConflicted(store.claim()));
   }
 
   @Test
@@ -376,7 +384,7 @@ public class ClaimPlannerConnectorTest {
 
     assertEquals(
         notice(plan, ClaimNotice.Kind.SHARED_INSTANCE),
-        ClaimFixtures.NAMESPACE + ": " + store.claim().getInstance());
+        ClaimFixtures.SHARED_NAMESPACE + ": " + store.claim().getInstance());
     Map<String, List<String>> servers =
         store.claim().getParticipants().stream()
             .collect(
@@ -408,7 +416,7 @@ public class ClaimPlannerConnectorTest {
 
   @Test
   public void testTheRemainingHolderIsComparedWhenTheOtherOneLeaves() {
-    Store store = new Store();
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
     store.run("first", "marketing", "aws:account:x");
     store.run("second", "marketing", "aws:account:x");
     store.run("second", "marketing", "aws:account:y");
@@ -423,7 +431,7 @@ public class ClaimPlannerConnectorTest {
 
   @Test
   public void testRecipesOnTwoServersThatAgreeResolveAfterAMismatch() {
-    Store store = new Store();
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
     store.run("first", "marketing", "aws:account:x");
     store.run("second", "sales", "aws:account:y");
     assertTrue(isConflicted(store.claim()));
@@ -500,7 +508,7 @@ public class ClaimPlannerConnectorTest {
 
   @Test
   public void testARunThatCannotReadItsServerKeepsTheOneItReportedBefore() {
-    Store store = new Store();
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
     store.run("first", "marketing", "aws:account:x");
     store.run("second", "marketing", "aws:account:y");
 
@@ -561,7 +569,7 @@ public class ClaimPlannerConnectorTest {
   }
 
   private static Store convergedOnTwoServers() {
-    Store store = new Store();
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
     store.run("first", "prod_a", "server:one");
     store.run("second", "prod_b", "server:two");
     store.run("first", "prod_b", "server:one");

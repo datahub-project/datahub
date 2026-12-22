@@ -173,8 +173,10 @@ no fingerprint.
 | Platform | Server id                       | Grant                                              |
 | -------- | ------------------------------- | -------------------------------------------------- |
 | Postgres | The cluster's system identifier | `pg_monitor`                                       |
-| MySQL    | The server UUID                 | None                                               |
 | Oracle   | The database id                 | `SELECT` on `V_$DATABASE` or `SELECT_CATALOG_ROLE` |
+
+MySQL has none: its server UUID names one node, so replicas behind one endpoint would look like
+different servers.
 
 A shared fingerprint never merges two claims on its own. It is recorded for an operator to confirm
 a match later.
@@ -197,9 +199,10 @@ rules differ from the producer's, the run report counts those claims under
 `claims_from_other_normalizer`, since the consumer may build another key for the same server. Run
 the producing and consuming pipelines with the same CLI version to clear it.
 
-A release that changes the key rules needs no migration. On its next run each producer claims its
-server under the new key; the claim under the old key is no longer presented, so it is released,
-retired, and stops resolving after the retired-claim TTL.
+When a release changes the key rules, each producer claims its server under the new key on its next
+run. The claim under the old key is released, retired, and stops resolving after the retired-claim
+TTL. No recipe reports a manual claim, so it stays under the old key; make it again after such a
+release.
 
 ### When claims disagree, change or go away
 
@@ -211,9 +214,9 @@ retired, and stops resolving after the retired-claim TTL.
   instance, which both recipes' tables already use, and the joining recipe's run reports
   `Two servers use the same platform instance` on every run. Tables with the same name and env
   on the two servers overwrite each other in DataHub; give each server its own
-  `platform_instance`. The claim records each recipe's server, so if one of them still ingests
-  the address but changes or drops its instance, the claim turns off for as long as they disagree
-  and read different servers. A recipe that stops ingesting the address is released and takes
+  `platform_instance`. The claim records each recipe's server. On an address known to be shared (see
+  below), if one of them still ingests it but changes or drops its instance, the claim turns off for
+  as long as they disagree and read different servers. A recipe that stops ingesting the address is released and takes
   its server with it.
 - **Two recipes, same server, different instances.** A server should have one platform instance.
   The claim lists the second recipe as a conflict, and every run of either recipe reports
@@ -224,10 +227,14 @@ retired, and stops resolving after the retired-claim TTL.
   `disputed_connections` in their run report, so whoever owns that lineage can see why. A claim that has never resolved with every recipe agreeing, such as one
   a disagreeing recipe took over while another still disagrees, does not resolve: consumers build
   URNs exactly as they would without the registry and report the connection as conflicted, naming
-  the recipes and their instances. The same happens when the recipes' server fingerprints show
-  two different servers behind one address, such as two AWS accounts on one Athena region
-  endpoint: no recipe wins there. A claim that resolved before resolves again as soon as the
-  recipes report the same server. The conflict ends once the recipes agree, or once one of them
+  the recipes and their instances. The same happens on an address known to be shared, when
+  the recipes' server fingerprints show that they reach different servers: no recipe wins there. The
+  shared addresses are Athena's region endpoint, which every AWS account in the region uses, and
+  Redshift's short OpenLineage name, which leaves out the account. A claim that resolved before
+  resolves again as soon as the recipes report the same server. On any other address a different
+  fingerprint does not turn the claim off, because it usually means the server was replaced. If you
+  reuse one private address on two networks, the recipe that claimed it first keeps it, and the other
+  server's tables can resolve to the wrong instance. The conflict ends once the recipes agree, or once one of them
   stops ingesting the server. A manual claim resolves regardless. Which recipe's instance a
   disputed claim keeps depends on which recipe claimed the server first, so give every recipe
   that ingests a server the same instance, or pin it with a manual claim.
@@ -311,7 +318,7 @@ each recipe read, the day each recipe last reported, and the recipes that disagr
 - **Different addresses do not match on their own.** A consumer that reaches a server through a
   DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
   in the consumer's recipe.
-- **Local addresses are not claimed.** A source connecting through `localhost` or a loopback IP
+- **Local addresses are not claimed.** A source connecting through `localhost`, a loopback IP or `host.docker.internal`
   claims nothing for it, because that address means a different server on every machine. The run
   report notes it.
 - **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60

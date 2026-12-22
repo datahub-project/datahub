@@ -12,6 +12,7 @@ from datahub.ingestion.source.sql.cockroachdb import (
 )
 from datahub.ingestion.source.sql.mariadb import MariaDBSource
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
+from datahub.ingestion.source.sql.postgres import PostgresConfig, PostgresSource
 from datahub.ingestion.source.sql.sql_connection_claims import (
     FingerprintQuery,
     read_fingerprint,
@@ -27,30 +28,34 @@ def test_fingerprint_is_read_on_its_own_connection() -> None:
 
 
 def test_failed_fingerprint_query_claims_without_it() -> None:
-    source = MySQLSource(
-        MySQLConfig(host_port="db.internal:3306", platform_instance="core"),
-        PipelineContext(run_id="t", pipeline_name="mysql-core"),
+    source = PostgresSource(
+        PostgresConfig(host_port="db.internal:5432", platform_instance="core"),
+        PipelineContext(run_id="t", pipeline_name="postgres-core"),
     )
     graph = _FakeGraph()
     source.ctx.graph = graph  # type: ignore[assignment]
-    # SQLite has no @@server_uuid, so the query fails like a missing grant would. The
+    # SQLite has no pg_control_system(), so the query fails like a missing grant would. The
     # engine stands in for a connection to the recipe's server, whose host the claim
     # is taken from.
     engine = create_engine("sqlite://")
-    engine.url = make_url("mysql+pymysql://db.internal:3306")
+    engine.url = make_url("postgresql+psycopg2://db.internal:5432")
     inspector = mock.MagicMock(engine=engine)
 
     source._claim_platform_instance_connections(inspector)
 
-    assert graph.reported["mysql://db.internal:3306"].fingerprints == ()
+    assert graph.reported["postgres://db.internal:5432"].fingerprints == ()
     assert source.report.platform_instance_claims.fingerprint_unavailable is not None
 
 
-def test_protocol_compatible_servers_have_no_fingerprint_query() -> None:
+def test_servers_without_a_deployment_wide_id_have_no_fingerprint_query() -> None:
     ctx = PipelineContext(run_id="t")
+    # @@server_uuid names one node, so two replicas behind one endpoint would look like
+    # two servers.
+    mysql = MySQLSource(MySQLConfig(host_port="db.internal:3306"), ctx)
     mariadb = MariaDBSource(MySQLConfig(host_port="db.internal:3306"), ctx)
     cockroach = CockroachDBSource(CockroachDBConfig(host_port="crdb.internal"), ctx)
 
+    assert mysql.get_connection_fingerprint_query() is None
     assert mariadb.get_connection_fingerprint_query() is None
     assert cockroach.get_connection_fingerprint_query() is None
 

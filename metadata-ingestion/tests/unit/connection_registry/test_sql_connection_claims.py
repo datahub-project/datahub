@@ -25,7 +25,13 @@ def test_claim_is_the_server_with_instance_and_env() -> None:
 
 
 @pytest.mark.parametrize(
-    "host_port", ["localhost:5432", "127.0.0.1:5432", "[::1]:5432"]
+    "host_port",
+    [
+        "localhost:5432",
+        "127.0.0.1:5432",
+        "[::1]:5432",
+        "host.docker.internal:5432",
+    ],
 )
 def test_a_local_address_is_not_claimed(host_port: str) -> None:
     report = ConnectionClaimReport()

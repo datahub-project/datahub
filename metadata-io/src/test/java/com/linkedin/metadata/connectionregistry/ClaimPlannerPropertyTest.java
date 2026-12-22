@@ -35,8 +35,9 @@ import org.testng.annotations.Test;
  * checked against what the claim must say after every step. A recipe runs with an instance (or
  * none), an env, and the server it read: one fingerprint, two overlapping ones, or none when it
  * could not read its server. After each step the claim must list every recipe it has seen exactly
- * once, with the instance and server that recipe last reported, and it must never resolve while a
- * recipe that disagrees reads a server none of its holders read.
+ * once, with the instance and server that recipe last reported. On an address several servers share
+ * it must never resolve while a recipe that disagrees reads a server none of its holders read; on
+ * any other address an established claim resolves whatever server the others report.
  */
 public class ClaimPlannerPropertyTest {
 
@@ -110,7 +111,7 @@ public class ClaimPlannerPropertyTest {
 
   @Test
   public void testADisputeOnOneOfTheClaimsServersKeepsItResolving() {
-    Store store = new Store();
+    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
     for (Step step :
         List.of(
             new Run("a", "marketing", "x", "PROD"),
@@ -169,7 +170,13 @@ public class ClaimPlannerPropertyTest {
   }
 
   private static void check(List<Step> steps) {
-    Store store = new Store();
+    check(steps, false);
+    check(steps, true);
+  }
+
+  private static void check(List<Step> steps, boolean sharedAddress) {
+    Store store =
+        new Store(sharedAddress ? ClaimFixtures.SHARED_NAMESPACE : ClaimFixtures.NAMESPACE);
     Map<String, Seen> seen = new HashMap<>();
     Urn lastClaimed = null;
     String lastEnv = null;
@@ -269,9 +276,11 @@ public class ClaimPlannerPropertyTest {
       lastClaimed = claimed;
       lastEnv = expectedEnv;
 
-      // Never resolve while a recipe that disagrees reads a server no holder reads.
+      // On a shared address, never resolve while a recipe that disagrees reads a server no holder
+      // reads.
       boolean onAnotherServer =
-          !identity.isEmpty()
+          sharedAddress
+              && !identity.isEmpty()
               && conflicts.values().stream()
                   .anyMatch(
                       c ->
@@ -285,9 +294,9 @@ public class ClaimPlannerPropertyTest {
       }
       assertEquals(isDisputed(info), !conflicts.isEmpty(), context);
 
-      // A dispute among recipes on the claim's own servers does not turn off an established claim:
-      // a newcomer cannot take away a working instance, and one that was off because the address
-      // named two servers resolves again once it names one.
+      // Any other dispute does not turn off an established claim: a newcomer cannot take away a
+      // working instance, and one that was off because the address named two servers resolves again
+      // once it names one.
       if (before != null
           && before.getOrigin() != DataPlatformConnectionClaimOrigin.MANUAL
           && Objects.equals(ClaimPlanner.instanceOf(before), claimed)
