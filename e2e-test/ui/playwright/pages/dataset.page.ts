@@ -235,7 +235,7 @@ export class DatasetPage extends BasePage {
 
     // The Select component requires typing into the inner search input, not fill() on the outer wrapper.
     // eslint-disable-next-line playwright/no-raw-locators -- AntD Select internal search input; no semantic equivalent
-    const modalSearchInput = this.businessAttributeModalInput.locator('.ant-select-selection-search-input');
+    const modalSearchInput = this.businessAttributeModalInput.locator('.ant-select-input');
     await modalSearchInput.fill(attributeName);
 
     // Wait for options to appear, then use ArrowDown + Enter to select without depending on click position.

@@ -34,7 +34,7 @@ export function ListField({ field }: CommonFieldProps) {
                     <FieldLabel label={field.label} required={field.required} />
 
                     {fields.map((item) => (
-                        <ListItemWrapper key={item.fieldKey}>
+                        <ListItemWrapper key={item.key}>
                             <RecipeFormItem {...item} initialValue="" noStyle>
                                 <Input placeholder={field.placeholder} style={{ width: '100%' }} />
                             </RecipeFormItem>

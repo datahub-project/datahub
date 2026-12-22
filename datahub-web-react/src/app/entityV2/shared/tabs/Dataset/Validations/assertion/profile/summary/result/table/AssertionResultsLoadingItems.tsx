@@ -1,4 +1,5 @@
-import { Skeleton, Timeline } from 'antd';
+import { Skeleton } from 'antd';
+import type { TimelineItemProps } from 'antd';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -14,17 +15,10 @@ const ItemSkeleton = styled(Skeleton.Input)`
     }
 `;
 
-export const AssertionResultsLoadingItems = () => {
-    return (
-        <>
-            {[0, 1, 2].map((index) => (
-                <Timeline.Item
-                    key={index}
-                    dot={<div style={{ opacity: 0.3 }}>{getResultDotIcon(AssertionResultType.Success)}</div>}
-                >
-                    <ItemSkeleton active />
-                </Timeline.Item>
-            ))}
-        </>
-    );
-};
+export function getLoadingTimelineItems(): TimelineItemProps[] {
+    return [0, 1, 2].map((index) => ({
+        key: index,
+        icon: <div style={{ opacity: 0.3 }}>{getResultDotIcon(AssertionResultType.Success)}</div>,
+        content: <ItemSkeleton active />,
+    }));
+}

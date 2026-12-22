@@ -20,7 +20,7 @@ const StyledModal = styled(Modal)`
         top: 2.5vh;
     }
 
-    &&& .ant-modal-content {
+    &&& .ant-modal-container {
         max-height: 95vh;
         height: 95vh;
         position: relative;

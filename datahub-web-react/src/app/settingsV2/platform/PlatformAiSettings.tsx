@@ -67,17 +67,17 @@ const TabsContainer = styled.div`
         flex-direction: column;
     }
 
-    .ant-tabs-content-holder {
+    .ant-tabs-body-holder {
         flex: 1;
         overflow: clip;
         min-height: 0;
     }
 
-    .ant-tabs-content {
+    .ant-tabs-body {
         height: 100%;
     }
 
-    .ant-tabs-tabpane-active {
+    .ant-tabs-content-active {
         height: 100%;
         display: flex;
         flex-direction: column;

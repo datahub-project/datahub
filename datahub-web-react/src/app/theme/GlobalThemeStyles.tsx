@@ -53,7 +53,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-modal {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-modal .ant-modal-content {
+    .ant-modal .ant-modal-container {
         background-color: ${(props) => props.theme.colors.bg} !important;
         color: ${(props) => props.theme.colors.text} !important;
         box-shadow: ${(props) => props.theme.colors.shadowLg};
@@ -185,7 +185,10 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
         background-color: ${(props) => props.theme.colors.bgHover};
     }
-    .ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+    /* antd 6 colours a selected option that is also active with its own, more specific rule */
+    .ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled),
+    .ant-select-dropdown
+        .ant-select-item-option-selected.ant-select-item-option-active:not(.ant-select-item-option-disabled) {
         background-color: ${(props) => props.theme.colors.bgSelected};
         color: ${(props) => props.theme.colors.textSelected};
     }
@@ -215,19 +218,20 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
         border-color: ${(props) => props.theme.colors.borderDisabled};
         color: ${(props) => props.theme.colors.textDisabled};
     }
-    .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    .ant-select:not(.ant-select-customize-input) {
         background-color: ${(props) => props.theme.colors.bgInput};
         color: ${(props) => props.theme.colors.text};
         border-color: ${(props) => props.theme.colors.borderInput};
         box-shadow: ${(props) => props.theme.colors.shadowXs};
     }
-    .ant-select-selection-item {
+    .ant-select-selection-item,
+    .ant-select-single .ant-select-content {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-select .ant-select-selection-placeholder {
+    .ant-select .ant-select-placeholder {
         color: ${(props) => props.theme.colors.textPlaceholder};
     }
-    .ant-select .ant-select-arrow,
+    .ant-select .ant-select-suffix,
     .ant-select .ant-select-clear {
         color: ${(props) => props.theme.colors.icon};
     }
@@ -237,40 +241,45 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-select .ant-select-clear:hover {
         color: ${(props) => props.theme.colors.iconHover};
     }
-    .ant-select-disabled.ant-select:not(.ant-select-customize-input) .ant-select-selector {
+    .ant-select-disabled.ant-select:not(.ant-select-customize-input) {
         background-color: ${(props) => props.theme.colors.bgInputDisabled};
         border-color: ${(props) => props.theme.colors.borderDisabled};
         color: ${(props) => props.theme.colors.textDisabled};
     }
-    .ant-select-disabled .ant-select-arrow,
-    .ant-select-disabled .ant-select-selection-item {
+    .ant-select-disabled .ant-select-suffix,
+    .ant-select-disabled .ant-select-selection-item,
+    .ant-select-disabled.ant-select-single .ant-select-content {
         color: ${(props) => props.theme.colors.textDisabled};
     }
-    .ant-select-single.ant-select-open .ant-select-selection-item {
+    .ant-select-single.ant-select-open .ant-select-content {
         color: ${(props) => props.theme.colors.textPlaceholder};
+    }
+    /* antd 6 also dims the open value with opacity: 0.25; the placeholder colour alone matches antd 5 */
+    .ant-select.ant-select-single.ant-select-open .ant-select-content.ant-select-content-has-value {
+        opacity: 1;
     }
     .ant-select.ant-select-multiple .ant-select-selection-item {
         background-color: ${(props) => props.theme.colors.bgSelectedSubtle};
         border-color: ${(props) => props.theme.colors.border};
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-select-multiple .ant-select-selection-overflow .ant-select-selection-item-remove {
+    .ant-select-multiple .ant-select-content .ant-select-selection-item-remove {
         color: ${(props) => props.theme.colors.icon};
     }
-    .ant-select-multiple .ant-select-selection-overflow .ant-select-selection-item-remove:hover {
+    .ant-select-multiple .ant-select-content .ant-select-selection-item-remove:hover {
         color: ${(props) => props.theme.colors.iconHover};
     }
-    .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
-    .ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
+    .ant-select:not(.ant-select-disabled):hover,
+    .ant-select-focused:not(.ant-select-disabled) {
         border-color: ${(props) => props.theme.colors.borderInputFocus};
     }
-    .ant-select-focused:not(.ant-select-disabled) .ant-select-selector {
+    .ant-select-focused:not(.ant-select-disabled) {
         box-shadow: ${(props) => props.theme.colors.shadowFocusBrand};
     }
-    .ant-select-status-error:not(.ant-select-disabled) .ant-select-selector {
+    .ant-select-status-error:not(.ant-select-disabled) {
         border-color: ${(props) => props.theme.colors.borderError};
     }
-    .ant-select-status-warning:not(.ant-select-disabled) .ant-select-selector {
+    .ant-select-status-warning:not(.ant-select-disabled) {
         border-color: ${(props) => props.theme.colors.borderWarning};
     }
     .ant-input-affix-wrapper {
@@ -421,11 +430,11 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-popover {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-popover .ant-popover-inner {
+    .ant-popover .ant-popover-container {
         background-color: ${(props) => props.theme.colors.bgOverlay};
         box-shadow: ${(props) => props.theme.colors.shadowMd};
     }
-    .ant-popover .ant-popover-inner-content {
+    .ant-popover .ant-popover-content {
         color: ${(props) => props.theme.colors.text};
     }
     .ant-popover .ant-popover-title {
@@ -808,38 +817,35 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-checkbox-group {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-checkbox-inner,
-    .ant-checkbox-indeterminate .ant-checkbox-inner {
+    .ant-checkbox,
+    .ant-checkbox-indeterminate {
         background-color: ${(props) => props.theme.colors.bgInput};
         border-color: ${(props) => props.theme.colors.borderCheckbox};
     }
-    .ant-checkbox-wrapper:hover .ant-checkbox-inner,
-    .ant-checkbox:hover .ant-checkbox-inner,
-    .ant-checkbox-input:focus + .ant-checkbox-inner {
+    .ant-checkbox-wrapper:hover .ant-checkbox,
+    .ant-checkbox:hover,
+    .ant-checkbox:has(.ant-checkbox-input:focus) {
         border-color: ${(props) => props.theme.colors.borderHover};
     }
-    .ant-checkbox-checked::after {
-        border-color: ${(props) => props.theme.colors.borderBrand};
-    }
-    .ant-checkbox-checked .ant-checkbox-inner {
+    .ant-checkbox-checked {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
         border-color: ${(props) => props.theme.colors.borderBrand};
     }
-    .ant-checkbox-checked .ant-checkbox-inner::after {
+    .ant-checkbox-checked::after {
         border-color: ${(props) => props.theme.colors.iconOnFillBrand};
     }
-    .ant-checkbox-indeterminate .ant-checkbox-inner::after {
+    .ant-checkbox-indeterminate::after {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
     }
-    .ant-checkbox-disabled .ant-checkbox-inner {
+    .ant-checkbox-disabled {
         background-color: ${(props) => props.theme.colors.bgInputDisabled};
         border-color: ${(props) => props.theme.colors.borderDisabled} !important;
     }
-    .ant-checkbox-disabled.ant-checkbox-checked .ant-checkbox-inner::after,
-    .ant-checkbox-indeterminate.ant-checkbox-disabled .ant-checkbox-inner::after {
+    .ant-checkbox-disabled.ant-checkbox-checked::after,
+    .ant-checkbox-indeterminate.ant-checkbox-disabled::after {
         border-color: ${(props) => props.theme.colors.iconDisabled};
     }
-    .ant-checkbox-indeterminate.ant-checkbox-disabled .ant-checkbox-inner::after {
+    .ant-checkbox-indeterminate.ant-checkbox-disabled::after {
         background-color: ${(props) => props.theme.colors.iconDisabled};
     }
     .ant-checkbox-disabled + span {
@@ -852,29 +858,26 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-radio-group {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-radio-wrapper .ant-radio-inner {
+    .ant-radio-wrapper .ant-radio {
         background-color: ${(props) => props.theme.colors.bgInput};
         border-color: ${(props) => props.theme.colors.radioButtonBorder};
     }
     .ant-radio-wrapper:hover .ant-radio,
-    .ant-radio:hover .ant-radio-inner,
-    .ant-radio-input:focus + .ant-radio-inner {
+    .ant-radio:hover,
+    .ant-radio:has(.ant-radio-input:focus) {
         border-color: ${(props) => props.theme.colors.borderHover};
     }
-    .ant-radio-wrapper .ant-radio-checked .ant-radio-inner {
+    .ant-radio-wrapper .ant-radio-checked {
         border-color: ${(props) => props.theme.colors.borderBrand};
     }
-    .ant-radio-wrapper .ant-radio-inner::after {
+    .ant-radio-wrapper .ant-radio::after {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
     }
-    .ant-radio-wrapper .ant-radio-checked::after {
-        border-color: ${(props) => props.theme.colors.borderBrand};
-    }
-    .ant-radio-disabled .ant-radio-inner {
+    .ant-radio-disabled {
         background-color: ${(props) => props.theme.colors.bgInputDisabled};
         border-color: ${(props) => props.theme.colors.borderDisabled} !important;
     }
-    .ant-radio-disabled .ant-radio-inner::after {
+    .ant-radio-disabled::after {
         background-color: ${(props) => props.theme.colors.radioButtonDotDisabled};
     }
     .ant-radio-disabled + span {
@@ -918,7 +921,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
         background-color: ${(props) => props.theme.colors.bgSurfaceSuccess} !important;
         border-color: ${(props) => props.theme.colors.borderSuccess} !important;
     }
-    .ant-alert-message {
+    .ant-alert-title {
         color: ${(props) => props.theme.colors.text} !important;
     }
     .ant-alert-description {
@@ -947,7 +950,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-drawer .ant-drawer-mask {
         background-color: ${(props) => props.theme.colors.overlayHeavy};
     }
-    .ant-drawer .ant-drawer-content {
+    .ant-drawer .ant-drawer-section {
         background-color: ${(props) => props.theme.colors.bg};
     }
     .ant-drawer .ant-drawer-header {
@@ -1234,12 +1237,12 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-collapse > .ant-collapse-item > .ant-collapse-header {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-collapse .ant-collapse-content {
+    .ant-collapse .ant-collapse-panel {
         background-color: ${(props) => props.theme.colors.bg};
         border-top-color: ${(props) => props.theme.colors.border};
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-collapse-ghost > .ant-collapse-item > .ant-collapse-content {
+    .ant-collapse-ghost > .ant-collapse-item > .ant-collapse-panel {
         background-color: transparent;
     }
     .ant-collapse > .ant-collapse-item-disabled > .ant-collapse-header {
@@ -1256,47 +1259,44 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-steps .ant-steps-item-subtitle {
         color: ${(props) => props.theme.colors.textSecondary};
     }
-    .ant-steps-item-description {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-content {
         color: ${(props) => props.theme.colors.textSecondary};
     }
-    .ant-steps .ant-steps-item-icon,
-    .ant-steps .ant-steps-item-wait .ant-steps-item-icon {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-icon,
+    .ant-steps:not(.ant-timeline) .ant-steps-item-wait .ant-steps-item-icon {
         background-color: ${(props) => props.theme.colors.bg};
         border-color: ${(props) => props.theme.colors.border};
     }
-    .ant-steps .ant-steps-item-icon > .ant-steps-icon,
-    .ant-steps .ant-steps-item-wait .ant-steps-item-icon > .ant-steps-icon {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-icon,
+    .ant-steps:not(.ant-timeline) .ant-steps-item-wait .ant-steps-item-icon {
         color: ${(props) => props.theme.colors.icon};
     }
-    .ant-steps .ant-steps-item-process .ant-steps-item-icon,
-    .ant-steps .ant-steps-item-finish .ant-steps-item-icon {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-process .ant-steps-item-icon,
+    .ant-steps:not(.ant-timeline) .ant-steps-item-finish .ant-steps-item-icon {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
         border-color: ${(props) => props.theme.colors.borderBrand};
     }
-    .ant-steps .ant-steps-item-process .ant-steps-item-icon > .ant-steps-icon,
-    .ant-steps .ant-steps-item-finish .ant-steps-item-icon > .ant-steps-icon {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-process .ant-steps-item-icon,
+    .ant-steps:not(.ant-timeline) .ant-steps-item-finish .ant-steps-item-icon {
         color: ${(props) => props.theme.colors.iconOnFillBrand};
     }
-    .ant-steps .ant-steps-item-error .ant-steps-item-icon {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-error .ant-steps-item-icon {
         background-color: ${(props) => props.theme.colors.bgSurfaceError};
         border-color: ${(props) => props.theme.colors.borderError};
     }
-    .ant-steps .ant-steps-item-error .ant-steps-item-icon > .ant-steps-icon,
-    .ant-steps .ant-steps-item-error .ant-steps-item-title {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-error .ant-steps-item-icon,
+    .ant-steps:not(.ant-timeline) .ant-steps-item-error .ant-steps-item-title {
         color: ${(props) => props.theme.colors.textError};
     }
-    .ant-steps-item-tail::after {
-        background-color: ${(props) => props.theme.colors.border};
+    .ant-steps:not(.ant-timeline) .ant-steps-item-rail {
+        border-color: ${(props) => props.theme.colors.border};
     }
-    .ant-steps .ant-steps-item-finish > .ant-steps-item-container > .ant-steps-item-tail::after {
-        background-color: ${(props) => props.theme.colors.borderBrand};
+    .ant-steps:not(.ant-timeline) .ant-steps-item-finish .ant-steps-item-rail {
+        border-color: ${(props) => props.theme.colors.borderBrand};
     }
-    .ant-steps-item-wait .ant-steps-item-title,
-    .ant-steps-item-wait .ant-steps-item-description {
+    .ant-steps:not(.ant-timeline) .ant-steps-item-wait .ant-steps-item-title,
+    .ant-steps:not(.ant-timeline) .ant-steps-item-wait .ant-steps-item-content {
         color: ${(props) => props.theme.colors.textDisabled};
-    }
-    .ant-steps-item-title::after {
-        background-color: ${(props) => props.theme.colors.border};
     }
     .ant-steps.ant-steps-navigation .ant-steps-item::before {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
@@ -1322,12 +1322,12 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     }
 
     /* ── Skeleton ─────────────────────────────────────────── */
-    .ant-skeleton-content .ant-skeleton-title,
-    .ant-skeleton-content .ant-skeleton-paragraph > li {
+    .ant-skeleton-section .ant-skeleton-title,
+    .ant-skeleton-section .ant-skeleton-paragraph > li {
         background: ${(props) => props.theme.colors.bgSkeleton};
     }
-    .ant-skeleton-active .ant-skeleton-content .ant-skeleton-title,
-    .ant-skeleton-active .ant-skeleton-content .ant-skeleton-paragraph > li {
+    .ant-skeleton-active .ant-skeleton-section .ant-skeleton-title,
+    .ant-skeleton-active .ant-skeleton-section .ant-skeleton-paragraph > li {
         background: linear-gradient(
             90deg,
             ${(props) => props.theme.colors.bgSkeleton} 25%,
@@ -1371,7 +1371,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-notification {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-notification-notice-message {
+    .ant-notification-notice-title {
         color: ${(props) => props.theme.colors.text};
     }
     .ant-notification-notice-description {
@@ -1397,46 +1397,46 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     }
 
     /* ── Message ──────────────────────────────────────────── */
-    .ant-message-notice-content {
+    .ant-message .ant-message-notice {
         background-color: ${(props) => props.theme.colors.bg};
         color: ${(props) => props.theme.colors.text};
         box-shadow: ${(props) => props.theme.colors.shadowMd};
     }
-    body .ant-message-notice-content .ant-message-success {
+    body .ant-message-notice .ant-message-success {
         background-color: ${(props) => props.theme.colors.bgSurfaceSuccess};
         border-left-color: ${(props) => props.theme.colors.borderSuccess};
         color: ${(props) => props.theme.colors.textOnSurfaceSuccess};
     }
-    body .ant-message-notice-content .ant-message-error {
+    body .ant-message-notice .ant-message-error {
         background-color: ${(props) => props.theme.colors.bgSurfaceError};
         border-left-color: ${(props) => props.theme.colors.borderError};
         color: ${(props) => props.theme.colors.textOnSurfaceError};
     }
-    body .ant-message-notice-content .ant-message-warning {
+    body .ant-message-notice .ant-message-warning {
         background-color: ${(props) => props.theme.colors.bgSurfaceWarning};
         border-left-color: ${(props) => props.theme.colors.borderWarning};
         color: ${(props) => props.theme.colors.textOnSurfaceWarning};
     }
-    body .ant-message-notice-content .ant-message-info {
+    body .ant-message-notice .ant-message-info {
         background-color: ${(props) => props.theme.colors.bgSurfaceInfo};
         border-left-color: ${(props) => props.theme.colors.borderInformation};
         color: ${(props) => props.theme.colors.textOnSurfaceInformation};
     }
-    body .ant-message-notice-content .ant-message-success .anticon {
+    body .ant-message-notice .ant-message-success .anticon {
         color: ${(props) => props.theme.colors.iconSuccess};
     }
-    body .ant-message-notice-content .ant-message-error .anticon {
+    body .ant-message-notice .ant-message-error .anticon {
         color: ${(props) => props.theme.colors.iconError};
     }
-    body .ant-message-notice-content .ant-message-warning .anticon {
+    body .ant-message-notice .ant-message-warning .anticon {
         color: ${(props) => props.theme.colors.iconWarning};
     }
-    body .ant-message-notice-content .ant-message-info .anticon {
+    body .ant-message-notice .ant-message-info .anticon {
         color: ${(props) => props.theme.colors.iconInformation};
     }
 
     /* ── Spin ─────────────────────────────────────────────── */
-    .ant-spin-text {
+    .ant-spin-description {
         color: ${(props) => props.theme.colors.textSecondary};
     }
     .ant-spin {
@@ -1445,7 +1445,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-spin .ant-spin-dot-item {
         background-color: ${(props) => props.theme.colors.iconBrand};
     }
-    .ant-spin-nested-loading .ant-spin-container::after {
+    .ant-spin .ant-spin-container::after {
         background-color: ${(props) => props.theme.colors.overlayLight};
     }
 
@@ -1480,7 +1480,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     }
 
     /* ── Tooltip ──────────────────────────────────────────── */
-    .ant-tooltip .ant-tooltip-inner {
+    .ant-tooltip .ant-tooltip-container {
         background-color: ${(props) => props.theme.colors.bgOverlay};
         color: ${(props) => props.theme.colors.text};
         box-shadow: ${(props) => props.theme.colors.shadowMd};
@@ -1652,7 +1652,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     }
     .ant-picker-dropdown .ant-picker-cell-disabled,
     .ant-picker-time-panel-cell-disabled .ant-picker-time-panel-cell-inner,
-    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now-btn-disabled {
+    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now:disabled {
         color: ${(props) => props.theme.colors.textDisabled};
     }
     .ant-picker-dropdown .ant-picker-cell-disabled::before {
@@ -1661,13 +1661,13 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-picker-cell-disabled.ant-picker-cell-today .ant-picker-cell-inner::before {
         border-color: ${(props) => props.theme.colors.borderDisabled};
     }
-    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now-btn {
+    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now {
         color: ${(props) => props.theme.colors.textBrand};
     }
-    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now-btn:hover {
+    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now:hover {
         color: ${(props) => props.theme.colors.textHover};
     }
-    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now-btn:active {
+    .ant-picker-dropdown .ant-picker-ranges .ant-picker-now:active {
         color: ${(props) => props.theme.colors.textActive};
     }
     .ant-picker-dropdown .ant-picker-ranges .ant-picker-preset > .ant-tag-blue {
@@ -1683,7 +1683,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-result .ant-result-subtitle {
         color: ${(props) => props.theme.colors.textSecondary};
     }
-    .ant-result .ant-result-content {
+    .ant-result .ant-result-body {
         background-color: ${(props) => props.theme.colors.bgSurface};
     }
     .ant-result-success .ant-result-icon > .anticon {
@@ -1703,69 +1703,69 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-timeline {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-timeline-item-tail {
+    .ant-timeline .ant-timeline-item-rail {
         border-color: ${(props) => props.theme.colors.border};
     }
-    .ant-timeline-item-head {
+    body .ant-timeline.ant-timeline .ant-timeline-item-icon {
         background-color: ${(props) => props.theme.colors.bg};
     }
-    .ant-timeline .ant-timeline-item-head-blue {
+    body .ant-timeline .ant-timeline-item.ant-timeline-item-color-blue .ant-timeline-item-icon {
         border-color: ${(props) => props.theme.colors.borderInformation};
         color: ${(props) => props.theme.colors.iconInformation};
     }
-    .ant-timeline .ant-timeline-item-head-red {
+    body .ant-timeline .ant-timeline-item.ant-timeline-item-color-red .ant-timeline-item-icon {
         border-color: ${(props) => props.theme.colors.borderError};
         color: ${(props) => props.theme.colors.iconError};
     }
-    .ant-timeline .ant-timeline-item-head-green {
+    body .ant-timeline .ant-timeline-item.ant-timeline-item-color-green .ant-timeline-item-icon {
         border-color: ${(props) => props.theme.colors.borderSuccess};
         color: ${(props) => props.theme.colors.iconSuccess};
     }
-    .ant-timeline .ant-timeline-item-head-gray {
+    body .ant-timeline .ant-timeline-item.ant-timeline-item-color-gray .ant-timeline-item-icon {
         border-color: ${(props) => props.theme.colors.borderDisabled};
         color: ${(props) => props.theme.colors.iconDisabled};
     }
 
     /* ── Progress ─────────────────────────────────────────── */
     .ant-progress,
-    .ant-progress-text,
-    .ant-progress-circle .ant-progress-text {
+    .ant-progress-indicator,
+    .ant-progress-circle .ant-progress-indicator {
         color: ${(props) => props.theme.colors.text};
     }
     .ant-progress .ant-progress-steps-item,
-    .ant-progress-inner {
+    .ant-progress-rail {
         background-color: ${(props) => props.theme.colors.bgSurfaceDisabled};
     }
-    .ant-progress .ant-progress-circle-trail {
+    .ant-progress .ant-progress-circle-rail {
         stroke: ${(props) => props.theme.colors.bgSurfaceDisabled};
     }
     .ant-progress .ant-progress-steps-item-active,
-    .ant-progress .ant-progress-success-bg,
-    .ant-progress-bg {
+    .ant-progress .ant-progress-track-success,
+    .ant-progress-track {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
     }
-    .ant-progress-inner:not(.ant-progress-circle-gradient) .ant-progress-circle-path {
+    .ant-progress-rail:not(.ant-progress-circle-gradient) .ant-progress-circle-path {
         stroke: ${(props) => props.theme.colors.buttonFillBrand};
     }
-    .ant-progress.ant-progress-status-active .ant-progress-bg::before {
+    .ant-progress.ant-progress-status-active .ant-progress-track::before {
         background-color: ${(props) => props.theme.colors.overlayOnBrand};
     }
-    .ant-progress-status-exception .ant-progress-bg {
+    .ant-progress-status-exception .ant-progress-track {
         background-color: ${(props) => props.theme.colors.iconError};
     }
-    .ant-progress-status-exception .ant-progress-text {
+    .ant-progress-status-exception .ant-progress-indicator {
         color: ${(props) => props.theme.colors.textError};
     }
-    .ant-progress.ant-progress-status-exception .ant-progress-inner:not(.ant-progress-circle-gradient) .ant-progress-circle-path {
+    .ant-progress.ant-progress-status-exception .ant-progress-rail:not(.ant-progress-circle-gradient) .ant-progress-circle-path {
         stroke: ${(props) => props.theme.colors.iconError};
     }
-    .ant-progress-status-success .ant-progress-bg {
+    .ant-progress-status-success .ant-progress-track {
         background-color: ${(props) => props.theme.colors.iconSuccess};
     }
-    .ant-progress-status-success .ant-progress-text {
+    .ant-progress-status-success .ant-progress-indicator {
         color: ${(props) => props.theme.colors.textSuccess};
     }
-    .ant-progress.ant-progress-status-success .ant-progress-inner:not(.ant-progress-circle-gradient) .ant-progress-circle-path {
+    .ant-progress.ant-progress-status-success .ant-progress-rail:not(.ant-progress-circle-gradient) .ant-progress-circle-path {
         stroke: ${(props) => props.theme.colors.iconSuccess};
     }
 
@@ -1783,29 +1783,25 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
         background-color: ${(props) => props.theme.colors.bgSkeleton};
         background-image: none;
     }
-    .ant-image .ant-image-mask {
+    .ant-image .ant-image-cover {
         background-color: ${(props) => props.theme.colors.overlayMedium};
         color: ${(props) => props.theme.colors.textOnFillDefault};
     }
-    .ant-image-preview-root .ant-image-preview-mask {
+    .ant-image-preview .ant-image-preview-mask {
         background-color: ${(props) => props.theme.colors.overlayHeavy};
     }
-    .ant-image-preview-operations,
-    .ant-image-preview-switch-left,
-    .ant-image-preview-switch-right {
+    .ant-image-preview-actions,
+    .ant-image-preview-switch {
         background-color: ${(props) => props.theme.colors.overlayLight};
         color: ${(props) => props.theme.colors.textOnFillDefault};
     }
-    .ant-image-preview-operations-operation:hover,
-    .ant-image-preview-switch-left:hover,
-    .ant-image-preview-switch-right:hover {
+    .ant-image-preview-actions-action:hover,
+    .ant-image-preview-switch:hover {
         background-color: ${(props) => props.theme.colors.overlayMedium};
     }
-    .ant-image-preview-operations-operation-disabled,
-    .ant-image-preview-switch-left-disabled,
-    .ant-image-preview-switch-right-disabled,
-    .ant-image-preview-switch-left-disabled:hover,
-    .ant-image-preview-switch-right-disabled:hover {
+    .ant-image-preview-actions-action-disabled,
+    .ant-image-preview-switch-disabled,
+    .ant-image-preview-switch-disabled:hover {
         background-color: ${(props) => props.theme.colors.overlayLight};
         color: ${(props) => props.theme.colors.textDisabled};
     }

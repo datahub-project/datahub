@@ -6,7 +6,7 @@ import styled from 'styled-components';
 import OnboardingContext from '@app/onboarding/OnboardingContext';
 
 const ModalStyle = styled(Modal)`
-    .ant-modal-content {
+    .ant-modal-container {
         border-radius: 8px;
         border: 1px solid ${(props) => props.theme.colors.border};
         border-bottom: unset;
@@ -18,12 +18,12 @@ const ModalStyle = styled(Modal)`
 `;
 
 const ProgressStyle = styled(Progress)`
-    .ant-progress-inner {
+    .ant-progress-rail {
         border-radius: 12px;
         vertical-align: bottom;
     }
 
-    .ant-progress-bg {
+    .ant-progress-track {
         border-radius: 12px;
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
         height: 4px !important;

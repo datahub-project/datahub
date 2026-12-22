@@ -1,6 +1,5 @@
 import { Button, EmptyState, Heading, Pagination, Text, toast } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { AlignType } from 'rc-table/lib/interface';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -193,7 +192,7 @@ export const BusinessAttributes = () => {
             title: '',
             dataIndex: '',
             width: '5%',
-            align: 'right' as AlignType,
+            align: 'right' as const,
             key: 'menu',
             render: BusinessAttributeListMenuColumn(handleDelete),
         },

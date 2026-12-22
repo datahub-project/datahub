@@ -5,7 +5,7 @@ import styled, { useTheme } from 'styled-components';
 import useGetPromptInfo from '@app/entityV2/shared/containers/profile/sidebar/FormInfo/useGetPromptInfo';
 
 const StyledProgress = styled(Progress)`
-    &&& .ant-progress-outer {
+    &&& .ant-progress-body {
         display: flex;
         flex-direction: column;
         align-items: flex-start;
@@ -13,7 +13,7 @@ const StyledProgress = styled(Progress)`
         align-self: stretch;
     }
 
-    .ant-progress-bg {
+    .ant-progress-track {
         height: 6px !important;
     }
 `;

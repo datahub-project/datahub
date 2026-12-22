@@ -127,7 +127,7 @@ describe('ManageEnvironments', () => {
         settings.environments = Array.from({ length: 11 }, (_, i) => environment(`ENV_${i}`));
         vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
         const { rerender } = renderPage();
-        fireEvent.click(screen.getByTitle('2'));
+        fireEvent.click(screen.getByRole('button', { name: 'Page 2' }));
         expect(screen.getByText('ENV_10')).toBeInTheDocument();
 
         settings.environments = settings.environments.slice(0, 10);

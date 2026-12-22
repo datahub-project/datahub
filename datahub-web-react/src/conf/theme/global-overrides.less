@@ -82,7 +82,7 @@ body {
 }
 
 // antd 4 cleared borderless selects with !important, over GlobalThemeStyles' border and fill
-.ant-select-borderless .ant-select-selector {
+.ant-select.ant-select-borderless {
     background-color: transparent !important;
     border-color: transparent !important;
     box-shadow: none !important;
@@ -120,7 +120,7 @@ body {
 }
 
 // antd 5 pads the whole modal box; restore antd 4's padded header, body and footer with dividers
-.ant-modal .ant-modal-content {
+.ant-modal .ant-modal-container {
     padding: 0;
 }
 .ant-modal .ant-modal-header {

@@ -13,7 +13,7 @@ import { typography } from '@components/theme';
 const StyledModal = styled(AntModal)<{ hasChildren: boolean; hasFooter: boolean }>`
     font-family: ${typography.fonts.body};
 
-    &&& .ant-modal-content {
+    &&& .ant-modal-container {
         box-shadow: ${(props) => props.theme.colors.shadowMd};
         border-radius: 12px;
     }

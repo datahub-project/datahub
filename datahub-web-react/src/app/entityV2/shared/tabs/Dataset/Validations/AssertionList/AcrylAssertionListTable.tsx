@@ -1,4 +1,4 @@
-import ResizeObserver from 'rc-resize-observer';
+import ResizeObserver from '@rc-component/resize-observer';
 import React, { useCallback, useState } from 'react';
 import styled from 'styled-components';
 

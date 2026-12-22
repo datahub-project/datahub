@@ -38,10 +38,7 @@ const ScheduleContainer = styled.div`
     .cron-builder-select {
         color: ${(props) => props.theme.colors.textSecondary};
         font-size: 14px;
-
-        .ant-select-selector {
-            border-radius: 8px;
-        }
+        border-radius: 8px;
     }
 
     .cron-builder-field {

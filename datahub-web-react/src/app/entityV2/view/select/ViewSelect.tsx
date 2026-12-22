@@ -20,32 +20,28 @@ const ViewSelectContainer = styled.div`
         padding: 0px 0px;
 
         .ant-select {
-            .ant-select-selection-search {
-                position: absolute;
-            }
-
             &.ant-select-open {
-                .ant-select-selection-placeholder,
-                .ant-select-selection-item {
+                .ant-select-placeholder,
+                .ant-select-content {
                     color: ${(props) => props.theme.colors.bg};
                 }
             }
 
             &:not(.ant-select-open) {
-                .ant-select-selection-placeholder,
-                .ant-select-selection-item {
+                .ant-select-placeholder,
+                .ant-select-content {
                     color: ${(props) => props.theme.colors.bg};
                 }
             }
 
-            .ant-select-selection-placeholder {
+            .ant-select-placeholder {
                 display: flex;
                 align-items: center;
                 justify-content: center;
                 height: 100%;
             }
 
-            .ant-select-selection-item {
+            .ant-select-content {
                 font-weight: 700;
                 font-size: 14px;
                 text-align: right;
