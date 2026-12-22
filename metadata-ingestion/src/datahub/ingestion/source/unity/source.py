@@ -205,10 +205,7 @@ from datahub.metadata.urns import (
     TagUrn,
 )
 from datahub.sdk import MLModel, MLModelGroup
-from datahub.sql_parsing.schema_resolver import (
-    SchemaInfo,
-    SchemaResolver,
-)
+from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import (
     SchemaResolverProvider,
     make_schema_resolver,

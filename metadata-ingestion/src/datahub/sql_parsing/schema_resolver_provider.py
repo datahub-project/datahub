@@ -203,14 +203,13 @@ class SchemaResolverProvider:
                     else:
                         resolver.add_graphql_schema_metadata(urn, schema_info)
                         count += 1
+                        if count % 1000 == 0:
+                            logger.debug(
+                                f"Loaded {count} schema info in {timer.elapsed_seconds()} seconds"
+                            )
                 except Exception:
                     logger.warning(
                         f"Failed to add schema info for {urn}", exc_info=True
-                    )
-
-                if count > 0 and count % 1000 == 0 and schema_info is not None:
-                    logger.debug(
-                        f"Loaded {count} schema info in {timer.elapsed_seconds()} seconds"
                     )
             without_schema = (
                 f" and {schemaless} datasets without a schema" if schemaless else ""
@@ -220,7 +219,7 @@ class SchemaResolverProvider:
                 f"{timer.elapsed_seconds()} seconds"
             )
 
-        if count == 0:
+        if count == 0 and schemaless == 0:
             logger.warning(
                 f"Bulk schema fetch returned 0 results for platform={platform}, "
                 f"platform_instance={platform_instance}, env={env}. "
