@@ -13,6 +13,7 @@ from datahub.metadata.schema_classes import (
     SchemaFieldClass,
     SchemaFieldDataTypeClass,
     SchemaMetadataClass,
+    StatusClass,
 )
 from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import (
@@ -84,13 +85,18 @@ class _FakeGms:
 
     def get_entities(
         self, entity_name: str, urns: List[str], aspects: List[str], **kwargs: object
-    ) -> Dict[str, Dict[str, Tuple[SchemaMetadataClass, None]]]:
+    ) -> Dict[str, Dict[str, Tuple[object, None]]]:
         self.fetched_urns.append(list(urns))
-        result = {}
+        result: Dict[str, Dict[str, Tuple[object, None]]] = {}
         for urn in urns:
+            entity: Dict[str, Tuple[object, None]] = {}
             column = self.stored.get(urn)
-            if column:
-                result[urn] = {"schemaMetadata": (_schema_metadata(column), None)}
+            if column and "schemaMetadata" in aspects:
+                entity["schemaMetadata"] = (_schema_metadata(column), None)
+            if urn in self.soft_deleted and "status" in aspects:
+                entity["status"] = (StatusClass(removed=True), None)
+            if entity:
+                result[urn] = entity
         return result
 
 
@@ -398,15 +404,57 @@ def test_one_search_per_key_whatever_the_sql_casing() -> None:
 
 
 def test_fetch_by_urn_adds_a_casing() -> None:
-    # The search can't return ORDERS (soft-deleted here); the fetch alone makes it a casing.
-    gms = _FakeGms({_urn("db.s.ORDERS"): "a"}, soft_deleted={_urn("db.s.ORDERS")})
+    gms = _gms_for({"Orders": "a"})
     resolver = _v2_resolver("lazy", gms)
 
-    assert resolver.resolve_urn(_urn("db.s.ORDERS"))[1] == {"a": "INT"}
-    urn, schema_info = resolver.resolve_table(_table("db.s.Orders"))
+    assert resolver.resolve_urn(_urn("db.s.Orders"))[1] == {"a": "INT"}
 
-    assert (urn, schema_info) == (_urn("db.s.ORDERS"), {"a": "INT"})
-    assert resolver.report.v2_rule_counts == {"only_casing": 1}
+    assert resolver.resolve_table(_table("db.s.Orders")) == (
+        _urn("db.s.Orders"),
+        {"a": "INT"},
+    )
+    assert gms.searched_keys == []
+    assert resolver.report.v2_rule_counts == {"exact_casing_with_schema": 1}
+
+
+@pytest.mark.parametrize("lookup_version", ["v2", "shadow"])
+def test_fetch_by_urn_of_a_soft_deleted_dataset_adds_no_casing(
+    lookup_version: LookupVersion,
+) -> None:
+    # Whatever was fetched before, v2 picks from the datasets the search returns.
+    def resolve(version: LookupVersion) -> Tuple[SchemaResolver, List[object]]:
+        gms = _gms_for({"ORDERS": "a", "orders": "b"})
+        gms.soft_deleted = {_urn("db.s.orders")}
+        resolver = SchemaResolver(
+            platform="snowflake", graph=gms.graph(), lookup_version=version
+        )
+        assert resolver.resolve_urn(_urn("db.s.orders"))[1] == {"b": "INT"}
+        answers: List[object] = [
+            resolver.resolve_table(_table(name))
+            for name in ["db.s.Orders", "db.s.orders"]
+        ]
+        return resolver, answers
+
+    resolver, answers = resolve(lookup_version)
+
+    if lookup_version == "v2":
+        assert answers == [(_urn("db.s.ORDERS"), {"a": "INT"})] * 2
+    else:
+        assert answers == resolve("v1")[1]
+    assert resolver.report.v2_rule_counts == {"only_casing": 2}
+
+
+def test_search_hit_wins_over_a_casing_this_run_registered() -> None:
+    # A lowercasing source registered db.s.orders; GMS also stores DB.S.ORDERS.
+    gms = _FakeGms({_urn("DB.S.ORDERS"): "stored"})
+    resolver = _v2_resolver("lazy", gms)
+    resolver.add_raw_schema_info(_urn("db.s.orders"), {"registered": "INT"})
+
+    assert resolver.resolve_table(_table("DB.S.ORDERS")) == (
+        _urn("DB.S.ORDERS"),
+        {"stored": "INT"},
+    )
+    assert resolver.report.v2_rule_counts == {"exact_casing_with_schema": 1}
 
 
 def test_v1_batch_fetch_in_shadow_does_not_add_a_casing() -> None:
