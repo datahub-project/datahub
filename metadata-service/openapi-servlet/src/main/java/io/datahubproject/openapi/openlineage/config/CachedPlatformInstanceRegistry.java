@@ -1,5 +1,7 @@
 package io.datahubproject.openapi.openlineage.config;
 
+import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.connectionregistry.ConnectionClaim;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
@@ -16,7 +18,7 @@ import javax.annotation.Nullable;
 public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry {
 
   private final PlatformInstanceRegistryCache cache;
-  private volatile Index index = new Index(List.of(), Map.of(), Map.of());
+  private volatile Index index = new Index(List.of(), Map.of(), Map.of(), Map.of());
 
   public CachedPlatformInstanceRegistry(@Nonnull PlatformInstanceRegistryCache cache) {
     this.cache = cache;
@@ -38,15 +40,26 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
         .get(SnapshotPlatformInstanceRegistry.index(platform, connectionId));
   }
 
+  @Nonnull
+  @Override
+  public List<String> requiredReads(@Nonnull String platform, @Nonnull String connectionId) {
+    return currentIndex()
+        .requiredReads
+        .getOrDefault(
+            SnapshotPlatformInstanceRegistry.index(platform, connectionId), List.of(connectionId));
+  }
+
   private Index currentIndex() {
-    List<PlatformInstanceRegistryCache.Claim> claims = cache.getClaims();
+    List<ConnectionClaim> claims = cache.getClaims();
     Index current = index;
     // The cache swaps in a new list on every refresh, so identity says whether it changed.
     if (current.source != claims) {
       Map<String, Claim> byKey = new HashMap<>();
       Map<String, String> conflicts = new HashMap<>();
-      for (PlatformInstanceRegistryCache.Claim claim : claims) {
+      Map<String, List<String>> requiredReads = new HashMap<>();
+      for (ConnectionClaim claim : claims) {
         String key = SnapshotPlatformInstanceRegistry.index(claim.getPlatform(), claim.getKey());
+        requiredReads.put(key, claim.requiredReads().stream().map(Urn::getId).toList());
         switch (claim.getResolution()) {
           case CONFLICTED ->
               // Left out of /snapshot's entries too: events from that server build their URNs as
@@ -59,14 +72,15 @@ public class CachedPlatformInstanceRegistry implements PlatformInstanceRegistry 
           }
         }
       }
-      current = new Index(claims, byKey, conflicts);
+      current = new Index(claims, byKey, conflicts, requiredReads);
       index = current;
     }
     return current;
   }
 
   private record Index(
-      List<PlatformInstanceRegistryCache.Claim> source,
+      List<ConnectionClaim> source,
       Map<String, Claim> claims,
-      Map<String, String> conflicts) {}
+      Map<String, String> conflicts,
+      Map<String, List<String>> requiredReads) {}
 }

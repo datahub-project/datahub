@@ -129,6 +129,25 @@ final class AddressGrammar {
     return end;
   }
 
+  /**
+   * SQL Server's {@code host,port} spelled {@code host:port}; anything else as it is. Only for a
+   * server known to be SQL Server's: elsewhere {@code host,port} is a list of two.
+   */
+  @Nonnull
+  static String colonPort(@Nonnull String authority) {
+    int comma = authority.indexOf(',');
+    if (comma < 0) {
+      return authority;
+    }
+    String host = authority.substring(0, comma);
+    String port = authority.substring(comma + 1);
+    if (port.isEmpty() || port.length() > 5 || !port.chars().allMatch(c -> c >= '0' && c <= '9')) {
+      return authority;
+    }
+    String afterAddress = host.startsWith("[") ? host.substring(host.lastIndexOf(']') + 1) : host;
+    return afterAddress.indexOf(':') >= 0 ? authority : host + ":" + port;
+  }
+
   /** {@code text} read as a {@code server-list}, or null when it is not one. */
   @Nullable
   static List<Server> serverList(String text) {

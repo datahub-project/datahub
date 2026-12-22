@@ -3,6 +3,7 @@ package io.datahubproject.openlineage.registry;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys.ConnectionKey;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nonnull;
@@ -108,5 +109,14 @@ public interface PlatformInstanceRegistry {
     return Arrays.stream(authority.split(","))
         .map(server -> ConnectionKeys.connectionId(key.platform(), prefix + server))
         .toList();
+  }
+
+  /**
+   * The connection ids a sender must be able to read before it may use what this registry says
+   * about {@code connectionId}: the connection itself, and any other its answer comes from.
+   */
+  @Nonnull
+  default List<String> requiredReads(@Nonnull String platform, @Nonnull String connectionId) {
+    return Collections.singletonList(connectionId);
   }
 }
