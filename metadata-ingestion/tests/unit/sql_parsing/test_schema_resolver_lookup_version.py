@@ -1,7 +1,7 @@
 import gc
 import logging
 import weakref
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Type
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +11,11 @@ from requests import HTTPError, Response
 from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import DatahubClientConfig
+from datahub.ingestion.source.dbt.dbt_common import _TwoTierSchemaResolver
+from datahub.ingestion.source.dremio.dremio_naming import (
+    DbtDremioSchemaResolver,
+    DremioSchemaResolver,
+)
 from datahub.metadata.schema_classes import (
     DataHubUpgradeResultClass,
     DataHubUpgradeStateClass,
@@ -113,8 +118,13 @@ def test_readable_marker_states(
 
 @pytest.mark.parametrize(
     "error",
-    [_http_error(403), _http_error(500), ConnectionError("refused")],
-    ids=["403", "500", "connection"],
+    [
+        _http_error(403),
+        _http_error(500),
+        ConnectionError("refused"),
+        AvroTypeException("Datum NEW_STATE cannot be parsed"),
+    ],
+    ids=["403", "500", "connection", "unknown_state"],
 )
 def test_unreadable_marker_fails_rather_than_falling_back(
     monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -148,6 +158,19 @@ def test_unreadable_marker_in_shadow_runs_v1_and_reads_once(
             resolver = make_schema_resolver(platform="snowflake", graph=graph)
             assert resolver.lookup_version == "v1"
     assert get_aspect.call_count == 1
+
+
+@pytest.mark.parametrize("mode", ["true", "shadow"])
+def test_a_bug_reading_the_marker_propagates(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, mode)
+    graph = _graph()
+    with (
+        patch.object(graph, "get_aspect", side_effect=AttributeError("bug")),
+        pytest.raises(AttributeError),
+    ):
+        make_schema_resolver(platform="snowflake", graph=graph)
 
 
 @pytest.mark.parametrize(
@@ -200,10 +223,13 @@ def test_direct_construction_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
     assert resolver.lookup_version == "v1"
 
 
-def test_factory_builds_the_given_class(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Custom(SchemaResolver):
-        pass
-
+@pytest.mark.parametrize(
+    "resolver_cls",
+    [_TwoTierSchemaResolver, DremioSchemaResolver, DbtDremioSchemaResolver],
+)
+def test_factory_builds_each_subclass_passed_to_it(
+    monkeypatch: pytest.MonkeyPatch, resolver_cls: Type[SchemaResolver]
+) -> None:
     monkeypatch.setenv(_ENV_VAR, "true")
     graph = _graph()
     with patch.object(
@@ -214,9 +240,9 @@ def test_factory_builds_the_given_class(monkeypatch: pytest.MonkeyPatch) -> None
         ),
     ):
         resolver = make_schema_resolver(
-            platform="snowflake", graph=graph, resolver_cls=_Custom
+            platform="snowflake", graph=graph, resolver_cls=resolver_cls
         )
-    assert isinstance(resolver, _Custom)
+    assert type(resolver) is resolver_cls
     assert resolver.lookup_version == "v2"
 
 

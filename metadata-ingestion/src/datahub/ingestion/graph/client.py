@@ -1362,7 +1362,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     def get_dataset_urns_ignoring_case(self, lowercased_urn: str) -> List[str]:
         """Every stored casing of the dataset whose key is `lowercased_urn`."""
         or_filters = dataset_key_filters(lowercased_urn)
-        # Deduped: matching under both fields would otherwise read as a casing collision.
+        # Defensive: a repeated urn would read as a casing collision.
         return list(
             dict.fromkeys(
                 self.get_urns_by_filter(
