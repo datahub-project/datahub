@@ -3,11 +3,13 @@ package com.linkedin.metadata.entity;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.run.AspectRowSummary;
 import java.util.List;
+import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Value;
+import lombok.With;
 
 @Value
-@AllArgsConstructor
+@AllArgsConstructor(access = AccessLevel.PRIVATE)
 public class RollbackRunResult {
   public List<AspectRowSummary> rowsRolledBack;
   public Integer rowsDeletedFromEntityDeletion;
@@ -16,9 +18,10 @@ public class RollbackRunResult {
   /**
    * Side effect writes a hard run rollback held back because it was about to remove their target.
    * Pass them, from every page of the rollback, to {@link
-   * EntityService#applyDroppedRollbackSideEffects} once the rollback has finished.
+   * EntityService#applyDroppedRollbackSideEffects} once the rollback has finished. Empty unless set
+   * with {@link #withDroppedSideEffects}.
    */
-  public List<MCPItem> droppedSideEffects;
+  @With public List<MCPItem> droppedSideEffects;
 
   public RollbackRunResult(
       List<AspectRowSummary> rowsRolledBack,

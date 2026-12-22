@@ -560,11 +560,11 @@ public class RollbackServiceTest {
     MCPItem heldBackOnSecondPage = mock(MCPItem.class);
     when(mockEntityService.rollbackRun(eq(operationContext), anyList(), eq(TEST_RUN_ID), eq(true)))
         .thenReturn(
-            new RollbackRunResult(
-                firstPageAspects, 0, Collections.emptyList(), List.of(heldBackOnFirstPage)))
+            new RollbackRunResult(firstPageAspects, 0, Collections.emptyList())
+                .withDroppedSideEffects(List.of(heldBackOnFirstPage)))
         .thenReturn(
-            new RollbackRunResult(
-                secondPageAspects, 0, Collections.emptyList(), List.of(heldBackOnSecondPage)));
+            new RollbackRunResult(secondPageAspects, 0, Collections.emptyList())
+                .withDroppedSideEffects(List.of(heldBackOnSecondPage)));
     DeleteAspectValuesResult timeseriesResult = new DeleteAspectValuesResult();
     timeseriesResult.setNumDocsDeleted(0L);
     when(mockTimeseriesAspectService.rollbackTimeseriesAspects(

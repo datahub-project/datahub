@@ -4390,10 +4390,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         });
 
     return new RollbackRunResult(
-        removedAspects,
-        rowsDeletedFromEntityDeletion.get(),
-        removedAspectResults,
-        rollbackSideEffects == null ? List.of() : List.copyOf(rollbackSideEffects.dropped()));
+            removedAspects, rowsDeletedFromEntityDeletion.get(), removedAspectResults)
+        .withDroppedSideEffects(
+            rollbackSideEffects == null ? List.of() : List.copyOf(rollbackSideEffects.dropped()));
   }
 
   /** False, counted and logged, for a urn of an entity type the registry doesn't know. */
