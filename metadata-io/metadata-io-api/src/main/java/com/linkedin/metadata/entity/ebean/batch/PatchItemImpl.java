@@ -518,7 +518,7 @@ public class PatchItemImpl implements PatchMCP {
       this.aspectName = mcp.getAspectName();
       systemMetadata(mcp.getSystemMetadata());
       Pair<JsonPatch, Optional<GenericJsonPatch>> parsedJson =
-          PatchOperationUtils.convertToJsonPatch(mcp, auditStamp);
+          PatchOperationUtils.convertToJsonPatch(mcp);
       patch(parsedJson.getFirst());
       parsedJson.getSecond().ifPresent(generic -> this.genericJsonPatch = generic);
 

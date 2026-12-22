@@ -13,6 +13,7 @@ import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -21,6 +22,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
@@ -56,6 +58,9 @@ public class StructuredPropertiesSyncMutatorTest {
   private static final Urn DELETED = UrnUtils.getUrn("urn:li:structuredProperty:deleted");
   private static final Urn AUTOMATION = UrnUtils.getUrn("urn:li:dataHubAction:automation");
   private static final Urn INGESTION = UrnUtils.getUrn("urn:li:dataHubIngestionSource:source");
+
+  private static final AuditStamp WRITER =
+      new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:writer")).setTime(5L);
 
   private RetrieverContext retrieverContext;
   private final StructuredPropertiesTemplate template = new StructuredPropertiesTemplate();
@@ -272,12 +277,38 @@ public class StructuredPropertiesSyncMutatorTest {
     assertEquals(entry(passed, DELETED), unchanged);
   }
 
+  @Test
+  public void testAttributionSentWithoutActorOrTimeIsTheWriters() throws Exception {
+    String path = "/properties/" + RETENTION;
+    String set = "{\"op\":\"add\",\"path\":\"%s\",\"value\":{\"values\":[{\"string\":\"%s\"}]}}";
+    String sourced = String.format(set, path + "/" + AUTOMATION, "90 days");
+    String unsourced = String.format(set, path + "/", "30 days");
+
+    for (String ops : List.of(sourced, unsourced + "," + sourced)) {
+      StructuredProperties stored =
+          patch(
+              null,
+              PatchOperationUtils.convertToJsonPatch("[" + ops + "]").getSecond().orElseThrow());
+
+      MetadataAttribution attribution =
+          entry(stored, RETENTION).getAllAttributedValues().get(0).getAttribution();
+      assertEquals(attribution.getSource(), AUTOMATION);
+      assertEquals(attribution.getActor(), WRITER.getActor());
+      assertEquals(attribution.getTime(), WRITER.getTime());
+      assertEquals(entry(stored, RETENTION).getAttribution(), attribution);
+    }
+  }
+
   private StructuredProperties patch(
       @Nullable StructuredProperties stored, StructuredPropertiesPatchBuilder builder)
       throws Exception {
+    return patch(stored, builder.urn(ENTITY).getJsonPatch());
+  }
+
+  private StructuredProperties patch(@Nullable StructuredProperties stored, GenericJsonPatch sent)
+      throws Exception {
     JsonPatch jsonPatch =
-        PatchOperationUtils.translateClientPatch(
-                STRUCTURED_PROPERTIES_ASPECT_NAME, builder.urn(ENTITY).getJsonPatch(), null)
+        PatchOperationUtils.translateClientPatch(STRUCTURED_PROPERTIES_ASPECT_NAME, sent)
             .getJsonPatch();
     StructuredProperties proposed =
         template.applyPatch(stored != null ? stored : template.getDefault(), jsonPatch);
@@ -289,6 +320,7 @@ public class StructuredPropertiesSyncMutatorTest {
     ChangeMCP item = mock(ChangeMCP.class);
     when(item.getAspectName()).thenReturn(STRUCTURED_PROPERTIES_ASPECT_NAME);
     when(item.getUrn()).thenReturn(ENTITY);
+    when(item.getAuditStamp()).thenReturn(WRITER);
     when(item.getRecordTemplate()).thenReturn(proposed);
     when(item.getAspect(StructuredProperties.class)).thenReturn(proposed);
     when(item.getPreviousAspect(StructuredProperties.class)).thenReturn(previous);

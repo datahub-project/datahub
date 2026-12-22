@@ -1,11 +1,17 @@
 package com.linkedin.metadata.aspect.patch;
 
-import com.linkedin.common.AuditStamp;
+import static com.linkedin.metadata.models.StructuredPropertyUtils.UNSET_ATTRIBUTION_ACTOR;
+import static com.linkedin.metadata.models.StructuredPropertyUtils.UNSET_ATTRIBUTION_TIME;
+
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch.PatchOp;
+import jakarta.json.Json;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -19,7 +25,10 @@ import javax.annotation.Nullable;
  */
 final class StructuredPropertiesPatchTranslator {
 
-  private static final String URN_PREFIX = "urn:";
+  /** {@code /properties/<urn>}, {@code /properties/<urn>/} or {@code /properties/<urn>/<source>} */
+  private static final Pattern CLIENT_PATH =
+      Pattern.compile("(?<property>/properties/[^/]+)(/(?<source>urn:[^/]+)?)?");
+
   private static final Set<Map<String, List<String>>> CLIENT_KEYS =
       Set.of(
           Map.of(),
@@ -29,75 +38,70 @@ final class StructuredPropertiesPatchTranslator {
   private StructuredPropertiesPatchTranslator() {}
 
   @Nonnull
-  static GenericJsonPatch translate(
-      @Nonnull GenericJsonPatch patch, @Nullable AuditStamp auditStamp) {
+  static GenericJsonPatch translate(@Nonnull GenericJsonPatch patch) {
     if (patch.isForceGenericPatch() || !CLIENT_KEYS.contains(patch.getArrayPrimaryKeys())) {
       return patch;
     }
-    // Properties an earlier operation without a source replaced or removed.
     Set<String> replaced = new HashSet<>();
     return GenericJsonPatch.builder()
         .patch(
             patch.getPatch().stream()
-                .map(op -> translate(op, replaced, auditStamp))
+                .map(op -> translate(op, replaced))
                 .collect(Collectors.toList()))
         .build();
   }
 
-  private static GenericJsonPatch.PatchOp translate(
-      GenericJsonPatch.PatchOp op, Set<String> replaced, @Nullable AuditStamp auditStamp) {
-    // ["", "properties", <urn>] or ["", "properties", <urn>, <source or empty>]
-    String[] path = op.getPath().split("/", -1);
-    if (path.length < 3
-        || path.length > 4
-        || !"properties".equals(path[1])
-        || (path.length == 4 && !path[3].isEmpty() && !path[3].startsWith(URN_PREFIX))) {
+  /**
+   * @param replaced the properties that earlier operations without a source set or removed
+   */
+  private static PatchOp translate(PatchOp op, Set<String> replaced) {
+    Matcher path = CLIENT_PATH.matcher(op.getPath());
+    if (!path.matches()) {
       return op;
     }
-    boolean add = "add".equals(op.getOp());
-    String source = path.length == 4 && !path[3].isEmpty() ? unescape(path[3]) : null;
-    if (source == null && add) {
-      source = attributionSource(op.getValue());
+    String property = path.group("property");
+    String source = path.group("source");
+    if (!"add".equals(op.getOp()) || !(op.getValue() instanceof Map<?, ?> assignment)) {
+      if (source == null) {
+        replaced.add(property);
+      }
+      return op(op, source == null ? property : sourcePath(property, source), op.getValue());
     }
-    GenericJsonPatch.PatchOp translated = new GenericJsonPatch.PatchOp();
-    translated.setOp(op.getOp());
-    translated.setPath("/properties/" + path[2]);
-    translated.setValue(op.getValue());
-    if (source == null) {
-      replaced.add(path[2]);
-      return translated;
+
+    Map<Object, Object> attribution = attribution(assignment, source);
+    if (attribution == null) {
+      replaced.add(property);
+      return op(op, property, assignment);
     }
-    Map<Object, Object> attribution =
-        add ? attribution((Map<?, ?>) op.getValue(), source, auditStamp) : null;
-    if (add && replaced.contains(path[2])) {
-      // The stored list is no longer there to add to: send the entry as this source's write.
-      Map<Object, Object> assignment = new HashMap<>((Map<?, ?>) op.getValue());
-      assignment.put("attribution", attribution);
-      translated.setValue(assignment);
-      return translated;
+    if (replaced.contains(property)) {
+      // Its allAttributedValues are gone, so there is no list to add this source to.
+      Map<Object, Object> attributed = new HashMap<>(assignment);
+      attributed.put("attribution", attribution);
+      return op(op, property, attributed);
     }
-    translated.setPath(translated.getPath() + "/allAttributedValues/" + escape(source));
-    if (add) {
-      translated.setValue(allAttributedValues((Map<?, ?>) op.getValue(), attribution));
-    }
-    return translated;
+    return op(
+        op,
+        sourcePath(property, Json.encodePointer(attribution.get("source").toString())),
+        items(assignment, attribution));
   }
 
+  /** The attribution of an add, or null when it has no source. */
+  @Nullable
   private static Map<Object, Object> attribution(
-      Map<?, ?> assignment, String source, @Nullable AuditStamp auditStamp) {
+      Map<?, ?> assignment, @Nullable String encodedSource) {
     Map<Object, Object> attribution = new HashMap<>();
-    if (auditStamp != null) {
-      attribution.put("actor", auditStamp.getActor().toString());
-      attribution.put("time", auditStamp.getTime());
-    }
+    attribution.put("actor", UNSET_ATTRIBUTION_ACTOR);
+    attribution.put("time", UNSET_ATTRIBUTION_TIME);
     if (assignment.get("attribution") instanceof Map<?, ?> sent) {
       attribution.putAll(sent);
     }
-    attribution.put("source", source);
-    return attribution;
+    if (encodedSource != null) {
+      attribution.put("source", Json.decodePointer(encodedSource));
+    }
+    return attribution.get("source") != null ? attribution : null;
   }
 
-  private static List<Map<String, Object>> allAttributedValues(
+  private static List<Map<String, Object>> items(
       Map<?, ?> assignment, Map<Object, Object> attribution) {
     Stream<?> values =
         assignment.get("values") instanceof List<?> sent ? sent.stream() : Stream.empty();
@@ -107,20 +111,15 @@ final class StructuredPropertiesPatchTranslator {
         .collect(Collectors.toList());
   }
 
-  @Nullable
-  private static String attributionSource(@Nullable Object value) {
-    return value instanceof Map<?, ?> assignment
-            && assignment.get("attribution") instanceof Map<?, ?> attribution
-            && attribution.get("source") instanceof String source
-        ? source
-        : null;
+  private static String sourcePath(String property, String encodedSource) {
+    return property + "/allAttributedValues/" + encodedSource;
   }
 
-  private static String escape(String segment) {
-    return segment.replace("~", "~0").replace("/", "~1");
-  }
-
-  private static String unescape(String segment) {
-    return segment.replace("~1", "/").replace("~0", "~");
+  private static PatchOp op(PatchOp original, String path, @Nullable Object value) {
+    PatchOp op = new PatchOp();
+    op.setOp(original.getOp());
+    op.setPath(path);
+    op.setValue(value);
+    return op;
   }
 }

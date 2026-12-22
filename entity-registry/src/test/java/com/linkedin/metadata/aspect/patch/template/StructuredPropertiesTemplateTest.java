@@ -2,7 +2,6 @@ package com.linkedin.metadata.aspect.patch.template;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 
-import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
@@ -10,6 +9,7 @@ import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -299,10 +299,7 @@ public class StructuredPropertiesTemplateTest {
         PatchOperationUtils.convertToJsonPatch("[" + String.join(",", ops) + "]")
             .getSecond()
             .orElseThrow();
-    return PatchOperationUtils.translateClientPatch(
-            STRUCTURED_PROPERTIES_ASPECT_NAME,
-            sent,
-            new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:caller")).setTime(5L))
+    return PatchOperationUtils.translateClientPatch(STRUCTURED_PROPERTIES_ASPECT_NAME, sent)
         .getJsonPatch();
   }
 
@@ -360,8 +357,10 @@ public class StructuredPropertiesTemplateTest {
             .findFirst()
             .orElseThrow()
             .getAttribution();
-    Assert.assertEquals(attribution.getActor().toString(), "urn:li:corpuser:caller");
-    Assert.assertEquals(attribution.getTime().longValue(), 5L);
+    Assert.assertEquals(
+        attribution.getActor().toString(), StructuredPropertyUtils.UNSET_ATTRIBUTION_ACTOR);
+    Assert.assertEquals(
+        attribution.getTime().longValue(), StructuredPropertyUtils.UNSET_ATTRIBUTION_TIME);
   }
 
   @Test

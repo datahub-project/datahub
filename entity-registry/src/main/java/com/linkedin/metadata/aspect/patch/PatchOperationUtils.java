@@ -4,7 +4,6 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.linkedin.common.AuditStamp;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.batch.PatchMCP;
@@ -49,16 +48,6 @@ public final class PatchOperationUtils {
   @Nonnull
   public static Pair<JsonPatch, Optional<GenericJsonPatch>> convertToJsonPatch(
       @Nonnull MetadataChangeProposal mcp) {
-    return convertToJsonPatch(mcp, null);
-  }
-
-  /**
-   * As {@link #convertToJsonPatch(MetadataChangeProposal)}, crediting {@code auditStamp} with
-   * attributions sent without an actor or a time.
-   */
-  @Nonnull
-  public static Pair<JsonPatch, Optional<GenericJsonPatch>> convertToJsonPatch(
-      @Nonnull MetadataChangeProposal mcp, @Nullable AuditStamp auditStamp) {
     if (mcp.getAspect() == null || mcp.getAspect().getValue() == null) {
       throw new IllegalArgumentException("PATCH MCP is missing aspect payload");
     }
@@ -66,7 +55,7 @@ public final class PatchOperationUtils {
         convertToJsonPatch(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8));
     return parsed
         .getSecond()
-        .map(patch -> translateClientPatch(mcp.getAspectName(), patch, auditStamp))
+        .map(patch -> translateClientPatch(mcp.getAspectName(), patch))
         .map(patch -> Pair.of(patch.getJsonPatch(), Optional.of(patch)))
         .orElse(parsed);
   }
@@ -74,11 +63,9 @@ public final class PatchOperationUtils {
   /** Rewrites the patch forms clients send for {@code aspectName} to the paths its template has. */
   @Nonnull
   public static GenericJsonPatch translateClientPatch(
-      @Nullable String aspectName,
-      @Nonnull GenericJsonPatch patch,
-      @Nullable AuditStamp auditStamp) {
+      @Nullable String aspectName, @Nonnull GenericJsonPatch patch) {
     return STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectName)
-        ? StructuredPropertiesPatchTranslator.translate(patch, auditStamp)
+        ? StructuredPropertiesPatchTranslator.translate(patch)
         : patch;
   }
 
