@@ -133,6 +133,12 @@ source:
 
 Without matching `platform_instance` values, lineage will create separate dataset entities instead of connecting to your existing ingested datasets.
 
+:::caution Several SAP systems
+`SapTable` and `SapOpenHub` datasets are named by the bare table or Open Hub destination, because the dataset does not say which SAP system it is in. If you copy from more than one SAP system, give each SAP linked service its own `platform_instance_map` entry. Otherwise a table such as `MARA` from two systems becomes one dataset.
+
+`saptable` and `sapopenhub` are separate platforms from the ones other SAP connectors use (for example `hana`), so these datasets do not join the ones those connectors ingest.
+:::
+
 **Step 3: Databricks Catalog**
 
 ADF's own API never exposes a Databricks table's catalog, only its schema and table name. Databricks references use the Unity Catalog source's `catalog.schema.table` shape. To fill this gap:

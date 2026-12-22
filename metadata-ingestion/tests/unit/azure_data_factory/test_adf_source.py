@@ -672,21 +672,60 @@ class TestExpressionParameterResolution:
         )
         assert result == "orders"
 
-    def test_extract_table_name_reads_sap_open_hub_destination(self) -> None:
-        """Open Hub datasets name their target in "openHubDestinationName"."""
+    @pytest.mark.parametrize("dynamic", [False, True])
+    @pytest.mark.parametrize(
+        "linked_service_class, dataset_class, name_property, platform",
+        [
+            (
+                adf.SapTableLinkedService,
+                adf.SapTableResourceDataset,
+                "table_name",
+                "saptable",
+            ),
+            (
+                adf.SapOpenHubLinkedService,
+                adf.SapOpenHubTableDataset,
+                "open_hub_destination_name",
+                "sapopenhub",
+            ),
+        ],
+    )
+    def test_resolve_dataset_urn_for_sap(
+        self,
+        linked_service_class: Any,
+        dataset_class: Any,
+        name_property: str,
+        platform: str,
+        dynamic: bool,
+    ) -> None:
         source = self._make_source()
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                open_hub_destination_name="ZOH_SALES", parameters={}
+        name: Any = (
+            {"value": "@dataset().name", "type": "Expression"} if dynamic else "MARA"
+        )
+        dataset = adf.DatasetResource(
+            properties=dataset_class(
+                linked_service_name=adf.LinkedServiceReference(
+                    type="LinkedServiceReference", reference_name="SapLS"
+                ),
+                parameters={"name": adf.ParameterSpecification(type="String")},
+                **{name_property: name},
             )
         )
-        result = source._extract_table_name(
-            dataset,
-            linked_service=None,
-            dataset_name="MyDataset",
-            factory_key="rg/factory",
+        source._datasets_cache = {"rg/factory": {"MyDataset": dataset}}
+        source._linked_services_cache = {
+            "rg/factory": {
+                "SapLS": adf.LinkedServiceResource(properties=linked_service_class())
+            }
+        }
+        source.config.platform_instance_map = {"SapLS": "erp"}
+
+        urn = source._resolve_dataset_urn(
+            "MyDataset", "rg/factory", activity_dataset_parameters={"name": "MARA"}
         )
-        assert result == "ZOH_SALES"
+
+        assert (
+            str(urn) == f"urn:li:dataset:(urn:li:dataPlatform:{platform},erp.MARA,PROD)"
+        )
 
     def test_data_flow_source_forwards_activity_dataset_parameters(self) -> None:
         """Regression test: Copy/Lookup activities already forward their
