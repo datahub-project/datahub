@@ -20,6 +20,7 @@ FILES=(
   "spark/agent/util/PathUtils.java"
   "spark/agent/util/PlanUtils.java"
   "spark/agent/lifecycle/plan/TopicPartitionProxy.java"
+  "client/utils/jdbc/JdbcUrlSanitizer.java"
 )
 
 echo "Generating patches for DataHub customizations vs OpenLineage $UPSTREAM_VERSION..."

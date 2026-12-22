@@ -192,7 +192,7 @@ def test_rate_limit_disabled_by_default() -> None:
     )
     source = VertexAISource(ctx=PipelineContext(run_id="test"), config=config)
 
-    assert not isinstance(source._rate_limiter, RateLimiter)
+    assert not isinstance(source._caller.rate_limiter, RateLimiter)
 
 
 @pytest.mark.parametrize(
@@ -252,22 +252,22 @@ def test_rate_limit_creates_shared_rate_limiter() -> None:
     )
     source = VertexAISource(ctx=PipelineContext(run_id="test"), config=config)
 
-    assert isinstance(source._rate_limiter, RateLimiter)
-    assert source._rate_limiter.max_calls == 120
+    assert isinstance(source._caller.rate_limiter, RateLimiter)
+    assert source._caller.rate_limiter.max_calls == 120
     # All extractors share the same instance so the budget is enforced globally.
-    assert source.model_extractor.rate_limiter is source._rate_limiter
-    assert source.training_extractor.rate_limiter is source._rate_limiter
-    assert source.pipeline_extractor.rate_limiter is source._rate_limiter
-    assert source.experiment_extractor.rate_limiter is source._rate_limiter
+    assert source.model_extractor._caller is source._caller
+    assert source.training_extractor._caller is source._caller
+    assert source.pipeline_extractor._caller is source._caller
+    assert source.experiment_extractor._caller is source._caller
 
 
-def test_platform_instance_map_refuses_an_env_that_does_not_exist() -> None:
+def test_platform_instance_map_refuses_a_malformed_env() -> None:
     with pytest.raises(ValueError, match="env must be one of"):
         VertexAIConfig.model_validate(
             {
                 "region": "us-central1",
                 "project_ids": ["project-1"],
-                "platform_instance_map": {"gcs": {"env": "NOT_AN_ENV"}},
+                "platform_instance_map": {"gcs": {"env": "not-an-env"}},
             }
         )
 

@@ -2,9 +2,12 @@ import logging
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Set, cast
 
+from typing_extensions import deprecated
+
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.generic_emitter import Emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.errors import DataHubDeprecationWarning
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     DataFlowInfoClass,
@@ -20,6 +23,7 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     TagAssociationClass,
 )
+from datahub.utilities.deprecation import deprecation_message, log_deprecation_once
 from datahub.utilities.urns.data_flow_urn import DataFlowUrn
 
 logger = logging.getLogger(__name__)
@@ -95,7 +99,9 @@ class DataFlow:
                         # url=dag.filepath,
                     ),
                 )
-                for urn in (owners or [])
+                # Sorted so the aspect is identical across processes; set order
+                # depends on the per-process string hash seed.
+                for urn in sorted(owners)
             ],
             lastModified=AuditStampClass(
                 time=0, actor=builder.make_user_urn(self.orchestrator)
@@ -122,7 +128,15 @@ class DataFlow:
             )
         return env
 
+    @deprecated(
+        (
+            "DataFlow.generate_mce is deprecated and will be removed no earlier than June 2027. "
+            "Use DataFlow.generate_mcp instead."
+        ),
+        category=DataHubDeprecationWarning,
+    )
     def generate_mce(self) -> MetadataChangeEventClass:
+        log_deprecation_once(deprecation_message(DataFlow.generate_mce))
         env = self._get_env()
         flow_mce = MetadataChangeEventClass(
             proposedSnapshot=DataFlowSnapshotClass(

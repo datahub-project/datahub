@@ -49,6 +49,10 @@ def load_schemas(schemas_path: str) -> Dict[str, dict]:
         "platform/event/v1/EntityChangeEvent.avsc",
         "platform/event/v1/RelationshipChangeEvent.avsc",
         "metadata/query/filter/Filter.avsc",  # temporarily added to test reserved keywords support
+        # No field references FabricType since env / origin became the FabricTypeName typeref, so
+        # the build adds it standalone (gradle/schema/standalone-enum-avro-schemas.gradle) to keep
+        # FabricTypeClass.
+        "common/FabricType.avsc",
     }
 
     # Find all the aspect schemas / other important schemas.
@@ -360,6 +364,60 @@ EntityTypeName = Literal[
     )
 
     schema_class_file.write_text("\n".join(schema_classes_lines))
+
+
+_MCE_CLASS_DEPRECATION_MESSAGE = (
+    "MetadataChangeEventClass is deprecated and will be removed no earlier than June 2027. "
+    "Use MetadataChangeProposalWrapper instead."
+)
+
+
+def deprecate_mce_class(outdir: Path) -> None:
+    schema_class_file = outdir / "schema_classes.py"
+    schema_classes_lines = schema_class_file.read_text().splitlines()
+    class_def_line = schema_classes_lines.index(
+        "class MetadataChangeEventClass(DictWrapper):"
+    )
+    super_init_line = schema_classes_lines.index(
+        "        super().__init__()", class_def_line
+    )
+
+    # category=None marks the class for type checkers only. A runtime @deprecated would wrap
+    # __new__, which avrogen's _construct, from_obj, copy and pickle call on every MCE read.
+    # The import is deferred because datahub.utilities.deprecation loads pydantic, and guarded
+    # because a custom models package may run with an acryl-datahub that predates it.
+    schema_classes_lines[super_init_line] += f"""
+        try:
+            from datahub.utilities.deprecation import called_from_datahub, warn_deprecated_once
+        except ImportError:
+            pass
+        else:
+            if not called_from_datahub():
+                warn_deprecated_once({_MCE_CLASS_DEPRECATION_MESSAGE!r})"""
+    schema_classes_lines[class_def_line] = (
+        f"@typing_extensions.deprecated({_MCE_CLASS_DEPRECATION_MESSAGE!r}, category=None)\n"
+        + schema_classes_lines[class_def_line]
+    )
+    schema_classes_lines[
+        schema_classes_lines.index("__SCHEMAS: Dict[str, RecordSchema] = {}")
+    ] += "\n\nimport typing_extensions\n"
+
+    schema_class_file.write_text("\n".join(schema_classes_lines))
+
+    # Type checkers carry the deprecation through an import alias, not an assignment alias.
+    mxe_init = outdir / "com/linkedin/pegasus2avro/mxe/__init__.py"
+    mxe_lines = mxe_init.read_text().splitlines()
+    mxe_lines[mxe_lines.index("MetadataChangeEvent = MetadataChangeEventClass")] = (
+        "from .....schema_classes import MetadataChangeEventClass as MetadataChangeEvent"
+    )
+    # An import under another name is not a re-export for strict type checkers without __all__.
+    names = [
+        line.split()[-1]
+        for line in mxe_lines
+        if line.startswith("from .....schema_classes import ")
+    ] + [line.split(" = ")[0] for line in mxe_lines if " = " in line]
+    mxe_lines.append(f"__all__ = {sorted(names)!r}")
+    mxe_init.write_text("\n".join(mxe_lines) + "\n")
 
 
 def write_urn_classes(key_aspects: List[dict], urn_dir: Path) -> None:
@@ -860,6 +918,7 @@ def generate(
         list(aspects.values()),
         Path(outdir) / "schema_classes.py",
     )
+    deprecate_mce_class(Path(outdir))
 
     if enable_custom_loader:
         # Move schema_classes.py -> _internal_schema_classes.py

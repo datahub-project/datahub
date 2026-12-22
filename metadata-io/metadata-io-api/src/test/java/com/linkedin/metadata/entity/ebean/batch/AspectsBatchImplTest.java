@@ -13,6 +13,8 @@ import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
@@ -62,6 +64,7 @@ import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -171,6 +174,25 @@ public class AspectsBatchImplTest {
     assertEquals(
         ((OperationContext) seen.get()).getPrimaryStorageContext().getReadPreference(),
         ReadPreference.PRIMARY);
+  }
+
+  @Test
+  public void testBuildingKeepsFailsOnRejection() {
+    // Both builds keep the caller's choice; buildSkippingRejected goes through build.
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .build(TestOperationContexts.systemContextNoSearchAuthorization())
+            .failsOnRejection());
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .buildWithoutValidation()
+            .failsOnRejection());
   }
 
   @Test
@@ -851,7 +873,7 @@ public class AspectsBatchImplTest {
     MetadataChangeProposal valid = datasetStatus("valid");
     MetadataChangeProposal malformedUrn =
         datasetStatus("malformed")
-            .setEntityUrn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,INVALID)"));
+            .setEntityUrn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,invalid)"));
     MetadataChangeProposal unknownAspect = datasetStatus("unknown").setAspectName("INVALID");
 
     AspectsBatchImpl batch =
@@ -868,6 +890,46 @@ public class AspectsBatchImplTest {
     assertEquals(
         batch.getRejectedProposals().stream().map(Pair::getFirst).toList(),
         List.of(malformedUrn, unknownAspect));
+  }
+
+  @Test
+  public void mcpsRecordsTheProposalsItSkips() {
+    MetadataChangeProposal valid = datasetStatus("valid");
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(valid, malformedUrn),
+                AuditStampUtils.createDefaultAuditStamp(),
+                retrieverContext)
+            .build(null);
+
+    assertEquals(batch.getItems().size(), 1);
+    assertEquals(
+        batch.getRejectedProposals().stream().map(Pair::getFirst).toList(), List.of(malformedUrn));
+  }
+
+  @Test
+  public void mcpsStaysLenientUntilACallerAsksToFail() {
+    // Upgrade and bootstrap steps build batches this way and rely on invalid proposals (e.g.
+    // legacy rows) being skipped; only API-facing callers opt into throwIfAllRejected.
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(malformedUrn), AuditStampUtils.createDefaultAuditStamp(), retrieverContext)
+            .build(null);
+
+    assertTrue(batch.getItems().isEmpty());
+    assertThrows(IllegalArgumentException.class, batch::throwIfAllRejected);
   }
 
   @Test
@@ -895,6 +957,37 @@ public class AspectsBatchImplTest {
     assertEquals(batch.getRejectedProposals().size(), 1);
     assertSame(batch.getRejectedProposals().get(0).getFirst(), rejected);
     assertTrue(batch.getRejectedProposals().get(0).getSecond() instanceof ValidationException);
+  }
+
+  @Test
+  public void rejectedProposalsJsonNamesEveryOneAndDescriptionIsCapped() throws Exception {
+    List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      rejected.add(
+          Pair.of(datasetStatus("rejected" + i), new IllegalArgumentException("bad " + i + "; x")));
+    }
+    rejected.add(Pair.of(datasetStatus("long"), new IllegalArgumentException("x".repeat(10_000))));
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .retrieverContext(retrieverContext)
+            .rejectedProposals(rejected)
+            .buildWithoutValidation();
+
+    JsonNode json = new ObjectMapper().readTree(batch.rejectedProposalsJson());
+    assertEquals(json.size(), 13);
+    for (int i = 0; i < 12; i++) {
+      assertEquals(
+          json.get(i).get("urn").asText(), datasetStatus("rejected" + i).getEntityUrn().toString());
+      assertEquals(json.get(i).get("aspectName").asText(), "status");
+      assertEquals(json.get(i).get("reason").asText(), "bad " + i + "; x");
+    }
+    assertTrue(json.get(12).get("reason").asText().length() < 1_000);
+
+    // An error message names only the first ten.
+    String described = batch.describeRejectedProposals();
+    assertTrue(described.contains("rejected9,PROD) status: bad 9"));
+    assertFalse(described.contains("rejected10,"));
+    assertTrue(described.endsWith("; and 3 more"));
   }
 
   @Test(expectedExceptions = ValidationException.class)

@@ -52,7 +52,7 @@ public class AggregateAcrossEntitiesResolver
         bindArgument(environment.getArgument("input"), AggregateAcrossEntitiesInput.class);
 
     final List<String> entityNames =
-        getSearchEntityNames(context.getOperationContext(), input.getTypes());
+        getSearchEntityNames(context.getOperationContext(), input.getTypes(), null);
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery = ResolverUtils.escapeForwardSlash(input.getQuery());
@@ -113,7 +113,8 @@ public class AggregateAcrossEntitiesResolver
                         .withSearchSurface(SearchTemplateSurfaces.AGGREGATE_ENTITIES)
                         .withSearchFlags(flags -> searchFlags)
                         .withCallerFiltered(callerFiltered)
-                        .withAnchorFilter(defaults.anchorFilter()),
+                        .withAnchorFilter(defaults.anchorFilter())
+                        .withViewSearchTemplate(SearchUtils.viewSearchTemplate(maybeResolvedView)),
                     finalEntities,
                     sanitizedQuery,
                     effectiveFilter,

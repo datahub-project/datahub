@@ -65,6 +65,9 @@ class FakeGms:
     settings_denied_tokens: set[str] = dataclasses.field(default_factory=set)
     """Callers GMS refuses the settings to, with a 403."""
     settings_calls: int = 0
+    telemetry_client_id: Optional[str] = "gms-telemetry-id"
+    """GMS's telemetryClientId aspect; None when it has none."""
+    telemetry_client_id_reads: int = 0
 
     def server_info(self) -> GmsServerInfo:
         if self.down:
@@ -113,16 +116,30 @@ class FakeGms:
             }
         }
 
+    def get_aspect(self, token: Optional[str], urn: str, aspect_type: Any) -> Any:
+        self.telemetry_client_id_reads += 1
+        if self.down:
+            raise requests.ConnectionError("connection refused")
+        if self.auth_enabled is not False and token not in self.users:
+            raise rejected_token_error()
+        if urn != "urn:li:telemetry:clientId" or self.telemetry_client_id is None:
+            return None
+        return aspect_type(clientId=self.telemetry_client_id)
+
 
 class _FakeGraph:
     def __init__(self, gms: FakeGms, token: Optional[str]) -> None:
         self._gms = gms
         self._token = token
+        self.session = requests.Session()
 
     def execute_graphql(
         self, query: str, operation_name: Optional[str] = None, **_: Any
     ) -> Any:
         return self._gms.execute_graphql(self._token, operation_name)
+
+    def get_aspect(self, entity_urn: str, aspect_type: Any) -> Any:
+        return self._gms.get_aspect(self._token, entity_urn, aspect_type)
 
     def close(self) -> None:
         self._gms.open_clients -= 1

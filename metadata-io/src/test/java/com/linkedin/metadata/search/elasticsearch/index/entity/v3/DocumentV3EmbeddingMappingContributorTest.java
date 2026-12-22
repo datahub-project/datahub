@@ -103,6 +103,7 @@ public class DocumentV3EmbeddingMappingContributorTest {
     assertEquals(((Map<String, Object>) modelFields.get("modelVersion")).get("type"), "keyword");
     assertEquals(((Map<String, Object>) modelFields.get("totalChunks")).get("type"), "integer");
     assertEquals(((Map<String, Object>) modelFields.get("generatedAt")).get("type"), "date");
+    assertEquals(((Map<String, Object>) modelFields.get("textVersion")).get("type"), "keyword");
   }
 
   private static SemanticSearchConfiguration semanticConfig(String entity) {

@@ -19,6 +19,7 @@ import graphql.parser.InvalidSyntaxException;
 import io.datahubproject.metadata.exception.ActorAccessException;
 import io.datahubproject.openapi.exception.InvalidUrnException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
+import io.datahubproject.openapi.exception.UnprocessableEntityException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -128,6 +129,19 @@ public class GlobalControllerExceptionHandlerTest {
     assertEquals(
         response.getBody().get("error"),
         "Invalid URN: urn:li:dataset:(urn:li:dataPlatform:dbt,calm-pagoda-323403.jaffle_shop.orders,PROD");
+  }
+
+  @Test
+  public void testHandleUnprocessableEntityExceptionReturns422WithSanitizedBody() {
+    UnprocessableEntityException ex =
+        new UnprocessableEntityException(
+            "OpenLineage event could not be converted: java.net.URISyntaxException: bad urn");
+
+    ResponseEntity<Map<String, String>> response =
+        GlobalControllerExceptionHandler.handleUnprocessableEntityException(ex);
+
+    assertEquals(response.getStatusCode(), HttpStatus.UNPROCESSABLE_ENTITY);
+    assertFalse(response.getBody().get("error").contains("java.net"));
   }
 
   @Test

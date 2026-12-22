@@ -6,7 +6,7 @@ infrastructure configurations that DataHub can operate on.
 
 Requirements:
 
-- Using profiles requires docker compose >= 2.20.
+- Using profiles requires docker compose >= 2.24 (the `env_file` lists use optional entries, added in 2.24.0).
 - If using the debug/development profiles, you will need to have built the `debug` docker images locally. See the Development Profiles section for more details.
 
 ```bash

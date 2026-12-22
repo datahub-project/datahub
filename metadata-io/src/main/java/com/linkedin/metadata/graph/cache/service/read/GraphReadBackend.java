@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -41,6 +42,9 @@ public class GraphReadBackend {
       ThreadLocal.withInitial(() -> 0);
   private static final ThreadLocal<Map<String, Optional<String>>> SEED_LOOKUP_MEMO =
       ThreadLocal.withInitial(HashMap::new);
+
+  /** A seed lookup above this is logged at debug: index hits take well under a millisecond. */
+  private static final long SLOW_SEED_LOOKUP_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
 
   private final EntityGraphDistributedStore distributedStore;
   private final EntityGraphLocalViewCache localViews;
@@ -104,6 +108,37 @@ public class GraphReadBackend {
                 outcome,
                 "reason",
                 reason == null ? "none" : reason.name()));
+  }
+
+  /**
+   * Times each seed-to-snapshot lookup. A seed the index does not know falls back to scanning every
+   * cached snapshot of the graph, so a high or rising {@code outcome=absent} duration means reads
+   * are paying for full scans: usually a snapshot map too small for the number of distinct seeds
+   * being read.
+   */
+  private void recordSeedLookup(
+      @Nonnull String graphId, @Nonnull Set<String> seeds, boolean found, long elapsedNanos) {
+    if (systemOperationContext != null && systemOperationContext.getMetricUtils() != null) {
+      systemOperationContext
+          .getMetricUtils()
+          .ifPresent(
+              utils ->
+                  utils.recordTimer(
+                      "entity.graph.cache.seed_lookup",
+                      elapsedNanos,
+                      "graphId",
+                      graphId,
+                      "outcome",
+                      found ? "found" : "absent"));
+    }
+    if (elapsedNanos >= SLOW_SEED_LOOKUP_NANOS && log.isDebugEnabled()) {
+      log.debug(
+          "Slow entity graph seed lookup: graphId={} seeds={} found={} took {} ms",
+          graphId,
+          seeds.size(),
+          found,
+          TimeUnit.NANOSECONDS.toMillis(elapsedNanos));
+    }
   }
 
   public boolean coverageSatisfies(
@@ -389,24 +424,30 @@ public class GraphReadBackend {
 
   @Nonnull
   public Optional<String> findCacheKeyForSeeds(
-      @Nonnull String graphId, @Nonnull GraphSnapshotSource source, @Nonnull Set<String> seeds) {
+      @Nonnull String graphId,
+      @Nonnull GraphSnapshotSource source,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
     boolean ownsMemo = SEED_LOOKUP_MEMO_DEPTH.get() == 0;
     if (ownsMemo) {
       SEED_LOOKUP_MEMO.get().clear();
     }
     SEED_LOOKUP_MEMO_DEPTH.set(SEED_LOOKUP_MEMO_DEPTH.get() + 1);
     try {
-      String memoKey = seedLookupMemoKey(graphId, source, seeds);
+      String memoKey = seedLookupMemoKey(graphId, source, seeds, direction);
       Map<String, Optional<String>> memo = SEED_LOOKUP_MEMO.get();
       if (memo.containsKey(memoKey)) {
         return memo.get(memoKey);
       }
+      final long startNanos = System.nanoTime();
       Optional<String> resolved =
           distributedStore.findCacheKeyForSeeds(
               graphId,
               source,
               seeds,
+              direction,
               snapshot -> localViews.get(snapshot.getCacheKey(), snapshot.getGeneration()));
+      recordSeedLookup(graphId, seeds, resolved.isPresent(), System.nanoTime() - startNanos);
       memo.put(memoKey, resolved);
       return resolved;
     } finally {
@@ -420,10 +461,15 @@ public class GraphReadBackend {
 
   @Nonnull
   private static String seedLookupMemoKey(
-      @Nonnull String graphId, @Nonnull GraphSnapshotSource source, @Nonnull Set<String> seeds) {
+      @Nonnull String graphId,
+      @Nonnull GraphSnapshotSource source,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
     return graphId
         + '\u001f'
         + source.name()
+        + '\u001f'
+        + direction.name()
         + '\u001f'
         + String.join("\u001f", new TreeSet<>(seeds));
   }
@@ -503,6 +549,12 @@ public class GraphReadBackend {
             definition, component.coverage(), TraversalDirection.FORWARD)) {
       return null;
     }
+    // A seed missing from a fresh snapshot is either written after the build or a root with no
+    // children. A live build cannot add an edgeless root either, so report ABSENT and let the
+    // caller read aspects instead of serving an empty chain or rebuilding the whole graph.
+    if (!component.view().containsVertex(seed)) {
+      return AncestorWalkResult.miss(ReadMissReason.ABSENT);
+    }
     return AncestorWalkResult.fromAncestors(
         component
             .view()
@@ -517,7 +569,9 @@ public class GraphReadBackend {
       int maxDepth) {
     GraphComponentContext component =
         buildFullComponentAndWarm(definition, source, TraversalDirection.FORWARD);
-    if (component == null) {
+    // Even a fresh build omits childless roots and writes not yet refreshed in the index; report
+    // ABSENT so the caller reads aspects instead of trusting an empty chain.
+    if (component == null || !component.view().containsVertex(seed)) {
       return AncestorWalkResult.miss(ReadMissReason.ABSENT);
     }
     return AncestorWalkResult.fromAncestors(

@@ -190,6 +190,12 @@ module.exports = {
               id: "docs/features/feature-guides/search-access-controls",
               className: "saasOnly",
             },
+            {
+              label: "Search Configuration",
+              type: "doc",
+              id: "docs/features/feature-guides/search-configuration",
+              className: "saasOnly",
+            },
           ],
         },
         {
@@ -364,6 +370,22 @@ module.exports = {
               type: "doc",
               id: "docs/features/feature-guides/scoped-mcp-servers",
               className: "saasOnly",
+            },
+            {
+              label: "Open Standards",
+              type: "category",
+              collapsed: true,
+              link: { type: "doc", id: "docs/standards/overview" },
+              items: [
+                "docs/standards/apache-ossie",
+                "docs/standards/okf",
+                "docs/standards/agent-skills",
+                "docs/standards/rdf",
+                "docs/standards/odcs",
+                "docs/standards/okf-vs-apache-ossie",
+                "docs/standards/agent-skills-vs-agents-md-vs-mcp",
+                "docs/standards/apache-ossie-vs-metricflow-lookml-cube",
+              ],
             },
             {
               label: "Ontology",
@@ -636,6 +658,45 @@ module.exports = {
               label: "SMTP Email Notifications",
               type: "doc",
               id: "docs/managed-datahub/smtp-email",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Slack",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-setup",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
+              className: "saasOnly",
+            },
+          ],
+        },
+        {
+          label: "Teams",
+          type: "category",
+          className: "saasOnly",
+          items: [
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-app",
+              className: "saasOnly",
+            },
+            {
+              type: "doc",
+              id: "docs/managed-datahub/teams/saas-teams-setup",
               className: "saasOnly",
             },
           ],
@@ -986,6 +1047,11 @@ module.exports = {
           id: "docs/managed-datahub/remote-executor/bundling-additional-connectors",
           className: "saasOnly",
         },
+        {
+          type: "doc",
+          id: "docs/managed-datahub/remote-executor/private-package-index",
+          className: "saasOnly",
+        },
       ],
     },
     {
@@ -999,39 +1065,6 @@ module.exports = {
           "GraphQL API": [
             "docs/managed-datahub/datahub-api/graphql-api/getting-started",
           ],
-        },
-      ],
-    },
-    {
-      Slack: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-setup",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/slack/saas-slack-troubleshoot",
-          className: "saasOnly",
-        },
-      ],
-    },
-    {
-      Teams: [
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-app",
-          className: "saasOnly",
-        },
-        {
-          type: "doc",
-          id: "docs/managed-datahub/teams/saas-teams-setup",
-          className: "saasOnly",
         },
       ],
     },
@@ -1060,6 +1093,7 @@ module.exports = {
     },
     {
       "DataHub Cloud Release History": [
+        "docs/managed-datahub/release-notes/v_2_5_0",
         "docs/managed-datahub/release-notes/v_2_4_0",
         "docs/managed-datahub/release-notes/v_2_3_0",
         "docs/managed-datahub/release-notes/v_2_2_0",
@@ -1590,6 +1624,12 @@ module.exports = {
       Guides: [
         "docs/api/tutorials/datasets",
         "docs/api/tutorials/documents",
+        {
+          type: "doc",
+          id: "docs/api/tutorials/ai-chat",
+          label: "Ask DataHub Chat API",
+          className: "saasOnly",
+        },
         "docs/api/tutorials/deprecation",
         "docs/api/tutorials/descriptions",
         "docs/api/tutorials/custom-properties",
@@ -1851,7 +1891,11 @@ module.exports = {
       ],
     },
     {
-      "Release History": ["releases", "docs/how/breaking-changes"],
+      "Release History": [
+        // generateDocsDir.ts does not emit releases.md when DOCS_SKIP_RELEASES is set.
+        ...(process.env.DOCS_SKIP_RELEASES === "true" ? [] : ["releases"]),
+        "docs/how/breaking-changes",
+      ],
     },
     {
       type: "doc",

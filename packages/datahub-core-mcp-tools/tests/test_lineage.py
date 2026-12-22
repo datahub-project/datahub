@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ToolError, ValidationError
 from fastmcp.tools import Tool
 
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
@@ -23,6 +23,7 @@ from datahub_core_mcp_tools.tools.lineage import (
     _extract_lineage_via_from_paths,
     get_lineage,
 )
+from datahub_core_mcp_tools.view_preference import CustomView
 
 DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.orders,PROD)"
 SCHEMA_FIELD_URN = f"urn:li:schemaField:({DATASET_URN},customer_id)"
@@ -305,6 +306,14 @@ def test_offset_is_sent_as_backend_start() -> None:
 
     assert backend.sent[0]["start"] == 30
     assert backend.sent[0]["count"] == 30
+
+
+def test_lineage_is_searched_within_the_callers_view() -> None:
+    backend = FakeBackend(lineage_page(returned=1, total=1))
+
+    _run(backend, CustomView("urn:li:dataHubView:prod-only"), urn=DATASET_URN)
+
+    assert backend.sent[0]["viewUrn"] == "urn:li:dataHubView:prod-only"
 
 
 def test_has_more_is_measured_against_total_not_page() -> None:
@@ -590,3 +599,14 @@ def test_graphql_backend_sends_get_entity_lineage() -> None:
     assert sent["direction"] == "DOWNSTREAM"
     assert sent["searchFlags"] == DEFAULT_FLAGS
     assert result["downstreams"]["returned"] == 2
+
+
+@pytest.mark.parametrize("invalid", [{"offset": -1}, {"max_results": 0}])
+async def test_out_of_range_paging_is_rejected(invalid: dict) -> None:
+    with pytest.raises(ValidationError):
+        await Tool.from_function(get_lineage).run(
+            {
+                "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,db.events,PROD)",
+                **invalid,
+            }
+        )

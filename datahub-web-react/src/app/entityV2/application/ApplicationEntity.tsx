@@ -125,9 +125,6 @@ export class ApplicationEntity implements Entity<Application> {
         },
         {
             component: SidebarDomainSection,
-            properties: {
-                updateOnly: true,
-            },
         },
         {
             component: SidebarTagsSection,
