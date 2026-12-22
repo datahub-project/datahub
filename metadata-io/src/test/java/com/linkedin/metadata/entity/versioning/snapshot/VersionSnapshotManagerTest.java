@@ -1575,6 +1575,24 @@ public class VersionSnapshotManagerTest {
     }
   }
 
+  @Test
+  public void testResolveLatestOfAHardDeletedAppendOnlyMemberIsNotFound() {
+    final Urn appendOnlySet = UrnUtils.getUrn("urn:li:versionSet:(appendOnly,dataset)");
+    final Urn member = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.v1,PROD)");
+    final Urn deleted = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.v2,PROD)");
+    appendOnlyMember(appendOnlySet, member, "v1");
+    appendOnlySetWithLatest(appendOnlySet, deleted);
+
+    assertNull(manager.resolveVersion(userContext, member, "latest").entityUrn());
+  }
+
+  @Test
+  public void testResolveLatestOfAHardDeletedSnapshotIsNotFound() {
+    headInSet(snapshotUrn("2"), 2L, SERVER);
+
+    assertNull(manager.resolveVersion(userContext, HEAD, "latest").entityUrn());
+  }
+
   private void appendOnlySetWithLatest(Urn versionSet, Urn latest) {
     stored.put(
         versionSet,

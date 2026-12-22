@@ -423,7 +423,8 @@ final class VersionResolver {
 
   /**
    * Read 3: versionProperties and status of the latest members and labelled candidates, then each
-   * item's answer from them. A soft-deleted candidate is not found; HEAD is not used in its place.
+   * item's answer from them. A soft- or hard-deleted candidate is not found; HEAD is not used in
+   * its place.
    */
   private static void compareVersions(
       @Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
@@ -448,22 +449,24 @@ final class VersionResolver {
         resolve.markRemoved(resolve.toCompare);
       }
       final Aspect vpAspect = aspects.get(VERSION_PROPERTIES_ASPECT_NAME);
-      final VersionProperties compared =
-          vpAspect == null ? null : new VersionProperties(vpAspect.data());
-      if (resolve.inSnapshotSet) {
-        settleInSnapshotSet(resolve, compared);
+      if (vpAspect == null) {
+        // Hard-deleted (or never written): not found, and HEAD is not used in its place.
+        final String label = resolve.requested == Requested.LABEL ? resolve.item.version() : null;
+        resolve.settle(label, null);
+      } else if (resolve.inSnapshotSet) {
+        settleInSnapshotSet(resolve, new VersionProperties(vpAspect.data()));
       } else {
         // Latest of an append-only set is whatever the set names, snapshot or not.
-        resolve.settle(
-            compared == null ? null : compared.getVersion().getVersionTag(), resolve.toCompare);
+        final VersionProperties compared = new VersionProperties(vpAspect.data());
+        resolve.settle(compared.getVersion().getVersionTag(), resolve.toCompare);
       }
     }
   }
 
   private static void settleInSnapshotSet(
-      @Nonnull Resolve resolve, @Nullable VersionProperties compared) {
+      @Nonnull Resolve resolve, @Nonnull VersionProperties compared) {
     final Urn liveUrn = resolve.liveUrn();
-    final boolean isSnapshot = compared != null && VersioningSideEffectSupport.isSnapshot(compared);
+    final boolean isSnapshot = VersioningSideEffectSupport.isSnapshot(compared);
     if (resolve.requested == Requested.LATEST) {
       // Only a snapshot counts as latest: a regular version written into the set is not one.
       if (isSnapshot) {
