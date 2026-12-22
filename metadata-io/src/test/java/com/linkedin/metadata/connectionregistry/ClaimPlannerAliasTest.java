@@ -130,10 +130,18 @@ public class ClaimPlannerAliasTest {
   @Test
   public void testAnAliasCannotTakeAWithdrawnClaimARecipeStillPresents() {
     DataPlatformConnectionInfo presented =
-        claim(null, DataPlatformConnectionClaimOrigin.CONNECTOR, participant("p", null, "PROD"))
+        claim(
+                null,
+                DataPlatformConnectionClaimOrigin.CONNECTOR,
+                participant("reporting-recipe", null, "PROD"))
             .setState(DataPlatformConnectionClaimState.WITHDRAWN);
 
-    assertEquals(plan(TARGET, target(), presented).transition(), ClaimTransition.REJECTED);
+    ClaimPlan refused = plan(TARGET, target(), presented);
+
+    assertEquals(refused.transition(), ClaimTransition.REJECTED);
+    // The operator has to know which recipe to change or release.
+    String reason = notice(refused, ClaimNotice.Kind.REJECTED);
+    assertTrue(reason.contains("reporting-recipe"), reason);
   }
 
   @Test

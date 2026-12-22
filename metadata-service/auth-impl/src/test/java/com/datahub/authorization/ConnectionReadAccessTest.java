@@ -18,7 +18,6 @@ public class ConnectionReadAccessTest {
         .urn(urn)
         .platform("postgres")
         .instance("pg_core")
-        .claimedBy(List.of())
         .aliasOf(aliasOf)
         .build();
   }
