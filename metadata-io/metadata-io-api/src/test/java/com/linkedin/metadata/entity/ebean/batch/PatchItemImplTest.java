@@ -1115,7 +1115,12 @@ public class PatchItemImplTest {
       GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
       op.setOp("add");
       op.setPath("/properties/" + RETENTION + "/" + AUTOMATION);
-      op.setValue(Map.of("values", List.of(Map.of("string", "90 days"))));
+      op.setValue(
+          Map.of(
+              "values",
+              List.of(Map.of("string", "90 days")),
+              "attribution",
+              Map.of("source", AUTOMATION.toString(), "actor", "urn:li:corpuser:bot", "time", 7)));
       GenericJsonPatch patch =
           GenericJsonPatch.builder()
               .patch(List.of(op))
@@ -1127,6 +1132,29 @@ public class PatchItemImplTest {
 
       assertEquals(entry.getValues().get(0).getString(), "30 days", keys.toString());
       assertEquals(entry.getAllAttributedValues().size(), 2, keys.toString());
+    }
+  }
+
+  @Test
+  public void testAttributionWithoutActorOrTimeIsRejected() {
+    for (Map<String, Object> attribution :
+        List.<Map<String, Object>>of(
+            Map.of("source", AUTOMATION.toString(), "time", 7),
+            Map.of("source", AUTOMATION.toString(), "actor", "urn:li:corpuser:bot"),
+            Map.of("actor", "urn:li:corpuser:bot"))) {
+      GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+      op.setOp("add");
+      op.setPath("/properties/" + RETENTION);
+      op.setValue(
+          Map.of("values", List.of(Map.of("string", "90 days")), "attribution", attribution));
+      GenericJsonPatch patch = GenericJsonPatch.builder().patch(List.of(op)).build();
+
+      ValidationException e =
+          expectThrows(
+              ValidationException.class,
+              () -> applyStructuredPropertiesPatch(storedRetention(), patch));
+
+      assertTrue(e.getMessage().contains("attribution"), e.getMessage());
     }
   }
 

@@ -1,11 +1,7 @@
 package com.linkedin.metadata.aspect.patch;
 
-import static com.linkedin.metadata.models.StructuredPropertyUtils.UNSET_ATTRIBUTION_ACTOR;
-import static com.linkedin.metadata.models.StructuredPropertyUtils.UNSET_ATTRIBUTION_TIME;
-
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch.PatchOp;
 import jakarta.json.Json;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +21,10 @@ import javax.annotation.Nullable;
  */
 final class StructuredPropertiesPatchTranslator {
 
-  /** {@code /properties/<urn>}, {@code /properties/<urn>/} or {@code /properties/<urn>/<source>} */
+  /**
+   * {@code /properties/<urn>}, {@code /properties/<urn>/} or {@code /properties/<urn>/<source>}.
+   * The source only matters for a remove: an add has it in its attribution.
+   */
   private static final Pattern CLIENT_PATH =
       Pattern.compile("(?<property>/properties/[^/]+)(/(?<source>urn:[^/]+)?)?");
 
@@ -60,59 +59,39 @@ final class StructuredPropertiesPatchTranslator {
       return op;
     }
     String property = path.group("property");
-    String source = path.group("source");
-    if (!"add".equals(op.getOp()) || !(op.getValue() instanceof Map<?, ?> assignment)) {
-      if (source == null) {
-        replaced.add(property);
-      }
-      return op(op, source == null ? property : sourcePath(property, source), op.getValue());
-    }
-
-    Map<Object, Object> attribution = attribution(assignment, source);
-    if (attribution == null) {
+    boolean add = "add".equals(op.getOp());
+    String source = add ? attributionSource(op.getValue()) : path.group("source");
+    if (source == null) {
       replaced.add(property);
-      return op(op, property, assignment);
+      return op(op, property, op.getValue());
     }
-    if (replaced.contains(property)) {
+    if (add && replaced.contains(property)) {
       // Its allAttributedValues are gone, so there is no list to add this source to.
-      Map<Object, Object> attributed = new HashMap<>(assignment);
-      attributed.put("attribution", attribution);
-      return op(op, property, attributed);
+      return op(op, property, op.getValue());
     }
     return op(
         op,
-        sourcePath(property, Json.encodePointer(attribution.get("source").toString())),
-        items(assignment, attribution));
+        property + "/allAttributedValues/" + source,
+        add ? attributedValues((Map<?, ?>) op.getValue()) : op.getValue());
   }
 
-  /** The attribution of an add, or null when it has no source. */
+  /** The source of the attribution in {@code value}, encoded for a path. */
   @Nullable
-  private static Map<Object, Object> attribution(
-      Map<?, ?> assignment, @Nullable String encodedSource) {
-    Map<Object, Object> attribution = new HashMap<>();
-    attribution.put("actor", UNSET_ATTRIBUTION_ACTOR);
-    attribution.put("time", UNSET_ATTRIBUTION_TIME);
-    if (assignment.get("attribution") instanceof Map<?, ?> sent) {
-      attribution.putAll(sent);
-    }
-    if (encodedSource != null) {
-      attribution.put("source", Json.decodePointer(encodedSource));
-    }
-    return attribution.get("source") != null ? attribution : null;
+  private static String attributionSource(@Nullable Object value) {
+    return value instanceof Map<?, ?> assignment
+            && assignment.get("attribution") instanceof Map<?, ?> attribution
+            && attribution.get("source") instanceof String source
+        ? Json.encodePointer(source)
+        : null;
   }
 
-  private static List<Map<String, Object>> items(
-      Map<?, ?> assignment, Map<Object, Object> attribution) {
+  private static List<Map<String, Object>> attributedValues(Map<?, ?> assignment) {
     Stream<?> values =
         assignment.get("values") instanceof List<?> sent ? sent.stream() : Stream.empty();
     return values
         .distinct()
-        .map(value -> Map.of("value", value, "attribution", attribution))
+        .map(value -> Map.of("value", value, "attribution", assignment.get("attribution")))
         .collect(Collectors.toList());
-  }
-
-  private static String sourcePath(String property, String encodedSource) {
-    return property + "/allAttributedValues/" + encodedSource;
   }
 
   private static PatchOp op(PatchOp original, String path, @Nullable Object value) {

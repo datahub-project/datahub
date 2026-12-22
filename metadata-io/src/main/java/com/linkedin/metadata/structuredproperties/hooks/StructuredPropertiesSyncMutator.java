@@ -5,7 +5,6 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASP
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
 
 import com.datahub.context.OperationFingerprint;
-import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
@@ -128,7 +127,6 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
       @Nonnull ChangeMCP item, @Nonnull Map<Urn, StructuredPropertyDefinition> definitions) {
     StructuredProperties proposed = item.getAspect(StructuredProperties.class);
     DataMap before = copy(proposed.data());
-    setAttributionDefaults(proposed, item.getAuditStamp());
     Map<Urn, StructuredPropertyValueAssignment> previousEntries =
         entries(item.getPreviousAspect(StructuredProperties.class));
     Map<Urn, StructuredPropertyValueAssignment> proposedEntries = entries(proposed);
@@ -155,20 +153,6 @@ public class StructuredPropertiesSyncMutator extends MutationHook {
     }
     proposed.setProperties(new StructuredPropertyValueAssignmentArray(synced));
     return !before.equals(proposed.data());
-  }
-
-  private static void setAttributionDefaults(
-      @Nonnull StructuredProperties proposed, @Nonnull AuditStamp writer) {
-    for (StructuredPropertyValueAssignment entry : proposed.getProperties()) {
-      StructuredPropertyUtils.setAttributionDefaults(entry.getAttribution(), writer);
-      if (entry.hasAllAttributedValues()) {
-        entry
-            .getAllAttributedValues()
-            .forEach(
-                value ->
-                    StructuredPropertyUtils.setAttributionDefaults(value.getAttribution(), writer));
-      }
-    }
   }
 
   @Nullable

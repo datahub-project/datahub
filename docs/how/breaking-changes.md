@@ -306,6 +306,8 @@ For example, "Retention" holds one value. A person sets it to "30 days". An auto
 - Search on who set a structured property, and when (`structuredPropertyAttributionSources`, `structuredPropertyAttributionActors`, `structuredPropertyAttributionDates`), now reads each value in `allAttributedValues`, including values that are stored but not shown, instead of the deprecated `attribution`. A property stored before this release is found this way only after its next write.
 - Entity change events for structured properties fire also when only a stored value that is not shown changes, and carry a new `allAttributedValues` parameter. See [Entity Change Event](../actions/events/entity-change-event.md).
 - An immutable property now also rejects a value from a second source once it is set.
+- `attribution_source` on a set from an SDK released before this one is ignored: the write counts as one without a source, so it replaces the value that is shown. Before, GMS did not record that source either, and rejected the patch if the property already had a value. Upgrade the SDK to keep the source.
+- A patch whose attribution has no actor or no time is rejected.
 
 - A patch builder given writes with an attribution source along with other structured property operations sends them as separate requests. In Java, use `buildAll()`; `build()` throws `IllegalStateException` on such a builder.
 

@@ -10,7 +10,6 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_VERSIO
 
 import com.datahub.context.OperationFingerprint;
 import com.google.common.collect.ImmutableSet;
-import com.linkedin.common.AuditStamp;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
@@ -714,28 +713,6 @@ public class StructuredPropertyUtils {
   }
 
   private static final String PROPAGATED_KEY = "propagated";
-
-  /**
-   * Stand in for an actor and a time the client did not send, since the schema requires both and is
-   * checked before the mutator that knows the writer. See {@link #setAttributionDefaults}.
-   */
-  public static final String UNSET_ATTRIBUTION_ACTOR = "urn:li:corpuser:__unset";
-
-  public static final long UNSET_ATTRIBUTION_TIME = -1L;
-
-  /** Credits {@code writer} with an attribution whose client did not send an actor or a time. */
-  public static void setAttributionDefaults(
-      @Nullable MetadataAttribution attribution, @Nonnull AuditStamp writer) {
-    if (attribution == null) {
-      return;
-    }
-    if (UNSET_ATTRIBUTION_ACTOR.equals(attribution.getActor().toString())) {
-      attribution.setActor(writer.getActor());
-    }
-    if (attribution.getTime() == UNSET_ATTRIBUTION_TIME) {
-      attribution.setTime(writer.getTime());
-    }
-  }
 
   /**
    * Every value each attribution source assigned to the property of {@code entry}, one item per
