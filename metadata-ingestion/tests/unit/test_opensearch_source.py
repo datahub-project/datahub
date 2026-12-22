@@ -16,10 +16,11 @@ def test_opensearch_source_is_registered() -> None:
 
 
 def test_opensearch_platform_metadata() -> None:
-    assert OpenSearchSource.get_platform_id() == "opensearch"
-    assert OpenSearchSource.get_platform_name() == "OpenSearch"
+    # get_platform_id / get_platform_name are added by @platform_name at runtime.
+    assert OpenSearchSource.get_platform_id() == "opensearch"  # type: ignore[attr-defined]
+    assert OpenSearchSource.get_platform_name() == "OpenSearch"  # type: ignore[attr-defined]
     # The parent keeps its own platform.
-    assert ElasticsearchSource.get_platform_id() == "elasticsearch"
+    assert ElasticsearchSource.get_platform_id() == "elasticsearch"  # type: ignore[attr-defined]
 
 
 @patch("datahub.ingestion.source.elastic_search.OpenSearch")
