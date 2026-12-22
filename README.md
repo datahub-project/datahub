@@ -30,12 +30,18 @@
 
 **The open-source context platform for AI agents and data teams.**
 
-Your agent can read your repo. It can't see the dashboard reading that column, the definition finance agreed on, or the job that broke upstream last night. DataHub is the data catalog and metadata platform that holds that context across 150+ integrations, and serves it to any agent over [MCP](https://modelcontextprotocol.io/).
+Your agent can read your repo. It can't see the dashboard reading that column, the definition finance agreed on, or the job that broke upstream last night. DataHub is the data catalog and metadata platform that gathers that context from 150+ integrations and serves it to any agent over [MCP](https://docs.datahub.com/docs/features/feature-guides/mcp).
+
+Teams use the same trusted context to find, understand and govern their data.
 
 <p align="center">
   <a href="https://tours.datahub.com/?utm_source=github&utm_medium=readme&utm_campaign=github_readme&utm_content=tours-hero">
     <img width="90%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/demos/datahub-product-tour.webp" alt="DataHub Product Tour" />
   </a>
+</p>
+
+<p align="center">
+  Trusted in production by teams at Netflix, Visa, Etsy, Slack, Apple, Miro, and <a href="https://datahub.com/resources/customer-stories/?utm_source=github&utm_medium=readme&utm_campaign=github_readme&utm_content=intro-adopters">3,000+ organizations worldwide →</a> · <a href="ADOPTERS.md">See all adopters</a>
 </p>
 
 ## Connect your agent
@@ -133,7 +139,7 @@ The quickstart runs without authentication, so keep it on your own machine. For 
 
 ## Trusted in production
 
-Born at LinkedIn, used by 3,000+ organizations including Netflix, Visa, Etsy, Slack, Apple and Miro. [Customer stories →](https://datahub.com/resources/customer-stories/?utm_source=github&utm_medium=readme&utm_campaign=github_readme&utm_content=trusted-customer-stories) · [All adopters](ADOPTERS.md)
+DataHub was born at LinkedIn and is now run in production by thousands of teams. Read [case studies and talks](docs/links.md), or [add your company to ADOPTERS.md](ADOPTERS.md).
 
 ## Ecosystem
 
