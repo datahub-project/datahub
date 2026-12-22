@@ -152,7 +152,10 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
                         entity -> {
                           GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
                           patchOp.setOp(PatchOperationType.REMOVE.getValue());
-                          patchOp.setPath(String.format("/properties/%s", propertyUrn.toString()));
+                          patchOp.setPath(
+                              String.format(
+                                  "/properties/%s",
+                                  GenericJsonPatch.escapePointerSegment(propertyUrn.toString())));
 
                           EntitySpec entitySpec =
                               retrieverContext
