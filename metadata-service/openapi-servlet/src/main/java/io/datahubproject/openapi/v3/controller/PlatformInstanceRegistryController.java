@@ -25,7 +25,6 @@ import io.datahubproject.openapi.platforminstance.RunReport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -239,30 +238,18 @@ public class PlatformInstanceRegistryController {
     if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
-    if (release == null || !isText(release.pipeline())) {
-      return badRequest("A release needs a pipeline name, within the size limits.");
-    }
-    List<Urn> connections = null;
-    if (release.connections() != null) {
-      if (release.connections().size() > MAX_CLAIMS) {
-        return badRequest("A release names at most " + MAX_CLAIMS + " connections.");
-      }
-      connections = new ArrayList<>();
-      for (String connection : release.connections()) {
-        Urn urn = connectionUrn(new ConnectionRef(connection));
-        if (urn == null) {
-          return badRequest("Each connection must be a dataPlatformConnection URN.");
-        }
-        connections.add(urn);
-      }
-    }
-    return ResponseEntity.ok(
-        claimService.releasePipeline(
-            caller,
-            ClaimAuthorizer.POLICIES,
-            release.pipeline(),
-            connections,
-            Boolean.TRUE.equals(release.dryRun())));
+    return answer(
+        () ->
+            claimService.releasePipeline(
+                caller,
+                ClaimAuthorizer.POLICIES,
+                release.pipeline(),
+                release.connections() == null
+                    ? null
+                    : release.connections().stream()
+                        .map(PlatformInstanceRegistryController::namedConnection)
+                        .toList(),
+                Boolean.TRUE.equals(release.dryRun())));
   }
 
   /** The body of a 400, so a client can show what was wrong with its request. */
@@ -292,6 +279,16 @@ public class PlatformInstanceRegistryController {
     } catch (java.net.URISyntaxException e) {
       return null;
     }
+  }
+
+  /** One connection of a request that names several. */
+  @Nonnull
+  private static Urn namedConnection(@Nullable String connection) {
+    Urn urn = connectionUrn(new ConnectionRef(connection));
+    if (urn == null) {
+      throw new InvalidClaimRequest("Each connection must be a dataPlatformConnection URN.");
+    }
+    return urn;
   }
 
   private static ClaimIntent toIntent(@Nullable RunReport.ReportedClaim claim) {
