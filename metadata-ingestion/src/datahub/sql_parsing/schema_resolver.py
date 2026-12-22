@@ -29,7 +29,11 @@ from datahub.ingestion.source.bigquery_v2.bigquery_audit import BigqueryTableIde
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
-from datahub.metadata.schema_classes import SchemaFieldClass, SchemaMetadataClass
+from datahub.metadata.schema_classes import (
+    SchemaFieldClass,
+    SchemaMetadataClass,
+    StatusClass,
+)
 from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
@@ -256,12 +260,12 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         try:
             aliases.resolve_table(table)
         except Exception as e:
+            self.report.num_v2_errors += 1
             logger.warning(
                 f"SchemaResolver lookup v2 failed for {answer[0]} in shadow mode "
                 f"({type(e).__name__}): {e}. Keeping v1's answer.",
-                exc_info=True,
+                exc_info=self.report.num_v2_errors == 1,
             )
-            self.report.num_v2_errors += 1
         return answer
 
     def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
@@ -389,18 +393,40 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         # or _PARTITIONDATE where appropriate.
 
         if self.graph:
-            aspect = self.graph.get_aspect(urn, SchemaMetadataClass)
+            aspect, soft_deleted = self._fetch_schema_metadata(self.graph, urn)
             if aspect:
                 schema_info, original_paths = _schema_info_and_original_paths(
                     aspect.fields, urn
                 )
                 if schema_info:
                     self._save_to_cache(urn, schema_info, original_paths)
-                    self.register_urn(urn)
+                    # The casing search skips soft-deleted datasets, so v2 does too.
+                    if not soft_deleted:
+                        self.register_urn(urn)
                     return schema_info
 
         self._save_to_cache(urn, None)
         return None
+
+    def _fetch_schema_metadata(
+        self, graph: "DataHubGraph", urn: str
+    ) -> Tuple[Optional[SchemaMetadataClass], bool]:
+        """(schemaMetadata, soft-deleted) of `urn`. v1 does not need the status."""
+        if self._aliases is None:
+            return graph.get_aspect(urn, SchemaMetadataClass), False
+        aspects = graph.get_entities(
+            entity_name="dataset",
+            urns=[urn],
+            aspects=[SchemaMetadataClass.ASPECT_NAME, StatusClass.ASPECT_NAME],
+        ).get(urn, {})
+        schema_metadata, _ = aspects.get(SchemaMetadataClass.ASPECT_NAME, (None, None))
+        status, _ = aspects.get(StatusClass.ASPECT_NAME, (None, None))
+        return (
+            schema_metadata
+            if isinstance(schema_metadata, SchemaMetadataClass)
+            else None,
+            isinstance(status, StatusClass) and status.removed,
+        )
 
     def add_schema_metadata(
         self, urn: str, schema_metadata: SchemaMetadataClass
@@ -414,8 +440,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         self, urn: str, schema_metadata: Optional[SchemaMetadataClass]
     ) -> None:
         # Always stores a result (including None) to prevent repeated API calls
-        # for schemas not found in DataHub. Not a registration: this is v1's own
-        # lookup, and in shadow v2 must decide without what v1 fetched.
+        # for schemas not found in DataHub. Not a registration: v1's own lookup
+        # stays out of the casings v2 picks from.
         if schema_metadata is not None:
             self._save_to_cache(
                 urn, *_schema_info_and_original_paths(schema_metadata.fields, urn)
@@ -549,6 +575,9 @@ class _AliasLookup:
            a wrong real table cannot.
 
         (*) Not on platforms where another case is another table (BigQuery, DB2).
+
+        A casing GMS returns counts as much as one this run registered, so a search
+        hit can win over a registered casing.
         """
         store = self._store
         casings = self._table_casings.get(key)
@@ -596,12 +625,12 @@ class _AliasLookup:
                 )
             )
         except GMS_LOOKUP_ERRORS as e:
+            store.report.num_v2_search_failures += 1
             logger.warning(
                 f"Casing search failed for {key} ({type(e).__name__}): {e}. "
                 "Deciding on the casings registered in this run.",
-                exc_info=True,
+                exc_info=store.report.num_v2_search_failures == 1,
             )
-            store.report.num_v2_search_failures += 1
             self._add_casings(key, [], searched=True)
             return
 
