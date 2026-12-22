@@ -8,7 +8,9 @@ import { renderAccessButton } from '@app/entityV2/shared/tabs/Dataset/AccessMana
 import AccessManagerDescription from '@app/entityV2/shared/tabs/Dataset/AccessManagement/AccessManagerDescription';
 import { handleAccessRoles } from '@app/entityV2/shared/tabs/Dataset/AccessManagement/utils';
 
+import { useGetDataProductExternalRolesQuery } from '@graphql/dataProduct.generated';
 import { useGetExternalRolesQuery } from '@graphql/dataset.generated';
+import { EntityType } from '@types';
 
 const SCROLL_X = 'max-content';
 
@@ -43,12 +45,21 @@ const StyledTable = styled(Table)`
 export default function AccessManagement() {
     const { t } = useTranslation('entity.profile.access');
     const { t: tl } = useTranslation('common.labels');
-    const { urn: entityUrn } = useEntityData();
+    const { urn: entityUrn, entityType } = useEntityData();
 
-    const { data: externalRoles } = useGetExternalRolesQuery({
+    const isDataProduct = entityType === EntityType.DataProduct;
+
+    const { data: datasetExternalRoles } = useGetExternalRolesQuery({
         variables: { urn: entityUrn },
-        skip: !entityUrn,
+        skip: !entityUrn || isDataProduct,
     });
+
+    const { data: dataProductExternalRoles } = useGetDataProductExternalRolesQuery({
+        variables: { urn: entityUrn },
+        skip: !entityUrn || !isDataProduct,
+    });
+
+    const externalRoles = isDataProduct ? dataProductExternalRoles : datasetExternalRoles;
 
     const columns = [
         {

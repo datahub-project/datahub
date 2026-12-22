@@ -704,6 +704,7 @@ entities:
       - testResults
       - subTypes
       - assetSettings
+      - access
   - name: application
     category: core
     keyAspect: applicationKey

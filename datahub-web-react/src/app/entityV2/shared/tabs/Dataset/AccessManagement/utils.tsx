@@ -1,11 +1,8 @@
 export function handleAccessRoles(externalRoles) {
     const accessRoles = new Array<any>();
-    if (
-        externalRoles?.dataset?.access &&
-        externalRoles?.dataset?.access?.roles &&
-        externalRoles?.dataset?.access?.roles?.length > 0
-    ) {
-        externalRoles?.dataset?.access?.roles?.forEach((userRoles) => {
+    const access = externalRoles?.dataset?.access || externalRoles?.dataProduct?.access;
+    if (access && access.roles && access.roles.length > 0) {
+        access.roles.forEach((userRoles) => {
             const role = {
                 name: userRoles?.role?.properties?.name || ' ',
                 description: userRoles?.role?.properties?.description || ' ',

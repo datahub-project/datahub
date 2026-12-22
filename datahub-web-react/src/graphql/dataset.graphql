@@ -501,22 +501,6 @@ query getExternalRoles($urn: String!) {
     }
 }
 
-fragment getRoles on Access {
-    roles {
-        role {
-            id
-            properties {
-                name
-                description
-                type
-                requestUrl
-            }
-            urn
-            isAssignedToMe
-        }
-    }
-}
-
 query getOperations($urn: String!, $limit: Int, $startTime: Long, $endTime: Long, $filters: FilterInput) {
     dataset(urn: $urn) {
         operations(limit: $limit, startTimeMillis: $startTime, endTimeMillis: $endTime, filter: $filters) {

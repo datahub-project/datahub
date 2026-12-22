@@ -1,5 +1,6 @@
 import { handleAccessRoles } from '@app/entityV2/shared/tabs/Dataset/AccessManagement/utils';
 
+import { GetDataProductExternalRolesQuery } from '@graphql/dataProduct.generated';
 import { GetExternalRolesQuery } from '@graphql/dataset.generated';
 
 describe('handleAccessRoles (EntityV2)', () => {
@@ -144,5 +145,72 @@ describe('handleAccessRoles (EntityV2)', () => {
             hasAccess: false,
             url: undefined, // Should be undefined when requestUrl is null
         });
+    });
+
+    it('should map data product external roles when data product access is provided', () => {
+        const dataProductRolesQuery: GetDataProductExternalRolesQuery = {
+            dataProduct: {
+                access: {
+                    roles: [
+                        {
+                            role: {
+                                id: 'data-product-read-role',
+                                properties: {
+                                    name: 'Data Product Read Role',
+                                    description: 'Access across this data product',
+                                    type: 'READ',
+                                    requestUrl: 'https://www.example.com/request-data-product',
+                                },
+                                urn: 'urn:li:role:data-product-read-role',
+                                isAssignedToMe: false,
+                            },
+                        },
+                        {
+                            role: {
+                                id: 'data-product-granted-role',
+                                properties: {
+                                    name: 'Data Product Granted Role',
+                                    description: 'Already granted data product access',
+                                    type: 'READ',
+                                    requestUrl: 'https://www.example.com/granted-data-product',
+                                },
+                                urn: 'urn:li:role:data-product-granted-role',
+                                isAssignedToMe: true,
+                            },
+                        },
+                    ],
+                },
+                __typename: 'DataProduct',
+            },
+        };
+
+        const roles = handleAccessRoles(dataProductRolesQuery);
+        expect(roles).toEqual([
+            {
+                name: 'Data Product Read Role',
+                description: 'Access across this data product',
+                accessType: 'READ',
+                hasAccess: false,
+                url: 'https://www.example.com/request-data-product',
+            },
+            {
+                name: 'Data Product Granted Role',
+                description: 'Already granted data product access',
+                accessType: 'READ',
+                hasAccess: true,
+                url: 'https://www.example.com/granted-data-product',
+            },
+        ]);
+    });
+
+    it('should return empty array when data product access is null', () => {
+        const dataProductRolesQuery: GetDataProductExternalRolesQuery = {
+            dataProduct: {
+                access: null,
+                __typename: 'DataProduct',
+            },
+        };
+
+        expect(handleAccessRoles(dataProductRolesQuery)).toEqual([]);
     });
 });
