@@ -51,7 +51,7 @@ SchemaInfo = Dict[str, str]
 # Errors a GMS lookup can raise that a resolver records as a failed lookup
 # instead of failing the run.
 # OSError covers timeouts, connection and HTTP errors; ValueError covers JSON errors.
-_GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
+GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 
 _CASINGS_CACHE_SIZE = 10_000
 
@@ -669,7 +669,7 @@ class _AliasLookup:
                     extra_or_filters=dataset_key_filters(key)
                 )
             )
-        except _GMS_LOOKUP_ERRORS as e:
+        except GMS_LOOKUP_ERRORS as e:
             logger.warning(
                 f"Casing search failed for {key} ({type(e).__name__}): {e}. "
                 "Deciding on the casings registered in this run.",

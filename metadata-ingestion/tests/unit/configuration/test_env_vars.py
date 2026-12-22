@@ -7,6 +7,7 @@ import pytest
 
 from datahub.configuration.env_vars import (
     LookupVersion,
+    _warn_unrecognized_lookup_version,
     get_configured_lookup_version,
     get_debug,
     get_rest_sink_default_tcp_keepalive,
@@ -150,11 +151,13 @@ def test_get_configured_lookup_version(
 def test_get_configured_lookup_version_warns_and_runs_v1_on_other_values(
     value: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    _warn_unrecognized_lookup_version.cache_clear()
     with (
         patch.dict(
             os.environ, {"DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2": value}, clear=True
         ),
         caplog.at_level(logging.WARNING),
     ):
-        assert get_configured_lookup_version() == "v1"
-    assert "DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2" in caplog.text
+        for _ in range(3):
+            assert get_configured_lookup_version() == "v1"
+    assert caplog.text.count("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2") == 1
