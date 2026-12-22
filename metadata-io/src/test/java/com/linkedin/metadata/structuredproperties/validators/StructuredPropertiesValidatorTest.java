@@ -17,6 +17,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
@@ -1318,44 +1319,48 @@ public class StructuredPropertiesValidatorTest {
     Assert.assertTrue(validate(duplicated, propertyUrn, stringPropertyDef) > 0);
   }
 
-  /** A server without per-source values must take the SDK's sourced set as a plain replace. */
+  /** The payloads the SDKs send to a server without per-source values, applied as it does. */
   @Test
-  public void testSourcedSetReplacesTheValueOnAServerWithoutPerSourceValues() throws Exception {
-    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retention");
-    StructuredProperties stored =
-        new StructuredProperties()
-            .setProperties(
-                new StructuredPropertyValueAssignmentArray(
-                    new StructuredPropertyValueAssignment()
-                        .setPropertyUrn(propertyUrn)
-                        .setValues(
-                            new PrimitivePropertyValueArray(
-                                PrimitivePropertyValue.create("set-in-ui")))));
-    GenericJsonPatch sent =
-        new StructuredPropertiesPatchBuilder()
-            .urn(TEST_DATASET_URN)
-            .setStringProperty(propertyUrn, "foo", SOURCE_A)
-            .getJsonPatch();
-    assertEquals(sent.getArrayPrimaryKeys(), Map.of());
+  public void testRewrittenPatchesOnAServerWithoutPerSourceValues() throws Exception {
+    String property = "urn:li:structuredProperty:retention";
+    String set =
+        "{\"arrayPrimaryKeys\":{\"properties\":[\"propertyUrn\"]},\"patch\":[{\"op\":\"add\","
+            + "\"path\":\"/properties/%1$s\",\"value\":{\"propertyUrn\":\"%1$s\","
+            + "\"values\":[{\"string\":\"new\"}],\"attribution\":{\"source\":\"%2$s\","
+            + "\"actor\":\"urn:li:corpuser:datahub\",\"time\":0}}}]}";
+    String remove =
+        "{\"arrayPrimaryKeys\":{\"properties\":[\"propertyUrn\",\"attribution\u241fsource\"]},"
+            + "\"patch\":[{\"op\":\"remove\",\"path\":\"/properties/%1$s/%2$s\",\"value\":{}}]}";
+    Urn other = UrnUtils.getUrn("urn:li:dataHubAction:other");
 
-    // That server's template keys on the property urn when a patch names no keys.
-    StructuredProperties replaced =
-        merge(
-            stored,
-            GenericJsonPatch.builder()
-                .patch(sent.getPatch())
-                .arrayPrimaryKeys(Map.of("properties", List.of("propertyUrn")))
-                .build());
+    for (Urn writer : Arrays.asList(null, SOURCE_A, other)) {
+      StructuredPropertyValueAssignment entry =
+          new StructuredPropertyValueAssignment()
+              .setPropertyUrn(UrnUtils.getUrn(property))
+              .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create("old")));
+      if (writer != null) {
+        entry.setAttribution(attributed(writer, "old").getAttribution());
+      }
+      StructuredProperties stored =
+          new StructuredProperties()
+              .setProperties(new StructuredPropertyValueAssignmentArray(entry));
 
-    assertEquals(replaced.getProperties().size(), 1);
-    assertEquals(replaced.getProperties().get(0).getValues().get(0).getString(), "foo");
-    assertEquals(
-        validate(
-            replaced,
-            propertyUrn,
-            new StructuredPropertyDefinition()
-                .setValueType(Urn.createFromString("urn:li:type:datahub.string"))),
-        0L);
+      StructuredProperties replaced = merge(stored, parsed(set, property, SOURCE_A));
+      assertEquals(replaced.getProperties().size(), 1);
+      assertEquals(replaced.getProperties().get(0).getValues().get(0).getString(), "new");
+
+      assertEquals(
+          merge(stored, parsed(remove, property, SOURCE_A)).getProperties().isEmpty(),
+          SOURCE_A.equals(writer));
+      assertEquals(
+          merge(stored, parsed(remove, property, "")).getProperties().isEmpty(), writer == null);
+    }
+  }
+
+  private static GenericJsonPatch parsed(String payload, Object... args) {
+    return PatchOperationUtils.convertToJsonPatch(String.format(payload, args))
+        .getSecond()
+        .orElseThrow();
   }
 
   private static final Urn SOURCE_A = UrnUtils.getUrn("urn:li:dataHubAction:a");

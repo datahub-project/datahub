@@ -465,24 +465,27 @@
     ]
   },
   "structuredProperties_add_attributed": {
-    "arrayPrimaryKeys": {},
+    "arrayPrimaryKeys": {
+      "properties": [
+        "propertyUrn"
+      ]
+    },
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/allAttributedValues/urn:li:dataHubAction:testSource",
         "value": {
-          "attribution": {
-            "actor": "urn:li:corpuser:datahub",
-            "source": "urn:li:dataHubAction:testSource",
-            "sourceDetail": {},
-            "time": 0
-          },
-          "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
-          "values": [
-            {
+          "testValue": {
+            "attribution": {
+              "actor": "urn:li:corpuser:datahub",
+              "source": "urn:li:dataHubAction:testSource",
+              "sourceDetail": {},
+              "time": 0
+            },
+            "value": {
               "string": "testValue"
             }
-          ]
+          }
         }
       }
     ]
@@ -504,20 +507,23 @@
   "structuredProperties_remove_attributed": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
       {
         "op": "remove",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/allAttributedValues/urn:li:dataHubAction:testSource",
         "value": {}
       }
     ]
   },
   "structuredProperties_replace_one_value": {
-    "arrayPrimaryKeys": {},
+    "arrayPrimaryKeys": {
+      "properties": [
+        "propertyUrn"
+      ]
+    },
     "patch": [
       {
         "op": "remove",
@@ -542,7 +548,11 @@
     ]
   },
   "structuredProperties_replace_without_source": {
-    "arrayPrimaryKeys": {},
+    "arrayPrimaryKeys": {
+      "properties": [
+        "propertyUrn"
+      ]
+    },
     "patch": [
       {
         "op": "remove",

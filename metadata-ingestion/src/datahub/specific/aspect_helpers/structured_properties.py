@@ -6,7 +6,6 @@ from typing_extensions import Self
 
 from datahub.emitter.mce_builder import SYSTEM_ACTOR
 from datahub.emitter.mcp_patch_builder import (
-    UNIT_SEPARATOR,
     MetadataPatchProposal,
     PatchPath,
 )
@@ -21,17 +20,7 @@ from datahub.utilities.urns.structured_properties_urn import (
     make_structured_property_urn,
 )
 
-# Every set is keyed on the property urn alone, including one with an attribution source, which
-# goes in the value: a server that keeps one entry per property rejects a second one.
 _PROPERTIES_APK = {"properties": ["propertyUrn"]}
-# A set with an attribution source, and an add or remove of one value, send no keys, so that they
-# are a separate request from the operations without one. Servers key such a patch on the property
-# urn too.
-_SOURCE_VALUES_APK: Dict[str, List[str]] = {}
-# A remove of all a source's values keys on the source too, to match only what it assigned.
-_PROPERTIES_SOURCE_APK = {
-    "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
-}
 
 
 def _value_key(value: Union[str, float]) -> str:
@@ -92,8 +81,8 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         apply once the values ahead of them are removed. To add values and keep the existing
         ones, use ``add_structured_property``.
 
-        A set with a source is sent as its own request, in call order with the requests around
-        it. A server without per-source values replaces the property's value instead.
+        On a server without per-source values, a set replaces the property's value, whoever set
+        it.
 
         Args:
             key: the name of the property (either bare or urn form)
@@ -135,8 +124,8 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 every value, whoever set it. To remove only the values set without a source, use
                 ``remove_structured_property_values``.
 
-        A source-scoped remove is keyed differently from the operations without a source, so
-        it is sent as its own request, in call order with the requests around it.
+        On a server without per-source values, a remove with ``attribution_source`` removes the
+        property if that source wrote it.
 
         Returns:
             The patch builder instance.
@@ -144,17 +133,13 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         property_urn = make_structured_property_urn(key)
         path: PatchPath = ("properties", property_urn)
         if attribution_source is not None:
-            path = (*path, str(attribution_source))
+            path = _source_path(property_urn, attribution_source)
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "remove",
             path=path,
             value={},
-            array_primary_keys=(
-                _PROPERTIES_APK
-                if attribution_source is None
-                else _PROPERTIES_SOURCE_APK
-            ),
+            array_primary_keys=_PROPERTIES_APK,
         )
         return self
 
@@ -172,8 +157,8 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 without a source.
             value: When set, removes only this value, or these values, of the source.
 
-        Except when it removes all the values of a named source, this needs a server with
-        per-source values.
+        Removing a single value needs a server with per-source values. Without one, emitting the
+        patch raises ``ValueError``.
 
         Returns:
             The patch builder instance.
@@ -194,7 +179,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 "remove",
                 path=path,
                 value={},
-                array_primary_keys=_SOURCE_VALUES_APK,
+                array_primary_keys=_PROPERTIES_APK,
             )
         return self
 
@@ -210,8 +195,9 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         source. On a single-valued property only one value applies: a source's others are stored
         as backups, and a value without a source replaces the previous one without a source.
 
-        This needs a server with per-source values. To replace the property's values, use
-        ``set_structured_property``.
+        To replace the property's values, use ``set_structured_property``. A server without
+        per-source values replaces them in both cases; to add there too, use
+        ``DataHubGraph.add_structured_property_values``.
 
         Args:
             key: the name of the property (either bare or urn form)
@@ -239,16 +225,26 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         ``set_structured_property`` does with ``attribution_source``. Otherwise sets the
         property's values, as it does without one.
         """
+        attribution = property.attribution
+        path: PatchPath = ("properties", property.propertyUrn)
+        value: Union[
+            StructuredPropertyValueAssignmentClass,
+            Dict[str, AttributedPropertyValueClass],
+        ] = property
+        if attribution and attribution.source:
+            path = _source_path(property.propertyUrn, attribution.source)
+            value = {
+                _value_key(v): AttributedPropertyValueClass(
+                    value=v, attribution=attribution
+                )
+                for v in property.values
+            }
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "add",
-            path=("properties", property.propertyUrn),
-            value=property,
-            array_primary_keys=(
-                _SOURCE_VALUES_APK
-                if property.attribution and property.attribution.source
-                else _PROPERTIES_APK
-            ),
+            path=path,
+            value=value,
+            array_primary_keys=_PROPERTIES_APK,
         )
         return self
 
@@ -270,6 +266,6 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 value=AttributedPropertyValueClass(
                     value=value, attribution=attribution
                 ),
-                array_primary_keys=_SOURCE_VALUES_APK,
+                array_primary_keys=_PROPERTIES_APK,
             )
         return self

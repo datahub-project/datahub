@@ -44,6 +44,8 @@ class SupportsToObj(Protocol):
 def _recursive_to_obj(obj: Any) -> Any:
     if isinstance(obj, list):
         return [_recursive_to_obj(v) for v in obj]
+    elif isinstance(obj, dict):
+        return {k: _recursive_to_obj(v) for k, v in obj.items()}
     elif isinstance(obj, SupportsToObj):
         return obj.to_obj()
     else:

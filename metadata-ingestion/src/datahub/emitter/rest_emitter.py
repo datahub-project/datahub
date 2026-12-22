@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import itertools
 import json
 import logging
 import os
@@ -94,6 +95,10 @@ from datahub.emitter.response_helper import (
     parse_rejected_proposals,
 )
 from datahub.emitter.serialization_helper import pre_json_transform
+from datahub.emitter.structured_property_compat import (
+    is_patch_by_source,
+    to_whole_property_patches,
+)
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
@@ -987,6 +992,20 @@ class DataHubRestEmitter(Closeable, Emitter):
 
         return DataHubGraph.from_emitter(self)
 
+    def _adapt_to_server(
+        self, mcp: Union[MetadataChangeProposal, MetadataChangeProposalWrapper]
+    ) -> Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]]:
+        """The proposals to send for ``mcp``, in order, in a form this server supports."""
+        if (
+            isinstance(mcp, MetadataChangeProposal)
+            and is_patch_by_source(mcp)
+            and not self.server_config.supports_feature(
+                ServiceFeature.STRUCTURED_PROPERTY_SOURCES
+            )
+        ):
+            return to_whole_property_patches(mcp)
+        return [mcp]
+
     def _is_batch_async(
         self,
         mcps: Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]],
@@ -1116,6 +1135,9 @@ class DataHubRestEmitter(Closeable, Emitter):
 
         validate_emitted_mcp(mcp)
         ensure_has_system_metadata(mcp)
+        *earlier, mcp = self._adapt_to_server(mcp)
+        for part in earlier:
+            self.emit_mcp(part, emit_mode=emit_mode, wait_timeout=wait_timeout)
         effective_async = self._is_batch_async([mcp], emit_mode)
 
         trace_data: Optional[TraceData] = None
@@ -1249,12 +1271,20 @@ class DataHubRestEmitter(Closeable, Emitter):
         for mcp in mcps:
             validate_emitted_mcp(mcp)
             ensure_has_system_metadata(mcp)
+        adapted = [self._adapt_to_server(mcp) for mcp in mcps]
+        to_send = [part for parts in adapted for part in parts]
         if self._openapi_ingestion:
             return RestliBatchResult(
-                trace_data=self._emit_openapi_mcps(mcps, emit_mode, wait_timeout),
+                trace_data=self._emit_openapi_mcps(to_send, emit_mode, wait_timeout),
                 outcomes=[ProposalOutcome.WRITTEN] * len(mcps),
             )
-        return self._emit_restli_mcps(mcps, emit_mode)
+        result = self._emit_restli_mcps(to_send, emit_mode)
+        if len(to_send) != len(mcps):
+            outcomes = iter(result.outcomes)
+            result.outcomes = [
+                max(itertools.islice(outcomes, len(parts))) for parts in adapted
+            ]
+        return result
 
     def _emit_openapi_mcps(
         self,
