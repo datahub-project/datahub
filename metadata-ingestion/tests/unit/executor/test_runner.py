@@ -670,16 +670,24 @@ class TestSetupVenv:
         assert venv_ref.venv_config == config
         mock_runner.execute.assert_not_called()
 
-    async def test_setup_venv_bundled_version_not_found(self, mock_runner, temp_dir):
+    async def test_setup_venv_bundled_version_not_found(
+        self, mock_runner, temp_dir, monkeypatch
+    ):
         """Test setup with bundled version when venv doesn't exist."""
+        monkeypatch.setenv("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "true")
         config = VenvConfig(version=VENV_VERSION_BUNDLED, main_plugin="snowflake")
 
         # Mock a non-existent bundled venv path
         bundled_path = temp_dir / "bundled_venvs"
-        with pytest.raises(FileNotFoundError, match="Bundled startup venv not found"):
+        with pytest.raises(
+            FileNotFoundError, match="Bundled startup venv not found"
+        ) as exc_info:
             await setup_venv(
                 config, mock_runner, temp_dir, bundled_venv_path=bundled_path
             )
+        message = str(exc_info.value)
+        assert "set the source's CLI version" in message
+        assert "INGESTION_DEPENDENCY_RESOLUTION_ENABLED=true" not in message
 
     async def test_setup_venv_bundled_version_found(self, mock_runner, temp_dir):
         """Test setup with bundled version when venv exists."""
@@ -742,20 +750,26 @@ class TestSetupVenv:
         # Nothing was replaced, so the run log must not claim a version was.
         assert "requested version" not in mock_runner.logs.get_logs()
 
-    @pytest.mark.parametrize("version", [VENV_VERSION_BUNDLED, "0.12.1"])
+    @pytest.mark.parametrize(
+        "version, advises_cli_version",
+        [(VENV_VERSION_BUNDLED, True), ("0.12.1", False)],
+    )
     async def test_setup_venv_resolution_disabled_missing_bundled_venv_fails(
-        self, mock_runner, temp_dir, monkeypatch, version
+        self, mock_runner, temp_dir, monkeypatch, version, advises_cli_version
     ):
         monkeypatch.setenv("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "false")
         config = VenvConfig(version=version, main_plugin="snowflake")
 
-        with pytest.raises(FileNotFoundError, match="BUNDLED_VENV_PLUGINS"):
+        with pytest.raises(FileNotFoundError, match="BUNDLED_VENV_PLUGINS") as exc_info:
             await setup_venv(
                 config,
                 mock_runner,
                 temp_dir,
                 bundled_venv_path=temp_dir / "bundled_venvs",
             )
+        message = str(exc_info.value)
+        assert "set INGESTION_DEPENDENCY_RESOLUTION_ENABLED=true" in message
+        assert ("set the source's CLI version" in message) == advises_cli_version
         mock_runner.execute.assert_not_called()
 
     @pytest.mark.parametrize("version", [VENV_VERSION_BUNDLED, "0.12.1"])

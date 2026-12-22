@@ -29,7 +29,10 @@ from expandvars import (
 
 # TODO: promote to a public config_loader helper.
 from datahub.configuration.config_loader import _extract_env_var_names
-from datahub.executor.common.env_config import get_bundled_venv_path
+from datahub.executor.common.env_config import (
+    get_bundled_venv_path,
+    get_dependency_resolution_enabled,
+)
 from datahub.executor.execution import venv_utils
 from datahub.executor.execution.pip_requirements_policy import (
     validate_extra_pip_requirements,
@@ -485,6 +488,45 @@ def _warn_extras_not_installed(
         )
 
 
+def _missing_bundled_venv_message(
+    venv_config: VenvConfig,
+    venv_loc: pathlib.Path,
+    bundled_requested: bool,
+    resolution_enabled: bool,
+) -> str:
+    plugin = venv_config.main_plugin
+    message = (
+        f"Bundled startup venv not found: {venv_loc}\n"
+        f"This executor image does not bundle '{plugin}'.\n"
+    )
+    if not bundled_requested:
+        message += (
+            f"The run requested version '{venv_config.version}', but "
+            "INGESTION_DEPENDENCY_RESOLUTION_ENABLED=false makes this executor "
+            "use bundled venvs only.\n"
+        )
+        install_fix = (
+            "set INGESTION_DEPENDENCY_RESOLUTION_ENABLED=true so the requested "
+            "version is installed at run time"
+        )
+    elif resolution_enabled:
+        install_fix = (
+            "set the source's CLI version to a released version so the plugin "
+            "is installed at run time"
+        )
+    else:
+        install_fix = (
+            "set INGESTION_DEPENDENCY_RESOLUTION_ENABLED=true and set the "
+            "source's CLI version to a released version so the plugin is "
+            "installed at run time"
+        )
+    return message + (
+        f"To fix: run it on an executor image that bundles '{plugin}' (to build "
+        f"one, add '{plugin}' to BUNDLED_VENV_PLUGINS), or, if this executor can "
+        f"install packages, {install_fix}."
+    )
+
+
 # I had to change this from the base file because we needed to introduce
 # support for handling bundled venvs.
 async def setup_venv(
@@ -535,19 +577,14 @@ async def setup_venv(
         venv_loc = bundled_venv_path / venv_name
 
         if not venv_loc.exists() or not (venv_loc / "bin/python").exists():
-            message = (
-                f"Bundled startup venv not found: {venv_loc}\n"
-                f"This executor image does not bundle '{venv_config.main_plugin}'. "
-                f"Rebuild the image with '{venv_config.main_plugin}' added to "
-                f"BUNDLED_VENV_PLUGINS."
-            )
-            if not bundled_requested:
-                message += (
-                    f"\nThe run requested version '{venv_config.version}', but "
-                    f"INGESTION_DEPENDENCY_RESOLUTION_ENABLED=false makes this "
-                    f"executor use bundled venvs only."
+            raise FileNotFoundError(
+                _missing_bundled_venv_message(
+                    venv_config=venv_config,
+                    venv_loc=venv_loc,
+                    bundled_requested=bundled_requested,
+                    resolution_enabled=get_dependency_resolution_enabled(),
                 )
-            raise FileNotFoundError(message)
+            )
 
         if not bundled_requested:
             runner._logs.append(
