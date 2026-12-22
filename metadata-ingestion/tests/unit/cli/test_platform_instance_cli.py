@@ -761,6 +761,16 @@ def test_resolve_explains_an_alias_whose_server_is_gone() -> None:
     assert "alias" in resolution["verdict"]
 
 
+def test_list_explains_an_alias_that_resolves_to_nothing() -> None:
+    graph = _FakeGraph()
+    alias = _alias_claim(_BALANCER, _SERVER)
+    alias["instance"] = None
+    alias["resolution"] = "WITHDRAWN"
+    graph.add(alias, in_snapshot=False)
+
+    assert "not resolved" in _run(graph, "list").output
+
+
 # The admin actions called directly, without the CLI.
 
 
