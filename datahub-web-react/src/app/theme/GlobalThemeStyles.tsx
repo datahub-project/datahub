@@ -218,11 +218,19 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
         border-color: ${(props) => props.theme.colors.borderDisabled};
         color: ${(props) => props.theme.colors.textDisabled};
     }
-    .ant-select:not(.ant-select-customize-input) {
+    .ant-select:not(.ant-select-customize) {
         background-color: ${(props) => props.theme.colors.bgInput};
         color: ${(props) => props.theme.colors.text};
         border-color: ${(props) => props.theme.colors.borderInput};
         box-shadow: ${(props) => props.theme.colors.shadowXs};
+    }
+    /* antd 6 gives a select that wraps its own input (AutoComplete search bars) the select's fill and
+       focus ring; antd 5 left both to that input */
+    .ant-select.ant-select-customize {
+        background: transparent;
+    }
+    :root .ant-select.ant-select-customize.ant-select-focused:not(.ant-select-disabled) {
+        box-shadow: none;
     }
     .ant-select-selection-item,
     .ant-select-single .ant-select-content {
@@ -241,7 +249,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-select .ant-select-clear:hover {
         color: ${(props) => props.theme.colors.iconHover};
     }
-    .ant-select-disabled.ant-select:not(.ant-select-customize-input) {
+    .ant-select-disabled.ant-select:not(.ant-select-customize) {
         background-color: ${(props) => props.theme.colors.bgInputDisabled};
         border-color: ${(props) => props.theme.colors.borderDisabled};
         color: ${(props) => props.theme.colors.textDisabled};

@@ -38,6 +38,12 @@ h6 {
     background: #533fd1;
 }
 
+// antd 6's reset.css dropped this rule from antd 5's; search result highlights are spaced by its padding
+mark {
+    padding: 0.2em;
+    background-color: #feffe6;
+}
+
 a {
     color: #533fd1;
     text-decoration: none;
@@ -103,7 +109,7 @@ body {
 
 // antd 5 fixes single selects at the control height; selects that render their own input (AutoComplete
 // search bars) need to grow with it as they did in antd 4
-.ant-select-single.ant-select-customize-input {
+.ant-select-single.ant-select-customize {
     height: auto;
 }
 

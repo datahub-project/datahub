@@ -9,7 +9,7 @@ const StyledCarousel = styled(Carousel)<{ $isShowNavBarRedesign?: boolean }>`
     gap: ${(props) => (props.$isShowNavBarRedesign ? '8px' : '10px')};
     padding: ${(props) => (props.$isShowNavBarRedesign ? '12px 8px 0 0' : '20px 0')};
 
-    .rc-virtual-list-holder-inner {
+    .ant-select-dropdown-list-holder-inner {
         display: flex;
         flex-direction: row !important;
         gap: 1rem;
