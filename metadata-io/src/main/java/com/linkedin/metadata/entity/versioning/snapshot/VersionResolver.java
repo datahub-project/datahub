@@ -427,17 +427,20 @@ final class VersionResolver {
    */
   private static void compareVersions(
       @Nonnull OperationContext primary, @Nonnull List<Resolve> open) {
-    final Set<Urn> candidates =
-        open.stream().map(r -> r.toCompare).filter(Objects::nonNull).collect(Collectors.toSet());
-    final Map<Urn, Map<String, Aspect>> read =
-        candidates.isEmpty()
-            ? Map.of()
-            : primary
-                .getAspectRetriever()
-                .getLatestAspectObjects(
-                    primary,
-                    candidates,
-                    Set.of(VERSION_PROPERTIES_ASPECT_NAME, STATUS_ASPECT_NAME));
+    // One read per entity type: the retriever reads every URN of a request as the first one's type.
+    final Map<String, Set<Urn>> candidatesByType =
+        open.stream()
+            .map(r -> r.toCompare)
+            .filter(Objects::nonNull)
+            .collect(Collectors.groupingBy(Urn::getEntityType, Collectors.toSet()));
+    final Map<Urn, Map<String, Aspect>> read = new HashMap<>();
+    for (Set<Urn> candidates : candidatesByType.values()) {
+      read.putAll(
+          primary
+              .getAspectRetriever()
+              .getLatestAspectObjects(
+                  primary, candidates, Set.of(VERSION_PROPERTIES_ASPECT_NAME, STATUS_ASPECT_NAME)));
+    }
     for (Resolve resolve : open) {
       final Map<String, Aspect> aspects = read.getOrDefault(resolve.toCompare, Map.of());
       final Aspect status = aspects.get(STATUS_ASPECT_NAME);

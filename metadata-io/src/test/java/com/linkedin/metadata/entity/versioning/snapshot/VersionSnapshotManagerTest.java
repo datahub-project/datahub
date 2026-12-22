@@ -1547,6 +1547,44 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testBatchResolveComparesEachTypeInItsOwnRead() {
+    final Urn datasetSet = UrnUtils.getUrn("urn:li:versionSet:(datasets,dataset)");
+    final Urn datasetMember =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.v1,PROD)");
+    final Urn modelSet = UrnUtils.getUrn("urn:li:versionSet:(models,mlModel)");
+    final Urn modelMember =
+        UrnUtils.getUrn("urn:li:mlModel:(urn:li:dataPlatform:sagemaker,my_model,PROD)");
+    appendOnlyMember(datasetSet, datasetMember, "v1");
+    appendOnlyMember(modelSet, modelMember, "v1");
+    appendOnlySetWithLatest(datasetSet, datasetMember);
+    appendOnlySetWithLatest(modelSet, modelMember);
+    clearInvocations(aspectRetriever);
+
+    manager.resolveVersions(
+        userContext,
+        List.of(
+            new BatchResolveItem(datasetMember, "latest"),
+            new BatchResolveItem(modelMember, "latest")));
+
+    final ArgumentCaptor<Set<Urn>> reads = ArgumentCaptor.forClass(Set.class);
+    verify(aspectRetriever, atLeastOnce())
+        .getLatestAspectObjects(any(OperationFingerprint.class), reads.capture(), anySet());
+    for (Set<Urn> read : reads.getAllValues()) {
+      assertEquals(
+          read.stream().map(Urn::getEntityType).distinct().count(), 1L, "one type per read");
+    }
+  }
+
+  private void appendOnlySetWithLatest(Urn versionSet, Urn latest) {
+    stored.put(
+        versionSet,
+        Map.of(
+            VERSION_SET_PROPERTIES_ASPECT_NAME,
+            new Aspect(
+                new VersionSetProperties().setVersioningScheme(CALLER).setLatest(latest).data())));
+  }
+
+  @Test
   public void testBatchResolveAnswersEachItemInAFixedNumberOfReads() {
     final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
     headInSet(snapshot, 1L, SERVER);
