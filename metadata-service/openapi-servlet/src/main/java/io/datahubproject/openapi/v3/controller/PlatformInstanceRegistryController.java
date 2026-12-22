@@ -5,16 +5,17 @@ import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NA
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthorizerChain;
+import com.datahub.authorization.ConnectionReadAccess;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.connectionregistry.ClaimAuthorizer;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
+import com.linkedin.metadata.connectionregistry.ConnectionClaim;
+import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ClaimChangeResponse;
-import io.datahubproject.openapi.platforminstance.ConnectionReadAccess;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
@@ -65,6 +66,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlatformInstanceRegistryController {
 
   @Autowired private PlatformInstanceRegistryCache registryCache;
+  @Autowired private ConnectionClaimStore claimStore;
   @Autowired private AuthorizerChain authorizationChain;
   @Autowired private PlatformInstanceClaimService claimService;
 
@@ -83,9 +85,10 @@ public class PlatformInstanceRegistryController {
       HttpServletRequest request,
       @RequestParam(value = "platforms", required = false) String platforms,
       @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch) {
-    List<Claim> claims = registryCache.getClaims();
+    List<ConnectionClaim> claims = registryCache.getClaims();
     Set<String> platformFilter = parsePlatforms(platforms);
-    List<Claim> candidates = PlatformInstanceSnapshots.candidates(claims, null, platformFilter);
+    List<ConnectionClaim> candidates =
+        PlatformInstanceSnapshots.candidates(claims, null, platformFilter);
     ConnectionReadAccess.Readable visible =
         readable(request, "getPlatformInstanceSnapshot", candidates);
     // Only a caller who can read every claim of the type shares the memoized snapshot.
@@ -122,18 +125,19 @@ public class PlatformInstanceRegistryController {
       return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
     }
     Set<String> platformFilter = parsePlatforms(platforms);
-    List<Claim> stored;
+    List<ConnectionClaim> stored;
     if (connection != null) {
       Urn urn = connectionUrn(new ConnectionRef(connection));
       if (urn == null) {
         return badRequest(NOT_A_CONNECTION);
       }
-      Claim claim = registryCache.load(urn);
+      ConnectionClaim claim = claimStore.load(urn);
       stored = claim == null || (claim.isRemoved() && !includeRemoved) ? List.of() : List.of(claim);
     } else {
-      stored = includeRemoved ? registryCache.loadIncludingRemoved() : registryCache.getClaims();
+      stored = includeRemoved ? claimStore.loadIncludingRemoved() : registryCache.getClaims();
     }
-    List<Claim> candidates = PlatformInstanceSnapshots.candidates(stored, pipeline, platformFilter);
+    List<ConnectionClaim> candidates =
+        PlatformInstanceSnapshots.candidates(stored, pipeline, platformFilter);
     ConnectionReadAccess.Readable visible =
         readable(request, "listPlatformInstanceClaims", candidates);
     return ResponseEntity.ok(
@@ -300,7 +304,7 @@ public class PlatformInstanceRegistryController {
 
   /** The claims are read from the cache as the system, so this is the only check. */
   private ConnectionReadAccess.Readable readable(
-      HttpServletRequest request, String action, List<Claim> claims) {
+      HttpServletRequest request, String action, List<ConnectionClaim> claims) {
     return ConnectionReadAccess.readable(session(request, action), authorizationChain, claims);
   }
 

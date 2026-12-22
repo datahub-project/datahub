@@ -10,8 +10,7 @@ import javax.annotation.Nullable;
  *     has not refreshed; null when the write was refused before the claim was read, or the caller
  *     may not read it
  */
-public record ClaimChange(
-    @Nonnull ClaimOutcome outcome, @Nullable PlatformInstanceRegistryCache.Claim claim) {
+public record ClaimChange(@Nonnull ClaimOutcome outcome, @Nullable ConnectionClaim claim) {
 
   static ClaimChange refused(
       @Nonnull String namespace, @Nonnull ClaimStatus status, @Nullable String error) {

@@ -7,10 +7,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.linkedin.metadata.connectionregistry.ClaimResolution;
+import com.linkedin.metadata.connectionregistry.ConnectionClaim;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +35,8 @@ public class PlatformInstanceSnapshots {
   private static final ObjectMapper CANONICAL_JSON =
       JsonMapper.builder().enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).build();
 
-  private record SnapshotMemo(List<Claim> claims, Map<Optional<Set<String>>, Snapshot> byFilter) {}
+  private record SnapshotMemo(
+      List<ConnectionClaim> claims, Map<Optional<Set<String>>, Snapshot> byFilter) {}
 
   @Nullable private volatile SnapshotMemo snapshotMemo;
 
@@ -44,8 +44,8 @@ public class PlatformInstanceSnapshots {
    * The claims a request asks for. They are narrowed before authorization because a policy with a
    * resource filter costs a read per URN it checks.
    */
-  public static List<Claim> candidates(
-      List<Claim> claims, @Nullable String pipeline, @Nullable Set<String> platforms) {
+  public static List<ConnectionClaim> candidates(
+      List<ConnectionClaim> claims, @Nullable String pipeline, @Nullable Set<String> platforms) {
     if (pipeline == null && platforms == null) {
       return claims;
     }
@@ -60,7 +60,8 @@ public class PlatformInstanceSnapshots {
    * cache and platform filter, not once per request. The cache hands out the same list until it
    * refreshes, which is what identifies a refresh here.
    */
-  public Snapshot snapshotFor(@Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
+  public Snapshot snapshotFor(
+      @Nonnull List<ConnectionClaim> claims, @Nullable Set<String> platforms) {
     SnapshotMemo memo = snapshotMemo;
     if (memo == null || memo.claims() != claims) {
       memo = new SnapshotMemo(claims, new ConcurrentHashMap<>());
@@ -79,11 +80,11 @@ public class PlatformInstanceSnapshots {
   }
 
   public static List<Entry> toEntries(
-      @Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
+      @Nonnull List<ConnectionClaim> claims, @Nullable Set<String> platforms) {
     return claims.stream()
         .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
         // A conflicted or withdrawn claim resolves like no claim.
-        .filter(Claim::resolves)
+        .filter(ConnectionClaim::resolves)
         .map(
             c ->
                 Entry.builder()
@@ -103,10 +104,10 @@ public class PlatformInstanceSnapshots {
    * a consumer can report why a connection did not resolve instead of only that it did not.
    */
   public static List<ConflictedEntry> toConflicted(
-      @Nonnull List<Claim> claims, @Nullable Set<String> platforms) {
+      @Nonnull List<ConnectionClaim> claims, @Nullable Set<String> platforms) {
     return claims.stream()
         .filter(c -> platforms == null || platforms.contains(c.getPlatform()))
-        .filter(c -> c.getResolution() == Resolution.CONFLICTED)
+        .filter(c -> c.getResolution() == ClaimResolution.CONFLICTED)
         .map(
             c ->
                 ConflictedEntry.builder()
@@ -122,7 +123,7 @@ public class PlatformInstanceSnapshots {
    * resolution rules. {@code pipeline} keeps the claims that list it, holding or disagreeing.
    */
   public static ClaimListing listing(
-      @Nonnull List<Claim> claims,
+      @Nonnull List<ConnectionClaim> claims,
       @Nullable String pipeline,
       @Nullable Set<String> platforms,
       boolean complete) {
@@ -138,7 +139,7 @@ public class PlatformInstanceSnapshots {
   }
 
   /** One claim as an operator sees it. */
-  public static ListedClaim toListed(@Nonnull Claim c) {
+  public static ListedClaim toListed(@Nonnull ConnectionClaim c) {
     return ListedClaim.builder()
         .urn(c.getUrn().toString())
         .platform(c.getPlatform())
@@ -252,7 +253,7 @@ public class PlatformInstanceSnapshots {
     List<String> claimedBy;
 
     /** Pipelines that reach the connection with another instance, or with none. */
-    List<PlatformInstanceRegistryCache.Conflict> conflicts;
+    List<ConnectionClaim.Conflict> conflicts;
 
     /** Fingerprints of the server the recipes holding the claim read. */
     List<String> server;

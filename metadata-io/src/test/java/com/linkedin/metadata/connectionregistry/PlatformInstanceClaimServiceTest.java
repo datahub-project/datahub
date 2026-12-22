@@ -90,7 +90,7 @@ public class PlatformInstanceClaimServiceTest {
   private List<AuditStamp> stamps;
   private List<OperationContext> writeContexts;
   @Nullable private Runnable beforeNextWrite;
-  private List<PlatformInstanceRegistryCache.Claim> cached;
+  private List<ConnectionClaim> cached;
   private PlatformInstanceClaimService service;
 
   @BeforeMethod
@@ -244,9 +244,7 @@ public class PlatformInstanceClaimServiceTest {
   /** Lists the stored claims in the cache, as a refresh would. */
   private void refreshCache() {
     cached =
-        stored.entrySet().stream()
-            .map(e -> PlatformInstanceRegistryCache.toClaim(e.getKey(), e.getValue()))
-            .toList();
+        stored.entrySet().stream().map(e -> ConnectionClaim.of(e.getKey(), e.getValue())).toList();
   }
 
   @Test

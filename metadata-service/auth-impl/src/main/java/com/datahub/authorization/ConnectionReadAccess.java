@@ -1,18 +1,16 @@
-package io.datahubproject.openapi.platforminstance;
+package com.datahub.authorization;
 
 import static com.linkedin.metadata.Constants.DATA_PLATFORM_CONNECTION_ENTITY_NAME;
 
-import com.datahub.authorization.AuthUtil;
-import com.datahub.authorization.AuthorizerChain;
-import com.datahub.authorization.PolicyEngine;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.authorization.ApiGroup;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
+import com.linkedin.metadata.connectionregistry.ConnectionClaim;
 import io.datahubproject.metadata.context.ActorContext;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -23,15 +21,15 @@ import javax.annotation.Nonnull;
 public final class ConnectionReadAccess {
 
   /** The claims the caller may read, and whether the caller may read every claim. */
-  public record Readable(List<Claim> claims, boolean complete) {}
+  public record Readable(List<ConnectionClaim> claims, boolean complete) {}
 
   private ConnectionReadAccess() {}
 
   /**
-   * The claims the caller may read, each checked on its own connection URN, so a policy scoped to
-   * some connections, or excluding some, applies per claim. Returns {@code claims} itself when
-   * every claim is readable. The claims are read from the cache as the system, so this is the only
-   * check.
+   * The claims the caller may read, each checked on the connections it {@link
+   * ConnectionClaim#requiredReads() requires}, so a policy scoped to some connections, or excluding
+   * some, applies per claim. Returns {@code claims} itself when every claim is readable. The claims
+   * are read from the cache as the system, so this is the only check.
    *
    * <p>A claim the caller may not read is left out rather than failing the request: a type-level
    * check cannot tell a caller with no access from one whose policy names other connections, so it
@@ -53,17 +51,17 @@ public final class ConnectionReadAccess {
   public static Readable readable(
       @Nonnull OperationContext opContext,
       @Nonnull AuthorizerChain authorizationChain,
-      @Nonnull List<Claim> claims) {
+      @Nonnull List<ConnectionClaim> claims) {
     ActorContext actor = opContext.getSessionActorContext();
     if (mayReadEveryConnection(actor)
         || (actor.isSystemAuth() && authorizationChain.isDefaultAuthorizerEnabled())) {
       return new Readable(claims, true);
     }
-    Predicate<Urn> canRead =
-        urn ->
-            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
-                opContext, ApiOperation.READ, List.of(urn));
-    List<Claim> readable = claims.stream().filter(c -> canRead.test(c.getUrn())).toList();
+    Predicate<Collection<Urn>> canRead =
+        urns ->
+            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, ApiOperation.READ, urns);
+    List<ConnectionClaim> readable =
+        claims.stream().filter(c -> canRead.test(c.requiredReads())).toList();
     return new Readable(readable.size() == claims.size() ? claims : readable, false);
   }
 

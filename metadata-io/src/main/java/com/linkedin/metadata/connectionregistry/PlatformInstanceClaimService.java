@@ -309,9 +309,7 @@ public class PlatformInstanceClaimService {
       @Nonnull String namespace, @Nonnull Urn urn, @Nonnull Written written) {
     return new ClaimChange(
         ClaimOutcome.of(namespace, written.plan(), written.written()),
-        written.claim() == null
-            ? null
-            : PlatformInstanceRegistryCache.toClaim(urn, written.claim()));
+        written.claim() == null ? null : ConnectionClaim.of(urn, written.claim()));
   }
 
   @Nonnull
@@ -445,7 +443,7 @@ public class PlatformInstanceClaimService {
     Set<String> platformIds =
         platforms == null ? null : platforms.stream().map(Urn::getId).collect(Collectors.toSet());
     List<Urn> candidates = new ArrayList<>();
-    for (PlatformInstanceRegistryCache.Claim candidate : cache.getClaims()) {
+    for (ConnectionClaim candidate : cache.getClaims()) {
       Urn urn = candidate.getUrn();
       if (!presented.contains(urn)
           && candidate.isListing(pipeline)

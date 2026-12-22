@@ -39,12 +39,13 @@ import com.linkedin.metadata.connectionregistry.ClaimChange;
 import com.linkedin.metadata.connectionregistry.ClaimIntent;
 import com.linkedin.metadata.connectionregistry.ClaimOutcome;
 import com.linkedin.metadata.connectionregistry.ClaimRelease;
+import com.linkedin.metadata.connectionregistry.ClaimResolution;
 import com.linkedin.metadata.connectionregistry.ClaimStatus;
 import com.linkedin.metadata.connectionregistry.ClaimTransition;
+import com.linkedin.metadata.connectionregistry.ConnectionClaim;
+import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Claim;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache.Resolution;
 import com.linkedin.metadata.connectionregistry.RunResult;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
@@ -82,8 +83,8 @@ import org.testng.annotations.Test;
 
 public class PlatformInstanceRegistryControllerTest {
 
-  private static final Claim CLAIM_A = claim("snowflake", 'a', List.of("pipeline"));
-  private static final Claim CLAIM_B = claim("postgres", 'b', List.of("pipeline"));
+  private static final ConnectionClaim CLAIM_A = claim("snowflake", 'a', List.of("pipeline"));
+  private static final ConnectionClaim CLAIM_B = claim("postgres", 'b', List.of("pipeline"));
 
   private boolean previousRestApiAuthorization;
 
@@ -135,14 +136,14 @@ public class PlatformInstanceRegistryControllerTest {
     // May read each connection by URN, but holds no privilege on the platform.
     PlatformInstanceRegistryController controller =
         controller("reads-only", resource -> !resource.isEmpty());
-    PlatformInstanceRegistryCache cache =
-        (PlatformInstanceRegistryCache) ReflectionTestUtils.getField(controller, "registryCache");
+    ConnectionClaimStore store =
+        (ConnectionClaimStore) ReflectionTestUtils.getField(controller, "claimStore");
 
     ResponseEntity<?> response =
         controller.listClaims(new MockHttpServletRequest(), null, null, null, true);
 
     assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
-    verify(cache, never()).loadIncludingRemoved();
+    verify(store, never()).loadIncludingRemoved();
   }
 
   @Test
@@ -151,8 +152,10 @@ public class PlatformInstanceRegistryControllerTest {
         controller("only-a-by-urn", resource -> resource.equals(CLAIM_A.getUrn().toString()));
     PlatformInstanceRegistryCache cache =
         (PlatformInstanceRegistryCache) ReflectionTestUtils.getField(controller, "registryCache");
-    when(cache.load(CLAIM_A.getUrn())).thenReturn(CLAIM_A);
-    when(cache.load(CLAIM_B.getUrn())).thenReturn(CLAIM_B);
+    ConnectionClaimStore store =
+        (ConnectionClaimStore) ReflectionTestUtils.getField(controller, "claimStore");
+    when(store.load(CLAIM_A.getUrn())).thenReturn(CLAIM_A);
+    when(store.load(CLAIM_B.getUrn())).thenReturn(CLAIM_B);
     MockHttpServletRequest request = new MockHttpServletRequest();
 
     ClaimListing a = list(controller, request, null, null, CLAIM_A.getUrn().toString(), false);
@@ -755,8 +758,8 @@ public class PlatformInstanceRegistryControllerTest {
                     .setValues(new StringArray(value))));
   }
 
-  private static Claim claim(String platform, char key, List<String> claimedBy) {
-    return Claim.builder()
+  private static ConnectionClaim claim(String platform, char key, List<String> claimedBy) {
+    return ConnectionClaim.builder()
         .urn(UrnUtils.getUrn("urn:li:dataPlatformConnection:" + String.valueOf(key).repeat(64)))
         .platform(platform)
         .instance("core")
@@ -806,9 +809,9 @@ public class PlatformInstanceRegistryControllerTest {
   @Test
   public void testSnapshotIsBuiltOncePerCacheRefreshAndFilter() {
     PlatformInstanceSnapshots snapshots = new PlatformInstanceSnapshots();
-    List<Claim> claims =
+    List<ConnectionClaim> claims =
         List.of(claim("snowflake", 'a', List.of()), claim("postgres", 'b', List.of()));
-    List<Claim> refreshed = List.copyOf(new ArrayList<>(claims));
+    List<ConnectionClaim> refreshed = List.copyOf(new ArrayList<>(claims));
 
     Snapshot all = snapshots.snapshotFor(claims, null);
 
@@ -819,7 +822,7 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testSnapshotEntriesAreHashedKeysFilteredByPlatform() {
-    List<Claim> claims =
+    List<ConnectionClaim> claims =
         List.of(claim("snowflake", 'a', List.of()), claim("postgres", 'b', List.of()));
 
     List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, Set.of("postgres"));
@@ -838,13 +841,13 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testConflictedClaimIsLeftOutOfTheSnapshotButListedForItsPipelines() {
-    Claim conflicted =
+    ConnectionClaim conflicted =
         claim("postgres", 'c', List.of("pg-core")).toBuilder()
             .conflictingPipelines(List.of("pg-adhoc"))
-            .resolution(Resolution.CONFLICTED)
+            .resolution(ClaimResolution.CONFLICTED)
             .dispute("they disagree")
             .build();
-    List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), conflicted);
+    List<ConnectionClaim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), conflicted);
 
     List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, null);
     List<ListedClaim> adhoc =
@@ -872,13 +875,13 @@ public class PlatformInstanceRegistryControllerTest {
   public void testWithdrawnClaimIsLeftOutOfTheSnapshot() {
     // The recipe that held it dropped its platform_instance: it resolves like no claim, so it
     // must not replace or drift against a consumer's configured instance.
-    Claim withdrawn =
+    ConnectionClaim withdrawn =
         claim("postgres", 'w', List.of("pg-core")).toBuilder()
             .instance(null)
             .state("RETIRED")
-            .resolution(Resolution.WITHDRAWN)
+            .resolution(ClaimResolution.WITHDRAWN)
             .build();
-    List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), withdrawn);
+    List<ConnectionClaim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), withdrawn);
 
     assertEquals(
         PlatformInstanceSnapshots.toEntries(claims, null).stream().map(Entry::getKey).toList(),
@@ -888,13 +891,13 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testDisputedClaimThatResolvesCarriesWhoDisagrees() {
-    Claim disputed =
+    ConnectionClaim disputed =
         claim("postgres", 'd', List.of("pg-core")).toBuilder()
             .conflictingPipelines(List.of("pg-adhoc"))
             .dispute("they disagree")
-            .resolution(Resolution.RESOLVES_DISPUTED)
+            .resolution(ClaimResolution.RESOLVES_DISPUTED)
             .build();
-    List<Claim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), disputed);
+    List<ConnectionClaim> claims = List.of(claim("postgres", 'b', List.of("pg-core")), disputed);
 
     List<Entry> entries = PlatformInstanceSnapshots.toEntries(claims, null);
 
@@ -929,7 +932,7 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testClaimedByListsOnlyThatPipelinesConnections() {
-    List<Claim> claims =
+    List<ConnectionClaim> claims =
         List.of(
             claim("mysql", 'a', List.of("mysql-core", "mysql-replica")),
             claim("mysql", 'b', List.of("mysql-replica")),
@@ -988,7 +991,7 @@ public class PlatformInstanceRegistryControllerTest {
       Predicate<String> allowed,
       List<String> checked,
       Set<DataHubPolicyInfo> policies,
-      Claim... claims) {
+      ConnectionClaim... claims) {
     AuthenticationContext.setAuthentication(
         new Authentication(new Actor(ActorType.USER, actor), ""));
     AuthorizerChain authorizer = mock(AuthorizerChain.class);
@@ -1017,7 +1020,8 @@ public class PlatformInstanceRegistryControllerTest {
         .thenReturn(policies);
     when(authorizer.getActorPolicies(any(Urn.class), any(), any())).thenReturn(policies);
     when(cache.getClaims()).thenReturn(List.of(claims));
-    when(cache.loadIncludingRemoved())
+    ConnectionClaimStore store = mock(ConnectionClaimStore.class);
+    when(store.loadIncludingRemoved())
         .thenReturn(
             java.util.stream.Stream.concat(
                     java.util.Arrays.stream(claims),
@@ -1027,6 +1031,7 @@ public class PlatformInstanceRegistryControllerTest {
 
     PlatformInstanceRegistryController controller = new PlatformInstanceRegistryController();
     ReflectionTestUtils.setField(controller, "registryCache", cache);
+    ReflectionTestUtils.setField(controller, "claimStore", store);
     ReflectionTestUtils.setField(controller, "authorizationChain", authorizer);
     ReflectionTestUtils.setField(
         controller,
