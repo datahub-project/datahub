@@ -852,6 +852,15 @@ elasticsearch:
   threadCount: ${ELASTICSEARCH_THREAD_COUNT:2}
   connectionRequestTimeout: ${ELASTICSEARCH_CONNECTION_REQUEST_TIMEOUT:5000}
   socketTimeout: ${ELASTICSEARCH_SOCKET_TIMEOUT:30000}
+  # Optional dedicated HTTP connection pool for read operations, isolating interactive queries
+  # from bulk indexing and admin writes. Blank fields inherit cluster/global defaults (without
+  # MAE timeout increases); blank maxConnections defaults to 2 * max(2, read threadCount).
+  readPool:
+    enabled: ${ELASTICSEARCH_READ_POOL_ENABLED:false}
+    threadCount: ${ELASTICSEARCH_READ_POOL_THREAD_COUNT:}
+    maxConnections: ${ELASTICSEARCH_READ_POOL_MAX_CONNECTIONS:}
+    connectionRequestTimeout: ${ELASTICSEARCH_READ_POOL_CONNECTION_REQUEST_TIMEOUT:}
+    socketTimeout: ${ELASTICSEARCH_READ_POOL_SOCKET_TIMEOUT:}
 
   # Legacy connection inputs. These are bind-time inputs only: when
   # clusters.primary.uri is blank it is synthesized from them, so existing deployments that ship
