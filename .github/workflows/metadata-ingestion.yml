@@ -389,6 +389,11 @@ jobs:
           fi
 
   event-file:
+    # Skipped on a draft like the other jobs, so the run concludes skipped: workflow_run
+    # consumers (connector-tests-trigger) would otherwise treat a draft run as passed.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Upload
