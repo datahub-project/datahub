@@ -1,20 +1,12 @@
-import { APIRequestContext, Locator, Page, Response, expect } from '@playwright/test';
+import { Locator, Page, Response, expect } from '@playwright/test';
 import { BaseSettingsPage, type PageOptions } from './base.settings.page';
 import { TOAST_MESSAGES } from './constants';
-import { waitForSeededWritesToSettle } from '../../helpers/seeder-utils';
 import { isDataHubGraphqlUrl } from '../../utils/api-mock';
-import { DEFAULT_TIMEOUT, TIMEOUTS, gmsUrl } from '../../utils/constants';
+import { LONG_TIMEOUT, TIMEOUTS } from '../../utils/constants';
 
 // Post lists (settings table, home page) read post URNs from the search index, which trails
 // writes and can fall far behind while another suite floods it. Reload until the post shows.
 const INDEX_POLL_INTERVALS = [1000, 2000, 3000, 5000];
-// How long to wait for the consumers to index a new post, behind whatever backlog is queued.
-const INDEX_SETTLE_TIMEOUT_MS = 60_000;
-
-export type HomePagePostsPageOptions = PageOptions & {
-  /** GMS API context with auth, used to wait for a new post to be indexed. */
-  gmsRequest?: APIRequestContext;
-};
 
 export class HomePagePostsPage extends BaseSettingsPage {
   private readonly managePostsContainer: Locator;
@@ -31,11 +23,9 @@ export class HomePagePostsPage extends BaseSettingsPage {
   private readonly menuEditItem: Locator;
   private readonly menuDeleteItem: Locator;
   private readonly v2HomePageAnnouncementsTab: Locator;
-  private readonly gmsRequest?: APIRequestContext;
 
-  constructor(page: Page, options?: HomePagePostsPageOptions) {
+  constructor(page: Page, options?: PageOptions) {
     super(page, options);
-    this.gmsRequest = options?.gmsRequest;
     this.managePostsContainer = page.getByTestId('managePostsV2');
     this.createPostButton = page.getByTestId('posts-create-post-v2');
     this.postTypeAnnouncementTab = page.getByTestId('post-type-announcement');
@@ -103,19 +93,6 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await this.submitCreateButton.waitFor({ state: 'visible' });
     await this.submitCreateButton.click();
     await this.toast.expectVisibleThenHidden(TOAST_MESSAGES.CREATED_POST);
-    await this.waitForPostIndexed();
-  }
-
-  /**
-   * Wait until the consumers have processed the new post's write, however much is queued ahead
-   * of it. The checks after this still reload until the post shows, for the index refresh.
-   */
-  private async waitForPostIndexed(): Promise<void> {
-    if (!this.gmsRequest) return;
-    const settled = await waitForSeededWritesToSettle(this.gmsRequest, gmsUrl(), {
-      timeoutMs: INDEX_SETTLE_TIMEOUT_MS,
-    });
-    this.logger?.info('post write settled', settled);
   }
 
   async submitUpdate(): Promise<void> {
@@ -201,7 +178,7 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await expect(async () => {
       await open();
       await assertion();
-    }).toPass({ timeout: DEFAULT_TIMEOUT, intervals: INDEX_POLL_INTERVALS });
+    }).toPass({ timeout: LONG_TIMEOUT, intervals: INDEX_POLL_INTERVALS });
   }
 
   async verifyPostRemovedFromHome(title: string): Promise<void> {

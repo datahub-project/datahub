@@ -7,18 +7,18 @@
 
 import { test } from '../../fixtures/base-test';
 import { HomePagePostsPage } from '../../pages/settings/home-page-posts.page';
-import { TIMEOUTS } from '../../utils/constants';
 import { withRandomSuffix } from '../../utils/random';
+import { TIMEOUTS } from '../../utils/constants';
 import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.describe('create announcement and link post', () => {
   let postsPage: HomePagePostsPage;
 
-  test.beforeEach(async ({ apiMock, page, cleanup, gmsRequest }) => {
-    // Creating a post waits for it to be indexed, which can sit behind another suite's backlog.
+  test.beforeEach(async ({ apiMock, page, cleanup }) => {
+    // A new post can take up to 90s to show while another suite's writes are being indexed.
     test.setTimeout(TIMEOUTS.TEST_LONG);
     await apiMock.setFeatureFlags({ showHomePageRedesign: false });
-    postsPage = new HomePagePostsPage(page, { cleanup, gmsRequest });
+    postsPage = new HomePagePostsPage(page, { cleanup });
     await postsPage.navigate();
     await postsPage.skipIntroducePage();
   });
