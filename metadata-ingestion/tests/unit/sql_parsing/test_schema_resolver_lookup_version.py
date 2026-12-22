@@ -120,12 +120,12 @@ def test_readable_marker_states(
 @pytest.mark.parametrize(
     "error",
     [
-        _http_error(403),
+        _http_error(401),
         _http_error(500),
         ConnectionError("refused"),
         AvroTypeException("Datum NEW_STATE cannot be parsed"),
     ],
-    ids=["403", "500", "connection", "unknown_state"],
+    ids=["401", "500", "connection", "unknown_state"],
 )
 def test_unreadable_marker_fails_rather_than_falling_back(
     monkeypatch: pytest.MonkeyPatch, error: Exception
@@ -138,6 +138,19 @@ def test_unreadable_marker_fails_rather_than_falling_back(
                 make_schema_resolver(platform="snowflake", graph=graph)
     # Every caller fails; none falls back to v1 on the cached answer of another.
     assert get_aspect.call_count == 2
+
+
+@pytest.mark.parametrize("mode", ["true", "shadow"])
+def test_a_token_refused_the_marker_runs_v1_and_reads_once(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, mode)
+    graph = _graph()
+    with patch.object(graph, "get_aspect", side_effect=_http_error(403)) as get_aspect:
+        for _ in range(3):
+            resolver = make_schema_resolver(platform="snowflake", graph=graph)
+            assert resolver.lookup_version == "v1"
+    assert get_aspect.call_count == 1
 
 
 @pytest.mark.parametrize(
