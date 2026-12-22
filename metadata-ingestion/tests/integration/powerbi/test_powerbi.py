@@ -1888,3 +1888,58 @@ def test_powerbi_gcc_environment(
         output_path=f"{tmp_path}/powerbi_gcc_mces.json",
         golden_path=f"{test_resources_dir}/{golden_file}",
     )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@mock.patch("msal.ConfidentialClientApplication", side_effect=mock_msal_cca)
+@pytest.mark.integration
+def test_powerbi_azure_analysis_services_live_connection(
+    mock_msal: MagicMock,
+    pytestconfig: pytest.Config,
+    tmp_path: str,
+    mock_time: datetime.datetime,
+    requests_mock: Any,
+) -> None:
+    """A report live-connected to an Azure Analysis Services model gets lineage
+    to it, and a model DataHub does not have gets a hidden placeholder."""
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/powerbi"
+    register_mock_api(
+        pytestconfig=pytestconfig,
+        request_mock=requests_mock,
+        override_data=read_mock_data(
+            test_resources_dir / "mock_data/analysis_services_live_connection.json"
+        ),
+    )
+
+    output_path = f"{tmp_path}/powerbi_analysis_services_mces.json"
+    pipeline = Pipeline.create(
+        {
+            "run_id": "powerbi-analysis-services-test",
+            "source": {
+                "type": "powerbi",
+                "config": {
+                    **default_source_config(),
+                    "extract_reports": True,
+                    "extract_lineage": True,
+                    "convert_lineage_urns_to_lowercase": True,
+                    "dataset_type_mapping": {
+                        "AnalysisServices": "azure-analysis-services"
+                    },
+                },
+            },
+            "sink": {"type": "file", "config": {"filename": output_path}},
+        }
+    )
+    graph = MagicMock()
+    graph.exists.return_value = False
+    graph.get_aspect.return_value = None
+    with mock.patch.object(pipeline.ctx, "graph", graph):
+        pipeline.run()
+    pipeline.raise_from_status()
+    assert pipeline.source.get_report().events_produced
+
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=output_path,
+        golden_path=f"{test_resources_dir}/golden_test_analysis_services_live_connection.json",
+    )

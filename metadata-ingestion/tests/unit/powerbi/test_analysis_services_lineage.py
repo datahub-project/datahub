@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.azure_analysis_services.config import (
@@ -27,11 +28,13 @@ from datahub.ingestion.source.powerbi.powerbi import Mapper
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     AnalysisServicesModel,
     Page,
+    PageFieldReference,
     PowerBIDataset,
     Report,
     ReportDatasource,
     ReportType,
     Table,
+    Visual,
     Workspace,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
@@ -39,9 +42,11 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerBiAPI
 from datahub.metadata.schema_classes import (
+    ChangeAuditStampsClass,
     ChartInfoClass,
     DashboardInfoClass,
     DatasetPropertiesClass,
+    EdgeClass,
     StatusClass,
     UpstreamLineageClass,
 )
@@ -51,6 +56,7 @@ MODEL = AnalysisServicesModel(server=SERVER, database="Finance Model")
 MODEL_URN = (
     "urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,finance model,PROD)"
 )
+ORIGINAL_URN = MODEL_URN.replace("finance model", "Finance Model")
 TABLE_URN = "urn:li:dataset:(urn:li:dataPlatform:powerbi,Finance.Sales,PROD)"
 SQL_EXPRESSION = (
     'let Source = Sql.Database("host", "db"), '
@@ -85,14 +91,25 @@ def _mapper(
     )
 
 
-def _graph(exists: Any) -> MagicMock:
+def _graph(aspects: Dict[str, Any], error: Optional[Exception] = None) -> MagicMock:
+    """DataHub holding one aspect per URN, or failing every request."""
     graph = MagicMock()
-    graph.exists = MagicMock(side_effect=[exists])
+    graph.exists = MagicMock(side_effect=error or (lambda urn: urn in aspects))
+    graph.get_aspect = MagicMock(
+        side_effect=error
+        or (
+            lambda urn, aspect_type: (
+                aspects[urn] if isinstance(aspects.get(urn), aspect_type) else None
+            )
+        )
+    )
     return graph
 
 
 def _dataset(
-    models: List[AnalysisServicesModel], tags: Optional[List[str]] = None
+    models: List[AnalysisServicesModel],
+    tags: Optional[List[str]] = None,
+    unknown: bool = False,
 ) -> PowerBIDataset:
     return PowerBIDataset(
         id="dataset-1",
@@ -105,6 +122,8 @@ def _dataset(
         tables=[],
         tags=tags or [],
         analysis_services_models=models,
+        analysis_services_only=bool(models),
+        analysis_services_models_unknown=unknown,
     )
 
 
@@ -150,15 +169,27 @@ def _report_edges(mapper: Mapper, report: Report) -> List[str]:
     return [edge.destinationUrn for edge in aspects[0].datasetEdges or []]
 
 
-def _table_upstreams(mapper: Mapper, expression: Optional[str]) -> List[str]:
+def _table_upstreams(
+    mapper: Mapper,
+    expression: Optional[str],
+    only_analysis_services: bool = True,
+    sibling_expression: Optional[str] = None,
+) -> List[str]:
     dataset = _dataset([MODEL])
+    dataset.analysis_services_only = only_analysis_services
     table = Table(
         name="Sales",
         full_name="Finance.Sales",
         expression=expression,
         dataset=dataset,
     )
-    dataset.tables = [table]
+    sibling = Table(
+        name="Budget",
+        full_name="Finance.Budget",
+        expression=sibling_expression,
+        dataset=dataset,
+    )
+    dataset.tables = [table, sibling]
     upstreams: List[str] = []
     for mcp in mapper.extract_lineage(table, TABLE_URN, _workspace()):
         assert isinstance(mcp.aspect, UpstreamLineageClass)
@@ -180,16 +211,26 @@ def _datasource(server: str, datasource_id: str = "ds-1") -> Dict[str, Any]:
     }
 
 
+def _http_error(status: int) -> requests.exceptions.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.exceptions.HTTPError(response=response)
+
+
 def _scan_models(
-    dataset: Dict[str, Any], instances: List[Dict[str, Any]], fallback: MagicMock
+    dataset: Dict[str, Any],
+    instances: List[Dict[str, Any]],
+    fallback: MagicMock,
+    dataset_count: int = 1,
+    **config: Any,
 ) -> PowerBiAPI:
-    """Run one dataset through the scan path; the result is in the registry."""
+    """Run datasets through the scan path; the result is in the registry."""
     with (
         patch.object(DataResolverBase, "get_access_token", return_value="token"),
         patch("msal.ConfidentialClientApplication"),
     ):
         api = PowerBiAPI(
-            config=_config(admin_apis_only=True),
+            config=_config(**{"admin_apis_only": True, **config}),
             reporter=PowerBiDashboardSourceReport(),
         )
     scan = {
@@ -199,14 +240,17 @@ def _scan_models(
                 "name": "Finance",
                 "state": "Active",
                 "type": "Workspace",
-                "datasets": [{"id": "dataset-1", "name": "Finance", **dataset}],
+                "datasets": [
+                    {"id": f"dataset-{i}", "name": "Finance", **dataset}
+                    for i in range(1, dataset_count + 1)
+                ],
             }
         ],
         "datasourceInstances": instances,
     }
     with (
         patch.object(api, "_get_scan_result", return_value=scan),
-        patch.object(api._get_resolver(), "get_dataset_datasources", fallback),
+        patch.object(DataResolverBase, "get_dataset_datasources", fallback),
     ):
         api.fill_metadata_from_scan_result([_workspace()])
     return api
@@ -219,8 +263,27 @@ def test_scan_resolves_live_connection_without_extra_request() -> None:
         [_datasource(SERVER), _datasource(SERVER + "-other", "ds-2")],
         fallback,
     )
-    assert api.dataset_registry["dataset-1"].analysis_services_models == [MODEL]
+    dataset = api.dataset_registry["dataset-1"]
+    assert dataset.analysis_services_models == [MODEL]
+    assert dataset.analysis_services_only
     fallback.assert_not_called()
+
+
+def test_dataset_with_another_datasource_is_not_a_live_connection() -> None:
+    usages = [{"datasourceInstanceId": "ds-1"}, {"datasourceInstanceId": "sql"}]
+    sql = {
+        "datasourceType": "Sql",
+        "datasourceId": "sql",
+        "connectionDetails": {"server": "host", "database": "db"},
+    }
+    api = _scan_models(
+        {"tables": [{"name": "Sales"}], "datasourceUsages": usages},
+        [_datasource(SERVER), sql],
+        MagicMock(),
+    )
+    dataset = api.dataset_registry["dataset-1"]
+    assert dataset.analysis_services_models == [MODEL]
+    assert not dataset.analysis_services_only
 
 
 def test_datasources_api_is_only_called_for_datasets_without_tables() -> None:
@@ -232,6 +295,56 @@ def test_datasources_api_is_only_called_for_datasets_without_tables() -> None:
     fallback.reset_mock()
     _scan_models({"tables": [{"name": "Sales"}]}, [], fallback)
     fallback.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"extract_lineage": False, "extract_column_level_lineage": False},
+        {"dataset_type_mapping": {"PostgreSql": "postgres"}},
+    ],
+)
+def test_datasources_api_is_not_called_when_the_answer_is_unused(
+    config: Dict[str, Any],
+) -> None:
+    fallback = MagicMock()
+    api = _scan_models({"tables": []}, [], fallback, **config)
+    fallback.assert_not_called()
+    assert not api.dataset_registry["dataset-1"].analysis_services_models_unknown
+
+
+@pytest.mark.parametrize(
+    "error, admin_apis_only, calls",
+    [
+        pytest.param(requests.exceptions.RetryError("429"), True, 5, id="throttled"),
+        pytest.param(_http_error(403), True, 5, id="admin-refused"),
+        pytest.param(_http_error(403), False, 1, id="not-a-workspace-member"),
+        pytest.param(_http_error(404), True, 8, id="dataset-gone"),
+    ],
+)
+def test_datasources_api_stops_when_it_keeps_failing(
+    error: Exception, admin_apis_only: bool, calls: int
+) -> None:
+    fallback = MagicMock(side_effect=error)
+    api = _scan_models(
+        {"tables": []},
+        [],
+        fallback,
+        dataset_count=8,
+        admin_apis_only=admin_apis_only,
+    )
+    assert fallback.call_count == calls
+    assert all(
+        dataset.analysis_services_models_unknown
+        for dataset in api.dataset_registry.values()
+    )
+
+
+def test_a_successful_request_resets_the_failure_count() -> None:
+    failures: List[Any] = [requests.exceptions.RetryError("429")] * 4
+    fallback = MagicMock(side_effect=[*failures, [], *failures])
+    _scan_models({"tables": []}, [], fallback, dataset_count=9)
+    assert fallback.call_count == 9
 
 
 def test_failed_datasources_request_is_reported() -> None:
@@ -283,6 +396,77 @@ def test_report_edge_setting_keeps_the_only_link_to_the_model() -> None:
     assert _report_edges(mapper, _report(_dataset([MODEL]), pages=[page])) == []
 
 
+@pytest.mark.parametrize("emit_report_dataset_edges", [True, False])
+def test_failed_datasources_request_keeps_stored_model_edges(
+    emit_report_dataset_edges: bool,
+) -> None:
+    other = "urn:li:dataset:(urn:li:dataPlatform:powerbi,Finance.Old,PROD)"
+    audit = ChangeAuditStampsClass()
+    graph = _graph(
+        {
+            "urn:li:dashboard:(powerbi,reports.report-1)": DashboardInfoClass(
+                title="Finance",
+                description="",
+                lastModified=audit,
+                datasetEdges=[EdgeClass(MODEL_URN), EdgeClass(other)],
+            ),
+            "urn:li:chart:(powerbi,pages.page-1)": ChartInfoClass(
+                title="Overview",
+                description="",
+                lastModified=audit,
+                inputs=[MODEL_URN, other],
+            ),
+        }
+    )
+    mapper = _mapper(graph=graph, emit_report_dataset_edges=emit_report_dataset_edges)
+    without_pages = _report(_dataset([], unknown=True), pages=[])
+    assert mapper.should_emit_report_dataset_edges(without_pages)
+    assert _report_edges(mapper, without_pages) == [MODEL_URN]
+
+    page = Page(id="page-1", displayName="Overview", name="Overview", order=0)
+    with_pages = _report(_dataset([], unknown=True), pages=[page])
+    charts = [
+        aspect
+        for wu in mapper.report_to_datahub_work_units(with_pages, _workspace())
+        if (aspect := wu.get_aspect_of_type(ChartInfoClass)) is not None
+    ]
+    assert [chart.inputs for chart in charts] == [[MODEL_URN]]
+
+    # A successful request that finds no model drops the edge.
+    assert _report_edges(mapper, _report(_dataset([]), pages=[])) == []
+
+
+def test_visual_of_a_live_connection_reads_the_model() -> None:
+    visuals = [
+        Visual(
+            name="bar",
+            page_id="page-1",
+            visual_type="barChart",
+            field_references=[PageFieldReference("Sales", "Amount", "column")],
+        ),
+        Visual(name="text", page_id="page-1", visual_type="textbox"),
+    ]
+    page = Page(
+        id="page-1",
+        displayName="Overview",
+        name="Overview",
+        order=0,
+        visuals=visuals,
+    )
+    mapper = _mapper(
+        enrich_from_item_definitions=True,
+        extract_report_field_usage=True,
+        extract_report_visuals=True,
+    )
+    report = _report(_dataset([MODEL]), pages=[page])
+    inputs = {
+        wu.get_urn(): aspect.inputs
+        for wu in mapper.report_to_datahub_work_units(report, _workspace())
+        if (aspect := wu.get_aspect_of_type(ChartInfoClass)) is not None
+    }
+    assert sorted(i or [] for i in inputs.values()) == [[], [MODEL_URN], [MODEL_URN]]
+
+
 def test_dataset_excluded_by_endorsement_gets_no_model_edge() -> None:
     mapper = _mapper(
         extract_endorsements_to_tags=True,
@@ -325,8 +509,51 @@ def test_table_reads_only_its_own_model(
     assert _table_upstreams(_mapper(), expression) == expected
 
 
+@pytest.mark.parametrize(
+    "only_analysis_services, sibling_expression",
+    [
+        pytest.param(False, None, id="dataset-has-another-datasource"),
+        pytest.param(True, SQL_EXPRESSION, id="next-to-an-imported-table"),
+    ],
+)
+def test_table_without_a_source_reads_no_model_outside_a_live_connection(
+    only_analysis_services: bool, sibling_expression: Optional[str]
+) -> None:
+    assert (
+        _table_upstreams(_mapper(), None, only_analysis_services, sibling_expression)
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "ingested, expected",
+    [
+        pytest.param({}, MODEL_URN, id="neither"),
+        pytest.param({ORIGINAL_URN: False}, ORIGINAL_URN, id="original-casing"),
+        pytest.param(
+            {ORIGINAL_URN: False, MODEL_URN: True},
+            ORIGINAL_URN,
+            id="original-casing-after-placeholder",
+        ),
+        pytest.param({ORIGINAL_URN: True}, MODEL_URN, id="original-casing-removed"),
+        pytest.param(
+            {ORIGINAL_URN: False, MODEL_URN: False}, MODEL_URN, id="lowercase-wins"
+        ),
+    ],
+)
+def test_lineage_uses_the_casing_datahub_has(
+    ingested: Dict[str, bool], expected: str
+) -> None:
+    graph = _graph(
+        {urn: StatusClass(removed=removed) for urn, removed in ingested.items()}
+    )
+    mapper = _mapper(graph=graph)
+    assert _report_edges(mapper, _report(_dataset([MODEL]), pages=[])) == [expected]
+
+
 def test_missing_model_gets_one_hidden_placeholder() -> None:
-    mapper = _mapper(graph=_graph(False))
+    graph = _graph({})
+    mapper = _mapper(graph=graph)
     report = _report(_dataset([MODEL]), pages=[])
     assert _report_edges(mapper, report) == [MODEL_URN]
     aspects = _placeholder_aspects(mapper)
@@ -338,7 +565,9 @@ def test_missing_model_gets_one_hidden_placeholder() -> None:
         in aspects
     )
     # A second workspace reading the same model asks and writes nothing more.
+    requests_made = graph.exists.call_count
     assert _report_edges(mapper, report) == [MODEL_URN]
+    assert graph.exists.call_count == requests_made
     assert _placeholder_aspects(mapper) == []
 
 
@@ -346,9 +575,11 @@ def test_missing_model_gets_one_hidden_placeholder() -> None:
     "graph, warnings",
     [
         pytest.param(None, [], id="no-graph"),
-        pytest.param(_graph(True), [], id="model-exists"),
         pytest.param(
-            _graph(RuntimeError("503")),
+            _graph({MODEL_URN: StatusClass(removed=False)}), [], id="model-exists"
+        ),
+        pytest.param(
+            _graph({}, error=RuntimeError("503")),
             ["Analysis Services Model Not Checked"],
             id="check-fails",
         ),

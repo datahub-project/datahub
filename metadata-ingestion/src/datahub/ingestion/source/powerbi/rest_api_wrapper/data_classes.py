@@ -105,9 +105,6 @@ class Workspace:
     # Dataflow Gen2 items; populated only with extract_dataflows in
     # workspace_apis mode.
     dataflows: Dict[str, "Dataflow"] = field(default_factory=dict)  # key = dataflow id
-    # `datasourceInstances` of the scan response that returned this workspace.
-    # The scan lists them once for all its workspaces.
-    datasource_instances: List[Dict[str, Any]] = field(default_factory=list)
 
     def format_name_for_logger(self) -> str:
         return f"{self.name} ({self.id})"
@@ -519,6 +516,11 @@ class PowerBIDataset:
     analysis_services_models: List["AnalysisServicesModel"] = field(
         default_factory=list
     )
+    # The dataset has no datasource other than those models.
+    analysis_services_only: bool = False
+    # Asking which models a dataset without tables reads failed this run, so
+    # an empty `analysis_services_models` does not mean it reads none.
+    analysis_services_models_unknown: bool = False
 
     def get_urn_part(self):
         return f"datasets.{self.id}"
@@ -717,10 +719,11 @@ class ReportDatasource:
                 raw,
             )
             return None
+        database = connection.get("database")
+        if not database and datasource_type.replace(" ", "") == "AnalysisServices":
+            database = connection.get("initialCatalog")
         return ReportDatasource(
-            datasource_type=datasource_type,
-            server=server,
-            database=connection.get("database") or connection.get("initialCatalog"),
+            datasource_type=datasource_type, server=server, database=database
         )
 
     @property
@@ -778,22 +781,33 @@ def analysis_services_models_from_rows(
     return models
 
 
-def analysis_services_models_from_scan(
-    datasource_instances: List[Dict[str, Any]], dataset_raw: Dict[str, Any]
-) -> List[AnalysisServicesModel]:
-    """Azure Analysis Services models a scanned dataset is connected to.
+def set_analysis_services_models_from_scan(
+    dataset: PowerBIDataset,
+    dataset_raw: Dict[str, Any],
+    datasource_instances: Dict[str, Dict[str, Any]],
+) -> None:
+    """Set the Azure Analysis Services models a scanned dataset is connected to.
 
     The scan response lists `datasourceInstances` next to `workspaces`, and a
     dataset names the ones it uses in `datasourceUsages`.
+    `datasource_instances` is that list keyed by `datasourceId`.
     """
     usage_ids = {
         usage.get("datasourceInstanceId")
         for usage in dataset_raw.get("datasourceUsages") or []
-        if usage.get("datasourceInstanceId")
     }
-    return analysis_services_models_from_rows(
-        [raw for raw in datasource_instances if raw.get("datasourceId") in usage_ids]
-    )
+    models_by_usage = [
+        analysis_services_models_from_rows([datasource_instances[usage_id]])
+        if usage_id in datasource_instances
+        else []
+        for usage_id in usage_ids
+    ]
+    for models in models_by_usage:
+        dataset.analysis_services_models.extend(
+            m for m in models if m not in dataset.analysis_services_models
+        )
+    dataset.analysis_services_models.sort(key=lambda m: (m.server, m.database))
+    dataset.analysis_services_only = bool(models_by_usage) and all(models_by_usage)
 
 
 @dataclass

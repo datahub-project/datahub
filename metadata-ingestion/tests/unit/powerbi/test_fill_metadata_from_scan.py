@@ -325,7 +325,9 @@ def test_fill_metadata_dataset_registry_accumulates_across_batches():
     def _fake_scan_result(_ids):
         return scan_results.pop(0)
 
-    def _fake_get_workspace_datasets(workspace: Workspace) -> Dict[str, Any]:
+    def _fake_get_workspace_datasets(
+        workspace: Workspace, _instances: Dict[str, Any]
+    ) -> Dict[str, Any]:
         return {ds[Constant.ID]: ds for ds in workspace.scan_result.get("datasets", [])}
 
     with (

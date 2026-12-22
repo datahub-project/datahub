@@ -56,6 +56,7 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.m_query import native_sql_parser, parser
 from datahub.ingestion.source.common.m_query.config import (
     PowerBIPlatformDetail,
@@ -571,7 +572,8 @@ class Mapper:
         self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
         # Analysis Services model URNs seen this run, and the placeholders still
         # to emit for the ones DataHub does not have.
-        self._analysis_services_urns: Set[str] = set()
+        # URN in the model's original casing -> the URN lineage uses.
+        self._analysis_services_urns: Dict[str, str] = {}
         self._analysis_services_placeholders: List[MetadataChangeProposalWrapper] = []
 
     @contextmanager
@@ -2387,39 +2389,58 @@ class Mapper:
                     )
                 )
             )
-            urn = self.lineage_urn_to_lowercase(
-                builder.make_dataset_urn_with_platform_instance(
-                    platform=pair.datahub_data_platform_name,
-                    name=model.database,
-                    platform_instance=platform_detail.platform_instance,
-                    env=platform_detail.env,
-                )
+            original_urn = builder.make_dataset_urn_with_platform_instance(
+                platform=pair.datahub_data_platform_name,
+                name=model.database,
+                platform_instance=platform_detail.platform_instance,
+                env=platform_detail.env,
             )
-            if urn in urns:
-                continue
-            urns.append(urn)
-            if urn not in self._analysis_services_urns:
-                self._analysis_services_urns.add(urn)
-                self._add_analysis_services_placeholder(
-                    urn, model, platform_detail.platform_instance
+            if original_urn not in self._analysis_services_urns:
+                self._analysis_services_urns[original_urn] = (
+                    self._resolve_analysis_services_urn(
+                        original_urn, model, platform_detail.platform_instance
+                    )
                 )
+            urn = self._analysis_services_urns[original_urn]
+            if urn not in urns:
+                urns.append(urn)
         return urns
 
-    def _add_analysis_services_placeholder(
+    @staticmethod
+    def _is_ingested(graph: DataHubGraph, urn: str) -> bool:
+        """False for a hidden placeholder too."""
+        if not graph.exists(urn):
+            return False
+        status = graph.get_aspect(urn, StatusClass)
+        return status is None or not status.removed
+
+    def _resolve_analysis_services_urn(
         self,
-        urn: str,
+        original_urn: str,
         model: powerbi_data_classes.AnalysisServicesModel,
         platform_instance: Optional[str],
-    ) -> None:
-        """Queue a hidden dataset for a model DataHub does not have, so the
-        lineage edge has a node until the Analysis Services connector ingests
-        the model. Nothing is written unless DataHub confirms the model is
-        missing: the hidden status would otherwise hide an ingested model."""
-        if self.__ctx.graph is None:
-            return
+    ) -> str:
+        """The URN lineage to a model uses. By default this source lowercases
+        lineage URNs and the Analysis Services source keeps the model's casing,
+        so the original casing is used when only that one is ingested.
+
+        A model DataHub does not have gets a hidden dataset, so the lineage edge
+        has a node until the Analysis Services connector ingests the model.
+        Nothing is written unless DataHub confirms the model is missing: the
+        hidden status would otherwise hide an ingested model."""
+        urn = self.lineage_urn_to_lowercase(original_urn)
+        graph = self.__ctx.graph
+        if graph is None:
+            return urn
         try:
-            if self.__ctx.graph.exists(urn):
-                return
+            if (
+                urn != original_urn
+                and not self._is_ingested(graph, urn)
+                and self._is_ingested(graph, original_urn)
+            ):
+                return original_urn
+            if graph.exists(urn):
+                return urn
         except Exception as e:
             self.__reporter.warning(
                 title="Analysis Services Model Not Checked",
@@ -2427,7 +2448,7 @@ class Mapper:
                 context=urn,
                 exc=e,
             )
-            return
+            return urn
 
         platform = SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value.datahub_data_platform_name
         aspects: List[_Aspect] = [
@@ -2449,6 +2470,7 @@ class Mapper:
         self._analysis_services_placeholders.extend(
             MetadataChangeProposalWrapper.construct_many(entityUrn=urn, aspects=aspects)
         )
+        return urn
 
     def analysis_services_placeholder_workunits(self) -> Iterable[MetadataWorkUnit]:
         pending = self._analysis_services_placeholders
@@ -2463,11 +2485,23 @@ class Mapper:
     ) -> List[str]:
         """Models one table reads. A dataset can mix Analysis Services with
         other sources, so the dataset's models are not every table's upstream."""
+        dataset = table.dataset
         if table.calculated_expression or table.remote_model is not None:
             return []
-        connected = table.dataset.analysis_services_models if table.dataset else []
+        connected = dataset.analysis_services_models if dataset else []
         if table.expression:
-            connected = azure_analysis_services_models(table.expression, connected)
+            return self._analysis_services_model_urns(
+                azure_analysis_services_models(table.expression, connected)
+            )
+        # A live connection lists the model's tables without expressions. Next
+        # to a table that has one, this is a calculation group or a table of
+        # measures, which reads no model itself.
+        if (
+            dataset is None
+            or not dataset.analysis_services_only
+            or any(t.expression for t in dataset.tables)
+        ):
+            return []
         return self._analysis_services_model_urns(connected)
 
     def live_connection_model_urns(
@@ -2478,6 +2512,51 @@ class Mapper:
         if dataset is None or dataset.tables or self._excluded_by_endorsement(dataset):
             return []
         return self._analysis_services_model_urns(dataset.analysis_services_models)
+
+    def _live_connection_unknown(
+        self, dataset: Optional[powerbi_data_classes.PowerBIDataset]
+    ) -> bool:
+        return (
+            dataset is not None
+            and dataset.analysis_services_models_unknown
+            and not self._excluded_by_endorsement(dataset)
+        )
+
+    def _stored_analysis_services_urns(
+        self,
+        entity_urn: str,
+        dataset: Optional[powerbi_data_classes.PowerBIDataset],
+    ) -> List[str]:
+        """Model edges an earlier run stored on a chart or report, when this run
+        could not read which models its dataset is connected to. The aspect that
+        holds them is written whole, so they would be lost otherwise."""
+        graph = self.__ctx.graph
+        if graph is None or not self._live_connection_unknown(dataset):
+            return []
+        upstreams: List[str] = []
+        try:
+            if entity_urn.startswith("urn:li:chart:"):
+                chart = graph.get_aspect(entity_urn, ChartInfoClass)
+                upstreams = (chart.inputs or []) if chart else []
+            else:
+                dashboard = graph.get_aspect(entity_urn, DashboardInfoClass)
+                edges = (dashboard.datasetEdges or []) if dashboard else []
+                upstreams = [edge.destinationUrn for edge in edges]
+        except Exception as e:
+            self.__reporter.warning(
+                title="Stored Analysis Services Lineage Not Read",
+                message="The datasources of a dataset could not be fetched, and neither could the lineage an earlier run stored. Its edge to an Azure Analysis Services model may be missing until the next run.",
+                context=entity_urn,
+                exc=e,
+            )
+        platform_urn = builder.make_data_platform_urn(
+            SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value.datahub_data_platform_name
+        )
+        return [
+            urn
+            for urn in upstreams
+            if DatasetUrn.from_string(urn).platform == platform_urn
+        ]
 
     def paginated_report_datasource_urns(
         self,
@@ -2692,6 +2771,7 @@ class Mapper:
         )
         title = self._tile_title(tile, position)
         ds_input.extend(self.live_connection_model_urns(tile.dataset))
+        ds_input.extend(self._stored_analysis_services_urns(chart_urn, tile.dataset))
 
         def tile_custom_properties(tile: powerbi_data_classes.Tile) -> dict:
             custom_properties: dict = {
@@ -3499,6 +3579,7 @@ class Mapper:
         report: powerbi_data_classes.Report,
         workspace: powerbi_data_classes.Workspace,
         ds_input: List[str],
+        live_model_urns: List[str],
     ) -> List[MetadataChangeProposalWrapper]:
         """One visual of a report page as a Chart entity carrying exactly the
         fields that visual reads and its visual-level filters. Its table-level
@@ -3507,7 +3588,8 @@ class Mapper:
         match no table gets no table inputs rather than the page's whole
         model, so a text box never claims lineage from every table. An empty
         `ds_input` means the page's model was not emitted, and then the
-        visual gets no inputs either."""
+        visual gets no inputs either, except the Analysis Services models of a
+        live connection when it reads any field."""
         chart_urn = builder.make_chart_urn(
             platform=self.__config.platform_name,
             platform_instance=self.__config.platform_instance,
@@ -3523,6 +3605,12 @@ class Mapper:
             chart_urn,
             f"visual {visual.name} of page {page.name}",
         )
+        inputs = list(resolved.dataset_urns) if ds_input else []
+        if visual.field_references:
+            inputs.extend(live_model_urns)
+            inputs.extend(
+                self._stored_analysis_services_urns(chart_urn, report.dataset)
+            )
         info_mcp = MetadataChangeProposalWrapper(
             entityUrn=chart_urn,
             aspect=ChartInfoClass(
@@ -3531,7 +3619,7 @@ class Mapper:
                 lastModified=ChangeAuditStamps(),
                 chartUrl=self._page_url(report, page),
                 type=VISUAL_TYPE_TO_CHART_TYPE.get(visual.visual_type or ""),
-                inputs=list(resolved.dataset_urns) if ds_input else [],
+                inputs=inputs,
                 customProperties=self._visual_properties(visual, page),
             ),
         )
@@ -3626,7 +3714,11 @@ class Mapper:
                 else None,
                 # Kept out of `ds_input`, which means "the Power BI model was
                 # emitted" to the field-usage logic around it.
-                inputs=[*ds_input, *live_model_urns],
+                inputs=[
+                    *ds_input,
+                    *live_model_urns,
+                    *self._stored_analysis_services_urns(chart_urn, report.dataset),
+                ],
                 customProperties=custom_properties,
             )
 
@@ -3674,7 +3766,7 @@ class Mapper:
                 for visual in page.visuals:
                     list_of_mcps.extend(
                         self.visual_to_chart_mcps(
-                            visual, page, report, workspace, ds_input
+                            visual, page, report, workspace, ds_input, live_model_urns
                         )
                     )
 
@@ -3819,7 +3911,11 @@ class Mapper:
             # Without pages, this edge is the only link to the model.
             or (
                 not report.pages
-                and bool(self.live_connection_model_urns(report.dataset))
+                and (
+                    bool(self.live_connection_model_urns(report.dataset))
+                    # Not emitting would clear the edge an earlier run stored.
+                    or self._live_connection_unknown(report.dataset)
+                )
             )
         )
 
@@ -3854,6 +3950,11 @@ class Mapper:
             # solely from this fallback path.
             dataset_urns.update(self.paginated_report_datasource_urns(report))
             dataset_urns.update(self.live_connection_model_urns(report.dataset))
+            dataset_urns.update(
+                self._stored_analysis_services_urns(
+                    self.make_dashboard_urn_for_report(report), report.dataset
+                )
+            )
             dataset_edges = [
                 EdgeClass(destinationUrn=dataset_urn)
                 for dataset_urn in sorted(dataset_urns)

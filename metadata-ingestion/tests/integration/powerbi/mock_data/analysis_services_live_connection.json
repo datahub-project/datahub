@@ -1,0 +1,97 @@
+{
+  "https://api.powerbi.com/v1.0/myorg/admin/workspaces/scanResult/4674efd1-603c-4129-8d82-03cf2be05aff": {
+    "method": "GET",
+    "status_code": 200,
+    "json": {
+      "workspaces": [
+        {
+          "id": "64ED5CAD-7C10-4684-8180-826122881108",
+          "name": "demo-workspace",
+          "type": "Workspace",
+          "state": "Active",
+          "datasets": [
+            {
+              "id": "05169CD2-E713-41E6-9600-1D8066D95445",
+              "name": "Finance",
+              "tables": []
+            }
+          ],
+          "dashboards": [],
+          "reports": [
+            {
+              "datasetId": "05169CD2-E713-41E6-9600-1D8066D95445",
+              "id": "5b218778-e7a5-4d73-8187-f10824047715",
+              "name": "Finance",
+              "description": "Finance report",
+                "reportType": "PowerBIReport"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "https://api.powerbi.com/v1.0/myorg/groups/64ED5CAD-7C10-4684-8180-826122881108/dashboards": {
+    "method": "GET",
+    "status_code": 200,
+    "json": {
+      "value": []
+    }
+  },
+  "https://api.powerbi.com/v1.0/myorg/groups/64ED5CAD-7C10-4684-8180-826122881108/reports": {
+    "method": "GET",
+    "status_code": 200,
+    "json": {
+      "value": [
+        {
+          "datasetId": "05169CD2-E713-41E6-9600-1D8066D95445",
+          "id": "5b218778-e7a5-4d73-8187-f10824047715",
+          "name": "Finance",
+          "webUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/reports/5b218778-e7a5-4d73-8187-f10824047715",
+          "embedUrl": "https://app.powerbi.com/reportEmbed",
+          "reportType": "PowerBIReport"
+        }
+      ]
+    }
+  },
+  "https://api.powerbi.com/v1.0/myorg/groups/64ED5CAD-7C10-4684-8180-826122881108/reports/5b218778-e7a5-4d73-8187-f10824047715": {
+    "method": "GET",
+    "status_code": 200,
+    "json": {
+      "datasetId": "05169CD2-E713-41E6-9600-1D8066D95445",
+      "id": "5b218778-e7a5-4d73-8187-f10824047715",
+      "name": "Finance",
+      "webUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/reports/5b218778-e7a5-4d73-8187-f10824047715",
+      "embedUrl": "https://app.powerbi.com/reportEmbed",
+      "reportType": "PowerBIReport"
+    }
+  },
+  "https://api.powerbi.com/v1.0/myorg/groups/64ED5CAD-7C10-4684-8180-826122881108/reports/5b218778-e7a5-4d73-8187-f10824047715/pages": {
+    "method": "GET",
+    "status_code": 200,
+    "json": {
+      "value": [
+        {
+          "displayName": "Overview",
+          "name": "ReportSection",
+          "order": 0
+        }
+      ]
+    }
+  },
+  "https://api.powerbi.com/v1.0/myorg/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/datasources": {
+    "method": "GET",
+    "status_code": 200,
+    "json": {
+      "value": [
+        {
+          "datasourceType": "AnalysisServices",
+          "datasourceId": "ds-1",
+          "connectionDetails": {
+            "server": "asazure://northeurope.asazure.windows.net/finance-server",
+            "database": "Finance Model"
+          }
+        }
+      ]
+    }
+  }
+}

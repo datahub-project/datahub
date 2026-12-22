@@ -122,3 +122,17 @@ def test_admin_resolver_reads_dataset_datasources_from_admin_endpoint() -> None:
         session.get.call_args.args[0]
         == "https://api.powerbi.com/v1.0/myorg/admin/datasets/d/datasources"
     )
+
+
+def test_initial_catalog_names_only_analysis_services_databases() -> None:
+    connection = {"server": "host", "initialCatalog": "Finance"}
+    databases = {
+        kind: ds.database
+        for kind in ("AnalysisServices", "Sql")
+        if (
+            ds := ReportDatasource.from_raw(
+                {"datasourceType": kind, "connectionDetails": connection}
+            )
+        )
+    }
+    assert databases == {"AnalysisServices": "Finance", "Sql": None}

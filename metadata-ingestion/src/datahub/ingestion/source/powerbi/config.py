@@ -733,7 +733,8 @@ class PowerBiDashboardSourceConfig(
         "The key is the server as it appears in the M-query, i.e. `host[:port]` (`:port` only for "
         "non-standard ports); for Google BigQuery it is the project name, for Databricks Unity "
         "Catalog the workspace FQDN, and for Oracle the EZ-Connect host, bare TNS alias, or "
-        "descriptor SERVICE_NAME (case-insensitive). The value is a platform-detail object; Oracle "
+        "descriptor SERVICE_NAME (case-insensitive). For Azure Analysis Services it is the full "
+        "`asazure://<region>.asazure.windows.net/<server>` address. The value is a platform-detail object; Oracle "
         "servers may add `default_schema`/`default_database`.",
     )
     # ODBC DSN to platform mapping

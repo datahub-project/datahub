@@ -27,6 +27,7 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceReport,
     PowerBiEnvironment,
     PowerBiMetadataApiMode,
+    SupportedDataPlatform,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper import data_resolver
 from datahub.ingestion.source.powerbi.rest_api_wrapper.composite_model import (
@@ -38,7 +39,6 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
     FABRIC_ARTIFACT_WAREHOUSE,
     FIELD_TYPE_MAPPING,
-    AnalysisServicesModel,
     App,
     AppDashboard,
     AppReport,
@@ -60,10 +60,10 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Visual,
     Workspace,
     analysis_services_models_from_rows,
-    analysis_services_models_from_scan,
     new_powerbi_dashboards,
     new_powerbi_dataset,
     new_powerbi_reports,
+    set_analysis_services_models_from_scan,
     urn_safe_name,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_resolver import (
@@ -268,6 +268,10 @@ class EntityPartitionSource:
     remote_table_name: Optional[str] = None
 
 
+# Each failure already includes the session's own retries.
+MAX_CONSECUTIVE_DATASOURCES_FAILURES = 5
+
+
 def _http_status(e: Exception) -> Optional[int]:
     if isinstance(e, requests.exceptions.HTTPError) and e.response is not None:
         return e.response.status_code
@@ -363,6 +367,9 @@ class PowerBiAPI:
         self.__workspace_users: Dict[str, List[User]] = {}
 
         self.reporter: PowerBiDashboardSourceReport = reporter
+
+        self._datasources_failures = 0
+        self._datasources_denied_workspaces: Set[str] = set()
 
         # A report or tile in one workspace can be built using a dataset from another workspace.
         # We need to store the dataset ID (which is a UUID) mapped to its dataset instance.
@@ -1039,7 +1046,11 @@ class PowerBiAPI:
 
         return artifacts
 
-    def _get_workspace_datasets(self, workspace: Workspace) -> dict:
+    def _get_workspace_datasets(
+        self,
+        workspace: Workspace,
+        datasource_instances: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> dict:
         """
         Filter out "dataset" from scan_result and return Dataset instance set
         """
@@ -1063,21 +1074,13 @@ class PowerBiAPI:
         for dataset_dict in datasets:
             dataset_id = dataset_dict[Constant.ID]
             dataset_instance = new_powerbi_dataset(workspace, dataset_dict)
-            dataset_instance.analysis_services_models = (
-                analysis_services_models_from_scan(
-                    workspace.datasource_instances, dataset_dict
-                )
+            set_analysis_services_models_from_scan(
+                dataset_instance, dataset_dict, datasource_instances or {}
             )
-            # Only a live connection has no tables. The endpoint is rate limited
-            # (300 requests/hour for the admin API), so other datasets skip it.
             if not dataset_instance.analysis_services_models and not dataset_dict.get(
                 Constant.TABLES
             ):
-                dataset_instance.analysis_services_models = (
-                    self._analysis_services_models_from_dataset_api(
-                        workspace.id, dataset_id
-                    )
-                )
+                self._fetch_analysis_services_models(dataset_instance)
 
             # fetch + set dataset parameters
             try:
@@ -1167,24 +1170,54 @@ class PowerBiAPI:
                 dataset_instance.tables.append(table)
         return dataset_map
 
-    def _analysis_services_models_from_dataset_api(
-        self, workspace_id: str, dataset_id: str
-    ) -> List[AnalysisServicesModel]:
-        """Models of a dataset the scan returned without tables and without a
-        usable datasource."""
-        try:
-            rows = self._get_resolver().get_dataset_datasources(
-                workspace_id, dataset_id
+    def _fetch_analysis_services_models(self, dataset: PowerBIDataset) -> None:
+        """Ask the datasources API which models a dataset without tables reads.
+
+        A live connection has no tables, but neither has any dataset when the
+        tenant's detailed-metadata setting is off, and the endpoint is rate
+        limited (300 requests/hour for the admin API). So it is only called when
+        the answer is used, and no more once it keeps failing."""
+        if (
+            not self.__config.extract_lineage
+            or not self.__config.is_platform_in_dataset_type_mapping(
+                SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value.powerbi_data_platform_name
             )
+        ):
+            return
+        if (
+            self._datasources_failures >= MAX_CONSECUTIVE_DATASOURCES_FAILURES
+            or dataset.workspace_id in self._datasources_denied_workspaces
+        ):
+            dataset.analysis_services_models_unknown = True
+            return
+        try:
+            dataset.analysis_services_models = analysis_services_models_from_rows(
+                self._get_resolver().get_dataset_datasources(
+                    dataset.workspace_id, dataset.id
+                )
+            )
+            self._datasources_failures = 0
         except Exception as e:
+            dataset.analysis_services_models_unknown = True
             self.reporter.warning(
                 title="Dataset Datasources Not Fetched",
-                message="The datasources of a dataset without tables could not be fetched. If it is a live connection to Azure Analysis Services, its reports get no lineage to the model.",
-                context=f"workspace-id={workspace_id}, dataset-id={dataset_id}",
+                message="The datasources of a dataset without tables could not be fetched. If it is a live connection to Azure Analysis Services, its reports get no new lineage to the model.",
+                context=f"workspace-id={dataset.workspace_id}, dataset-id={dataset.id}",
                 exc=e,
             )
-            return []
-        return analysis_services_models_from_rows(rows)
+            status = _http_status(e)
+            if not self.__config.admin_apis_only and status in (401, 403):
+                # The workspace-scoped endpoint refuses a service principal that
+                # is not a member. Other workspaces can still answer.
+                self._datasources_denied_workspaces.add(dataset.workspace_id)
+            elif status != 404:
+                self._datasources_failures += 1
+                if self._datasources_failures == MAX_CONSECUTIVE_DATASOURCES_FAILURES:
+                    self.reporter.warning(
+                        title="Dataset Datasources Requests Stopped",
+                        message="The dataset datasources API failed several times in a row, so it is not called again in this run. Remaining live connections to Azure Analysis Services get no new lineage.",
+                        context=f"consecutive-failures={self._datasources_failures}",
+                    )
 
     def get_app(
         self,
@@ -2689,6 +2722,12 @@ class PowerBiAPI:
                 )
             return excluded_ids
 
+        # Listed once for all workspaces of the batch.
+        datasource_instances = {
+            raw["datasourceId"]: raw
+            for raw in scan_result.get("datasourceInstances") or []
+            if raw.get("datasourceId")
+        }
         returned_ids: Set[str] = set()
         for workspace_metadata in scan_result.get("workspaces") or []:
             ws_id_in_scan = workspace_metadata.get(Constant.ID)
@@ -2734,13 +2773,12 @@ class PowerBiAPI:
                 continue
 
             cur_workspace.scan_result = workspace_metadata
-            cur_workspace.datasource_instances = (
-                scan_result.get("datasourceInstances") or []
-            )
             cur_workspace.fabric_artifacts = self._parse_fabric_artifacts(
                 workspace_metadata
             )
-            cur_workspace.datasets = self._get_workspace_datasets(cur_workspace)
+            cur_workspace.datasets = self._get_workspace_datasets(
+                cur_workspace, datasource_instances
+            )
             if self.__config.enrich_from_item_definitions:
                 self._enrich_workspace_from_definitions(cur_workspace)
                 # Composite models name their source by workspace and model
