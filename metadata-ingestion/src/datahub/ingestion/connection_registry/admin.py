@@ -191,8 +191,8 @@ def _verdict(
         )
     if claim["resolution"] == "WITHDRAWN":
         return (
-            "The recipe that held this claim dropped its platform instance, so "
-            "consumers build URNs without one, as they would with no claim."
+            "No recipe on this claim sets a platform instance, so consumers build URNs "
+            "without one, as they would with no claim."
         )
     return (
         "The claim is stored but not in the snapshot consumers read: GMS has not "
@@ -212,8 +212,12 @@ def release_pipeline(
     if result is None:
         raise RegistryAdminError(NO_REGISTRY)
     if result.get("unauthorized"):
+        reasons = [
+            reason for r in result["unauthorized"] if (reason := r.get("reason"))
+        ]
         raise RegistryAdminError(
-            f"You are not allowed to update the claim of {key.namespace}."
+            f"You are not allowed to update the claim of {key.namespace}"
+            + (f": {'; '.join(reasons)}." if reasons else ".")
         )
     if result.get("failed"):
         raise RegistryAdminError(
@@ -225,7 +229,7 @@ def release_pipeline(
         return claim
     if claim is None:
         raise RegistryAdminError(f"{key.namespace} has no claim.")
-    listed = claim["claimedBy"] + [c["pipeline"] for c in claim["conflicts"]]
+    listed = [p["pipeline"] for p in claim["participants"]]
     raise RegistryAdminError(
         f"{pipeline} is not on the claim of {key.namespace}. Pipelines on it: "
         f"{', '.join(listed) or 'none'}."

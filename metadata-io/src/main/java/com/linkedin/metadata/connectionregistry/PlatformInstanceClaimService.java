@@ -565,10 +565,11 @@ public class PlatformInstanceClaimService {
       @Nonnull Prefetched reads,
       boolean dryRun) {
     try {
-      Permission permission =
-          existing -> requireMayActFor(caller, authorizer, existing, pipeline);
+      Permission permission = existing -> requireMayActFor(caller, authorizer, existing, pipeline);
       Written written =
-          dryRun ? plan(reads, urn, permission, decide) : write(caller, reads, urn, permission, decide);
+          dryRun
+              ? plan(reads, urn, permission, decide)
+              : write(caller, reads, urn, permission, decide);
       if (!written.written()) {
         return;
       }
