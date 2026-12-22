@@ -312,16 +312,14 @@ def test_adding_and_removing_one_value_of_a_source_go_out_together() -> None:
         )
         .add_structured_property(str(PROP_A), [31, 2.50], attribution_source=SOURCE)
     )
-    assert payload["arrayPrimaryKeys"] == {
-        "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
-    }
-    base = f"/properties/{PROP_A}/{SOURCE}"
+    assert payload["arrayPrimaryKeys"] == {}
+    base = f"/properties/{PROP_A}/allAttributedValues/{SOURCE}"
     assert [
-        (op["op"], op["path"], op["value"].get("values")) for op in payload["patch"]
+        (op["op"], op["path"], op["value"].get("value")) for op in payload["patch"]
     ] == [
         ("remove", f"{base}/30~1days", None),
-        ("add", f"{base}/31", [{"double": 31}]),
-        ("add", f"{base}/2.5", [{"double": 2.5}]),
+        ("add", f"{base}/31", {"double": 31}),
+        ("add", f"{base}/2.5", {"double": 2.5}),
     ]
 
 

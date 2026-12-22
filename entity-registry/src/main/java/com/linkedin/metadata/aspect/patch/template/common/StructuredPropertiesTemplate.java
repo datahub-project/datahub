@@ -14,9 +14,9 @@ import java.util.Iterator;
 import javax.annotation.Nonnull;
 
 /**
- * Keys {@code properties} by property urn and each entry's {@code allAttributedValues} by source,
- * so {@code /properties/<urn>/allAttributedValues/<source>} holds the list of items that source
- * assigned. Items without a source are under the empty key.
+ * Keys {@code properties} by property urn and each entry's {@code allAttributedValues} by source
+ * and value, so {@code /properties/<urn>/allAttributedValues/<source>/<value>} is one item. Items
+ * without a source are under the empty key.
  */
 public class StructuredPropertiesTemplate implements ArrayMergingTemplate<StructuredProperties> {
 

@@ -11,6 +11,7 @@ from datahub.emitter.mcp_patch_builder import (
     PatchPath,
 )
 from datahub.metadata.schema_classes import (
+    AttributedPropertyValueClass,
     MetadataAttributionClass,
     StructuredPropertiesClass,
     StructuredPropertyValueAssignmentClass,
@@ -23,11 +24,11 @@ from datahub.utilities.urns.structured_properties_urn import (
 # Every set is keyed on the property urn alone, including one with an attribution source, which
 # goes in the value: a server that keeps one entry per property rejects a second one.
 _PROPERTIES_APK = {"properties": ["propertyUrn"]}
-# A set with an attribution source sends no keys, so that it is a separate request from the
-# operations without one. Servers key such a patch on the property urn too.
-_SOURCE_SET_APK: Dict[str, List[str]] = {}
-# A source-scoped remove, and an add of one value, key on the source too, to match only what that
-# source assigned.
+# A set with an attribution source, and an add or remove of one value, send no keys, so that they
+# are a separate request from the operations without one. Servers key such a patch on the property
+# urn too.
+_SOURCE_VALUES_APK: Dict[str, List[str]] = {}
+# A remove of all a source's values keys on the source too, to match only what it assigned.
 _PROPERTIES_SOURCE_APK = {
     "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
 }
@@ -38,6 +39,16 @@ def _value_key(value: Union[str, float]) -> str:
     if isinstance(value, str):
         return value
     return format(Decimal(repr(float(value))).normalize(), "f")
+
+
+def _value_path(property_urn: str, source: str, value: Union[str, float]) -> PatchPath:
+    return (
+        "properties",
+        property_urn,
+        "allAttributedValues",
+        source,
+        _value_key(value),
+    )
 
 
 def _attributed_assignment(
@@ -116,7 +127,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 applied, values another source assigned apply instead. When omitted, removes
                 the values that apply now, whoever set them.
             value: When set, removes only this value of ``attribution_source``, which is then
-                required.
+                required. This needs a server with per-source values.
 
         A source-scoped remove is keyed differently from the operations without a source, so
         it is sent as its own request, in call order with the requests around it.
@@ -136,13 +147,19 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 array_primary_keys=_PROPERTIES_APK,
             )
             return self
-        path: PatchPath = ("properties", property_urn, str(attribution_source))
+        source = str(attribution_source)
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
             "remove",
-            path=path if value is None else (*path, _value_key(value)),
+            path=(
+                ("properties", property_urn, source)
+                if value is None
+                else _value_path(property_urn, source, value)
+            ),
             value={},
-            array_primary_keys=_PROPERTIES_SOURCE_APK,
+            array_primary_keys=(
+                _PROPERTIES_SOURCE_APK if value is None else _SOURCE_VALUES_APK
+            ),
         )
         return self
 
@@ -191,7 +208,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
             path=("properties", property.propertyUrn),
             value=property,
             array_primary_keys=(
-                _SOURCE_SET_APK
+                _SOURCE_VALUES_APK
                 if property.attribution and property.attribution.source
                 else _PROPERTIES_APK
             ),
@@ -214,17 +231,10 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
             self._add_patch(
                 StructuredPropertiesClass.ASPECT_NAME,
                 "add",
-                path=(
-                    "properties",
-                    property.propertyUrn,
-                    attribution.source,
-                    _value_key(value),
+                path=_value_path(property.propertyUrn, attribution.source, value),
+                value=AttributedPropertyValueClass(
+                    value=value, attribution=attribution
                 ),
-                value=StructuredPropertyValueAssignmentClass(
-                    propertyUrn=property.propertyUrn,
-                    values=[value],
-                    attribution=attribution,
-                ),
-                array_primary_keys=_PROPERTIES_SOURCE_APK,
+                array_primary_keys=_SOURCE_VALUES_APK,
             )
         return self

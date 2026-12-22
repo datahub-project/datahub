@@ -15,23 +15,19 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
- * Rewrites the structured property patches clients send into plain JSON Patch operations on {@code
- * /properties/<urn>/allAttributedValues/<source>/<value>}, which {@code
- * StructuredPropertiesTemplate} exposes. Clients keep sending the property-keyed form, which
- * servers without {@code allAttributedValues} also accept, so the rewritten paths stay internal to
- * the server.
+ * Rewrites the structured property patches that servers without {@code allAttributedValues} also
+ * accept into plain JSON Patch operations on {@code
+ * /properties/<urn>/allAttributedValues/<source>}, which {@code StructuredPropertiesTemplate}
+ * exposes. Operations already on {@code allAttributedValues} are left as they are.
  */
 final class StructuredPropertiesPatchTranslator {
 
   /**
-   * {@code /properties/<urn>}, optionally followed by {@code /}, {@code /<source>} or {@code
-   * /<source>/<value>}. With a value, the operation adds or removes that value of the source;
-   * without one, it replaces or removes all of them. An add has the source in its attribution, so
-   * the one in its path is not read.
+   * {@code /properties/<urn>}, optionally followed by {@code /} or {@code /<source>}. An add has
+   * the source in its attribution, so the one in its path is not read.
    */
   private static final Pattern CLIENT_PATH =
-      Pattern.compile(
-          "(?<property>/properties/[^/]+)(/((?<source>urn:[^/]+)(/(?<value>[^/]*))?)?)?");
+      Pattern.compile("(?<property>/properties/[^/]+)(/(?<source>urn:[^/]+)?)?");
 
   private static final Set<Map<String, List<String>>> CLIENT_KEYS =
       Set.of(
@@ -74,21 +70,10 @@ final class StructuredPropertiesPatchTranslator {
       // Its allAttributedValues are gone, so there is no list to add this source to.
       return op(op, property, op.getValue());
     }
-    String sourcePath = property + "/allAttributedValues/" + source;
-    String value = path.group("value");
-    if (!add) {
-      return op(op, value == null ? sourcePath : sourcePath + "/" + value, op.getValue());
-    }
-    Map<String, Object> items = attributedValues((Map<?, ?>) op.getValue());
-    if (value == null) {
-      return op(op, sourcePath, items);
-    }
-    if (items.size() != 1) {
-      throw new IllegalArgumentException(
-          "Adding a value to a structured property takes exactly one value: " + op.getPath());
-    }
-    Map.Entry<String, Object> item = items.entrySet().iterator().next();
-    return op(op, sourcePath + "/" + Json.encodePointer(item.getKey()), item.getValue());
+    return op(
+        op,
+        property + "/allAttributedValues/" + source,
+        add ? attributedValues((Map<?, ?>) op.getValue()) : op.getValue());
   }
 
   /** The source of the attribution in {@code value}, encoded for a path. */

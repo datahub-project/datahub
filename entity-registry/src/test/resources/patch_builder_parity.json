@@ -517,21 +517,16 @@
     ]
   },
   "structuredProperties_replace_one_value": {
-    "arrayPrimaryKeys": {
-      "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
-      ]
-    },
+    "arrayPrimaryKeys": {},
     "patch": [
       {
         "op": "remove",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource/2.5",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/allAttributedValues/urn:li:dataHubAction:testSource/2.5",
         "value": {}
       },
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource/90",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/allAttributedValues/urn:li:dataHubAction:testSource/90",
         "value": {
           "attribution": {
             "actor": "urn:li:corpuser:datahub",
@@ -539,12 +534,9 @@
             "sourceDetail": {},
             "time": 0
           },
-          "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
-          "values": [
-            {
-              "double": 90.0
-            }
-          ]
+          "value": {
+            "double": 90.0
+          }
         }
       }
     ]
