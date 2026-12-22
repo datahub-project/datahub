@@ -86,11 +86,14 @@ class SchemaResolverReport(Report):
     # Shadow mode only: v2 errors, which v1's answer survives.
     num_v2_errors: int = 0
 
-    # Counted once per table as the SQL spells it, from its first lookup in a
-    # resolver; a resolver rebuilt for the same tables counts them again.
-    # Shadow only: where v2's answer differs from v1's, compared on (URN, schema
-    # found). Samples read "v1_urn -> v2_urn (rule)". A table whose v1 fetch or
-    # v2 search failed is not compared but counted in num_v2_comparisons_skipped.
+    # The counters below count each table once, as the SQL spells it, on its first
+    # lookup that completes in a resolver; a resolver rebuilt for the same tables
+    # counts them again.
+    # Shadow only: tables compared, and where v2's answer differs from v1's, on
+    # (URN, schema found). Samples read "v1_urn -> v2_urn (rule)". A table whose
+    # v1 fetch or v2 search failed is not compared but counted in
+    # num_v2_comparisons_skipped.
+    num_v2_comparisons: int = 0
     num_v2_found_v1_missed: int = 0
     v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
     num_v1_found_v2_missed: int = 0
@@ -278,15 +281,10 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
     ) -> Tuple[str, Optional[SchemaInfo]]:
         """v1's answer; v2 runs alongside only to fill the report."""
         answer = self._resolve_table_v1(table)
-        v1_fetch_failed = answer[1] is None and any(
-            urn in self._v1_failed_urns for urn in self._v1_candidate_urns(table)
-        )
         # Broad on purpose: the SQL parser turns an exception here into a parse
         # error, which would drop v1's lineage.
         try:
-            aliases.resolve_table(
-                table, v1_answer=answer, v1_fetch_failed=v1_fetch_failed
-            )
+            aliases.resolve_table(table, v1_answer=answer)
         except Exception as e:
             self.report.num_v2_errors += 1
             logger.warning(
@@ -315,6 +313,11 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         if urn_mixed not in {urn, urn_lower}:
             urns_to_try.append(urn_mixed)
         return urns_to_try
+
+    def _v1_fetch_failed(self, table: _TableName) -> bool:
+        return any(
+            urn in self._v1_failed_urns for urn in self._v1_candidate_urns(table)
+        )
 
     def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
         urns_to_try = self._v1_candidate_urns(table)
@@ -579,7 +582,6 @@ class _AliasLookup:
         self,
         table: _TableName,
         v1_answer: Optional[Tuple[str, Optional[SchemaInfo]]] = None,
-        v1_fetch_failed: bool = False,
     ) -> Tuple[str, Optional[SchemaInfo]]:
         """With `v1_answer` (shadow), also reports where v2's answer differs."""
         exact = self._store.get_urn_for_table(table)
@@ -611,13 +613,14 @@ class _AliasLookup:
                     f"{exact} -> {urn} ({rule})"
                 )
             if v1_answer is not None:
+                v1_urn, v1_schema = v1_answer
                 # A failure on either side would show as a difference v2 did not make.
-                if v1_fetch_failed or (
-                    casings is not None and casings["search_failed"]
+                if (casings is not None and casings["search_failed"]) or (
+                    v1_schema is None and self._store._v1_fetch_failed(table)
                 ):
                     report.num_v2_comparisons_skipped += 1
                 else:
-                    v1_urn, v1_schema = v1_answer
+                    report.num_v2_comparisons += 1
                     self._report_difference(
                         v1_urn=v1_urn,
                         v1_schema=v1_schema,

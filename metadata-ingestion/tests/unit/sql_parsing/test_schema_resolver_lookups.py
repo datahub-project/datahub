@@ -835,6 +835,7 @@ def test_shadow_counts_each_sql_spelling_of_one_table() -> None:
     for name in ["db.s.Orders", "db.s.OrDeRs", "db.s.Orders"]:
         resolver.resolve_table(_table(name))
 
+    assert resolver.report.num_v2_comparisons == 2
     assert resolver.report.num_v2_found_v1_missed == 2
 
 
@@ -852,17 +853,22 @@ def test_shadow_counts_a_schema_v2_finds_at_v1s_urn() -> None:
 
 @pytest.mark.parametrize("stored_table", ["orders", "Orders"])
 def test_shadow_skips_a_table_whose_v1_fetch_failed(stored_table: str) -> None:
-    graph = _gms_for({stored_table: "a"}).graph()
+    gms = _gms_for({stored_table: "a"})
+    graph = gms.graph()
     graph.get_entities.side_effect = TimeoutError("timed out")
     resolver = SchemaResolver(
         platform="snowflake", graph=graph, lookup_version="shadow"
     )
 
     resolver.resolve_table(_table("db.s.Orders"))
+    # v1 now fetches `ORDERS`, but its answer still rests on the failed `orders`.
+    graph.get_entities.side_effect = gms.get_entities
+    resolver.resolve_table(_table("db.s.ORDERS"))
 
     report = resolver.report
     assert report.num_v1_fetch_failures == 1
-    assert report.num_v2_comparisons_skipped == 1
+    assert report.num_v2_comparisons_skipped == 2
+    assert report.num_v2_comparisons == 0
     assert report.num_v2_found_v1_missed == 0
 
 
