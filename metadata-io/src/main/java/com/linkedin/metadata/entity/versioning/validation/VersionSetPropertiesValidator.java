@@ -1,12 +1,10 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
-import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
-import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -21,9 +19,6 @@ import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollec
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -115,18 +110,16 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * Checks a caller's change of {@code latest}. On a set with a HEAD it is refused: the snapshot
-   * service manages it. On any other set the new latest must be a version of this set, either as
-   * stored or as this batch leaves it (a link, a patch or an unlink); otherwise the side effects
-   * would mark a version of another set latest and leave this set with none. Checked on the
-   * proposal, not before commit: the versioning side effects move {@code latest} themselves under
-   * the caller's context (for example when the latest snapshot is soft-deleted), and their writes
-   * only exist from the pre-commit phase on. A patch (including a generic JSON patch) is applied to
-   * the stored set first; one that cannot be applied is rejected.
+   * Refuses a caller's change of {@code latest} on a set with a HEAD: the snapshot service manages
+   * it. Sets without a HEAD are not checked, as before snapshots. Checked on the proposal, not
+   * before commit: the versioning side effects move {@code latest} themselves under the caller's
+   * context (for example when the latest snapshot is soft-deleted), and their writes only exist
+   * from the pre-commit phase on. A patch (including a generic JSON patch) is applied to the stored
+   * set first; one that cannot be applied is rejected.
    *
    * @param operationFingerprint the write's context; the snapshot service marks it exempt
-   * @param mcpItems the batch's proposed versionSetProperties and versionProperties writes
-   * @param retrieverContext reads the stored set and the new latest's stored versionProperties
+   * @param mcpItems the batch's proposed versionSetProperties writes
+   * @param retrieverContext reads the stored set
    * @return one exception per rejected write
    */
   @VisibleForTesting
@@ -143,14 +136,12 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     if (!hasSetWrite) {
       return exceptions.streamAllExceptions();
     }
-    final Map<Urn, Optional<VersionProperties>> pendingMembers =
-        pendingVersionProperties(operationFingerprint, mcpItems, retrieverContext);
     for (BatchItem item : mcpItems) {
       final boolean isSetWrite = isSetWrite(item);
       final boolean isSystemUpdate =
           VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item);
       if (isSetWrite && !isSystemUpdate) {
-        latestProblem(operationFingerprint, item, pendingMembers, retrieverContext)
+        latestProblem(operationFingerprint, item, retrieverContext)
             .ifPresent(problem -> exceptions.addException(item, problem));
       }
     }
@@ -163,61 +154,13 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * versionProperties as this batch leaves them, by entity: empty for an unlink (a DELETE), the
-   * patched value for a PATCH (applied to the stored value; empty if it cannot be applied), the
-   * written value otherwise. The last write of an entity wins.
-   */
-  @Nonnull
-  private static Map<Urn, Optional<VersionProperties>> pendingVersionProperties(
-      @Nullable OperationFingerprint operationFingerprint,
-      @Nonnull Collection<? extends BatchItem> mcpItems,
-      @Nonnull RetrieverContext retrieverContext) {
-    final List<BatchItem> versionWrites =
-        mcpItems.stream()
-            .filter(item -> VERSION_PROPERTIES_ASPECT_NAME.equals(item.getAspectName()))
-            .collect(Collectors.toList());
-    final AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
-    final Map<Urn, VersionProperties> storedForPatches =
-        PatchItemImpl.readStoredForPatches(
-            operationFingerprint,
-            aspectRetriever,
-            versionWrites,
-            VERSION_PROPERTIES_ASPECT_NAME,
-            VersionProperties.class);
-    final Map<Urn, Optional<VersionProperties>> pending = new HashMap<>();
-    for (BatchItem item : versionWrites) {
-      pending.put(item.getUrn(), resultOf(item, storedForPatches, aspectRetriever));
-    }
-    return pending;
-  }
-
-  @Nonnull
-  private static Optional<VersionProperties> resultOf(
-      @Nonnull BatchItem item,
-      @Nonnull Map<Urn, VersionProperties> storedForPatches,
-      @Nonnull AspectRetriever aspectRetriever) {
-    if (ChangeType.DELETE.equals(item.getChangeType())) {
-      return Optional.empty();
-    }
-    try {
-      return Optional.ofNullable(
-          PatchItemImpl.resolveProposedAspect(
-              item, storedForPatches.get(item.getUrn()), aspectRetriever, VersionProperties.class));
-    } catch (RuntimeException e) {
-      // The write path reports the bad patch; here it only means the link is not known.
-      return Optional.empty();
-    }
-  }
-
-  /**
    * Why a write's change of {@code latest} is refused, or empty when it is allowed: on a set with a
-   * HEAD any change is refused, elsewhere the new latest must be a version of this set.
+   * HEAD any change is refused.
    */
   @Nonnull
   private static Optional<String> latestProblem(
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull BatchItem item,
-      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
       @Nonnull RetrieverContext retrieverContext) {
     final AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
     final VersionSetProperties stored =
@@ -240,48 +183,16 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
     if (!latestMoved) {
       return Optional.empty();
     }
-    if (setHasHead) {
-      return Optional.of(
-          "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
-              + " changed; send the stored value.");
-    }
-    final Urn proposedLatest = latestOf(proposed);
-    final boolean isMember =
-        proposedLatest != null
-            && isMemberOf(
-                operationFingerprint,
-                item.getUrn(),
-                proposedLatest,
-                pendingMembers,
-                aspectRetriever);
-    return isMember
-        ? Optional.empty()
-        : Optional.of(
-            String.format(
-                "latest must be a version of %s, but %s is not linked to it.",
-                item.getUrn(), proposedLatest));
+    return setHasHead
+        ? Optional.of(
+            "latest of a version set with a HEAD is managed by the snapshot service and cannot be"
+                + " changed; send the stored value.")
+        : Optional.empty();
   }
 
   @Nullable
   private static Urn latestOf(@Nullable VersionSetProperties set) {
     return set != null && set.hasLatest() ? set.getLatest() : null;
-  }
-
-  private static boolean isMemberOf(
-      @Nullable OperationFingerprint operationFingerprint,
-      @Nonnull Urn versionSetUrn,
-      @Nonnull Urn candidate,
-      @Nonnull Map<Urn, Optional<VersionProperties>> pendingMembers,
-      @Nonnull AspectRetriever aspectRetriever) {
-    final Optional<VersionProperties> properties =
-        pendingMembers.containsKey(candidate)
-            ? pendingMembers.get(candidate)
-            : Optional.ofNullable(
-                    aspectRetriever.getLatestAspectObject(
-                        operationFingerprint, candidate, VERSION_PROPERTIES_ASPECT_NAME))
-                .map(
-                    stored -> RecordUtils.toRecordTemplate(VersionProperties.class, stored.data()));
-    return properties.map(p -> versionSetUrn.equals(p.getVersionSet())).orElse(false);
   }
 
   /** Checks run on the merged value, so patches are covered. */
