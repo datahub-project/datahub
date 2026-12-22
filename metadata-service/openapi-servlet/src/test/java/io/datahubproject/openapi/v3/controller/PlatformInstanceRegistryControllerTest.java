@@ -819,19 +819,20 @@ public class PlatformInstanceRegistryControllerTest {
 
   @Test
   public void testAReleaseWithoutAPipelineIs400() {
-    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    EntityService<?> entityService = mock(EntityService.class);
     PlatformInstanceRegistryController controller = controller("no-pipeline", r -> true);
-    ReflectionTestUtils.setField(controller, "claimService", service);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
 
     for (PipelineRelease release :
         List.of(
             new PipelineRelease(" ", null, false),
-            new PipelineRelease("x".repeat(2_000), null, false))) {
+            new PipelineRelease("x".repeat(2_000), null, false),
+            new PipelineRelease("pipeline", List.of("urn:li:dataset:x"), false))) {
       assertEquals(
           controller.releasePipeline(new MockHttpServletRequest(), release).getStatusCode(),
           HttpStatus.BAD_REQUEST);
     }
-    verify(service, never()).releasePipeline(any(), any(), any(), any(), anyBoolean());
+    verifyNoInteractions(entityService);
   }
 
   /** An active policy granting every privilege READ on a connection needs. */

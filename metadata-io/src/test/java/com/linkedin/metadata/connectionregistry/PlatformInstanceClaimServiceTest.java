@@ -1094,4 +1094,22 @@ public class PlatformInstanceClaimServiceTest {
 
     assertEquals(urns(result.unauthorized()), List.of(readable.connectionUrn().toString()));
   }
+
+  @Test
+  public void testAnOversizedOrUnnamedReleaseIsRefusedBeforeStorageIsRead() {
+    List<Urn> tooMany =
+        java.util.stream.IntStream.range(0, 1_001)
+            .mapToObj(i -> Urn.createFromTuple("dataPlatformConnection", "c" + i))
+            .toList();
+    org.mockito.Mockito.clearInvocations(entityService);
+
+    for (org.testng.Assert.ThrowingRunnable release :
+        List.<org.testng.Assert.ThrowingRunnable>of(
+            () -> service.releasePipeline(CALLER, ANYONE, " ", null, false),
+            () -> service.releasePipeline(CALLER, ANYONE, "p".repeat(2_000), null, false),
+            () -> service.releasePipeline(CALLER, ANYONE, "sf-prod", tooMany, false))) {
+      org.testng.Assert.assertThrows(InvalidClaimRequest.class, release);
+    }
+    org.mockito.Mockito.verifyNoInteractions(entityService);
+  }
 }

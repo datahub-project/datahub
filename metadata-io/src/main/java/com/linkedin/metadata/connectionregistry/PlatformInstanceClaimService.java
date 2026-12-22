@@ -461,6 +461,7 @@ public class PlatformInstanceClaimService {
    * @param connections the claims to take it off; null takes it off every claim that lists it, as
    *     the registry cache last saw them
    * @param dryRun plan each release and report it without writing anything
+   * @throws InvalidClaimRequest when the pipeline has no name or too many claims are named
    */
   @Nonnull
   public RunResult releasePipeline(
@@ -469,13 +470,15 @@ public class PlatformInstanceClaimService {
       @Nonnull String pipeline,
       @Nullable List<Urn> connections,
       boolean dryRun) {
+    ClaimLimits.required("pipeline name", pipeline);
+    ClaimLimits.atMost(ClaimLimits.MAX_CLAIMS, "connections", connections);
     Releases releases = new Releases();
     List<Urn> targets =
         connections != null
             ? connections
             : cache.getClaims().stream()
                 .filter(claim -> claim.isListing(pipeline))
-                .map(PlatformInstanceRegistryCache.Claim::getUrn)
+                .map(ConnectionClaim::getUrn)
                 .toList();
     List<Urn> distinct = List.copyOf(new LinkedHashSet<>(targets));
     Prefetched reads = prefetch(distinct);
