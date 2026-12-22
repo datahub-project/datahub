@@ -737,6 +737,7 @@ def test_registering_without_a_schema_leaves_v1_unchanged() -> None:
         ({"orders": "a", "ORDERS": "b"}, {"orders"}, "v2_picked_other_dataset"),
         ({"orders": "a"}, set(), None),
         ({"orders": None}, set(), None),
+        ({"ORDERS": None}, set(), None),
         ({"ORDERS": "a", "OrDeRs": "b"}, set(), None),
     ],
 )
@@ -807,6 +808,7 @@ def test_shadow_does_not_count_a_table_whose_search_failed() -> None:
 
     assert resolver.report.num_v2_search_failures == 1
     assert resolver.report.num_v1_found_v2_missed == 0
+    assert resolver.report.num_v2_comparisons_skipped == 1
 
 
 def test_shadow_counts_a_table_on_its_first_lookup_without_a_v2_error() -> None:
@@ -821,3 +823,60 @@ def test_shadow_counts_a_table_on_its_first_lookup_without_a_v2_error() -> None:
 
     assert resolver.report.num_v2_errors == 1
     assert resolver.report.num_v2_found_v1_missed == 1
+
+
+def test_shadow_counts_each_sql_spelling_of_one_table() -> None:
+    resolver = SchemaResolver(
+        platform="snowflake",
+        graph=_gms_for({"ORDERS": "a"}).graph(),
+        lookup_version="shadow",
+    )
+
+    for name in ["db.s.Orders", "db.s.OrDeRs", "db.s.Orders"]:
+        resolver.resolve_table(_table(name))
+
+    assert resolver.report.num_v2_found_v1_missed == 2
+
+
+def test_shadow_counts_a_schema_v2_finds_at_v1s_urn() -> None:
+    gms = _gms_for({"orders": "a"})
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="shadow"
+    )
+    # An earlier empty fetch left v1 a None for `orders`, so v1 does not fetch it again.
+    resolver.add_schema_metadata_from_fetch(_urn("db.s.orders"), None)
+
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
+    assert resolver.report.num_v2_found_v1_missed == 1
+
+
+@pytest.mark.parametrize("stored_table", ["orders", "Orders"])
+def test_shadow_skips_a_table_whose_v1_fetch_failed(stored_table: str) -> None:
+    graph = _gms_for({stored_table: "a"}).graph()
+    graph.get_entities.side_effect = TimeoutError("timed out")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=graph, lookup_version="shadow"
+    )
+
+    resolver.resolve_table(_table("db.s.Orders"))
+
+    report = resolver.report
+    assert report.num_v1_fetch_failures == 1
+    assert report.num_v2_comparisons_skipped == 1
+    assert report.num_v2_found_v1_missed == 0
+
+
+def test_v2_counts_a_schemaless_pick_after_a_failed_search() -> None:
+    gms = _gms_for({})
+    gms.search_error = TimeoutError("timed out")
+    resolver = SchemaResolver(
+        platform="snowflake", graph=gms.graph(), lookup_version="v2"
+    )
+    resolver.register_urn(_urn("db.s.orders"))
+    resolver.add_graphql_schema_metadata(_urn("db.s.ORDERS"), _schema("a"))
+    resolver.add_graphql_schema_metadata(_urn("db.s.OrDeRs"), _schema("b"))
+
+    # Rule 4 answers with the schemaless lowercase casing, and v2 emits that answer.
+    assert resolver.resolve_table(_table("db.s.Orders")) == (_urn("db.s.orders"), None)
+    assert resolver.report.num_v2_search_failures == 1
+    assert resolver.report.num_v2_picked_schemaless_over_schema == 1

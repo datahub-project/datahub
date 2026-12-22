@@ -73,6 +73,8 @@ class SchemaResolverReport(Report):
 
     num_schema_cache_hits: int = 0
     num_schema_cache_misses: int = 0
+    # v1 batch fetches by URN that failed; their URNs stay cached without a schema.
+    num_v1_fetch_failures: int = 0
 
     lookup_version: LookupVersion = "v1"
     # How each v2 answer was decided, by rule name (see `_AliasLookup._pick`).
@@ -86,17 +88,18 @@ class SchemaResolverReport(Report):
 
     # Counted once per table as the SQL spells it, from its first lookup in a
     # resolver; a resolver rebuilt for the same tables counts them again.
-    # A table under a key whose search failed is left out. Samples read
-    # "v1_urn -> v2_urn (rule)".
-    # Shadow only: where v2's answer differs from v1's.
+    # Shadow only: where v2's answer differs from v1's, compared on (URN, schema
+    # found). Samples read "v1_urn -> v2_urn (rule)". A table whose v1 fetch or
+    # v2 search failed is not compared but counted in num_v2_comparisons_skipped.
     num_v2_found_v1_missed: int = 0
     v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
     num_v1_found_v2_missed: int = 0
     v1_found_v2_missed: LossyList[str] = field(default_factory=LossyList)
     num_v2_picked_other_dataset: int = 0
     v2_picked_other_dataset: LossyList[str] = field(default_factory=LossyList)
+    num_v2_comparisons_skipped: int = 0
     # Shadow and v2: v2 picked a casing without a schema while another casing
-    # had one.
+    # had one, also after a failed search. Samples read "sql_urn -> v2_urn (rule)".
     num_v2_picked_schemaless_over_schema: int = 0
     v2_picked_schemaless_over_schema: LossyList[str] = field(default_factory=LossyList)
 
@@ -153,6 +156,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
         self.graph = graph
         self.report = report if report is not None else SchemaResolverReport()
+        # URNs whose v1 fetch failed, so shadow leaves their tables uncompared.
+        self._v1_failed_urns: Set[str] = set()
 
         # Init cache, potentially restoring from a previous run. Without a filename
         # the connection uses a temp directory, removed on close.
@@ -273,10 +278,15 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
     ) -> Tuple[str, Optional[SchemaInfo]]:
         """v1's answer; v2 runs alongside only to fill the report."""
         answer = self._resolve_table_v1(table)
+        v1_fetch_failed = answer[1] is None and any(
+            urn in self._v1_failed_urns for urn in self._v1_candidate_urns(table)
+        )
         # Broad on purpose: the SQL parser turns an exception here into a parse
         # error, which would drop v1's lineage.
         try:
-            aliases.resolve_table(table, v1_answer=answer)
+            aliases.resolve_table(
+                table, v1_answer=answer, v1_fetch_failed=v1_fetch_failed
+            )
         except Exception as e:
             self.report.num_v2_errors += 1
             logger.warning(
@@ -286,7 +296,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             )
         return answer
 
-    def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+    def _v1_candidate_urns(self, table: _TableName) -> List[str]:
         urn = self.get_urn_for_table(table)
         urn_lower = self.get_urn_for_table(table, lower=True)
         # Our treatment of platform instances when lowercasing urns
@@ -304,7 +314,10 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             urns_to_try.append(urn_lower)
         if urn_mixed not in {urn, urn_lower}:
             urns_to_try.append(urn_mixed)
+        return urns_to_try
 
+    def _resolve_table_v1(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+        urns_to_try = self._v1_candidate_urns(table)
         for candidate_urn in urns_to_try:
             if candidate_urn in self._schema_cache:
                 schema_info = self._schema_cache[candidate_urn]
@@ -340,6 +353,8 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                         self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
 
                 except GMS_LOOKUP_ERRORS as e:
+                    self.report.num_v1_fetch_failures += 1
+                    self._v1_failed_urns.update(urns_to_fetch)
                     logger.warning(
                         f"Batch schema fetch failed ({type(e).__name__}): {e}. "
                         f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
@@ -355,8 +370,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     return candidate_urn, schema_info
 
         logger.debug(
-            f"Schema resolution failed for table {table}. Tried URNs: "
-            f"primary={urn}, lower={urn_lower}, mixed={urn_mixed}"
+            f"Schema resolution failed for table {table}. Tried URNs: {urns_to_try}"
         )
         self._track_cache_miss()
 
@@ -529,6 +543,8 @@ class _TableCasings(TypedDict):
     # GMS was asked for this table's casings. A failed search counts too, so it is
     # not repeated in the run.
     searched: bool
+    # That search failed, so v2 decided on this run's registrations only.
+    search_failed: bool
     # Spellings, as the SQL writes them, already counted in the per-table report
     # counters.
     counted: List[str]
@@ -546,8 +562,6 @@ class _AliasLookup:
             tablename="table_casings",
             cache_max_size=_CASINGS_CACHE_SIZE,
         )
-        # Keys whose search failed; their tables stay out of the per-table counters.
-        self._failed_keys: Set[str] = set()
         # Shadow keeps the search's schemas here, out of v1's cache, so v1 answers
         # and fetches as it would with v2 off.
         self._shadow_schemas: Optional[FileBackedDict[Optional[SchemaInfo]]] = (
@@ -565,6 +579,7 @@ class _AliasLookup:
         self,
         table: _TableName,
         v1_answer: Optional[Tuple[str, Optional[SchemaInfo]]] = None,
+        v1_fetch_failed: bool = False,
     ) -> Tuple[str, Optional[SchemaInfo]]:
         """With `v1_answer` (shadow), also reports where v2's answer differs."""
         exact = self._store.get_urn_for_table(table)
@@ -587,12 +602,8 @@ class _AliasLookup:
         urn, schema, rule, passed_over_schema = self._pick(table, key, exact)
         report = self._store.report
         report.v2_rule_counts[rule] += 1
-        # After a failed search v2 decides on this run's registrations only, so the
-        # table is left out of the per-table counters.
         casings = self._table_casings.get(key)
-        if key not in self._failed_keys and (
-            casings is None or exact not in casings["counted"]
-        ):
+        if casings is None or exact not in casings["counted"]:
             self._add_casings(key, counted=[exact])
             if passed_over_schema:
                 report.num_v2_picked_schemaless_over_schema += 1
@@ -600,20 +611,38 @@ class _AliasLookup:
                     f"{exact} -> {urn} ({rule})"
                 )
             if v1_answer is not None:
-                self._report_difference(*v1_answer, urn, rule)
+                # A failure on either side would show as a difference v2 did not make.
+                if v1_fetch_failed or (
+                    casings is not None and casings["search_failed"]
+                ):
+                    report.num_v2_comparisons_skipped += 1
+                else:
+                    v1_urn, v1_schema = v1_answer
+                    self._report_difference(
+                        v1_urn=v1_urn,
+                        v1_schema=v1_schema,
+                        urn=urn,
+                        schema=schema,
+                        rule=rule,
+                    )
         return urn, schema
 
     def _report_difference(
-        self, v1_urn: str, v1_schema: Optional[SchemaInfo], urn: str, rule: CasingRule
+        self,
+        *,
+        v1_urn: str,
+        v1_schema: Optional[SchemaInfo],
+        urn: str,
+        schema: Optional[SchemaInfo],
+        rule: CasingRule,
     ) -> None:
         report = self._store.report
         sample = f"{v1_urn} -> {urn} ({rule})"
-        v2_found = rule != "no_casing_chosen"
         if v1_schema is None:
-            if v2_found and urn != v1_urn:
+            if schema is not None:
                 report.num_v2_found_v1_missed += 1
                 report.v2_found_v1_missed.append(sample)
-        elif not v2_found:
+        elif schema is None:
             report.num_v1_found_v2_missed += 1
             report.v1_found_v2_missed.append(sample)
         elif urn != v1_urn:
@@ -693,8 +722,7 @@ class _AliasLookup:
                 "Deciding on the casings registered in this run.",
                 exc_info=store.report.num_v2_search_failures == 1,
             )
-            self._add_casings(key, [], searched=True)
-            self._failed_keys.add(key)
+            self._add_casings(key, [], searched=True, search_failed=True)
             return
 
         for urn, schema_metadata in results:
@@ -716,14 +744,16 @@ class _AliasLookup:
         key: str,
         urns: Sequence[str] = (),
         searched: bool = False,
+        search_failed: bool = False,
         counted: Sequence[str] = (),
     ) -> None:
         casings = self._table_casings.get(key) or _TableCasings(
-            urns=[], searched=False, counted=[]
+            urns=[], searched=False, search_failed=False, counted=[]
         )
         merged = _TableCasings(
             urns=list(dict.fromkeys([*casings["urns"], *urns])),
             searched=searched or casings["searched"],
+            search_failed=search_failed or casings["search_failed"],
             counted=list(dict.fromkeys([*casings["counted"], *counted])),
         )
         # Writing only on change keeps unchanged entries out of SQLite.
