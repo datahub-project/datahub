@@ -20,7 +20,8 @@ from datahub.metadata.schema_classes import (
     DataHubUpgradeResultClass,
     DataHubUpgradeStateClass,
 )
-from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing._models import _TableName
+from datahub.sql_parsing.schema_resolver import SchemaResolver, SchemaResolverReport
 from datahub.sql_parsing.schema_resolver_provider import (
     lookup_version_for,
     make_schema_resolver,
@@ -244,6 +245,25 @@ def test_factory_builds_each_subclass_passed_to_it(
         )
     assert type(resolver) is resolver_cls
     assert resolver.lookup_version == "v2"
+
+
+def test_factory_passes_its_arguments_on() -> None:
+    report = SchemaResolverReport()
+    resolver = make_schema_resolver(
+        platform="snowflake",
+        graph=None,
+        platform_instance="Prod",
+        env="DEV",
+        report=report,
+        keep_platform_instance_case=True,
+    )
+    assert resolver.report is report
+    assert (
+        resolver.get_urn_for_unresolved_table(
+            _TableName(database="DB", db_schema="S", table="T")
+        )
+        == "urn:li:dataset:(urn:li:dataPlatform:snowflake,Prod.db.s.t,DEV)"
+    )
 
 
 @pytest.mark.parametrize("mode", ["", "true"])

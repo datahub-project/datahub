@@ -26,7 +26,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# Decided once per graph, so a run builds every resolver on one version and warns once.
 # Weak keys, so a closed graph is not kept alive.
 _lookup_versions: "weakref.WeakKeyDictionary[DataHubGraph, LookupVersion]" = (
     weakref.WeakKeyDictionary()
