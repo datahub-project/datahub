@@ -148,7 +148,16 @@ class UnityCatalogProfiler(GenericProfiler):
 
         logger.debug(f"sql_alchemy_url={url}")
 
-        engine = create_engine(url, **self.config.options)
+        # connect_args override the URL, so a catalog set there would send the
+        # queries for every catalog's tables to that one catalog.
+        options = {
+            **self.config.options,
+            "connect_args": {
+                **self.config.options["connect_args"],
+                "catalog": db_name,
+            },
+        }
+        engine = create_engine(url, **options)
         with engine.connect() as conn:
             inspector = inspect(conn)
 

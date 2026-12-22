@@ -298,8 +298,10 @@ def test_get_workunits_groups_profile_requests_by_catalog() -> None:
 
 def test_get_profiler_instance_scopes_sqlalchemy_url_to_catalog() -> None:
     """get_profiler_instance must pass db_name into get_sql_alchemy_url so
-    DatabricksDialect.catalog is set from ?catalog=<db_name>."""
+    DatabricksDialect.catalog is set from ?catalog=<db_name>. A catalog in the
+    recipe's connect_args must not win over it."""
     profiler = _profiler()
+    profiler.config.options["connect_args"]["catalog"] = "pinned_catalog"
     fake_inspector = MagicMock()
 
     with (
@@ -318,3 +320,6 @@ def test_get_profiler_instance_scopes_sqlalchemy_url_to_catalog() -> None:
 
     url = mock_create_engine.call_args.args[0]
     assert "catalog=my_catalog" in url
+    connect_args = mock_create_engine.call_args.kwargs["connect_args"]
+    assert connect_args["catalog"] == "my_catalog"
+    assert "http_path" in connect_args
