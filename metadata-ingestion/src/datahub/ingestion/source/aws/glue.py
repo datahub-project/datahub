@@ -2964,8 +2964,8 @@ class GlueSource(StatefulIngestionSourceBase):
             DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE
         ]
         if is_resource_link(table):
-            # Appended so the UI keeps showing Table/View as the entity's type; the "Shared copy"
-            # badge already marks the link, and this subtype makes it filterable in search.
+            # Appended so the UI keeps showing Table/View as the entity's type. The "Shared copy"
+            # badge and the search filter both key on this subtype.
             type_names.append(DatasetSubTypes.SHARED_COPY)
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,

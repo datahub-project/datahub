@@ -217,7 +217,8 @@ def _table_record(
     is_view = table_type == GlueSource._VIRTUAL_VIEW_TABLE_TYPE
     return {
         "name": table["Name"],
-        # The subtype _gen_table_wu gives it.
+        # The primary subtype _gen_table_wu gives it; a resource link also gets Shared Copy,
+        # reported here as RESOURCE_LINK_FACT.
         "subtype": str(DatasetSubTypes.VIEW if is_view else DatasetSubTypes.TABLE),
         "table_type": table_type,
         CATALOG_ID_FACT: table.get("CatalogId") or "",
