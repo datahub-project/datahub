@@ -870,10 +870,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         workspace_id: str,
         item_id: str,
         item_type: Literal["Lakehouse", "Warehouse"],
+        schema_name: Optional[str] = None,
     ) -> None:
-        """Copy this item's datasets and schema containers from the last run.
+        """Copy this item's datasets and schema containers from the last run,
+        or only those of `schema_name` when given.
 
-        Stale entity removal then still soft-deletes other items. A source
+        Stale entity removal then still soft-deletes everything else. A source
         failure would have skipped removal for the whole run.
         """
         handler = self._stale_handler
@@ -888,7 +890,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         prefix = f"{workspace_id}.{item_id}."
         if self.config.platform_instance:
             prefix = f"{self.config.platform_instance}.{prefix}"
-        prefix_key = prefix.casefold()
+        scope_prefix = f"{prefix}{schema_name}." if schema_name else prefix
+        prefix_key = scope_prefix.casefold()
         platform_urn = make_data_platform_urn(PLATFORM)
 
         schemas: set[str] = set()
@@ -903,26 +906,31 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 continue
             handler.add_entity_to_state("dataset", urn)
             preserved += 1
-            schema_name, separator, _table_name = dataset_urn.name[
+            urn_schema, separator, _table_name = dataset_urn.name[
                 len(prefix) :
             ].partition(".")
-            if separator and schema_name:
-                schemas.add(schema_name)
+            if separator and urn_schema:
+                schemas.add(urn_schema)
 
         if self.config.extract_schemas:
-            for schema_name in schemas:
+            for urn_schema in schemas:
                 handler.add_entity_to_state(
                     "container",
                     self._make_schema_key(
-                        workspace_id, item_id, item_type, schema_name
+                        workspace_id, item_id, item_type, urn_schema
                     ).as_urn(),
                 )
                 preserved += 1
 
         if preserved:
+            scope = (
+                f"schema {schema_name} of {item_type} {item_id}"
+                if schema_name
+                else f"{item_type} {item_id}"
+            )
             logger.info(
                 f"Kept {preserved} previously ingested entity URN(s) for "
-                f"{item_type} {item_id} because its table listing did not finish."
+                f"{scope} because its table listing did not finish."
             )
 
     def _skip_refused_schema(
@@ -932,44 +940,49 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         schema_name: str,
         status_code: int,
     ) -> None:
-        # A denied schema's tables are filtered out anyway, so its refusal is not
-        # a partial read and must not hold back stale-entity removal.
+        # A denied schema's tables are filtered out anyway: nothing to keep.
         if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
             return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
         context = f"schema={scope}, status={status_code}"
-        # failure(), not warning(): the listing is partial, and only a source
-        # failure stops stale-entity removal from soft-deleting this schema's
-        # tables. A 404 counts too: OneLake may answer 404 for a target the
-        # identity cannot see, so it does not prove the tables are gone.
+        # warning(), not failure(), as for a whole item that fails to list: a
+        # source failure would stop stale-entity removal for every workspace.
+        # This schema's URNs from the last run are carried forward instead, so
+        # only its tables are left unchanged. A 404 is kept too: OneLake may
+        # answer 404 for a target the identity cannot see.
         if status_code == HTTPStatus.NOT_FOUND:
             self.report.schemas_not_found.append(scope)
-            self.report.failure(
+            self.report.warning(
                 title="Lakehouse Schema Not Found",
                 message=(
                     "Listing the tables of this schema returned HTTP 404, so they "
-                    "were skipped and stale-entity removal does not run this time. "
-                    "A schema shortcut whose target was deleted, or is not visible "
-                    "to the ingestion identity, causes this: fix or remove the "
-                    "shortcut, or deny the schema with schema_pattern."
+                    "were skipped; tables ingested for it by earlier runs are left "
+                    "in place. A schema shortcut whose target was deleted, or is "
+                    "not visible to the ingestion identity, causes this: fix or "
+                    "remove the shortcut, or deny the schema with schema_pattern."
                 ),
                 context=context,
                 log=False,
             )
         else:
             self.report.schemas_not_accessible.append(scope)
-            self.report.failure(
+            self.report.warning(
                 title="Lakehouse Schema Not Accessible",
                 message=(
                     "Listing the tables of this schema was refused, so they were "
-                    "skipped and stale-entity removal does not run this time. A "
-                    "schema shortcut to a workspace the ingestion identity is not "
-                    "a member of causes this: add the identity to that workspace, "
-                    "or deny the schema with schema_pattern."
+                    "skipped; tables ingested for it by earlier runs are left in "
+                    "place. A schema shortcut to a workspace the ingestion "
+                    "identity is not a member of causes this: add the identity to "
+                    "that workspace, or deny the schema with schema_pattern. If "
+                    "every schema of the lakehouse is refused, the identity needs "
+                    "Lakehouse.Read.All (or ReadWrite.All)."
                 ),
                 context=context,
                 log=False,
             )
+        self._preserve_item_urns_from_last_checkpoint(
+            workspace_id, lakehouse_id, "Lakehouse", schema_name=schema_name
+        )
 
     def _get_columns(
         self,

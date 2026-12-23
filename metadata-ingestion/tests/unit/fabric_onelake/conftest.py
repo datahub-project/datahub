@@ -6,7 +6,7 @@ the real client over a specced auth helper, for tests that stub its HTTP
 session. `make_onelake_source` builds sources and closes them at teardown.
 """
 
-from typing import Any, Callable, Dict, Iterator, List, Optional, cast
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 from unittest.mock import NonCallableMagicMock, create_autospec
 
 import pytest
@@ -69,6 +69,7 @@ class FakeOneLakeClient:
         self.auth_helper = specced_auth_helper()
         self.lakehouse_tables: List[FabricTable] = tables()
         self.degrade_message: str = ""
+        self.refused_schema: Optional[Tuple[str, int]] = None
         self.workspaces_error: Optional[Exception] = None
         self.lakehouses_error: Optional[Exception] = None
         # The item GET the SQL endpoint lookup makes: a response body (here,
@@ -115,6 +116,8 @@ class FakeOneLakeClient:
         if self.degrade_message and on_degraded is not None:
             on_degraded(self.degrade_message)
             return iter([])
+        if self.refused_schema is not None and on_schema_refused is not None:
+            on_schema_refused(*self.refused_schema)
         return iter(self.lakehouse_tables)
 
     def list_warehouse_tables(
