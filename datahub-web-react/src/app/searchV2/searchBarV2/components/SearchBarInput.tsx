@@ -9,7 +9,7 @@ import { V2_SEARCH_BAR_VIEWS } from '@app/onboarding/configV2/HomePageOnboarding
 import { Icon, SearchBar, radius, transition } from '@src/alchemy-components';
 import { useShowNavBarRedesign } from '@src/app/useShowNavBarRedesign';
 
-const StyledSearchBar = styled(SearchBar)<{ $isShowNavBarRedesign?: boolean }>`
+const StyledSearchBar = styled(SearchBar)<{ $isShowNavBarRedesign?: boolean; $isViewsSelectOpened?: boolean }>`
     border-width: 2px !important;
     border-color: ${(props) => props.theme.colors.border};
     padding-right: 4px !important;
@@ -35,6 +35,18 @@ const StyledSearchBar = styled(SearchBar)<{ $isShowNavBarRedesign?: boolean }>`
             background: ${props.theme.colors.bgSurfaceDarker};
         }
  `}
+
+    // The input can keep focus while the views panel is open; the panel's backdrop shouldn't show a focused field
+    ${(props) =>
+        props.$isViewsSelectOpened &&
+        `
+        &&&,
+        &&&:hover,
+        &&&:focus-within {
+            border-color: ${props.$isShowNavBarRedesign ? props.theme.colors.border : 'transparent'} !important;
+            box-shadow: none !important;
+        }
+    `}
 `;
 
 const ViewSelectContainer = styled.div`
@@ -186,6 +198,7 @@ const SearchBarInput = forwardRef<InputRef, Props>(
                     width={width ?? (isShowNavBarRedesign ? '664px' : '620px')}
                     height="44px"
                     $isShowNavBarRedesign={isShowNavBarRedesign}
+                    $isViewsSelectOpened={viewsEnabled && viewsWithPopover && isViewsSelectOpened}
                 />
             </Wrapper>
         );
