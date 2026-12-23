@@ -62,7 +62,8 @@ public class V3SearchFieldsTest {
     assertEquals(fields.get("glossaryTerms"), List.of("glossaryTerms"), fields.toString());
     assertFalse(fields.containsKey("owners"), fields.toString());
     assertFalse(fields.containsKey("platform"), fields.toString());
-    // Reference fields stay out of the default query and copy their names into other
+    // Reference fields stay out of the default query and copy their names into other; unlabelled
+    // fields copy into other from their aspect paths instead of the shared root
     assertTrue(
         fields
             .get(OTHER)
@@ -70,10 +71,11 @@ public class V3SearchFieldsTest {
                 List.of(
                     "platform",
                     "container",
-                    "customProperties",
+                    "_aspects.datasetProperties.customProperties",
                     "platformInstance",
                     "_aspects.applications.applications__urn_name")),
         fields.get(OTHER).toString());
+    assertFalse(fields.get(OTHER).contains("customProperties"), fields.get(OTHER).toString());
     assertFalse(fields.get(OTHER).contains("tags"), fields.toString());
     // A field that feeds a named shared field does not also land in other
     assertTrue(
@@ -156,7 +158,8 @@ public class V3SearchFieldsTest {
     assertEquals(
         documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
-    List<String> freeText = List.of("semanticText", "customProperties");
+    List<String> freeText =
+        List.of("_aspects.semanticText.semanticText", "_aspects.documentInfo.customProperties");
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());
     List<String> documentSources = V3SearchFields.matchedFieldSources(documentFields);
     assertTrue(documentSources.contains("_aspects.documentInfo.title"), documentSources.toString());
@@ -248,10 +251,13 @@ public class V3SearchFieldsTest {
     SearchableFieldSpec labeled = fieldSpec(FieldType.TEXT, "name", false);
     SearchableFieldSpec unlabeled = fieldSpec(FieldType.TEXT, null, false);
 
-    // Two sources of one root field: the root copies into the label only
+    // A labeled source routes only to its label, never to other unless copyToOther is set
+    assertEquals(V3SearchFields.destinations(labeled, Set.of()), Set.of(ENTITY_NAME));
+    assertEquals(V3SearchFields.destinations(unlabeled, Set.of()), Set.of(OTHER));
+    // Two sources sharing a root name route independently from their own aspect copies
     assertEquals(
-        V3SearchFields.destinations(List.of(labeled, unlabeled), Set.of()), Set.of(ENTITY_NAME));
-    assertEquals(V3SearchFields.destinations(List.of(unlabeled), Set.of()), Set.of(OTHER));
+        V3SearchFields.destinations(List.of(labeled, unlabeled), Set.of()),
+        Set.of(ENTITY_NAME, OTHER));
     assertEquals(
         V3SearchFields.destinations(List.of(fieldSpec(FieldType.TEXT, null, true)), Set.of()),
         Set.of(OTHER));

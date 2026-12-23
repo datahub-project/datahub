@@ -667,7 +667,15 @@ public class MultiEntityMappingsBuilderTest {
     assertEquals(instructions.get("type"), "keyword");
     assertEquals(instructions.get("index"), Boolean.FALSE);
     assertEquals(instructions.get("doc_values"), Boolean.FALSE);
-    assertTrue(((Collection<?>) instructions.get("copy_to")).contains("other"));
+    assertFalse(
+        instructions.containsKey("copy_to"),
+        "Root instructions does not copy_to; its aspect copy carries copy_to");
+    Map<String, Object> aspectInstructions =
+        getAspectFieldMapping(properties, "agentSkillInfo", "instructions");
+    assertEquals(aspectInstructions.get("type"), "keyword");
+    assertEquals(aspectInstructions.get("index"), Boolean.FALSE);
+    assertEquals(aspectInstructions.get("doc_values"), Boolean.FALSE);
+    assertTrue(((Collection<?>) aspectInstructions.get("copy_to")).contains("other"));
     assertTrue(
         ((Map<String, Object>) ((Map<String, Object>) properties.get("other")).get("fields"))
             .containsKey("text"),
@@ -3217,6 +3225,278 @@ public class MultiEntityMappingsBuilderTest {
         assertFalse(aspectMapping.containsKey("properties"), aspectMapping.toString());
       }
     }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testSharedFieldNameCopiesToOtherOnlyFromOptedInAspectForBothFlags() {
+    for (boolean useCopyToOther : new boolean[] {false, true}) {
+      EntitySpec optedIn =
+          createMockEntitySpecWithOptIn(
+              "entity1",
+              "sharedType",
+              FieldType.KEYWORD,
+              "aspect1",
+              !useCopyToOther,
+              useCopyToOther,
+              Optional.empty(),
+              null);
+      EntitySpec optedOut =
+          createMockEntitySpecWithOptIn(
+              "entity2",
+              "sharedType",
+              FieldType.KEYWORD,
+              "aspect2",
+              false,
+              false,
+              Optional.empty(),
+              null);
+      when(optedIn.getSearchGroup()).thenReturn("default");
+      when(optedOut.getSearchGroup()).thenReturn("default");
+      when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+      when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+          .thenReturn(ImmutableMap.of("entity1", optedIn, "entity2", optedOut));
+      stubEntitySpecs(optedIn, optedOut);
+
+      Map<String, Object> properties =
+          getProperties(
+              mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+      Map<String, Object> rootField = (Map<String, Object>) properties.get("sharedType");
+      Map<String, Object> aspect1Field = getAspectFieldMapping(properties, "aspect1", "sharedType");
+      Map<String, Object> aspect2Field = getAspectFieldMapping(properties, "aspect2", "sharedType");
+
+      assertFalse(
+          rootField.containsKey("copy_to"),
+          "Shared root must not carry copy_to (useCopyToOther="
+              + useCopyToOther
+              + "): "
+              + rootField);
+      assertEquals(
+          aspect1Field.get("copy_to"),
+          List.of("other"),
+          "Opted-in aspect must copy_to other (useCopyToOther=" + useCopyToOther + ")");
+      assertFalse(
+          aspect2Field.containsKey("copy_to"),
+          "Opted-out aspect must not copy_to other (useCopyToOther=" + useCopyToOther + ")");
+    }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testSharedFieldNameBetweenUrnAndTextNeverCopiesRawUrnToOther() {
+    EntitySpec urnEntity =
+        createMockEntitySpecWithOptIn(
+            "entity1", "sharedRef", FieldType.URN, "aspect1", true, false, Optional.empty(), null);
+    EntitySpec textEntity =
+        createMockEntitySpecWithOptIn(
+            "entity2", "sharedRef", FieldType.TEXT, "aspect2", true, false, Optional.empty(), null);
+    when(urnEntity.getSearchGroup()).thenReturn("default");
+    when(textEntity.getSearchGroup()).thenReturn("default");
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("entity1", urnEntity, "entity2", textEntity));
+    stubEntitySpecs(urnEntity, textEntity);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootField = (Map<String, Object>) properties.get("sharedRef");
+    Map<String, Object> urnAspectField = getAspectFieldMapping(properties, "aspect1", "sharedRef");
+    Map<String, Object> textAspectField = getAspectFieldMapping(properties, "aspect2", "sharedRef");
+
+    assertFalse(rootField.containsKey("copy_to"), rootField.toString());
+    assertFalse(
+        ((Collection<?>) urnAspectField.getOrDefault("copy_to", List.of())).contains("other"),
+        "Raw URN field must never copy_to other: " + urnAspectField);
+    assertEquals(textAspectField.get("copy_to"), List.of("other"), textAspectField.toString());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testLabeledFieldWithCopyToOtherCopiesFromAspectNotRoot() {
+    EntitySpec sameNameLabel =
+        createMockEntitySpecWithOptIn(
+            "entity1",
+            "email",
+            FieldType.TEXT,
+            "corpUserInfo",
+            true,
+            true,
+            Optional.of("email"),
+            null);
+    EntitySpec renamedLabel =
+        createMockEntitySpecWithOptIn(
+            "entity2",
+            "externalUrl",
+            FieldType.KEYWORD,
+            "dataFlowInfo",
+            false,
+            true,
+            Optional.of("location"),
+            null);
+    when(sameNameLabel.getSearchGroup()).thenReturn("default");
+    when(renamedLabel.getSearchGroup()).thenReturn("default");
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("entity1", sameNameLabel, "entity2", renamedLabel));
+    stubEntitySpecs(sameNameLabel, renamedLabel);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootEmail = (Map<String, Object>) properties.get("email");
+    Map<String, Object> aspectEmail = getAspectFieldMapping(properties, "corpUserInfo", "email");
+    Map<String, Object> aspectUrl =
+        getAspectFieldMapping(properties, "dataFlowInfo", "externalUrl");
+
+    assertFalse(rootEmail.containsKey("copy_to"), rootEmail.toString());
+    assertEquals(aspectEmail.get("copy_to"), List.of("other"), aspectEmail.toString());
+    assertEquals(aspectUrl.get("copy_to"), List.of("location", "other"), aspectUrl.toString());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testCustomPropertiesInTwoAspectsOfOneEntityCopyFromBothAspects() {
+    SearchableFieldSpec spec1 =
+        createMockSearchableFieldSpec(
+            "customProperties", FieldType.KEYWORD, false, true, Optional.empty(), null);
+    SearchableFieldSpec spec2 =
+        createMockSearchableFieldSpec(
+            "customProperties", FieldType.KEYWORD, false, true, Optional.empty(), null);
+    AspectSpec aspect1 = mock(AspectSpec.class);
+    when(aspect1.getName()).thenReturn("datasetProperties");
+    when(aspect1.getSearchableFieldSpecs()).thenReturn(List.of(spec1));
+    when(aspect1.getSearchableRefFieldSpecs()).thenReturn(List.of());
+    AspectSpec aspect2 = mock(AspectSpec.class);
+    when(aspect2.getName()).thenReturn("editableDatasetProperties");
+    when(aspect2.getSearchableFieldSpecs()).thenReturn(List.of(spec2));
+    when(aspect2.getSearchableRefFieldSpecs()).thenReturn(List.of());
+
+    EntitySpec entitySpec = mock(EntitySpec.class);
+    when(entitySpec.getName()).thenReturn("dataset");
+    when(entitySpec.getSearchGroup()).thenReturn("default");
+    EntityAnnotation entityAnnotation = mock(EntityAnnotation.class);
+    when(entityAnnotation.getName()).thenReturn("dataset");
+    when(entitySpec.getEntityAnnotation()).thenReturn(entityAnnotation);
+    when(entitySpec.getAspectSpecs()).thenReturn(List.of(aspect1, aspect2));
+    when(entitySpec.getSearchableFieldSpecs()).thenReturn(List.of(spec1, spec2));
+    when(entitySpec.getSearchableRefFieldSpecs()).thenReturn(List.of());
+
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("dataset", entitySpec));
+    stubEntitySpecs(entitySpec);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootCustomProps = (Map<String, Object>) properties.get("customProperties");
+    Map<String, Object> aspect1Props =
+        getAspectFieldMapping(properties, "datasetProperties", "customProperties");
+    Map<String, Object> aspect2Props =
+        getAspectFieldMapping(properties, "editableDatasetProperties", "customProperties");
+
+    assertFalse(rootCustomProps.containsKey("copy_to"), rootCustomProps.toString());
+    assertEquals(aspect1Props.get("copy_to"), List.of("other"), aspect1Props.toString());
+    assertEquals(aspect2Props.get("copy_to"), List.of("other"), aspect2Props.toString());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testEntityNameFallbackCopiesFromAspectToName() {
+    EntitySpec entitySpec =
+        createMockEntitySpecWithOptIn(
+            "widget",
+            "displayName",
+            FieldType.TEXT,
+            "widgetProperties",
+            true,
+            false,
+            Optional.empty(),
+            "_entityName");
+    when(entitySpec.getSearchGroup()).thenReturn("default");
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("widget", entitySpec));
+    stubEntitySpecs(entitySpec);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootDisplayName = (Map<String, Object>) properties.get("displayName");
+    Map<String, Object> aspectDisplayName =
+        getAspectFieldMapping(properties, "widgetProperties", "displayName");
+    Map<String, Object> entityNameAlias = (Map<String, Object>) properties.get("_entityName");
+
+    assertTrue(properties.containsKey("name"), properties.keySet().toString());
+    assertEquals(entityNameAlias.get("type"), "alias");
+    assertEquals(entityNameAlias.get("path"), "name");
+    assertFalse(rootDisplayName.containsKey("copy_to"), rootDisplayName.toString());
+    assertEquals(aspectDisplayName.get("copy_to"), List.of("name"), aspectDisplayName.toString());
+  }
+
+  private EntitySpec createMockEntitySpecWithOptIn(
+      String entityName,
+      String fieldName,
+      FieldType fieldType,
+      String aspectName,
+      boolean queryByDefault,
+      boolean copyToOther,
+      Optional<String> searchLabel,
+      String fieldNameAlias) {
+    SearchableFieldSpec spec =
+        createMockSearchableFieldSpec(
+            fieldName, fieldType, queryByDefault, copyToOther, searchLabel, fieldNameAlias);
+    AspectSpec aspectSpec = mock(AspectSpec.class);
+    when(aspectSpec.getName()).thenReturn(aspectName);
+    when(aspectSpec.getSearchableFieldSpecs()).thenReturn(List.of(spec));
+    when(aspectSpec.getSearchableRefFieldSpecs()).thenReturn(List.of());
+
+    EntitySpec entitySpec = mock(EntitySpec.class);
+    when(entitySpec.getName()).thenReturn(entityName);
+    EntityAnnotation entityAnnotation = mock(EntityAnnotation.class);
+    when(entityAnnotation.getName()).thenReturn(entityName);
+    when(entitySpec.getEntityAnnotation()).thenReturn(entityAnnotation);
+    when(entitySpec.getAspectSpecs()).thenReturn(List.of(aspectSpec));
+    when(entitySpec.getSearchableFieldSpecs()).thenReturn(List.of(spec));
+    when(entitySpec.getSearchableRefFieldSpecs()).thenReturn(List.of());
+    return entitySpec;
+  }
+
+  private SearchableFieldSpec createMockSearchableFieldSpec(
+      String fieldName,
+      FieldType fieldType,
+      boolean queryByDefault,
+      boolean copyToOther,
+      Optional<String> searchLabel,
+      String fieldNameAlias) {
+    SearchableAnnotation annotation = mock(SearchableAnnotation.class);
+    when(annotation.getFieldName()).thenReturn(fieldName);
+    when(annotation.getFieldType()).thenReturn(fieldType);
+    when(annotation.isV3Searchable()).thenReturn(true);
+    when(annotation.resolvedForV3()).thenReturn(annotation);
+    when(annotation.isQueryByDefault()).thenReturn(queryByDefault);
+    when(annotation.isCopyToOther()).thenReturn(copyToOther);
+    when(annotation.getSearchLabel()).thenReturn(searchLabel);
+    when(annotation.indexedFieldName()).thenReturn(searchLabel);
+    when(annotation.getEntityFieldName()).thenReturn(Optional.empty());
+    when(annotation.getBoostScore()).thenReturn(1.0);
+    when(annotation.getHasValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.indexedHasValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.indexedSharedHasValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.getNumValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.getEagerGlobalOrdinals()).thenReturn(Optional.empty());
+    when(annotation.getFieldNameAliases())
+        .thenReturn(fieldNameAlias == null ? List.of() : List.of(fieldNameAlias));
+    SearchableFieldSpec spec = mock(SearchableFieldSpec.class);
+    when(spec.getSearchableAnnotation()).thenReturn(annotation);
+    when(spec.getPath()).thenReturn(new com.linkedin.data.schema.PathSpec(fieldName));
+    return spec;
   }
 
   private static SearchableFieldSpec keywordSpec(boolean lowercase) {

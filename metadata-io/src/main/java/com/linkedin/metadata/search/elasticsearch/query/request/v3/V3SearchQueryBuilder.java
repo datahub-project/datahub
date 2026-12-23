@@ -1751,10 +1751,17 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     if (!resolved.isV3Searchable()) {
       return Optional.empty();
     }
-    // A field copied into other, with no label of its own, is not a default match. It stays
-    // selectable when a field configuration names other, which is where the value is searched.
-    if (!resolved.isQueryByDefault()
-        && !(resolved.isCopyToOther() && resolved.indexedFieldName().isEmpty())) {
+    // Unlabelled fields copy into other (or name via _entityName fallback) from their aspect
+    // paths instead of the shared root, and relabeled fields whose source name differs from their
+    // label also copy from their aspect paths. Unqualified /q and non-full-text searches read the
+    // shared destination fields rather than a shared root that may also hold unopted entities.
+    final Set<String> declaredLabels = new HashSet<>();
+    resolved.indexedFieldName().ifPresent(declaredLabels::add);
+    resolved.getEntityFieldName().filter(name -> !name.isEmpty()).ifPresent(declaredLabels::add);
+    if (!declaredLabels.contains(resolved.getFieldName())) {
+      return Optional.empty();
+    }
+    if (!resolved.isQueryByDefault()) {
       return Optional.empty();
     }
     return Optional.of(resolved);
