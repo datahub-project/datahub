@@ -514,8 +514,17 @@ def test_activity_inherits_pipeline_owner() -> None:
     assert emitted[0].owners[0].type == OwnershipTypeClass.BUSINESS_OWNER  # type: ignore[union-attr]
 
 
-@pytest.mark.parametrize("status", [403, 429])
-def test_admin_api_refusal_stops_owner_lookups_and_warns_once(status: int) -> None:
+@pytest.mark.parametrize(
+    ("status", "title"),
+    [
+        (403, "Owner Lookup Needs Fabric Admin API Access"),
+        # Throttling is not a permission problem, so it gets its own warning.
+        (429, "Admin Item API Throttled"),
+    ],
+)
+def test_admin_api_refusal_stops_owner_lookups_and_warns_once(
+    status: int, title: str
+) -> None:
     client = OneLakeClient.__new__(OneLakeClient)
     client.report = FabricClientReport()
     client.include_owners = True
@@ -539,6 +548,4 @@ def test_admin_api_refusal_stops_owner_lookups_and_warns_once(status: int) -> No
     assert admin_calls == ["admin/workspaces/ws-1/items/item-1"]
     source_report = SourceReport()
     report_owner_lookup_gaps(source_report, client.report)
-    assert [w.title for w in source_report.warnings] == [
-        "Owner Lookup Needs Fabric Admin API Access"
-    ]
+    assert [w.title for w in source_report.warnings] == [title]

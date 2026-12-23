@@ -15,6 +15,7 @@ from datahub.ingestion.source.fabric.common.models import (
     sensitivity_label_id,
 )
 from datahub.ingestion.source.fabric.common.sensitivity import (
+    GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES,
     GRAPH_SENSITIVITY_LABELS_URL,
     SensitivityLabel,
     SensitivityLabelEmitter,
@@ -70,8 +71,9 @@ def test_resolver_requests_graph_filter_and_caches() -> None:
         }
     )
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         return_value=response,
     ) as get:
         first = resolver.resolve("label-guid")
@@ -92,8 +94,9 @@ def test_failed_graph_lookup_is_reported() -> None:
     report = SourceReport()
     resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=report)
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         side_effect=requests.ConnectionError("graph down"),
     ):
         assert resolver.resolve("label-guid") is None
@@ -110,8 +113,9 @@ def _http_error(status: int) -> requests.HTTPError:
 def test_permanent_graph_failure_is_not_retried_for_every_item() -> None:
     resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=SourceReport())
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         side_effect=_http_error(403),
     ) as get:
         assert resolver.resolve("label-guid") is None
@@ -123,8 +127,9 @@ def test_permanent_graph_failure_is_not_retried_for_every_item() -> None:
 def test_transient_graph_failure_is_retried_for_the_next_item() -> None:
     resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=SourceReport())
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         side_effect=[
             _http_error(429),
             _json_response({"value": [{"id": "label-guid", "name": "Confidential"}]}),
@@ -152,8 +157,9 @@ def test_label_graph_cannot_name_is_cached_and_not_attached(payload: dict) -> No
     )
     entity = MagicMock(spec=Dataset)
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         return_value=_json_response(payload),
     ) as get:
         assert emitter.attach(entity, "label-guid") == []
@@ -356,3 +362,20 @@ def test_lakehouse_glossary_term_description_comes_from_the_label() -> None:
     assert info.name == "Confidential"
     assert container.terms is not None
     assert container.terms[0].urn == "urn:li:glossaryTerm:label-guid"
+
+
+def test_graph_lookups_stop_after_repeated_transient_failures() -> None:
+    report = SourceReport()
+    resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=report)
+
+    with patch.object(
+        requests.Session, "get", side_effect=requests.Timeout("slow")
+    ) as get:
+        for i in range(GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES + 5):
+            assert resolver.resolve(f"label-{i}") is None
+
+    # Each call was already retried by the session; once Graph looks down the
+    # remaining items skip it instead of each waiting out a timeout.
+    assert get.call_count == GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES
+    assert resolver.graph_unavailable
+    assert "Sensitivity Label Lookup Stopped" in [w.title for w in report.warnings]

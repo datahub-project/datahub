@@ -14,6 +14,7 @@ from datahub.ingestion.source.fabric.common.auth import (
     GRAPH_API_SCOPE,
     FabricAuthHelper,
 )
+from datahub.ingestion.source.fabric.common.base_client import make_retrying_session
 from datahub.sdk._shared import HasTags, HasTerms
 from datahub.sdk.entity import Entity
 from datahub.sdk.glossary_term import GlossaryTerm
@@ -27,6 +28,11 @@ GRAPH_SENSITIVITY_LABELS_URL = (
 )
 
 SensitivityLabelOutput = Literal["tag", "glossary_term"]
+
+# Transient failures in a row (each already retried by the session) after which
+# Graph is treated as down for the rest of the run. Without it every item that
+# carries an unresolved label waits out its own retries and timeout.
+GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES = 3
 
 SENSITIVITY_LABEL_CAPABILITY = (
     "Optionally enabled via `extract_sensitivity_label`. The item sensitivity "
@@ -108,21 +114,44 @@ class SensitivityLabelResolver:
         self._auth_helper = auth_helper
         self._timeout = timeout
         self._report = report
+        self._session = make_retrying_session()
         self._cache: dict[str, Optional[SensitivityLabel]] = {}
+        self._consecutive_transient_failures = 0
+        self.graph_unavailable = False
 
     def resolve(self, label_id: str) -> Optional[SensitivityLabel]:
         if label_id in self._cache:
             return self._cache[label_id]
+        if self.graph_unavailable:
+            return None
         label, answered = self._fetch(label_id)
-        # A timeout or 429 says nothing about the label, so the next item
-        # carrying it asks again instead of losing the label for the run.
         if answered:
+            self._consecutive_transient_failures = 0
             self._cache[label_id] = label
+            return label
+        # A timeout or 429 says nothing about the label, so a later item
+        # carrying it asks again, until Graph looks down for the run.
+        self._consecutive_transient_failures += 1
+        if (
+            self._consecutive_transient_failures
+            >= GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES
+        ):
+            self.graph_unavailable = True
+            if self._report is not None:
+                self._report.warning(
+                    title="Sensitivity Label Lookup Stopped",
+                    message=(
+                        "Microsoft Graph kept timing out or throttling, so the "
+                        "remaining items were ingested without sensitivity labels. "
+                        "The next run looks them up again."
+                    ),
+                    context=f"{self._consecutive_transient_failures} failures in a row",
+                )
         return label
 
     def _fetch(self, label_id: str) -> Tuple[Optional[SensitivityLabel], bool]:
         try:
-            response = requests.get(
+            response = self._session.get(
                 GRAPH_SENSITIVITY_LABELS_URL,
                 params={"$filter": sensitivity_label_filter(label_id)},
                 headers={

@@ -17,8 +17,6 @@ from datahub.ingestion.source.fabric.data_factory.source import FabricDataFactor
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.entity import Entity
 
-_GRAPH_GET = "datahub.ingestion.source.fabric.common.sensitivity.requests.get"
-
 
 def _source(*, owners: bool) -> FabricDataFactorySource:
     source = FabricDataFactorySource.__new__(FabricDataFactorySource)
@@ -67,7 +65,9 @@ def _graph_label(name: str) -> MagicMock:
 def test_pipeline_gets_its_label_and_owner() -> None:
     source = _source(owners=True)
 
-    with patch(_GRAPH_GET, return_value=_graph_label("Confidential")):
+    with patch.object(
+        requests.Session, "get", return_value=_graph_label("Confidential")
+    ):
         emitted = _emit(source)
 
     tag_workunits = [e for e in emitted if isinstance(e, MetadataWorkUnit)]
@@ -82,7 +82,9 @@ def test_pipeline_gets_its_label_and_owner() -> None:
 def test_pipeline_has_no_owner_when_owners_are_disabled() -> None:
     source = _source(owners=False)
 
-    with patch(_GRAPH_GET, return_value=_graph_label("Confidential")):
+    with patch.object(
+        requests.Session, "get", return_value=_graph_label("Confidential")
+    ):
         emitted = _emit(source)
 
     [flow] = [e for e in emitted if isinstance(e, DataFlow)]
@@ -92,7 +94,9 @@ def test_pipeline_has_no_owner_when_owners_are_disabled() -> None:
 def test_failed_label_lookup_still_emits_the_pipeline() -> None:
     source = _source(owners=True)
 
-    with patch(_GRAPH_GET, side_effect=requests.ConnectionError("graph down")):
+    with patch.object(
+        requests.Session, "get", side_effect=requests.ConnectionError("graph down")
+    ):
         emitted = _emit(source)
 
     [flow] = [e for e in emitted if isinstance(e, DataFlow)]

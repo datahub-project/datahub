@@ -16,9 +16,12 @@ class FabricClientReport:
 
     request_count: int = 0
     error_count: int = 0
-    # The admin item API refused or throttled the caller, so owner lookups
+    # The admin item API refused the caller (401/403), so owner lookups
     # stopped using it.
     admin_owner_lookup_denied: bool = False
+    # The admin item API kept returning 429 after retries, so owner lookups
+    # stopped using it for the rest of the run.
+    admin_owner_lookup_throttled: bool = False
     # Items whose owner or sensitivity label lookup failed; they are ingested
     # without them.
     item_lookup_failures: LossyList[str] = field(default_factory=LossyList)
@@ -48,9 +51,18 @@ def report_owner_lookup_gaps(
             title="Owner Lookup Needs Fabric Admin API Access",
             message=(
                 "Items without a default identity have no owner, because the "
-                "Fabric admin item API refused or throttled the caller. Reading "
-                "their creators needs Tenant.Read.All with Fabric administrator "
-                "rights, within the admin API rate limit."
+                "Fabric admin item API refused the caller. Reading their creators "
+                "needs Tenant.Read.All with Fabric administrator rights."
+            ),
+        )
+    if client_report.admin_owner_lookup_throttled:
+        source_report.warning(
+            title="Admin Item API Throttled",
+            message=(
+                "The Fabric admin item API kept throttling after retries, so the "
+                "remaining items without a default identity have no owner in this "
+                "run. Its rate limit is shared across the tenant; the next run "
+                "looks them up again."
             ),
         )
     if client_report.item_lookup_failures:
