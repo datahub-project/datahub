@@ -1,5 +1,6 @@
 """Notebook process emission: per-table jobs, job->job chaining, run DPIs."""
 
+import base64
 from typing import List, Optional
 from unittest.mock import MagicMock
 
@@ -17,7 +18,10 @@ from datahub.ingestion.source.fabric.onelake.notebook_jobs import (
     NotebookProcessEmitter,
     PendingNotebook,
 )
-from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import SparkTableRef
+from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
+    CatalogResolver,
+    SparkTableRef,
+)
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
@@ -195,6 +199,7 @@ def _emit_with(
     client: MagicMock,
     keep_earlier_jobs: bool = False,
     pending: Optional[List[PendingNotebook]] = None,
+    resolve_catalog: Optional[CatalogResolver] = None,
 ) -> tuple:
     report = FabricOneLakeSourceReport()
     emitter = NotebookProcessEmitter(
@@ -206,6 +211,7 @@ def _emit_with(
         normalize_name=lambda name: name,
         owners_fn=lambda _upn: None,
         keep_earlier_jobs=keep_earlier_jobs,
+        resolve_catalog=resolve_catalog,
     )
     nb = PendingNotebook(
         workspace_id=WS,
@@ -490,3 +496,31 @@ def test_a_failing_notebook_is_skipped_and_kept_without_stopping_the_rest() -> N
         f"urn:li:dataJob:({broken_flow},{LH}.gold.previous)"
     )
     assert any(w.title == "Failed to Emit Notebook Pipeline" for w in report.warnings)
+
+
+_UNKNOWN_CATALOG_WRITE = """== Physical Plan ==
+AtomicReplaceTableAsSelect (1)
+
+
+(1) AtomicReplaceTableAsSelect
+Arguments: DeltaCatalog@1, {namespace}.gold_orders, Project [id#1]
+""".format(
+    namespace=base64.b32hexencode(b"default%other%lh_gold%gold")
+    .decode()
+    .lower()
+    .rstrip("=")
+)
+
+
+def test_jobs_are_kept_and_reported_when_a_catalog_write_is_unresolved() -> None:
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[_UNKNOWN_CATALOG_WRITE]
+    )
+    client.get_notebook_runs.return_value = []
+
+    emitted, report = _emit_with(client, resolve_catalog=lambda _ws, _item: None)
+
+    assert report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+    assert any(w.title == "Spark Catalog Write Not Resolved" for w in report.warnings)
