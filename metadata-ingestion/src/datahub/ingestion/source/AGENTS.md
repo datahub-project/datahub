@@ -104,6 +104,8 @@ Configs". On top of that:
 - Column lineage: resolve upstream and downstream schemas from the DataHub graph when
   available, load known URNs from the platform / instance / env mapping, and match columns
   case-insensitively.
+- Stored procedures: what one read and wrote goes on its DataJob; a table-to-table edge needs a
+  statement that proves it. Why: `generate_procedure_lineage` in `source/sql/stored_procedures/base.py`.
 
 ## Secrets
 

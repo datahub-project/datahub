@@ -15,6 +15,22 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Snowflake: no more synthetic stored-procedure lineage ([#22127](https://github.com/datahub-project/datahub/pull/22127))
+
+**Affected:** Snowflake ingestion with lineage, queries, usage statistics or operations enabled, for accounts that run stored procedures.
+
+**Before:** for each table a procedure wrote, the source emitted a `CALL <procedure>` Query entity listing every table the whole procedure read as an upstream. That invented edges between tables the procedure never connected, and made a table its own upstream when a procedure both wrote and read it.
+
+**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs. The same goes when a procedure reads rows in one statement and writes them in another, passing them through variables, a cursor, its own code, `RESULT_SCAN` or a stage, because no statement links the two tables. Tables written with pandas from a Snowpark procedure still get the tables read before them as upstreams, on a best-effort basis (see the [Snowflake source limitations](https://docs.datahub.com/docs/generated/ingestion/sources/snowflake#limitations)). The `CALL` text also no longer appears in usage statistics' top queries, no extra operation is recorded on each output at the time of the `CALL`, and the `stored_proc_lineage` section of the ingestion report is replaced by two counters, `num_stored_proc_calls` and `num_stored_proc_pandas_writes_linked`.
+
+Separately, writes that name their tables through `IDENTIFIER(...)`, inside or outside procedures, now get one Query entity per combination of tables. They used to share one, so a table could show the upstreams of a different write.
+
+**What to do:**
+
+- The invented edges are replaced the next time a run emits lineage for the table, that is, when a statement that reads from another table writes to it within the ingestion window. A table written only without a source table, for example by `INSERT ... VALUES`, gets no new lineage, so its old edges stay until you remove them yourself. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay on every table until you remove them.
+- `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
+- If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms
