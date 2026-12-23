@@ -35,6 +35,8 @@ from datahub.configuration.env_vars import (
     get_kafka_sink_queue_max_kbytes,
     get_kafka_sink_queue_max_messages,
 )
+from datahub.configuration.source_common import collect_custom_envs
+from datahub.emitter.mce_builder import ALL_ENV_TYPES
 from datahub.ingestion.api.committable import CommitPolicy
 from datahub.ingestion.api.common import EndOfStream, PipelineContext, RecordEnvelope
 from datahub.ingestion.api.global_context import set_graph_context
@@ -74,6 +76,15 @@ from datahub.utilities.lossy_collections import LossyList
 
 logger = logging.getLogger(__name__)
 _REPORT_PRINT_INTERVAL_SECONDS = 60
+
+_CUSTOM_ENVS_QUERY = """
+query listCustomEnvironments {
+  appConfig { featureFlags { customFabricTypesEnabled } }
+  listCustomFabricTypes(input: { start: 0, count: 10000 }) {
+    customFabricTypes { id }
+  }
+}
+"""
 
 
 class PipelineInitError(Exception):
@@ -417,7 +428,10 @@ class Pipeline:
             self.ctx.graph = self.graph
             telemetry_instance.set_context(server=self.graph)
 
-            with set_graph_context(self.graph):
+            with (
+                set_graph_context(self.graph),
+                collect_custom_envs() as self._custom_envs,
+            ):
                 with _add_init_error_context("configure reporters"):
                     self._configure_reporting(report_to)
 
@@ -596,6 +610,35 @@ class Pipeline:
                 context=f"Server Default CLI version: {server_default_version}, Used CLI version: {current_version}",
             )
 
+    def _warn_unaccepted_envs(self) -> None:
+        """
+        Warn about custom envs in the recipe that the server doesn't know. Only a
+        warning: whether an env reaches a write the server rejects depends on the
+        source, and the server checks every write anyway.
+        """
+        if not self._custom_envs or self.graph is None:
+            return
+        try:
+            data = self.graph.execute_graphql(_CUSTOM_ENVS_QUERY)
+            accepted = (
+                {t["id"] for t in data["listCustomFabricTypes"]["customFabricTypes"]}
+                if data["appConfig"]["featureFlags"]["customFabricTypesEnabled"]
+                else set()
+            )
+        except Exception as e:
+            if "FieldUndefined" not in str(e) and "UnknownType" not in str(e):
+                logger.info(f"Could not check envs {sorted(self._custom_envs)}: {e}")
+                return
+            accepted = set()  # The server predates custom environments.
+        for env in sorted(self._custom_envs - accepted):
+            self.source.get_report().warning(
+                title="Environment not known to DataHub",
+                message="DataHub rejects new assets in this environment and lineage "
+                "to them. Fix the env in the recipe, or register it in Settings > "
+                "Environments.",
+                context=f"{env}; accepted: {sorted(ALL_ENV_TYPES | accepted)}",
+            )
+
     def _notify_reporters_on_ingestion_completion(self) -> None:
         for reporter in self.reporters:
             try:
@@ -665,6 +708,7 @@ class Pipeline:
     def run(self) -> None:
         self._set_platform()
         self._warn_old_cli_version()
+        self._warn_unaccepted_envs()
         with self.exit_stack, self.inner_exit_stack:
             if self.config.flags.generate_memory_profiles:
                 import memray

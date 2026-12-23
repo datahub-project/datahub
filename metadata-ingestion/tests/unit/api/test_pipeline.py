@@ -5,14 +5,18 @@ import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Iterable, List, Optional, cast
+from typing import Any, Dict, Iterable, List, Optional, Union, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
 import time_machine
 from typing_extensions import Self
 
-from datahub.configuration.common import DynamicTypedConfig
+from datahub.configuration.common import (
+    DynamicTypedConfig,
+    GraphError,
+    OperationalError,
+)
 from datahub.ingestion.api.committable import CommitPolicy, Committable
 from datahub.ingestion.api.common import RecordEnvelope
 from datahub.ingestion.api.decorators import platform_name
@@ -44,6 +48,13 @@ FROZEN_TIME = "2020-04-14 07:00:00"
 # TODO: It seems like one of these tests writes to ~/.datahubenv or otherwise sets
 # some global config, which impacts other tests.
 pytestmark = pytest.mark.random_order(disabled=True)
+
+
+def _custom_environments(*ids: str, enabled: bool = True) -> Dict[str, Any]:
+    return {
+        "appConfig": {"featureFlags": {"customFabricTypesEnabled": enabled}},
+        "listCustomFabricTypes": {"customFabricTypes": [{"id": id} for id in ids]},
+    }
 
 
 @pytest.fixture
@@ -535,6 +546,66 @@ class TestPipeline:
         assert pipeline.config.sink.type == "file"
         assert pipeline.config.sink.config == {"filename": str(tmp_path / "test.json")}
         assert pipeline.ctx.graph is None, "DataHubGraph should not be initialized"
+
+    @pytest.mark.parametrize(
+        "env, server, requests, warned",
+        [
+            pytest.param("prod", _custom_environments(), 0, False, id="built_in"),
+            pytest.param("perf", _custom_environments("PERF"), 1, False, id="known"),
+            pytest.param("perf", _custom_environments("EU"), 1, True, id="unknown"),
+            pytest.param(
+                "perf",
+                _custom_environments("PERF", enabled=False),
+                1,
+                True,
+                id="switched_off",
+            ),
+            pytest.param(
+                "perf",
+                GraphError("Validation error (FieldUndefined@[listCustomFabricTypes])"),
+                1,
+                True,
+                id="server_without_custom_environments",
+            ),
+            pytest.param(
+                "perf", OperationalError("403", {}), 1, False, id="check_failed"
+            ),
+            pytest.param("perf", None, 0, False, id="no_server"),
+        ],
+    )
+    @patch("datahub.emitter.rest_emitter.DataHubRestEmitter.fetch_server_config")
+    def test_env_the_server_would_reject_is_reported_before_the_run(
+        self,
+        mock_fetch_config: MagicMock,
+        mock_server_config: RestServiceConfig,
+        tmp_path: Path,
+        env: str,
+        server: Union[Dict[str, Any], Exception, None],
+        requests: int,
+        warned: bool,
+    ) -> None:
+        mock_fetch_config.return_value = mock_server_config
+        recipe: Dict[str, Any] = {
+            "source": {
+                "type": "json-schema",
+                "config": {"path": str(tmp_path), "platform": "test", "env": env},
+            },
+            "sink": {"type": "blackhole"},
+        }
+        if server is not None:
+            recipe["datahub_api"] = {"server": "http://fake-gms-server:8080"}
+
+        with patch(
+            "datahub.ingestion.graph.client.DataHubGraph.execute_graphql",
+            side_effect=[server],
+        ) as execute_graphql:
+            pipeline = Pipeline.create(recipe, report_to=None)
+            pipeline.run()
+
+        pipeline.raise_from_status()
+        assert execute_graphql.call_count == requests
+        titles = [w.title for w in pipeline.source.get_report().warnings]
+        assert ("Environment not known to DataHub" in titles) == warned
 
     @time_machine.travel(FROZEN_TIME, tick=False)
     def test_run_including_fake_transformation(self):
