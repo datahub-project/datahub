@@ -603,7 +603,8 @@ public class EntityGraphCacheHazelcastIntegrationTest {
 
     String cacheKey =
         joinedStore
-            .findCacheKeyForSeeds(glossaryId, GraphSnapshotSource.GRAPH, Set.of(term))
+            .findCacheKeyForSeeds(
+                glossaryId, GraphSnapshotSource.GRAPH, Set.of(term), TraversalDirection.REVERSE)
             .orElseThrow();
     long initialBuiltAt = joinedStore.getSnapshot(cacheKey).getBuiltAtMillis();
 

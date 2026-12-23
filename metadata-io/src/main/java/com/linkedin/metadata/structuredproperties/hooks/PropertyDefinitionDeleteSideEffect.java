@@ -152,14 +152,17 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
                         entity -> {
                           GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
                           patchOp.setOp(PatchOperationType.REMOVE.getValue());
-                          patchOp.setPath(String.format("/properties/%s", propertyUrn.toString()));
+                          patchOp.setPath(
+                              String.format(
+                                  "/properties/%s",
+                                  GenericJsonPatch.escapePointerSegment(propertyUrn.toString())));
 
                           EntitySpec entitySpec =
                               retrieverContext
                                   .getAspectRetriever()
                                   .getEntityRegistry()
                                   .getEntitySpec(entity.getEntity().getEntityType());
-                          MCPItem item =
+                          PatchItemImpl patchItem =
                               PatchItemImpl.builder()
                                   .urn(entity.getEntity())
                                   .entitySpec(entitySpec)
@@ -175,6 +178,14 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
                                           .getJsonPatch())
                                   .auditStamp(auditStamp)
                                   .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+                          // The REMOVE is applied asynchronously, and search can still list an
+                          // entity deleted since: the same rollback can hard-delete both a
+                          // carrier and the definition. Without If-Entity-Exists the patch would
+                          // re-create such an entity with a new key aspect.
+                          MCPItem item =
+                              PatchItemImpl.withIfEntityExists(
+                                  patchItem,
+                                  retrieverContext.getAspectRetriever().getEntityRegistry());
                           cascade.recordEntityProcessed();
                           cascade.attachToSystemMetadata(item.getSystemMetadata());
                           return item;

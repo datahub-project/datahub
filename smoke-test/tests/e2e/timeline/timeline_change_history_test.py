@@ -55,6 +55,7 @@ from datahub.metadata.schema_classes import (
     StructuredPropertyDefinitionClass,
     StructuredPropertyValueAssignmentClass,
     TagAssociationClass,
+    _Aspect,
 )
 from datahub.metadata.urns import StructuredPropertyUrn
 from tests.e2e.utils import execute_graphql, with_test_retry
@@ -197,13 +198,13 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def _emit_and_wait(graph_client, mcp: MetadataChangeProposalWrapper) -> None:
+def _emit_and_wait(graph_client, urn: str, aspect: _Aspect) -> None:
     """Emit an MCP and wait for primary + search indexing to catch up.
 
     Timeline reads go through search/history storage; the default sync already
     drains MCL, so no separate mae_only wait is needed.
     """
-    graph_client.emit_mcp(mcp)
+    graph_client.emit_mcp(MetadataChangeProposalWrapper(entityUrn=urn, aspect=aspect))
     wait_for_writes_to_sync()
 
 
@@ -444,26 +445,18 @@ class TestDatasetTimeline:
         """Add then change ownership on a dataset — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=OwnershipClass(
-                    owners=[
-                        OwnerClass(
-                            owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER"
-                        )
-                    ],
-                ),
+            timeline_urns.dataset_urn,
+            OwnershipClass(
+                owners=[
+                    OwnerClass(owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER")
+                ],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=OwnershipClass(
-                    owners=[
-                        OwnerClass(owner="urn:li:corpuser:bob", type="DATA_STEWARD")
-                    ],
-                ),
+            timeline_urns.dataset_urn,
+            OwnershipClass(
+                owners=[OwnerClass(owner="urn:li:corpuser:bob", type="DATA_STEWARD")],
             ),
         )
 
@@ -482,19 +475,13 @@ class TestDatasetTimeline:
         """Add a tag, then swap it."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=GlobalTagsClass(tags=[TagAssociationClass(tag=TAG_PII)]),
-            ),
+            timeline_urns.dataset_urn,
+            GlobalTagsClass(tags=[TagAssociationClass(tag=TAG_PII)]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=GlobalTagsClass(
-                    tags=[TagAssociationClass(tag=TAG_CONFIDENTIAL)]
-                ),
-            ),
+            timeline_urns.dataset_urn,
+            GlobalTagsClass(tags=[TagAssociationClass(tag=TAG_CONFIDENTIAL)]),
         )
 
         _wait_for_timeline_events(
@@ -512,25 +499,21 @@ class TestDatasetTimeline:
         """Add then remove a glossary term."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=GlossaryTermsClass(
-                    terms=[GlossaryTermAssociationClass(urn=timeline_urns.term_a)],
-                    auditStamp=AuditStampClass(
-                        time=_now_ms(), actor="urn:li:corpuser:datahub"
-                    ),
+            timeline_urns.dataset_urn,
+            GlossaryTermsClass(
+                terms=[GlossaryTermAssociationClass(urn=timeline_urns.term_a)],
+                auditStamp=AuditStampClass(
+                    time=_now_ms(), actor="urn:li:corpuser:datahub"
                 ),
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=GlossaryTermsClass(
-                    terms=[],
-                    auditStamp=AuditStampClass(
-                        time=_now_ms(), actor="urn:li:corpuser:datahub"
-                    ),
+            timeline_urns.dataset_urn,
+            GlossaryTermsClass(
+                terms=[],
+                auditStamp=AuditStampClass(
+                    time=_now_ms(), actor="urn:li:corpuser:datahub"
                 ),
             ),
         )
@@ -551,17 +534,13 @@ class TestDatasetTimeline:
         """Set domain, then change it — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=DomainsClass(domains=[timeline_urns.domain_engineering]),
-            ),
+            timeline_urns.dataset_urn,
+            DomainsClass(domains=[timeline_urns.domain_engineering]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=DomainsClass(domains=[timeline_urns.domain_marketing]),
-            ),
+            timeline_urns.dataset_urn,
+            DomainsClass(domains=[timeline_urns.domain_marketing]),
         )
 
         _wait_for_timeline_events(
@@ -579,37 +558,31 @@ class TestDatasetTimeline:
         """Assign, update, then remove a structured property — verifies ADD, MODIFY, REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["alpha"]
-                        )
-                    ]
-                ),
+            timeline_urns.dataset_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["alpha"]
+                    )
+                ]
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["beta"]
-                        )
-                    ]
-                ),
+            timeline_urns.dataset_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["beta"]
+                    )
+                ]
             ),
         )
         # Remove the structured property entirely
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=StructuredPropertiesClass(properties=[]),
-            ),
+            timeline_urns.dataset_urn,
+            StructuredPropertiesClass(properties=[]),
         )
 
         _wait_for_timeline_events(
@@ -631,17 +604,13 @@ class TestDatasetTimeline:
         """Add an application, then swap it."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=ApplicationsClass(applications=[timeline_urns.app_urn_1]),
-            ),
+            timeline_urns.dataset_urn,
+            ApplicationsClass(applications=[timeline_urns.app_urn_1]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=ApplicationsClass(applications=[timeline_urns.app_urn_2]),
-            ),
+            timeline_urns.dataset_urn,
+            ApplicationsClass(applications=[timeline_urns.app_urn_2]),
         )
 
         _wait_for_timeline_events(
@@ -660,20 +629,16 @@ class TestDatasetTimeline:
         """Add then update documentation on a dataset — verifies ADD and MODIFY."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=EditableDatasetPropertiesClass(
-                    description="Initial dataset description for timeline test",
-                ),
+            timeline_urns.dataset_urn,
+            EditableDatasetPropertiesClass(
+                description="Initial dataset description for timeline test",
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=EditableDatasetPropertiesClass(
-                    description="Updated dataset description for timeline test",
-                ),
+            timeline_urns.dataset_urn,
+            EditableDatasetPropertiesClass(
+                description="Updated dataset description for timeline test",
             ),
         )
 
@@ -694,50 +659,46 @@ class TestDatasetTimeline:
 
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=SchemaMetadataClass(
-                    schemaName="testSchema",
-                    platform=platform_urn,
-                    version=0,
-                    hash="v1",
-                    platformSchema=OtherSchemaClass(rawSchema="col1 STRING"),
-                    fields=[
-                        SchemaFieldClass(
-                            fieldPath="col1",
-                            type=SchemaFieldDataTypeClass(type=StringTypeClass()),
-                            nativeDataType="string",
-                            description="First column",
-                        )
-                    ],
-                ),
+            timeline_urns.dataset_urn,
+            SchemaMetadataClass(
+                schemaName="testSchema",
+                platform=platform_urn,
+                version=0,
+                hash="v1",
+                platformSchema=OtherSchemaClass(rawSchema="col1 STRING"),
+                fields=[
+                    SchemaFieldClass(
+                        fieldPath="col1",
+                        type=SchemaFieldDataTypeClass(type=StringTypeClass()),
+                        nativeDataType="string",
+                        description="First column",
+                    )
+                ],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.dataset_urn,
-                aspect=SchemaMetadataClass(
-                    schemaName="testSchema",
-                    platform=platform_urn,
-                    version=0,
-                    hash="v2",
-                    platformSchema=OtherSchemaClass(rawSchema="col1 STRING, col2 INT"),
-                    fields=[
-                        SchemaFieldClass(
-                            fieldPath="col1",
-                            type=SchemaFieldDataTypeClass(type=StringTypeClass()),
-                            nativeDataType="string",
-                            description="First column",
-                        ),
-                        SchemaFieldClass(
-                            fieldPath="col2",
-                            type=SchemaFieldDataTypeClass(type=StringTypeClass()),
-                            nativeDataType="int",
-                            description="Second column added",
-                        ),
-                    ],
-                ),
+            timeline_urns.dataset_urn,
+            SchemaMetadataClass(
+                schemaName="testSchema",
+                platform=platform_urn,
+                version=0,
+                hash="v2",
+                platformSchema=OtherSchemaClass(rawSchema="col1 STRING, col2 INT"),
+                fields=[
+                    SchemaFieldClass(
+                        fieldPath="col1",
+                        type=SchemaFieldDataTypeClass(type=StringTypeClass()),
+                        nativeDataType="string",
+                        description="First column",
+                    ),
+                    SchemaFieldClass(
+                        fieldPath="col2",
+                        type=SchemaFieldDataTypeClass(type=StringTypeClass()),
+                        nativeDataType="int",
+                        description="Second column added",
+                    ),
+                ],
             ),
         )
 
@@ -757,13 +718,11 @@ class TestDatasetTimeline:
         for deprecated in (True, False):
             _emit_and_wait(
                 graph_client,
-                MetadataChangeProposalWrapper(
-                    entityUrn=timeline_urns.dataset_urn,
-                    aspect=DeprecationClass(
-                        deprecated=deprecated,
-                        note="Replaced by a newer table" if deprecated else "",
-                        actor="urn:li:corpuser:datahub",
-                    ),
+                timeline_urns.dataset_urn,
+                DeprecationClass(
+                    deprecated=deprecated,
+                    note="Replaced by a newer table" if deprecated else "",
+                    actor="urn:li:corpuser:datahub",
                 ),
             )
 
@@ -814,23 +773,17 @@ class TestGlossaryTermTimeline:
         """Add then remove ownership — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=OwnershipClass(
-                    owners=[
-                        OwnerClass(
-                            owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER"
-                        )
-                    ],
-                ),
+            timeline_urns.glossary_term_urn,
+            OwnershipClass(
+                owners=[
+                    OwnerClass(owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER")
+                ],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=OwnershipClass(owners=[]),
-            ),
+            timeline_urns.glossary_term_urn,
+            OwnershipClass(owners=[]),
         )
 
         _wait_for_timeline_events(
@@ -848,13 +801,11 @@ class TestGlossaryTermTimeline:
         """Update the glossary term definition (DOCUMENTATION category)."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=GlossaryTermInfoClass(
-                    name=f"Timeline Test Term {timeline_urns.unique}",
-                    definition="Updated definition for timeline test",
-                    termSource="INTERNAL",
-                ),
+            timeline_urns.glossary_term_urn,
+            GlossaryTermInfoClass(
+                name=f"Timeline Test Term {timeline_urns.unique}",
+                definition="Updated definition for timeline test",
+                termSource="INTERNAL",
             ),
         )
 
@@ -873,17 +824,13 @@ class TestGlossaryTermTimeline:
         """Set then change domain — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=DomainsClass(domains=[timeline_urns.domain_engineering]),
-            ),
+            timeline_urns.glossary_term_urn,
+            DomainsClass(domains=[timeline_urns.domain_engineering]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=DomainsClass(domains=[timeline_urns.domain_marketing]),
-            ),
+            timeline_urns.glossary_term_urn,
+            DomainsClass(domains=[timeline_urns.domain_marketing]),
         )
 
         _wait_for_timeline_events(
@@ -902,28 +849,24 @@ class TestGlossaryTermTimeline:
         """Add then update a structured property — verifies ADD and MODIFY."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["gamma"]
-                        )
-                    ]
-                ),
+            timeline_urns.glossary_term_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["gamma"]
+                    )
+                ]
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["gamma-updated"]
-                        )
-                    ]
-                ),
+            timeline_urns.glossary_term_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["gamma-updated"]
+                    )
+                ]
             ),
         )
 
@@ -942,20 +885,16 @@ class TestGlossaryTermTimeline:
         """Add then swap related terms — verifies GLOSSARY_TERM ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=GlossaryRelatedTermsClass(
-                    isRelatedTerms=[timeline_urns.term_a],
-                ),
+            timeline_urns.glossary_term_urn,
+            GlossaryRelatedTermsClass(
+                isRelatedTerms=[timeline_urns.term_a],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=GlossaryRelatedTermsClass(
-                    isRelatedTerms=[timeline_urns.term_b],
-                ),
+            timeline_urns.glossary_term_urn,
+            GlossaryRelatedTermsClass(
+                isRelatedTerms=[timeline_urns.term_b],
             ),
         )
 
@@ -974,17 +913,13 @@ class TestGlossaryTermTimeline:
         """Add an application then swap it — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=ApplicationsClass(applications=[timeline_urns.app_urn_1]),
-            ),
+            timeline_urns.glossary_term_urn,
+            ApplicationsClass(applications=[timeline_urns.app_urn_1]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.glossary_term_urn,
-                aspect=ApplicationsClass(applications=[timeline_urns.app_urn_2]),
-            ),
+            timeline_urns.glossary_term_urn,
+            ApplicationsClass(applications=[timeline_urns.app_urn_2]),
         )
 
         _wait_for_timeline_events(
@@ -1026,23 +961,17 @@ class TestDomainTimeline:
         """Add then remove ownership — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.domain_urn,
-                aspect=OwnershipClass(
-                    owners=[
-                        OwnerClass(
-                            owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER"
-                        )
-                    ],
-                ),
+            timeline_urns.domain_urn,
+            OwnershipClass(
+                owners=[
+                    OwnerClass(owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER")
+                ],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.domain_urn,
-                aspect=OwnershipClass(owners=[]),
-            ),
+            timeline_urns.domain_urn,
+            OwnershipClass(owners=[]),
         )
 
         _wait_for_timeline_events(
@@ -1062,12 +991,10 @@ class TestDomainTimeline:
 
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.domain_urn,
-                aspect=DomainPropertiesClass(
-                    name=f"Timeline Test Domain {timeline_urns.unique} - Renamed",
-                    description="Updated domain description",
-                ),
+            timeline_urns.domain_urn,
+            DomainPropertiesClass(
+                name=f"Timeline Test Domain {timeline_urns.unique} - Renamed",
+                description="Updated domain description",
             ),
         )
 
@@ -1086,23 +1013,19 @@ class TestDomainTimeline:
         """Add then remove a structured property — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.domain_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["delta"]
-                        )
-                    ]
-                ),
+            timeline_urns.domain_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["delta"]
+                    )
+                ]
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.domain_urn,
-                aspect=StructuredPropertiesClass(properties=[]),
-            ),
+            timeline_urns.domain_urn,
+            StructuredPropertiesClass(properties=[]),
         )
 
         _wait_for_timeline_events(
@@ -1135,26 +1058,18 @@ class TestDataProductTimeline:
         """Add then swap ownership — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=OwnershipClass(
-                    owners=[
-                        OwnerClass(
-                            owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER"
-                        )
-                    ],
-                ),
+            timeline_urns.data_product_urn,
+            OwnershipClass(
+                owners=[
+                    OwnerClass(owner="urn:li:corpuser:alice", type="TECHNICAL_OWNER")
+                ],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=OwnershipClass(
-                    owners=[
-                        OwnerClass(owner="urn:li:corpuser:bob", type="DATA_STEWARD")
-                    ],
-                ),
+            timeline_urns.data_product_urn,
+            OwnershipClass(
+                owners=[OwnerClass(owner="urn:li:corpuser:bob", type="DATA_STEWARD")],
             ),
         )
 
@@ -1173,12 +1088,10 @@ class TestDataProductTimeline:
         """Update data product name/description (DOCUMENTATION via DataProductPropertiesChangeEventGenerator)."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=DataProductPropertiesClass(
-                    name=f"Timeline Test Product {timeline_urns.unique} - Renamed",
-                    description="Updated product description",
-                ),
+            timeline_urns.data_product_urn,
+            DataProductPropertiesClass(
+                name=f"Timeline Test Product {timeline_urns.unique} - Renamed",
+                description="Updated product description",
             ),
         )
 
@@ -1196,19 +1109,13 @@ class TestDataProductTimeline:
     ):
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=GlobalTagsClass(tags=[TagAssociationClass(tag=TAG_PII)]),
-            ),
+            timeline_urns.data_product_urn,
+            GlobalTagsClass(tags=[TagAssociationClass(tag=TAG_PII)]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=GlobalTagsClass(
-                    tags=[TagAssociationClass(tag=TAG_CONFIDENTIAL)]
-                ),
-            ),
+            timeline_urns.data_product_urn,
+            GlobalTagsClass(tags=[TagAssociationClass(tag=TAG_CONFIDENTIAL)]),
         )
 
         _wait_for_timeline_events(
@@ -1225,25 +1132,21 @@ class TestDataProductTimeline:
     ):
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=GlossaryTermsClass(
-                    terms=[GlossaryTermAssociationClass(urn=timeline_urns.term_a)],
-                    auditStamp=AuditStampClass(
-                        time=_now_ms(), actor="urn:li:corpuser:datahub"
-                    ),
+            timeline_urns.data_product_urn,
+            GlossaryTermsClass(
+                terms=[GlossaryTermAssociationClass(urn=timeline_urns.term_a)],
+                auditStamp=AuditStampClass(
+                    time=_now_ms(), actor="urn:li:corpuser:datahub"
                 ),
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=GlossaryTermsClass(
-                    terms=[],
-                    auditStamp=AuditStampClass(
-                        time=_now_ms(), actor="urn:li:corpuser:datahub"
-                    ),
+            timeline_urns.data_product_urn,
+            GlossaryTermsClass(
+                terms=[],
+                auditStamp=AuditStampClass(
+                    time=_now_ms(), actor="urn:li:corpuser:datahub"
                 ),
             ),
         )
@@ -1263,17 +1166,13 @@ class TestDataProductTimeline:
         """Set domain then swap it — verifies ADD and REMOVE."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=DomainsClass(domains=[timeline_urns.domain_engineering]),
-            ),
+            timeline_urns.data_product_urn,
+            DomainsClass(domains=[timeline_urns.domain_engineering]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=DomainsClass(domains=[timeline_urns.domain_marketing]),
-            ),
+            timeline_urns.data_product_urn,
+            DomainsClass(domains=[timeline_urns.domain_marketing]),
         )
 
         _wait_for_timeline_events(
@@ -1291,28 +1190,24 @@ class TestDataProductTimeline:
         """Add then update a structured property — verifies ADD and MODIFY."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["epsilon"]
-                        )
-                    ]
-                ),
+            timeline_urns.data_product_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["epsilon"]
+                    )
+                ]
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=StructuredPropertiesClass(
-                    properties=[
-                        StructuredPropertyValueAssignmentClass(
-                            propertyUrn=timeline_urns.sp_urn, values=["zeta"]
-                        )
-                    ]
-                ),
+            timeline_urns.data_product_urn,
+            StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=timeline_urns.sp_urn, values=["zeta"]
+                    )
+                ]
             ),
         )
 
@@ -1333,17 +1228,13 @@ class TestDataProductTimeline:
     ):
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=ApplicationsClass(applications=[timeline_urns.app_urn_1]),
-            ),
+            timeline_urns.data_product_urn,
+            ApplicationsClass(applications=[timeline_urns.app_urn_1]),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=ApplicationsClass(applications=[timeline_urns.app_urn_2]),
-            ),
+            timeline_urns.data_product_urn,
+            ApplicationsClass(applications=[timeline_urns.app_urn_2]),
         )
 
         _wait_for_timeline_events(
@@ -1361,30 +1252,26 @@ class TestDataProductTimeline:
         """Add an asset, then swap it — verifies ASSET_MEMBERSHIP category."""
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=DataProductPropertiesClass(
-                    name=f"Timeline Test Product {timeline_urns.unique}",
-                    assets=[
-                        DataProductAssociationClass(
-                            destinationUrn=timeline_urns.asset_dataset_1
-                        )
-                    ],
-                ),
+            timeline_urns.data_product_urn,
+            DataProductPropertiesClass(
+                name=f"Timeline Test Product {timeline_urns.unique}",
+                assets=[
+                    DataProductAssociationClass(
+                        destinationUrn=timeline_urns.asset_dataset_1
+                    )
+                ],
             ),
         )
         _emit_and_wait(
             graph_client,
-            MetadataChangeProposalWrapper(
-                entityUrn=timeline_urns.data_product_urn,
-                aspect=DataProductPropertiesClass(
-                    name=f"Timeline Test Product {timeline_urns.unique}",
-                    assets=[
-                        DataProductAssociationClass(
-                            destinationUrn=timeline_urns.asset_dataset_2
-                        )
-                    ],
-                ),
+            timeline_urns.data_product_urn,
+            DataProductPropertiesClass(
+                name=f"Timeline Test Product {timeline_urns.unique}",
+                assets=[
+                    DataProductAssociationClass(
+                        destinationUrn=timeline_urns.asset_dataset_2
+                    )
+                ],
             ),
         )
 
@@ -1470,11 +1357,9 @@ class TestGlossaryNodeTimeline:
             for parent in (parent_1, parent_2):
                 _emit_and_wait(
                     graph_client,
-                    MetadataChangeProposalWrapper(
-                        entityUrn=parent,
-                        aspect=GlossaryNodeInfoClass(
-                            name=parent.rsplit(":", 1)[-1], definition="Parent group"
-                        ),
+                    parent,
+                    GlossaryNodeInfoClass(
+                        name=parent.rsplit(":", 1)[-1], definition="Parent group"
                     ),
                 )
             for info in (
@@ -1484,7 +1369,8 @@ class TestGlossaryNodeTimeline:
             ):
                 _emit_and_wait(
                     graph_client,
-                    MetadataChangeProposalWrapper(entityUrn=node, aspect=info),
+                    node,
+                    info,
                 )
 
             txns = _wait_for_timeline_events(

@@ -2,7 +2,9 @@
 
 The connector's integration tests use a file sink; this checks what only a
 live GMS can: that the aspects are accepted, that the physical table is linked
-to its logical model, and that a re-run merges into AI context a user edited.
+to its logical model, that the contract's context is the logical dataset's AI
+context, and that a re-run merges into AI context a user edited and clears the
+context the contract drops.
 """
 
 import logging
@@ -15,6 +17,7 @@ from datahub.emitter.mce_builder import make_dataset_urn, make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
 from datahub.ingestion.source.odcs.odcs_source import ODCSSourceReport
 from datahub.metadata.schema_classes import (
     AiContextClass,
@@ -181,7 +184,14 @@ def test_odcs_v32_contract_end_to_end(
         properties = graph_client.get_aspect(logical_urn, DatasetPropertiesClass)
         assert properties is not None
         assert properties.customProperties["odcs.apiVersion"] == "v3.2.0"
-        assert "Guidance for AI and analysts" in (properties.description or "")
+        # The context is the logical dataset's AI context, stated by the
+        # contract, not part of its description.
+        assert "Guidance for AI and analysts" not in (properties.description or "")
+        dataset_ai = graph_client.get_aspect(logical_urn, AiContextClass)
+        assert dataset_ai is not None
+        assert dataset_ai.instructions == "Use for order status reporting."
+        assert dataset_ai.attribution is not None
+        assert dataset_ai.attribution.source == odcs_data_contract_urn(logical_urn)
         schema = graph_client.get_aspect(logical_urn, SchemaMetadataClass)
         assert schema is not None
         # The measure stays in the logical schema, its derivation in the description.
@@ -207,7 +217,8 @@ def test_odcs_v32_contract_end_to_end(
         cleanup.extend(a["urn"] for a in assets["assertions"]["assertions"])
 
         # A user adds instructions in DataHub; the contract then drops every
-        # synonym. The re-run clears the synonyms and keeps the instructions.
+        # synonym and its context. The re-run clears the synonyms and keeps the
+        # instructions, and clears the dataset's AI context without run state.
         ai_context.instructions = "Use for order status reporting."
         graph_client.emit(
             MetadataChangeProposalWrapper(entityUrn=status_field, aspect=ai_context)
@@ -216,11 +227,13 @@ def test_odcs_v32_contract_end_to_end(
         contract_file.write_text(
             _CONTRACT.format(
                 contract_id=contract_id, database=database, status_synonyms="[]"
-            ),
+            ).replace("context: Use for order status reporting.\n", ""),
             encoding="utf-8",
         )
         _run_odcs(auth_session, contract_file)
 
+        cleared = graph_client.get_aspect(logical_urn, AiContextClass)
+        assert cleared is None or not cleared.instructions
         rerun = graph_client.get_aspect(status_field, AiContextClass)
         assert rerun is not None
         assert rerun.synonyms == []

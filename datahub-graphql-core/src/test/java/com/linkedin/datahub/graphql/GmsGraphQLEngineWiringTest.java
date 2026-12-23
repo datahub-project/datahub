@@ -28,6 +28,7 @@ import com.linkedin.metadata.graph.GraphClient;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import graphql.schema.FieldCoordinates;
+import graphql.schema.GraphQLInterfaceType;
 import graphql.schema.GraphQLObjectType;
 import graphql.schema.GraphQLSchema;
 import java.util.List;
@@ -157,6 +158,18 @@ public class GmsGraphQLEngineWiringTest {
   @Test
   public void testSchemaFieldRelatedDocumentsIsWired() {
     assertFetcher("SchemaFieldEntity", "relatedDocuments", RelatedDocumentsResolver.class);
+  }
+
+  @Test
+  public void testEveryHasRelatedDocumentsTypeIsWired() {
+    List<String> types =
+        schema
+            .getImplementations((GraphQLInterfaceType) schema.getType("HasRelatedDocuments"))
+            .stream()
+            .map(GraphQLObjectType::getName)
+            .toList();
+    assertTrue(types.containsAll(List.of("Metric", "SemanticModel")), types.toString());
+    types.forEach(type -> assertFetcher(type, "relatedDocuments", RelatedDocumentsResolver.class));
   }
 
   @Test

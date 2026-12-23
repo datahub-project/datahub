@@ -34,6 +34,7 @@ from typing import Any
 
 import pytest
 
+from tests.e2e.semantic.ingestion_helpers import verify_semantic_content_exists
 from tests.e2e.semantic.test_semantic_search import (
     SEMANTIC_SEARCH_ENABLED,
     create_documents_with_sdk,
@@ -145,26 +146,6 @@ def run_ingestion(auth_session, recipe_path: Path) -> dict[str, Any]:
     except Exception as e:
         logger.error(f"Ingestion failed: {e}")
         raise
-
-
-def verify_semantic_content_exists(auth_session, urn: str) -> bool:
-    """Check if semanticContent aspect exists for a document."""
-    result = run_datahub_cmd(
-        ["get", "--urn", urn, "-a", "semanticContent"],
-        env={
-            "DATAHUB_GMS_URL": auth_session.gms_url(),
-            "DATAHUB_GMS_TOKEN": auth_session.gms_token(),
-        },
-    )
-
-    if result.exit_code != 0:
-        return False
-
-    try:
-        aspect_data = json.loads(result.stdout)
-        return aspect_data.get("semanticContent") is not None
-    except (json.JSONDecodeError, KeyError):
-        return False
 
 
 def get_chunk_count(auth_session, urn: str) -> int:

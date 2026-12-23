@@ -1,3 +1,4 @@
+import { countTopLevelFields } from '@app/entityV2/dataset/profile/schema/utils/utils';
 import { useGetEntityWithSchema } from '@app/entityV2/shared/tabs/Dataset/Schema/useGetEntitySchema';
 import { useStatsSectionsContext } from '@app/entityV2/shared/tabs/Dataset/Stats/StatsTabV2/StatsSectionsContext';
 import {
@@ -12,7 +13,7 @@ import {
     useGetLastMonthUsageAggregationsQuery,
     useGetOperationsStatsQuery,
 } from '@src/graphql/dataset.generated';
-import { TimeRange, UsageQueryResult } from '@src/types.generated';
+import { SchemaField, TimeRange, UsageQueryResult } from '@src/types.generated';
 
 export const useGetStatsData = () => {
     const baseEntity = useBaseEntity<GetDatasetQuery>();
@@ -44,7 +45,10 @@ export const useGetStatsData = () => {
 
     const columnStats = (latestProfile && latestProfile.fieldProfiles) || [];
     const rowCount = latestProfile?.rowCount ?? undefined;
-    const columnCount = latestProfile?.columnCount ?? entityWithSchema?.schemaMetadata?.fields?.length ?? undefined;
+    // Same cast as SchemaFieldPrompts: the full schema query's field type is a narrower Pick of SchemaField.
+    const schemaFields = entityWithSchema?.schemaMetadata?.fields as SchemaField[] | undefined;
+    // Same top-level count as the Columns tab; nested struct/array members are not columns.
+    const columnCount = latestProfile?.columnCount ?? (schemaFields ? countTopLevelFields(schemaFields) : undefined);
     const recentQueryCount = queryCountLast30Days ?? totalSqlQueries;
     const queryCount = recentQueryCount ?? undefined;
     const totalOperations = operationsStats?.dataset?.operationsStats?.aggregations?.totalOperations ?? undefined;

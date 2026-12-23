@@ -3,6 +3,7 @@ package com.linkedin.metadata.search.elasticsearch.query.request;
 import static com.linkedin.metadata.search.utils.ESUtils.NAME_SUGGESTION;
 import static com.linkedin.metadata.search.utils.ESUtils.applyDefaultSearchFilters;
 
+import com.datahub.util.RecordUtils;
 import com.datahub.util.exception.ESQueryException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,6 +11,8 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.hash.Hasher;
+import com.google.common.hash.Hashing;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.template.DoubleMap;
@@ -70,6 +73,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.SearchContext;
 import io.opentelemetry.instrumentation.annotations.WithSpan;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -115,6 +119,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
 
   private static final Map<SearchHandlerKey, SearchRequestHandler> REQUEST_HANDLER_BY_ENTITY_NAME =
       new ConcurrentHashMap<>();
+  private static final String RESCORE_PREFERENCE_PREFIX = "rank-";
+  private static final int RESCORE_PREFERENCE_HEX_LENGTH = 32;
   private final List<EntitySpec> entitySpecs;
   private final List<String> entityNames;
   @Getter private final Set<String> defaultQueryFieldNames;
@@ -570,6 +576,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (Boolean.TRUE.equals(searchFlags.isIncludeExplain())) {
       searchSourceBuilder.explain(true);
     }
+    applyRescorePreference(searchRequest, searchSourceBuilder, opContext, input, filter);
     searchRequest.source(searchSourceBuilder);
     return new PreparedSearchRequest(searchRequest, queryPlan.template(), templateSort);
   }
@@ -619,6 +626,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (Boolean.TRUE.equals(searchFlags.isIncludeExplain())) {
       searchSourceBuilder.explain(true);
     }
+    applyRescorePreference(searchRequest, searchSourceBuilder, opContext, input, filter);
     searchRequest.source(searchSourceBuilder);
     searchRequest.indicesOptions(null);
     return new PreparedSearchRequest(searchRequest, queryPlan.template(), templateSort);
@@ -635,6 +643,49 @@ public class SearchRequestHandler extends BaseRequestHandler {
    */
   public static boolean scrollRequest() {
     return true;
+  }
+
+  /**
+   * A rescored request sorts by score alone, since the engines reject a tie-break sort beside a
+   * rescore. Equal scores then keep the engine's order, which can differ between shard copies. The
+   * preference sends every page of one search to the same copies, so a page boundary inside a tie
+   * does not repeat or skip a hit, while other searches still spread across copies. One search is
+   * what the search result cache keys a page by, less the page, the sort and the facets: the search
+   * context id, which holds the resolved template and the viewer, the entity types, the query and
+   * the filter. A custom preference may not start with {@code _}.
+   *
+   * <p>A custom preference turns off adaptive replica selection for that search. A popular rescored
+   * search, shared by callers with the same access, therefore always reads the same shard copies,
+   * while different searches still spread across them.
+   */
+  private void applyRescorePreference(
+      @Nonnull SearchRequest searchRequest,
+      @Nonnull SearchSourceBuilder searchSourceBuilder,
+      @Nonnull OperationContext opContext,
+      @Nonnull String input,
+      @Nullable Filter filter) {
+    if (searchSourceBuilder.rescores() == null || searchSourceBuilder.rescores().isEmpty()) {
+      return;
+    }
+    List<String> entityTypes = entityNames.stream().distinct().sorted().toList();
+    Hasher hasher = Hashing.sha256().newHasher();
+    putPreferencePart(hasher, opContext.getSearchContextId());
+    hasher.putInt(entityTypes.size());
+    entityTypes.forEach(entityType -> putPreferencePart(hasher, entityType));
+    putPreferencePart(hasher, input);
+    putPreferencePart(hasher, filter == null ? null : RecordUtils.toJsonString(filter));
+    searchRequest.preference(
+        RESCORE_PREFERENCE_PREFIX
+            + hasher.hash().toString().substring(0, RESCORE_PREFERENCE_HEX_LENGTH));
+  }
+
+  /** Length-prefixed, so no two different sequences of parts hash the same bytes. */
+  private static void putPreferencePart(@Nonnull Hasher hasher, @Nullable String part) {
+    if (part == null) {
+      hasher.putInt(-1);
+      return;
+    }
+    hasher.putInt(part.length()).putString(part, StandardCharsets.UTF_8);
   }
 
   /** The Java query builder uses {@code SearchFlags.searchType}. */

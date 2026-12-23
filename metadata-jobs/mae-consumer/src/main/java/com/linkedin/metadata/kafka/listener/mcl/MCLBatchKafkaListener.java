@@ -63,6 +63,12 @@ public class MCLBatchKafkaListener
     return MCLKafkaListener.shouldSkipMcl(event, aspectsToDrop, systemOperationContext);
   }
 
+  /** The single-event path ({@code consumeEnvelope}) skips snapshot events as consumeBatch does. */
+  @Override
+  protected boolean shouldSkipHook(MetadataChangeLogHook hook, MetadataChangeLog event) {
+    return MetadataChangeLogHook.isVersionSnapshotEventSkippedBy(hook, event);
+  }
+
   @Override
   protected void logSkipped(MetadataChangeLog event) {
     if (MCLKafkaListener.isDroppedByConfig(event, aspectsToDrop)) {
@@ -218,38 +224,49 @@ public class MCLBatchKafkaListener
           // Process with each hook
           for (MetadataChangeLogHook hook : hooks) {
             final String hookName = hook.getClass().getSimpleName();
-
             sliceContext.withSpan(
                 hookName,
                 () -> {
-                  log.debug("Invoking hook {} for batch of {} MCLs", hookName, mcls.size());
+                  // Version snapshots are inert: only hooks that opt in see their events. The
+                  // selection runs inside the hook's span, so a failure in it skips and marks
+                  // this hook only, like a failure inside the hook.
+                  int batchSize = mcls.size();
                   try {
+                    final List<MetadataChangeLog> hookMcls =
+                        MetadataChangeLogHook.visibleTo(hook, mcls);
+                    batchSize = hookMcls.size();
+                    if (hookMcls.isEmpty()) {
+                      return;
+                    }
+                    log.debug("Invoking hook {} for batch of {} MCLs", hookName, batchSize);
                     // Always call invokeBatch - hooks that don't support batch processing
                     // will fall back to individual processing via the default implementation
-                    hook.invokeBatch(sliceContext, mcls);
+                    hook.invokeBatch(sliceContext, hookMcls);
 
                     // Update metrics — attribute under the slice context so deployments with
                     // affinity-aware resolvers get per-slice counters; in the default case this
                     // is the system context and behavior matches today.
+                    final int succeeded = batchSize;
                     sliceContext
                         .getMetricUtils()
                         .ifPresent(
                             metricUtils -> {
                               metricUtils.increment(
-                                  this.getClass(), hookName + "_batch_success", mcls.size());
+                                  this.getClass(), hookName + "_batch_success", succeeded);
                             });
                   } catch (Exception e) {
                     // Just skip this hook and continue - "at most once" processing
+                    final int failed = batchSize;
                     sliceContext
                         .getMetricUtils()
                         .ifPresent(
                             metricUtils ->
                                 metricUtils.increment(
-                                    this.getClass(), hookName + "_batch_failure", mcls.size()));
+                                    this.getClass(), hookName + "_batch_failure", failed));
                     log.error(
                         "Failed to execute hook with name {} for batch of {} MCLs",
                         hook.getClass().getCanonicalName(),
-                        mcls.size(),
+                        failed,
                         e);
 
                     Span currentSpan = Span.current();

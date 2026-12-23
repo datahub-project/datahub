@@ -108,7 +108,7 @@ Each metric view then becomes:
 - A **Semantic Model** holding the YAML as its definition and the `joins` as relationships.
 - A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. A `source` that is a subquery, or a name that is not a 2- or 3-part table name, takes its upstreams from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
 - **Dimensions** as fields on the logical dataset their `expr` reads. They can be declared under `fields:`, the key Databricks documents, or under its synonym `dimensions:`. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
-- A **Metric** per measure, downstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
+- A **Metric** per measure, downstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). With `include_column_lineage` on, its column lineage (`fieldUpstreams`) points at the logical dataset fields its `expr` reads: a dimension whose `expr` is just that column, or a join key. A column that no dimension or join key exposes has no field to point at, so it gets no column edge and is counted in `num_metric_view_measure_columns_without_field`; the dataset edge still covers it. `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
 
 A join becomes a relationship when its `on` condition compares columns qualified with the two tables' names (for example `source.customer_id = customer.id`) or when it has a `using` list. Join columns that the metric view does not declare as fields are added to the logical datasets as join keys, not as dimensions, since the metric view cannot be grouped by them. A join whose condition uses unqualified columns does not say which table each column belongs to, so it is left out of the relationships and reported. The relationship's cardinality comes from the join's `cardinality`: `many_to_one`, or no value (the Databricks default), gives many-to-one, and `one_to_many` gives one-to-many, reading from the parent table to the joined one. Any other value leaves the cardinality unset and is reported. A join whose `on` condition is not valid SQL is also left out of the relationships, and the report includes the parse error.
 
@@ -259,7 +259,7 @@ The `emit_siblings` option described under _Delta Lake External Tables_ above is
 `probe filter` gives the verdict ingestion makes. Keep these rules in mind when you read it:
 
 - `table_pattern` is matched against `catalog.schema.table`, and applies to views and metric views before `view_pattern` or `metric_view_pattern`. `metric_view_pattern` applies only while `include_metric_views` is on.
-- `catalog_pattern` and `schema_pattern` are matched against the full id, `catalog` or `catalog.schema`, prefixed with the metastore name when `include_metastore` is on. Pass the containing names with `--parent`, the metastore first; the catalog, schema and table listings name it in a warning. When no metastore is assigned to the workspace, they warn that ingestion would abort and suggest `include_metastore: false`.
+- `catalog_pattern` and `schema_pattern` are matched against the full id, `catalog` or `catalog.schema`. Pass the containing names with `--parent`.
 - With `catalogs` set, a catalog missing from that list is excluded.
 - Notebooks are matched by path against `notebook_pattern`, and are all excluded while `include_notebooks` is off.
 
@@ -287,6 +287,10 @@ To ingest Unity Catalog information schema
   - Use same platform instance for all workspaces using same UC metastore
   - Ingest usage from only one workspace (you lose usage from other workspace)
   - Use filters to only ingest each catalog once, but shouldn’t be necessary
+
+`platform_instance` is part of the URN of tables, views, notebooks and containers. ML model group and version URNs don't include the platform instance; it appears only in their platform instance aspect.
+
+Known issue: when several recipes with different platform instances cover the same metastore, an ML model shows the platform instance, container and browse path of the most recent run. Ingest ML models from one recipe only (set `include_ml_models: false` in the others).
 
 ### Limitations
 
