@@ -305,7 +305,7 @@ class FeastRepositorySource(StatefulIngestionSourceBase):
 
         aspects.append(
             MLFeaturePropertiesClass(
-                description=field.tags.get("description"),
+                description=field.description or field.tags.get("description"),
                 dataType=self._get_field_type(field.dtype, field.name),
                 sources=feature_sources,
             )
@@ -332,6 +332,7 @@ class FeastRepositorySource(StatefulIngestionSourceBase):
             *self._get_tags(feature_view),
             *self._get_owners(feature_view),
             MLFeatureTablePropertiesClass(
+                description=feature_view.description or None,
                 mlFeatures=[
                     builder.make_ml_feature_urn(
                         feature_view_name,
@@ -367,6 +368,7 @@ class FeastRepositorySource(StatefulIngestionSourceBase):
             BrowsePathsClass(paths=[f"/feast/{self.feature_store.project}"]),
             StatusClass(removed=False),
             MLFeatureTablePropertiesClass(
+                description=on_demand_feature_view.description or None,
                 mlFeatures=[
                     builder.make_ml_feature_urn(
                         on_demand_feature_view_name,
