@@ -99,6 +99,11 @@ ${PYTHON_CMD} ${base_dir}/batch_send.py \
     --value-schema-file "${base_dir}/numeric_schema.avsc" \
     --records-file "${base_dir}/numeric_records.jsonl"
 
+echo "Registering referenced_record_topic..."
+${PYTHON_CMD} ${base_dir}/register_referenced_schema.py \
+    --bootstrap-servers "${kafka_server}" \
+    --schema-registry "${schema_reg}"
+
 # Clean up
 echo "Cleaning up temporary files..."
 rm -f ${base_dir}/user_data.json ${base_dir}/numeric_data.json \

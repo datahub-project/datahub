@@ -39,6 +39,7 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 - The invented edges are replaced the next time a run emits lineage for the table, that is, when a statement that reads from another table writes to it within the ingestion window. A table written only without a source table, for example by `INSERT ... VALUES`, gets no new lineage, so its old edges stay until you remove them yourself. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay on every table until you remove them.
 - `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
+
 ### Kafka: Avro schemas with registry references are stored self-contained ([#21803](https://github.com/datahub-project/datahub/pull/21803))
 
 **Affected:** Kafka recipes that use the Confluent schema registry and ingest topics whose Avro value or key schema
@@ -53,8 +54,8 @@ read schema-level metadata" warning, because the stored schema named types defin
 fields, schema-level metadata and profiling. On the first run after upgrading, each affected topic's schema gets a new
 version even if the registry did not change. URNs and the schema hash are unchanged. The stored schema text is
 compact JSON, and it is larger for schemas with deep reference chains, because each referenced definition is
-included in full. If resolving the references fails, the schema is stored as the registry returned it and the run
-reports a warning.
+included in full. If the references cannot be resolved, for example because a referenced subject cannot be read,
+the topic is ingested without that schema and its fields, as before, and the run reports a warning.
 
 **Action:** none needed. Expect one new schema version per affected topic, plus new descriptions and, where your
 mappings match the schema's annotations, new tags, owners and terms. To merge the new tags, owners, terms and

@@ -1,7 +1,8 @@
 import json
+import re
 import unittest
 from hashlib import md5
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest.mock import patch
 
 import avro.schema
@@ -18,8 +19,12 @@ from datahub.ingestion.source.confluent_schema_registry import (
     ConfluentSchemaRegistry,
 )
 from datahub.ingestion.source.kafka.kafka import KafkaSourceConfig, KafkaSourceReport
-from datahub.metadata.schema_classes import KafkaSchemaClass
-from tests.unit.kafka.conftest import KafkaClientMocks
+from datahub.metadata.schema_classes import KafkaSchemaClass, SchemaMetadataClass
+from tests.unit.kafka.conftest import (
+    KafkaClientMocks,
+    SourceFactory,
+    emitted_aspects,
+)
 
 
 class ConfluentSchemaRegistryTest(unittest.TestCase):
@@ -83,7 +88,8 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
             kafka_source_config, KafkaSourceReport()
         )
 
-        def new_get_latest_version(subject_name: str) -> RegisteredSchema:
+        # The references pin version 1, so the reference is fetched by version.
+        def new_get_version(subject_name: str, version: int) -> RegisteredSchema:
             return RegisteredSchema(
                 schema_id=1,
                 guid=None,
@@ -94,8 +100,8 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
 
         with patch.object(
             confluent_schema_registry.schema_registry_client,
-            "get_latest_version",
-            new_get_latest_version,
+            "get_version",
+            new_get_version,
         ):
             schema_str = (
                 confluent_schema_registry.get_schema_str_replace_confluent_ref_avro(
@@ -117,8 +123,8 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
 
         with patch.object(
             confluent_schema_registry.schema_registry_client,
-            "get_latest_version",
-            new_get_latest_version,
+            "get_version",
+            new_get_version,
         ):
             schema_str = (
                 confluent_schema_registry.get_schema_str_replace_confluent_ref_avro(
@@ -384,29 +390,45 @@ def _payment_schema(
     )
 
 
-RegistryFactory = Callable[[Dict[str, Schema]], ConfluentSchemaRegistry]
+RegistryFactory = Callable[..., ConfluentSchemaRegistry]
 
 
 @pytest.fixture
 def make_registry(kafka_clients: KafkaClientMocks) -> RegistryFactory:
-    """A registry whose client serves the given subjects, latest version only."""
+    """A registry whose client serves the given subjects as their latest version,
+    which is version 1 unless older versions are given in ``versions``."""
 
-    def _make(subjects: Dict[str, Schema]) -> ConfluentSchemaRegistry:
+    def _make(
+        subjects: Dict[str, Schema],
+        versions: Optional[Dict[Tuple[str, int], Schema]] = None,
+    ) -> ConfluentSchemaRegistry:
         client = kafka_clients.registry.return_value
         client.get_subjects.return_value = list(subjects)
+        older = versions or {}
 
-        def get_latest_version(subject_name: str) -> RegisteredSchema:
-            if subject_name not in subjects:
-                raise SchemaRegistryError(404, 40401, "Subject not found")
+        def registered(subject_name: str, schema: Schema) -> RegisteredSchema:
             return RegisteredSchema(
                 schema_id=1,
                 guid=None,
-                schema=subjects[subject_name],
+                schema=schema,
                 subject=subject_name,
                 version=1,
             )
 
+        def get_latest_version(subject_name: str) -> RegisteredSchema:
+            if subject_name not in subjects:
+                raise SchemaRegistryError(404, 40401, "Subject not found")
+            return registered(subject_name, subjects[subject_name])
+
+        def get_version(subject_name: str, version: int) -> RegisteredSchema:
+            if (subject_name, version) in older:
+                return registered(subject_name, older[(subject_name, version)])
+            if subject_name not in subjects:
+                raise SchemaRegistryError(404, 40401, "Subject not found")
+            return registered(subject_name, subjects[subject_name])
+
         client.get_latest_version.side_effect = get_latest_version
+        client.get_version.side_effect = get_version
         return ConfluentSchemaRegistry.create(
             KafkaSourceConfig.model_validate(
                 {
@@ -670,9 +692,9 @@ def test_batch_keeps_registry_schema_and_stores_it_self_contained(
     # registry is asked for the referenced subject once, whatever the client caches.
     assert resolve.call_count == 1
     assert not registry._resolved_avro_for_storage
-    get_latest_version = kafka_clients.registry.return_value.get_latest_version
-    assert [c.kwargs for c in get_latest_version.call_args_list].count(
-        {"subject_name": AMOUNT_SUBJECT}
+    get_version = kafka_clients.registry.return_value.get_version
+    assert [c.kwargs for c in get_version.call_args_list].count(
+        {"subject_name": AMOUNT_SUBJECT, "version": 1}
     ) == 1
 
 
@@ -853,6 +875,158 @@ def test_unmatched_avro_reference_leaves_topic_schemaless(
     assert [w.title for w in registry.report.warnings] == [
         "Failed to retrieve schema for topic"
     ]
+
+
+def _record_subject(record: Dict[str, Any]) -> Schema:
+    return Schema(schema_str=json.dumps(record), schema_type="AVRO")
+
+
+def _field_types(schema_str: str) -> Dict[str, str]:
+    return {
+        f.name: f.type.fullname
+        if isinstance(f.type, avro.schema.NamedSchema)
+        else f.type.type
+        for f in _parsed_record(schema_str).fields
+    }
+
+
+def test_short_name_in_the_root_namespace_matches_a_full_reference_name(
+    make_registry: RegistryFactory,
+) -> None:
+    # The registry writes a type in the root's own namespace by its short name,
+    # while the reference names it in full.
+    address = {
+        "type": "record",
+        "name": "Address",
+        "namespace": "io.acryl.payments",
+        "fields": [{"name": "city", "type": "string"}],
+    }
+    payment = _payment_schema(
+        [
+            {"name": "billing", "type": "Address"},
+            {"name": "shipping", "type": "Address"},
+        ],
+        references=[
+            SchemaReference(
+                name="io.acryl.payments.Address", subject="payments.address", version=1
+            )
+        ],
+    )
+    registry = make_registry(
+        {"payments-value": payment, "payments.address": _record_subject(address)}
+    )
+
+    schema_str = registry.get_schema_str_replace_confluent_ref_avro(payment)
+
+    assert _field_types(schema_str) == {
+        "billing": "io.acryl.payments.Address",
+        "shipping": "io.acryl.payments.Address",
+    }
+
+
+def test_subject_never_replaces_a_primitive_or_a_local_type(
+    make_registry: RegistryFactory,
+) -> None:
+    # Subjects named like a primitive and like a record defined in the schema
+    # itself. Uses of those names keep their own type; only the reference's
+    # name brings in Amount.
+    payment = _payment_schema(
+        [
+            {"name": "note", "type": "string"},
+            {
+                "name": "first_line",
+                "type": {
+                    "type": "record",
+                    "name": "Line",
+                    "fields": [{"name": "sku", "type": "string"}],
+                },
+            },
+            {"name": "second_line", "type": "Line"},
+            {"name": "total", "type": "io.acryl.common.Amount"},
+        ],
+        references=[
+            SchemaReference(name="io.acryl.common.Amount", subject="string", version=1),
+            SchemaReference(name="io.acryl.common.Amount", subject="Line", version=1),
+        ],
+    )
+    amount = _record_subject(AMOUNT_RECORD)
+    registry = make_registry(
+        {"payments-value": payment, "string": amount, "Line": amount}
+    )
+
+    schema_str = registry.get_schema_str_replace_confluent_ref_avro(payment)
+
+    assert _field_types(schema_str) == {
+        "note": "string",
+        "first_line": "io.acryl.payments.Line",
+        "second_line": "io.acryl.payments.Line",
+        "total": "io.acryl.common.Amount",
+    }
+
+
+def test_pinned_reference_version_is_used_not_the_latest(
+    make_registry: RegistryFactory,
+) -> None:
+    latest = dict(AMOUNT_RECORD)
+    latest["fields"] = [
+        {"name": "units", "type": "long"},
+        {"name": "currency", "type": ["null", "string"], "default": None},
+    ]
+    payment = _payment_schema(
+        [{"name": "total", "type": "io.acryl.common.Amount"}],
+        references=[
+            SchemaReference(
+                name="io.acryl.common.Amount", subject=AMOUNT_SUBJECT, version=1
+            )
+        ],
+    )
+    registry = make_registry(
+        {"payments-value": payment, AMOUNT_SUBJECT: _record_subject(latest)},
+        versions={(AMOUNT_SUBJECT, 1): _record_subject(AMOUNT_RECORD)},
+    )
+
+    schema_str = registry.get_schema_str_replace_confluent_ref_avro(payment)
+
+    total = _parsed_record(schema_str).fields[0].type
+    assert isinstance(total, avro.schema.RecordSchema)
+    assert [f.name for f in total.fields] == ["units"]
+
+
+def test_source_emits_schema_metadata_for_a_record_referenced_twice(
+    make_registry: RegistryFactory,
+    make_kafka_source: SourceFactory,
+    kafka_clients: KafkaClientMocks,
+) -> None:
+    payment = _payment_schema(
+        [
+            {"name": "total", "type": "io.acryl.common.Amount"},
+            {"name": "requested", "type": "io.acryl.common.Amount"},
+        ]
+    )
+    make_registry(
+        {"payments-value": payment, AMOUNT_SUBJECT: _record_subject(AMOUNT_RECORD)}
+    )
+    kafka_clients.set_topics(["payments"])
+    source = make_kafka_source(
+        {
+            "connection": {
+                "bootstrap": "localhost:9092",
+                "schema_registry_url": "http://localhost:8081",
+            }
+        }
+    )
+
+    [metadata] = emitted_aspects(source, SchemaMetadataClass)
+
+    # Field paths without their v2 [type=...] / [version=...] tokens.
+    paths = {re.sub(r"\[[^\]]*\]\.", "", f.fieldPath) for f in metadata.fields}
+    assert {"total.units", "requested.units"} <= paths
+    assert isinstance(metadata.platformSchema, KafkaSchemaClass)
+    assert set(_field_types(metadata.platformSchema.documentSchema)) == {
+        "total",
+        "requested",
+    }
+    assert not source.get_report().warnings
 
 
 if __name__ == "__main__":
