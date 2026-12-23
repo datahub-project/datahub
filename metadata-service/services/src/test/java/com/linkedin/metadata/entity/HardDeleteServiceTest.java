@@ -22,8 +22,11 @@ import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
+import com.datahub.util.exception.ModelConversionException;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataList;
+import com.linkedin.data.DataMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.query.filter.Condition;
@@ -57,6 +60,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.mockito.InOrder;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
@@ -1158,16 +1162,23 @@ public class HardDeleteServiceTest {
     }
   }
 
-  @Test
-  public void aColumnThatCannotBeDeletedLeavesTheDataset() {
+  @DataProvider
+  public Object[] reliableHardDelete() {
+    return new Object[] {false, true};
+  }
+
+  @Test(dataProvider = "reliableHardDelete")
+  public void aColumnThatCannotBeDeletedLeavesTheDataset(final boolean reliable) {
     storeColumn(LIMIT);
-    when(entityService.deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class)))
-        .thenThrow(new IllegalStateException("storage down"));
+    final IllegalStateException failure = new IllegalStateException("storage down");
+    when(entityService.deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class))).thenThrow(failure);
+    when(entityService.deleteUrn(any(), eq(COLUMN))).thenThrow(failure);
 
     expectThrows(
-        IllegalStateException.class, () -> service(true, null).deleteEntity(opContext, URN));
+        IllegalStateException.class, () -> service(reliable, null).deleteEntity(opContext, URN));
 
     verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
+    verify(entityService, never()).deleteUrn(any(), eq(URN));
   }
 
   @Test
@@ -1196,20 +1207,57 @@ public class HardDeleteServiceTest {
     verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
   }
 
+  /** Nothing could find a column that is left behind, so the dependents' limit is not for them. */
   @Test
-  public void moreColumnsThanTheLimitAreLeftOrRefuseTheDelete() {
-    storeColumn(0);
+  public void columnsAreDeletedWhateverTheLimitOnDependents() {
+    for (GraphReferenceOverLimit mode : GraphReferenceOverLimit.values()) {
+      setup();
+      storeColumn(0);
 
-    expectThrows(
-        GraphReferenceLimitExceededException.class,
-        () ->
-            service(true, null, LIMIT, GraphReferenceOverLimit.REFUSE)
-                .deleteEntity(opContext, URN));
-    verifyNoDelete();
+      service(true, null, LIMIT, mode).deleteEntity(opContext, URN);
+
+      verify(entityService).deleteUrn(any(), eq(COLUMN), eq(COLUMN_CAPTURED));
+      verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
+    }
+  }
+
+  @Test
+  public void columnsStayWhenDependentDeletesAreOff() {
+    storeColumn(LIMIT);
+    when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(false);
 
     service(true, null).deleteEntity(opContext, URN);
-    verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
+
     verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
+  }
+
+  @Test
+  public void aMalformedSchemaDoesNotBlockTheDelete() {
+    final SchemaMetadata malformed =
+        new SchemaMetadata(
+            new DataMap(
+                Map.of("fields", new DataList(List.of(new DataMap(Map.of("fieldPath", 5)))))));
+    storeColumn(LIMIT);
+    when(entityService.getLatestAspectsForUrn(any(), eq(URN), any(), anyBoolean()))
+        .thenReturn(Map.of("schemaMetadata", malformed))
+        .thenThrow(new ModelConversionException("not a schema"));
+
+    service(true, null).deleteEntity(opContext, URN);
+    service(true, null).deleteEntity(opContext, URN);
+
+    verify(entityService, times(2)).deleteUrn(any(), eq(URN), eq(CAPTURED));
+  }
+
+  @Test
+  public void aSchemaThatStorageCannotReadBlocksTheDelete() {
+    storeColumn(LIMIT);
+    when(entityService.getLatestAspectsForUrn(any(), eq(URN), any(), anyBoolean()))
+        .thenThrow(new IllegalStateException("storage down"));
+
+    expectThrows(
+        IllegalStateException.class, () -> service(true, null).deleteEntity(opContext, URN));
+
+    verifyNoDelete();
   }
 
   private HardDeleteService service(

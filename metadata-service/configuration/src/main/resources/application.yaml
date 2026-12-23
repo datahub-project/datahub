@@ -461,8 +461,7 @@ hardDelete:
   delete-dependents-enabled: ${DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED:true}
   # Most dependents one in-request delete may remove; above it `graph-reference-over-limit` decides
   # (SKIP: delete the entity and leave the dependents for the consistency check; REFUSE: reject the
-  # delete). A dataset's column entities are counted against the same limit on their own, and SKIP
-  # leaves all of them behind.
+  # delete). A dataset's column entities are not limited: they are all deleted with it.
   dependents-in-request-limit: ${DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT:100}
 
 entityService:

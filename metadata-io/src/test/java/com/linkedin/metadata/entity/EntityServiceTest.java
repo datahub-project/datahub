@@ -3982,9 +3982,16 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
         Set.of());
   }
 
-  @Test
-  public void testAnInterruptedHardDeleteOfADatasetCanBeRepeated() throws Exception {
-    Urn datasetUrn = ingestDatasetWithSchemaFieldEntities("schemaFieldStopped", "col_a", "col_b");
+  @DataProvider
+  public Object[] reliableHardDelete() {
+    return new Object[] {false, true};
+  }
+
+  @Test(dataProvider = "reliableHardDelete")
+  public void testAnInterruptedHardDeleteOfADatasetCanBeRepeated(boolean reliable)
+      throws Exception {
+    Urn datasetUrn =
+        ingestDatasetWithSchemaFieldEntities("schemaFieldStopped" + reliable, "col_a", "col_b");
     Urn colA = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "col_a");
     Urn colB = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "col_b");
     List<Urn> all = List.of(datasetUrn, colA, colB);
@@ -3992,14 +3999,15 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     doThrow(new IllegalStateException("storage down"))
         .when(failing)
         .deleteUrn(any(), eq(colB), any(DeleteCeiling.class));
+    doThrow(new IllegalStateException("storage down")).when(failing).deleteUrn(any(), eq(colB));
 
     assertThrows(
         IllegalStateException.class,
-        () -> hardDeletes(failing, true).deleteEntity(opContext, datasetUrn));
+        () -> hardDeletes(failing, reliable).deleteEntity(opContext, datasetUrn));
     assertTrue(
         _entityServiceImpl.exists(opContext, all, true).containsAll(Set.of(datasetUrn, colB)));
 
-    hardDeletes(_entityServiceImpl, true).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, reliable).deleteEntity(opContext, datasetUrn);
     assertEquals(_entityServiceImpl.exists(opContext, all, true), Set.of());
   }
 
