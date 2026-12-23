@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 @dataclass
 class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
-    metastores: EntityFilterReport = EntityFilterReport.field(type="metastore")
     catalogs: EntityFilterReport = EntityFilterReport.field(type="catalog")
     schemas: EntityFilterReport = EntityFilterReport.field(type="schema")
     # Metric views also count as tables so soft-delete keeps tracking them.
@@ -158,6 +157,9 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_metric_view_unknown_join_cardinality: int = 0
     num_metric_view_datasets_without_upstreams: int = 0
     num_metric_view_lineage_redirected: int = 0
+    # Columns a measure reads that no dimension or join key of its logical
+    # dataset exposes, so the metric has no column edge for them.
+    num_metric_view_measure_columns_without_field: int = 0
 
     # Platform resource repository for automatic cache statistics via SupportsAsObj
     tag_urn_resolver_cache: Optional["UnityCatalogPlatformResourceRepository"] = None

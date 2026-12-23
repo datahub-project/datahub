@@ -66,6 +66,7 @@ import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.batch.PatchMCP;
 import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertyDefinitionPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
@@ -92,6 +93,8 @@ import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -105,6 +108,7 @@ import com.linkedin.schema.SchemaMetadata;
 import com.linkedin.schema.StringType;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyKey;
+import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
@@ -118,7 +122,9 @@ import io.opentelemetry.api.trace.Tracer;
 import jakarta.persistence.EntityNotFoundException;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -128,6 +134,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -135,6 +142,20 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class EntityServiceImplTest {
+
+  /**
+   * The unknown-data handlings a deployment can select with its flags: strict (flags off), both
+   * kinds tolerated, and each kind alone.
+   */
+  @DataProvider(name = "unknownDataHandlingModes")
+  public static Object[][] unknownDataHandlingModes() {
+    return new Object[][] {
+      {StrictHandling.INSTANCE},
+      {TolerantHandling.INSTANCE},
+      {TolerantHandling.of(true, false, entityType -> true)},
+      {TolerantHandling.of(false, true, entityType -> true)},
+    };
+  }
 
   private final AuditStamp TEST_AUDIT_STAMP = AspectGenerationUtils.createAuditStamp();
   private final OperationContext opContext =
@@ -316,6 +337,203 @@ public class EntityServiceImplTest {
         () ->
             EntityServiceImpl.applyUpsert(
                 changeMCP, latestAspect, Collections.emptyList(), null, opContext));
+  }
+
+  private static final Urn PROPERTY_URN = UrnUtils.getUrn("urn:li:structuredProperty:fieldsFromN");
+
+  /**
+   * A stored row holding {@code stored} as written, fields this version doesn't define included,
+   * written at this version's schema version of the aspect (a newer version that only added fields
+   * keeps the same schema version).
+   */
+  private SystemAspect storedRow(final String aspectName, final RecordTemplate stored) {
+    return storedRow(aspectName, stored, currentSchemaVersion(aspectName));
+  }
+
+  private long currentSchemaVersion(final String aspectName) {
+    return testEntityRegistry
+        .getEntitySpec(STRUCTURED_PROPERTY_ENTITY_NAME)
+        .getAspectSpec(aspectName)
+        .getSchemaVersion();
+  }
+
+  /** As above, written at {@code schemaVersion}; null for a row with none recorded. */
+  private SystemAspect storedRow(
+      final String aspectName, final RecordTemplate stored, @Nullable final Long schemaVersion) {
+    final SystemMetadata systemMetadata = new SystemMetadata().setRunId("run-1").setVersion("1");
+    if (schemaVersion != null) {
+      systemMetadata.setSchemaVersion(schemaVersion);
+    }
+    return EbeanSystemAspect.builder()
+        .forUpdate(
+            new EbeanAspectV2(
+                PROPERTY_URN.toString(),
+                aspectName,
+                0L,
+                RecordUtils.toJsonString(stored),
+                new Timestamp(TEST_AUDIT_STAMP.getTime()),
+                TEST_AUDIT_STAMP.getActor().toString(),
+                null,
+                RecordUtils.toJsonString(systemMetadata)),
+            testEntityRegistry);
+  }
+
+  private ChangeMCP propertyWrite(final String aspectName, final RecordTemplate request) {
+    return ChangeItemImpl.builder()
+        .urn(PROPERTY_URN)
+        .aspectName(aspectName)
+        .recordTemplate(request)
+        .systemMetadata(new SystemMetadata().setRunId("run-2"))
+        .auditStamp(TEST_AUDIT_STAMP)
+        .nextAspectVersion(2)
+        .build(opContext.getAspectRetriever());
+  }
+
+  private static StructuredPropertySettings settingsWithFieldFromN() {
+    final StructuredPropertySettings settings =
+        new StructuredPropertySettings().setShowInSearchFilters(true).setIsHidden(false);
+    settings.data().put("badgeColorFromN", "#E5484D");
+    return settings;
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testApplyUpsertKeepsStoredUnknownFields(UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final SystemAspect latestAspect =
+        storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN());
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+    final SystemAspect result =
+        EntityServiceImpl.applyUpsert(
+            changeMCP, latestAspect, Collections.emptyList(), null, opContext);
+
+    final StructuredPropertySettings written =
+        (StructuredPropertySettings) result.getRecordTemplate();
+    assertFalse(written.isShowInSearchFilters());
+    if (!mode.toleratesUnknownEnum()) {
+      // As before: the write drops the field only a newer version defines.
+      assertNull(written.data().get("badgeColorFromN"));
+      return;
+    }
+    assertEquals(written.data().get("badgeColorFromN"), "#E5484D");
+  }
+
+  @Test
+  public void testKeptUnknownFieldsCountedOncePerWrite() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    final MetricUtils metrics = mock(MetricUtils.class);
+    final OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+    // A write is applied when its batch is built and again when it is persisted.
+    for (int pass = 0; pass < 2; pass++) {
+      final SystemAspect result =
+          EntityServiceImpl.applyUpsert(
+              changeMCP,
+              storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN()),
+              Collections.emptyList(),
+              null,
+              context);
+      assertEquals(result.getRecordTemplate().data().get("badgeColorFromN"), "#E5484D");
+    }
+
+    verify(metrics, times(1))
+        .increment(any(Class.class), eq(UnknownDataGuard.KEPT_METRIC), eq(1.0));
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testApplyUpsertDropsUnknownFieldsOfARowAnotherSchemaVersionWrote(
+      UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final long current = currentSchemaVersion(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
+    // An older version: a field it had and this one removed, which bumped the version. No version
+    // recorded: the row predates any newer version. A newer version: its change bumped the version,
+    // so its fields may be derived from fields this write changes, and a migration from this
+    // version would not rebuild them.
+    for (Long otherVersion : Arrays.asList(current - 1, null, current + 1)) {
+      final ChangeMCP changeMCP =
+          propertyWrite(
+              STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+              new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+      final SystemAspect result =
+          EntityServiceImpl.applyUpsert(
+              changeMCP,
+              storedRow(
+                  STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN(), otherVersion),
+              Collections.emptyList(),
+              null,
+              opContext);
+
+      assertNull(result.getRecordTemplate().data().get("badgeColorFromN"), "" + otherVersion);
+    }
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testApplyUpsertOfWhatWasReadIsNoOpWithStoredUnknownFields(UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final SystemAspect latestAspect =
+        storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN());
+    // What a client on this version reads: the stored value without the newer field.
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(true).setIsHidden(false));
+
+    EntityServiceImpl.applyUpsert(
+        changeMCP, latestAspect, Collections.emptyList(), null, opContext);
+
+    // A no-op keeps the stored version; otherwise a new version is written.
+    assertEquals(changeMCP.getNextAspectVersion(), mode.toleratesUnknownEnum() ? 1 : 2);
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testPatchKeepsStoredUnknownFields(UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final StructuredPropertyDefinition stored =
+        new StructuredPropertyDefinition()
+            .setQualifiedName("fieldsFromN")
+            .setDisplayName("before")
+            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string"))
+            .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
+    stored.data().put("searchBoostFromN", 2.5);
+    final MetadataChangeProposal patch =
+        new StructuredPropertyDefinitionPatchBuilder()
+            .urn(PROPERTY_URN)
+            .setDisplayName("after")
+            .build();
+    final AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                List.of(patch), TEST_AUDIT_STAMP, opContext.getRetrieverContext(), false, true)
+            .buildSkippingRejected(opContext);
+    final ChangeMCP changeMCP =
+        ((PatchMCP) List.copyOf(batch.getItems()).get(0))
+            .applyPatch(stored, opContext.getAspectRetriever());
+
+    final SystemAspect result =
+        EntityServiceImpl.applyUpsert(
+            changeMCP,
+            storedRow(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, stored),
+            Collections.emptyList(),
+            null,
+            opContext);
+
+    final StructuredPropertyDefinition written =
+        (StructuredPropertyDefinition) result.getRecordTemplate();
+    assertEquals(written.getDisplayName(), "after");
+    if (!mode.toleratesUnknownEnum()) {
+      assertNull(written.data().get("searchBoostFromN"));
+      return;
+    }
+    assertEquals(written.data().get("searchBoostFromN"), 2.5);
   }
 
   @Test
@@ -1977,15 +2195,16 @@ public class EntityServiceImplTest {
 
     // Verify results
     assertNotNull(results);
-    // We should get exactly 2 results - one for each successful batch
-    assertEquals(2, results.size());
+    // One result per batch: processing continues past the failing batch, which is reported as
+    // failed instead of being dropped so callers can tell it from end-of-data
+    assertEquals(3, results.size());
 
-    // We expect to see rowsMigrated = 1 in each successful result
+    assertFalse(results.get(0).failed);
     assertEquals(1, results.get(0).rowsMigrated);
-    assertEquals(1, results.get(1).rowsMigrated);
-
-    // The failing aspect should not generate a result at all, as the implementation
-    // filters out null results (batches that throw exceptions)
+    assertTrue(results.get(1).failed);
+    assertEquals(0, results.get(1).rowsMigrated);
+    assertFalse(results.get(2).failed);
+    assertEquals(1, results.get(2).rowsMigrated);
 
     // Verify total calls to produceMetadataChangeLog (one for each successful aspect)
     verify(mockEventProducer, times(2))
@@ -2197,6 +2416,163 @@ public class EntityServiceImplTest {
     assertNotNull(results);
     assertEquals(1, results.size());
     assertEquals(1, results.get(0).rowsMigrated);
+  }
+
+  @Test
+  public void testRestoreIndicesPopulatesLastCreatedOnWhenTrailingRowSkipped() {
+    AspectDao mockAspectDao = mock(AspectDao.class);
+    PartitionedStream<EbeanAspectV2> mockStream = mock(PartitionedStream.class);
+
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02.500Z"));
+
+    List<EbeanAspectV2> batch = new ArrayList<>();
+    batch.add(
+        new EbeanAspectV2(
+            "urn:li:dataset:(urn:li:dataPlatform:hdfs,test,PROD)",
+            DATASET_KEY_ASPECT_NAME,
+            0L,
+            "{\"platform\":\"urn:li:dataPlatform:hdfs\",\"name\":\"test\",\"origin\":\"PROD\"}",
+            t1,
+            "urn:li:corpuser:tester",
+            null,
+            null));
+    // Trailing row with an entity type absent from the registry, which
+    // EntityUtils.toSystemAspectFromEbeanAspects filters out.
+    batch.add(
+        new EbeanAspectV2(
+            "urn:li:unknownFutureEntity:1",
+            "unknownFutureAspect",
+            0L,
+            "{}",
+            t2,
+            "urn:li:corpuser:tester",
+            null,
+            null));
+
+    when(mockStream.partition(anyInt())).thenReturn(Stream.of(batch.stream()));
+    when(mockAspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                        inv.getArgument(2))
+                    .apply(mockStream));
+
+    EventProducer mockEventProducer = mock(EventProducer.class);
+    when(mockEventProducer.produceMetadataChangeLog(
+            any(OperationContext.class), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    EntityServiceImpl entityServiceSpy =
+        spy(
+            new EntityServiceImpl(
+                mockAspectDao,
+                mockEventProducer,
+                mock(PreProcessHooks.class),
+                testConfig(false, false),
+                metricUtils));
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs()
+            .start(0)
+            .limit(100)
+            .batchSize(50)
+            .batchDelayMs(0L)
+            .orderByCreatedOn(true);
+
+    List<RestoreIndicesResult> results =
+        entityServiceSpy.restoreIndices(opContext, args, message -> {});
+
+    assertEquals(results.size(), 1);
+    RestoreIndicesResult res = results.get(0);
+    assertEquals(res.rowsMigrated, 1);
+    assertEquals(res.ignored, 1);
+    assertEquals(res.lastCreatedOn, t2);
+    assertEquals(res.lastUrn, "urn:li:unknownFutureEntity:1");
+    assertEquals(res.lastAspect, "unknownFutureAspect");
+  }
+
+  private List<RestoreIndicesResult> restoreIndicesFromBatches(
+      RestoreIndicesArgs args, Stream<EbeanAspectV2> batch) {
+    AspectDao mockAspectDao = mock(AspectDao.class);
+    PartitionedStream<EbeanAspectV2> mockStream = mock(PartitionedStream.class);
+    when(mockStream.partition(anyInt())).thenReturn(Stream.of(batch));
+    when(mockAspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                        inv.getArgument(2))
+                    .apply(mockStream));
+
+    EventProducer mockEventProducer = mock(EventProducer.class);
+    when(mockEventProducer.produceMetadataChangeLog(
+            any(OperationContext.class), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    EntityServiceImpl service =
+        new EntityServiceImpl(
+            mockAspectDao,
+            mockEventProducer,
+            mock(PreProcessHooks.class),
+            testConfig(false, false),
+            metricUtils);
+    return service.restoreIndices(opContext, args, message -> {});
+  }
+
+  @Test
+  public void testRestoreIndicesFullySkippedBatchStillAdvancesUrnCursor() {
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02Z"));
+    Stream<EbeanAspectV2> batch =
+        Stream.of(
+            new EbeanAspectV2(
+                "urn:li:unknownFutureEntity:1",
+                "unknownFutureAspect",
+                0L,
+                "{}",
+                t1,
+                "urn:li:corpuser:tester",
+                null,
+                null),
+            new EbeanAspectV2(
+                "urn:li:unknownFutureEntity:2",
+                "unknownFutureAspect",
+                0L,
+                "{}",
+                t2,
+                "urn:li:corpuser:tester",
+                null,
+                null));
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs().limit(100).batchSize(50).batchDelayMs(0L).urnBasedPagination(true);
+
+    List<RestoreIndicesResult> results = restoreIndicesFromBatches(args, batch);
+
+    assertEquals(results.size(), 1);
+    RestoreIndicesResult res = results.get(0);
+    assertFalse(res.failed);
+    assertEquals(res.rowsMigrated, 0);
+    assertEquals(res.ignored, 2, "skipped rows must count as processed so paging continues");
+    assertEquals(res.lastUrn, "urn:li:unknownFutureEntity:2");
+    assertEquals(res.lastAspect, "unknownFutureAspect");
+  }
+
+  @Test
+  public void testRestoreIndicesBatchFailureIsMarkedFailedNotDropped() {
+    Stream<EbeanAspectV2> failingBatch =
+        Stream.generate(
+            () -> {
+              throw new RuntimeException("simulated batch failure");
+            });
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs().limit(100).batchSize(50).batchDelayMs(0L).orderByCreatedOn(true);
+
+    List<RestoreIndicesResult> results = restoreIndicesFromBatches(args, failingBatch);
+
+    assertEquals(results.size(), 1, "a failed batch must stay visible instead of being dropped");
+    assertTrue(results.get(0).failed);
   }
 
   @Test

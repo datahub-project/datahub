@@ -560,6 +560,14 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 - Dynamic tables require the `monitor` privilege for full metadata extraction. Without this privilege, dynamic table entities will still appear in DataHub but their DDL is not accessible, so lineage will not be extracted.
 - Semantic views require `REFERENCES` or `SELECT` privileges for metadata extraction. Without these privileges, semantic views will not be visible to DataHub.
 - Stored procedures require `USAGE` on each procedure; without it they are silently skipped. Snowflake hides the definition of owner's-rights (the default) and secure procedures from roles that don't own them, so such procedures may be ingested without code or lineage, or be missing.
+- Table lineage inside a stored procedure comes from the individual statements it runs, such as `INSERT ... SELECT`. If one statement reads the rows and a separate one writes them, the tables read are not shown as upstreams of the tables written. This happens when the rows pass through:
+  - variables, a cursor, or the procedure's own Python, Java, Scala or JavaScript code
+  - the result of an earlier query, read with `RESULT_SCAN`
+  - a stage, when the procedure unloads a table to it and then loads another table from it
+- Data that a stored procedure writes with pandas (`write_pandas`, or Snowpark's `create_dataframe` on a pandas DataFrame) is an exception, on a best-effort basis: the written table gets the tables the same procedure run had read into its code before the write.
+  - Tables that did not contribute to the written data can be included.
+  - A table can be missing if the same read ran again later the same day, because only the latest of identical queries is kept per time bucket.
+  - If several procedures write the same columns to the same table this way, only the tables read by the last one are shown.
 - The underlying Snowflake views that we use to get metadata have a [latency of 45 minutes to 3 hours](https://docs.snowflake.com/en/sql-reference/account-usage.html#differences-between-account-usage-and-information-schema). So we would not be able to get very recent metadata in some cases like queries you ran within that time period etc. This is applicable particularly for lineage, usage and tags (without lineage) extraction.
 - If there is any [ongoing Snowflake incident](https://status.snowflake.com/), we will not be able to get the metadata until that incident is resolved.
 - Lineage extraction, when got directly from Snowflake access history, has some limitations, as documented [here](https://docs.snowflake.com/en/sql-reference/account-usage/access_history#usage-notes), [here](https://docs.snowflake.com/en/sql-reference/account-usage/access_history#usage-notes-column-lineage), and [here](https://docs.snowflake.com/en/sql-reference/account-usage/access_history#usage-notes-object-modified-by-ddl-column).

@@ -1,5 +1,7 @@
 package com.linkedin.metadata.entity.restoreindices;
 
+import java.sql.Timestamp;
+import javax.annotation.Nullable;
 import lombok.Data;
 
 @Data
@@ -16,4 +18,8 @@ public class RestoreIndicesResult {
   public long defaultAspectsCreated = 0;
   public String lastUrn = "";
   public String lastAspect = "";
+  @Nullable public Timestamp lastCreatedOn;
+
+  /** True when the batch threw while being processed, so callers can tell it from end-of-data. */
+  public boolean failed = false;
 }

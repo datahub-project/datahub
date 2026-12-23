@@ -16,6 +16,7 @@ from typing import (
     TypeVar,
 )
 
+import requests
 from google.api_core.exceptions import (
     Aborted,
     BadGateway,
@@ -56,6 +57,9 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAINameFormatter
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    CHECKPOINT_READ_ERROR,
+    DATAHUB_READ_ERROR,
+    DATAHUB_READ_ERROR_TITLE,
     DETAIL_SWITCHES,
     RATE_LIMIT_SWITCH,
     REFUSALS_BEFORE_STOP,
@@ -63,11 +67,11 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     UNEXPECTED_ERROR,
     UNEXPECTED_ERROR_TITLE,
     UNSCOPED_KEPT,
+    UNSCOPED_KEPT_DATAHUB,
     UNSCOPED_KEPT_DISCOVERED,
     UNSCOPED_KEPT_TITLE,
     UNSCOPED_REMOVED,
     UNSCOPED_REMOVED_TITLE,
-    DetailCalls,
     ResourceCategory,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -77,6 +81,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    QuotaKey,
     get_project_container,
     get_resource_category_container,
 )
@@ -110,6 +115,12 @@ _CONTAINER = ContainerUrn.ENTITY_TYPE
 _DATA_FLOW = DataFlowUrn.ENTITY_TYPE
 _ML_MODEL = MlModelUrn.ENTITY_TYPE
 _ML_MODEL_GROUP = MlModelGroupUrn.ENTITY_TYPE
+_DATAHUB_REFUSED_STATUSES = frozenset({401, 403, 404})
+_DATAHUB_TRANSIENT_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.Timeout,
+)
 _TRANSIENT_ERRORS = (
     ResourceExhausted,
     TooManyRequests,
@@ -129,7 +140,24 @@ class ErrorKind(Enum):
     ITEM_LASTING = "item_lasting"
 
 
+class StoredLinksReadError(Exception):
+    """DataHub's answer to the read of the links it stores for models and model
+    groups. Only this read is handled as DataHub's; an error DataHub gives to any
+    other read keeps that read's handling."""
+
+    def __init__(self, cause: Exception, kind: ErrorKind) -> None:
+        super().__init__(f"{type(cause).__name__}: {cause}")
+        self.kind = kind
+
+
+class CheckpointReadError(Exception):
+    """DataHub could not give the state the last run saved. Like any lasting read
+    error it fails a listed project, but its entries name DataHub."""
+
+
 def classify_error(exc: BaseException) -> ErrorKind:
+    if isinstance(exc, StoredLinksReadError):
+        return exc.kind
     if isinstance(exc, (*_TRANSIENT_ERRORS, TransportError, AuthTimeoutError)):
         return ErrorKind.TRANSIENT
     # Only a refresh the library marks retryable may succeed on the next run;
@@ -155,23 +183,66 @@ def classify_error(exc: BaseException) -> ErrorKind:
     return ErrorKind.ITEM_LASTING
 
 
+def datahub_error_kind(exc: BaseException) -> Optional[ErrorKind]:
+    """How an error of a DataHub read is handled, or None when it is not one
+    DataHub is expected to give. The client returns the last response once its
+    retries on 429 and 5xx run out, and get_entities raises it as an HTTPError,
+    so those statuses arrive as one."""
+    if isinstance(exc, requests.exceptions.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        if status in _DATAHUB_REFUSED_STATUSES:
+            return ErrorKind.REFUSED
+        if status is not None and (status == 429 or status >= 500):
+            return ErrorKind.TRANSIENT
+        return None
+    if isinstance(exc, _DATAHUB_TRANSIENT_ERRORS):
+        return ErrorKind.TRANSIENT
+    return None
+
+
 def is_google_error(exc: BaseException) -> bool:
     return isinstance(exc, (GoogleAPIError, GoogleAuthError))
 
 
+def is_datahub_error(exc: BaseException) -> bool:
+    return isinstance(exc, (StoredLinksReadError, CheckpointReadError))
+
+
+def is_connector_bug(exc: BaseException) -> bool:
+    """An error that neither Google nor DataHub gives, so one of the connector's."""
+    return not is_google_error(exc) and not is_datahub_error(exc)
+
+
+def _names_datahub(exc: BaseException) -> bool:
+    return isinstance(exc, CheckpointReadError) or (
+        isinstance(exc, StoredLinksReadError) and exc.kind is ErrorKind.REFUSED
+    )
+
+
 def error_title(exc: BaseException, title: LiteralString) -> LiteralString:
-    return title if is_google_error(exc) else UNEXPECTED_ERROR_TITLE
+    if is_connector_bug(exc):
+        return UNEXPECTED_ERROR_TITLE
+    if _names_datahub(exc):
+        return DATAHUB_READ_ERROR_TITLE
+    return title
 
 
 def error_message(exc: BaseException, message: LiteralString) -> LiteralString:
-    return message if is_google_error(exc) else UNEXPECTED_ERROR
+    if is_connector_bug(exc):
+        return UNEXPECTED_ERROR
+    if isinstance(exc, CheckpointReadError):
+        return CHECKPOINT_READ_ERROR
+    if _names_datahub(exc):
+        return DATAHUB_READ_ERROR
+    return message
 
 
 def keeps_like_temporary(cause: Optional[BaseException]) -> bool:
     """Whether a lost read keeps every project's pipelines and containers, as a
     temporary loss does. With no error, the loss lasts."""
     # Remove only when Google says something the user must act on. An error of
-    # ours is a bug, which says nothing about the data.
+    # ours is a bug, and an error of DataHub's is about DataHub: neither says
+    # anything about what Vertex AI holds.
     return cause is not None and (
         not is_google_error(cause) or classify_error(cause) is ErrorKind.TRANSIENT
     )
@@ -192,6 +263,9 @@ class Scope:
             ("item", self.item),
         ]
         return ", ".join(f"{name}={value}" for name, value in parts if value)
+
+    def quota_key(self, kind: str) -> QuotaKey:
+        return QuotaKey(kind, self.project, self.region or "")
 
 
 def scope_context(scope: Scope, exc: Optional[BaseException] = None) -> str:
@@ -217,6 +291,8 @@ class StoppedScopes:
         self._worked: Set[Scope] = set()
         self._refusals: Dict[Scope, int] = {}
         self._first_losses: Dict[Scope, Tuple[ErrorKind, Optional[Exception]]] = {}
+        # A Google loss recorded first must not hide an error of ours on the same read.
+        self._bugs: Dict[Scope, Exception] = {}
         self._lock = threading.Lock()
         self._rate_limit_enabled = rate_limit_enabled
 
@@ -237,6 +313,8 @@ class StoppedScopes:
             traceback.clear_frames(exc.__traceback__)
         with self._lock:
             self._first_losses.setdefault(scope, (kind, exc))
+            if exc is not None and not is_google_error(exc):
+                self._bugs.setdefault(scope, exc)
 
     def refused(self, scope: Scope, exc: Exception) -> None:
         self.lost(scope, ErrorKind.REFUSED, exc)
@@ -255,6 +333,12 @@ class StoppedScopes:
     def stop_error(self, scope: Scope) -> Optional[Exception]:
         stop = self._stopped.get(scope)
         return stop[1] if stop else None
+
+    def lost_to_bug(self, scope: Scope) -> Optional[Exception]:
+        """The first error that is not Google's lost in the read, even when a
+        Google loss of the read was recorded before it."""
+        with self._lock:
+            return self._bugs.get(scope)
 
     def lost_in(
         self, project: str
@@ -304,6 +388,9 @@ def with_switch(context: str, switch: Optional[str]) -> str:
 class DetailResult(Generic[T]):
     value: Optional[T]
     keep_previous: bool
+    # No value because Google answers the same way on every run: a refusal, or
+    # another lasting error of its, here or in the stop that skipped the read.
+    lost_for_good: bool = False
 
 
 def _warn_item_lasting(
@@ -315,7 +402,7 @@ def _warn_item_lasting(
         # list read would wrongly say earlier entities are kept.
         message=(
             "A read failed in a way that repeats, so it was skipped. What depends on it is written without it, or kept as it was when it cannot be written without it."
-            if is_google_error(exc)
+            if not is_connector_bug(exc)
             else UNEXPECTED_DETAIL_ERROR
         ),
         context=context,
@@ -393,8 +480,10 @@ class CarryForward:
         self._broad: Set[Tuple[Scope, str]] = set()
         # The same, for a lasting loss in a discovered project: left to removal.
         self._unkept: Set[Tuple[Scope, str]] = set()
-        # Lost reads whose error is not Google's.
+        # Lost reads whose error is the connector's.
         self._ours: Set[Scope] = set()
+        # Lost reads whose error is DataHub's.
+        self._datahub: Set[Scope] = set()
         # Projects with a lost read that covers their experiments.
         self._experiments_lost: Set[str] = set()
 
@@ -428,6 +517,8 @@ class CarryForward:
                 title=UNSCOPED_KEPT_TITLE,
                 message=UNEXPECTED_ERROR
                 if scope in self._ours
+                else UNSCOPED_KEPT_DATAHUB
+                if scope in self._datahub
                 else UNSCOPED_KEPT_DISCOVERED
                 if self._discovered
                 else UNSCOPED_KEPT,
@@ -530,16 +621,19 @@ class CarryForward:
         for project in projects:
             prefix = _model_group_prefix(project)
             self._urns.update(
-                ModelGroupKey(
-                    project_id=project,
-                    platform=self._platform,
-                    instance=self._platform_instance,
-                    env=self._env,
-                    model_group_name=name,
-                ).as_urn()
+                self._model_group_folder(project, name)
                 for name in names
                 if name.startswith(prefix)
             )
+
+    def _model_group_folder(self, project: str, name: str) -> str:
+        return ModelGroupKey(
+            project_id=project,
+            platform=self._platform,
+            instance=self._platform_instance,
+            env=self._env,
+            model_group_name=name,
+        ).as_urn()
 
     def _keep_own_pipelines(self, projects: Set[str], last_urns: Set[str]) -> None:
         # A flow is this project's when the project's folder for it was written
@@ -571,6 +665,14 @@ class CarryForward:
     def keep_urn(self, urn: str) -> None:
         self._queue(self._urns, urn)
 
+    def keep_model_group(self, group_urn: str) -> None:
+        """Keeps a model group and the folder it sits in."""
+        self.keep_urn(group_urn)
+        name = _model_group_name(group_urn) or ""
+        project, separator, _ = name.partition(_model_group_prefix(""))
+        if separator:
+            self.keep_urn(self._model_group_folder(project, name))
+
     def keep_model_versions(self, model_name: str) -> None:
         """Keeps every URN made of this model name and a numeric version ID."""
         self._queue(self._model_names, model_name)
@@ -598,8 +700,10 @@ class CarryForward:
             else self._unkept
         )
         self._queue(keeps, *((lost, entity_type) for entity_type in entity_types))
-        if cause is not None and not is_google_error(cause):
+        if cause is not None and is_connector_bug(cause):
             self._queue(self._ours, lost)
+        elif cause is not None and is_datahub_error(cause):
+            self._queue(self._datahub, lost)
 
     def keep_flow(self, flow_urn: str) -> None:
         """Keeps the flow and every task of it."""
@@ -627,7 +731,14 @@ class DetailReader:
             # A call on a whole list, with no item, is not an item kept.
             if keep_previous and item is not None:
                 self.report.report_item_kept_after_stop()
-            return DetailResult(value=None, keep_previous=keep_previous)
+            stop_error = self.stopped.stop_error(stop_scope)
+            return DetailResult(
+                value=None,
+                keep_previous=keep_previous,
+                lost_for_good=not keep_previous
+                and stop_error is not None
+                and is_google_error(stop_error),
+            )
         try:
             value = read()
         except Exception as e:
@@ -643,8 +754,6 @@ class DetailReader:
                     context=context,
                     exc=e,
                 )
-                if call_kind == DetailCalls.PIPELINE_LOOKUP:
-                    self.report.report_pipeline_links_elsewhere(context)
                 return DetailResult(value=None, keep_previous=True)
             if kind is ErrorKind.REFUSED:
                 self.stopped.refused(stop_scope, e)
@@ -657,7 +766,9 @@ class DetailReader:
             else:
                 _warn_item_lasting(self.report, context, e)
                 self.stopped.lost(stop_scope, kind, e)
-            return DetailResult(value=None, keep_previous=False)
+            return DetailResult(
+                value=None, keep_previous=False, lost_for_good=is_google_error(e)
+            )
         self.stopped.worked(stop_scope)
         return DetailResult(value=value, keep_previous=False)
 

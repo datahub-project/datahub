@@ -58,6 +58,7 @@ public class FeatureFlags {
   private boolean showAutoCompleteResults = false;
   private boolean dataProcessInstanceEntityEnabled = true;
   private boolean entityVersioning = false;
+  private boolean entitySnapshotting = false;
   private boolean showHasSiblingsFilter = false;
   private boolean showIngestionSourceLastRunControls = false;
   private boolean showSearchBarAutocompleteRedesign = false;
@@ -65,6 +66,7 @@ public class FeatureFlags {
   private boolean showIntroducePage = false;
   private boolean showLineageExpandMore = true;
   private boolean showLineageFilterNodes = false;
+  private boolean lineageToolbarEnabled = true;
   private boolean showStatsTabRedesign = false;
   private boolean showHomePageRedesign = false;
   private boolean showProductUpdates = false;
@@ -137,6 +139,7 @@ public class FeatureFlags {
   // Turns on DataHub's built-in MCP server: /mcp on the datahub-ai-service, and the MCP settings
   // page and home page module in the UI. On by default from v1.10.0.
   private boolean mcpServerEnabled = true;
+  private boolean structuredPropertyGraphEdgesEnabled = true;
 
   /** Per-operation read: the operation's resolved value, else the bound one. */
   public boolean isMetricsEnabled(@Nonnull final OperationFingerprint operation) {

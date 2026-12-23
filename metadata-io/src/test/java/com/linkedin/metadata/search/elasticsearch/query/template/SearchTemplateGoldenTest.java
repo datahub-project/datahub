@@ -516,7 +516,7 @@ public class SearchTemplateGoldenTest {
     EntityIndexConfiguration index = harness.elastic().getEntityIndex();
     index.getV3().setMappingConfig("search_entity_mapping_config.yaml");
     Map<String, Object> generated =
-        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(harness.registry, dataset);
     Map<String, Object> merged =
         MultiEntityMappingsUtils.mergeMappings(
@@ -593,7 +593,7 @@ public class SearchTemplateGoldenTest {
     EntityIndexConfiguration index = harness.elastic().getEntityIndex();
     index.getV3().setMappingConfig("search_entity_mapping_config.yaml");
     for (MappingsBuilder.IndexMapping mapping :
-        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(harness.opContext, List.of())) {
       Object properties = mapping.getMappings().get("properties");
       if (properties instanceof Map<?, ?> map && map.containsKey("qualifiedName")) {

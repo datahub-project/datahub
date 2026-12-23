@@ -46,13 +46,32 @@ and tags stay as its own source ingested them, and the declared schema lives in 
 assertion and `rawContract`. Two additions are attributed to the contract, so each run
 replaces only what the contract gave and other sources' entries stay:
 
-- the contract's description (table description, grain, contract description and context) as
-  an entry in the table's `documentation`. It is removed when the contract has none, and, with
-  stateful ingestion, when the table is unbound or the contract is retired or deleted, with the
-  same exceptions and table check as glossary terms. The entity page shows it only when the
-  table has no description of its own (edited or ingested) and no other source's
-  `documentation` entry; it is always searchable;
+- the contract's description (table description, grain and contract description) as an entry
+  in the table's `documentation`. It is removed when the contract has none, and, with stateful
+  ingestion, when the table is unbound or the contract is retired or deleted, with the same
+  exceptions and table check as glossary terms. The entry is searchable. In DataHub Cloud the
+  entity page shows it only when the table has no description of its own (edited or ingested)
+  and no other source's `documentation` entry; the open-source entity page doesn't show
+  `documentation` entries;
 - glossary terms (see [Glossary terms](#glossary-terms)).
+
+The contract's v3.2 `context` becomes the table's AI context (instructions, custom instructions,
+examples), attributed to the contract like its description entry, when the table has none or has
+only what this contract stated. An AI context has one author: if another source, another contract or
+a person stated any of it, synonyms included, it stays, the context goes into the contract's
+description entry instead, and a warning names the table. That also happens when the table's AI
+context can't be read, and on servers without AI context on datasets or runs without a connection.
+Every ODCS write of a table's AI context is attributed, so an AI context without attribution counts
+as someone else's, unless it matches the contract's context exactly. The context is cleared from
+the AI context when the contract drops it, and, with stateful ingestion, when the table is unbound
+or the contract is retired or deleted, unless another source has restated it since or it has lost
+its attribution (a warning names the table, since it may still hold the contract's old context);
+one that can't be read is retried on the next run. When two contracts share a table and one drops
+its context in the run where the other writes there, the write is kept. Without stateful ingestion
+no run records where it wrote, so a contract without context has its table's AI context read, and
+cleared only when it is attributed to the contract; tables whose AI context can't be read are
+counted in one warning. A run that can't check whether the server has AI context on datasets
+leaves the AI context an earlier run wrote as it is.
 
 The rest of this mapping:
 
@@ -223,23 +242,26 @@ only reported, never written onto the table. The status itself is kept in `odcs.
 Each contract links to its file, so people can open it from DataHub:
 
 - **Files from the git checkout** (`git_info`) link to the file on the git host, built from
-  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). The link
-  carries no credentials and none of the repo URL's own query or fragment; a query the
-  `url_template` adds is kept. It follows the branch, not a commit, so a new commit leaves the
-  link unchanged.
+  `git_info`'s `repo`, `branch` and `url_template` (inferred for GitHub and GitLab). Without
+  `branch`, the link uses the branch the clone checked out, the repository's default; when that
+  can't be read, it uses `main` and reports it. `url_subdir` is ignored, since the file path is
+  already relative to the repository. The link carries no credentials and none of the repo
+  URL's own query or fragment; a query the `url_template` adds is kept. It follows the branch,
+  not a commit, so a new commit leaves the link unchanged.
 - **`http(s)://` contracts** link to their URL, without credentials, query or fragment.
 - **A raw `#`, `?` or `/` in a URL's password** can make part of the password read as the host,
   so such URLs are never trusted. A `repo` or `url_template` with one gives no links, and an
   `http(s)://` contract with a raw `#` or `?` in its password is skipped without being fetched.
-  Both are reported, with the credentials and query masked. Percent-encode those characters to
-  fix it.
+  Both are reported with the credentials and query masked, or the whole address after the
+  scheme when a `#` or `?` comes before the last `@`, since that `@` could be in the query.
+  Percent-encode those characters to fix it.
 - **Local files outside a checkout, and `s3://` and `gs://` files**, have no link.
 
 The link is the `externalUrl` of what the source owns: the contract's assertions (unless a
 rule's `authoritativeDefinitions` already set one), its logical datasets, and its data
 contract. The data contract's `externalUrl` needs a DataHub server that has the field, which the
-source checks over GraphQL; on an older server, or without a connection, it is left out and
-reported. With physical binding, the assertions and data contract on a table link to the file
+source checks over GraphQL (introspection isn't needed); on an older server, without a connection, or when the check
+fails, it is left out and reported. With physical binding, the assertions and data contract on a table link to the file
 too, but the table's own `datasetProperties` belongs to its source and gets no link.
 
 Glossary-term and description attributions carry the same details in their `sourceDetail`:
@@ -418,14 +440,17 @@ The source rebuilds the descriptions of the logical dataset and its fields from 
 on every run, so text never duplicates and removed fields lose theirs. Descriptions edited in
 DataHub are kept and shown instead.
 
-| Description | Built from, in order                                                                                                                                                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dataset     | The table's `description`; `**Grain:**` from `dataGranularityDescription`; the contract `description` (purpose, usage, limitations), repeated on each table; v3.2 `context`, contract-level then table-level, as `**Guidance for AI and analysts:**` |
-| Field       | The property's `description`; `**Derivation:**` from `transformDescription` with `transformLogic` as a SQL block; `**Allowed values:**` from the v3.2 `enum`; `**Business name:**`                                                                   |
+| Description | Built from, in order                                                                                                                                                                                                                                                                                       |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Dataset     | The table's `description`; `**Grain:**` from `dataGranularityDescription`; the contract `description` (purpose, usage, limitations), repeated on each table; v3.2 `context` only where it can't be the AI context (below), as `**Guidance for AI and analysts:**`                                          |
+| Field       | The property's `description`; `**Business name:**`; `**Derivation:**` from `transformDescription` with `transformLogic` as a SQL block; `**Allowed values:**` from the v3.2 `enum`; v3.2 `synonyms` only where they can't be the column's AI context (see [Limitations](#limitations)), as `**Synonyms:**` |
 
-- `context` contributes its instructions (or string form), a `**Constraints:**` list and a
-  `**Verified Q&A:**` list from `verifiedStatements`. Datasets have no AI context aspect, so
-  the description is where people and Ask DataHub read it. `${VAR}` in it is kept as written.
+- `context`, contract level then table level, becomes the dataset's AI context: its instructions
+  (or string form) as instructions, `constraints` as custom instructions, and
+  `verifiedStatements` as `Q: … A: …` examples. On a server without AI context on datasets, or a
+  run without a connection, it goes into the description instead, as instructions, a
+  `**Constraints:**` list and a `**Verified Q&A:**` list, and the run reports it once. `${VAR}` in
+  it is kept as written. It is cleared when the contract drops it, as on a bound table (above).
 - `enum` values show in JSON spelling (`true`, `null`, `1.5`), dates as `2024-01-01`, each with
   its `label` and `description`. A value one line can't show exactly (empty, extra blanks, a
   line break) is quoted as JSON, e.g. `""`. An entry with no `value` is dropped and reported.
@@ -632,12 +657,19 @@ Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
 - **`deprecated` keys.** Deleting a property's `deprecated` key doesn't undo an earlier run;
   set `deprecated: false`. On a schema object of an active contract, deleting the key clears
   the deprecation an earlier ODCS run set, with a DataHub connection.
-- **Synonyms.** The contract replaces a field's synonyms. Deleting the key, or a list whose
-  entries are all off-spec, keeps earlier ones; `[]`, or a list of only `status: deprecated`
-  entries, clears them when the field's AI context can be read. With a DataHub connection the field's other AI context (instructions, examples) is kept, and the field is
-  skipped with a warning if it can't be read. Without one, the AI context aspect is written
-  whole (reported once), and an empty list writes nothing, so clearing synonyms needs a
-  connection.
+- **Synonyms.** A property's synonyms become its column's AI context on the logical dataset,
+  attributed to the contract, under the same one-author rule as a table's: when the column has none,
+  or only what this contract stated. Synonyms that earlier versions wrote without any attribution
+  count as the contract's (a person's edit is attributed to them); the values they replace are
+  reported. If another source or a person stated the column's AI context, or it can't be read, it
+  stays as is, the synonyms go into the column's description as `**Synonyms:**`, and a warning names
+  the column. Unattributed instructions or examples, as AI context written before attribution
+  existed has, make the column's AI context someone else's too; that is reported as info rather
+  than a warning, since it stays so on every run, and synonyms earlier versions merged into it stay
+  until it is removed. Deleting the key, or a list whose entries are all off-spec, keeps earlier ones; `[]`,
+  or a list of only `status: deprecated` entries, clears the contract's. Without a DataHub
+  connection the AI context is written whole (reported once), and an empty list writes nothing, so
+  clearing synonyms needs a connection.
 - **Off-spec v3.2 values.** With `strict_validation: false`, invalid `deprecated`, `synonyms` or
   `semanticType` values are dropped with a warning; with `true` the contract fails validation.
 - **Links.** `authoritativeDefinitions` and `support` URLs DataHub can't store (relative paths like
@@ -712,6 +744,15 @@ Contract owners and top-level tags are rewritten each run. Set
 
 The value matched no existing domain by id or name, so ODCS created it. Set `domain` to the
 existing domain's id, or `verify_domain_exists: true` to report instead.
+
+#### A remote contract was skipped and the report hides its error
+
+A remote contract that can't be read or processed is skipped, and the report and
+`files_skipped` name it with its URL's credentials and query masked. When the URL has either,
+the error's own text is left out too, since it repeats the URL: the report gives the error's
+type, the HTTP status when there is one, and for an error while processing the contract, where
+in the code it was raised. To see the whole error, give the credentials in `http_connection`,
+where you can, rather than in the URL.
 
 ---
 

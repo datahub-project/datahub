@@ -68,6 +68,7 @@
     "pagination.nextPage": "Nästa sida",
     "pagination.pageSize": "{{size}} / sida",
     "pagination.previousPage": "Föregående sida",
+    "pill.beta": "Beta",
     "radio.label": "Etikett",
     "resizablePills.moreHiddenCount_one": "{{count}} till objekt dolt",
     "resizablePills.moreHiddenCount_other": "{{count}} till objekt dolda",

@@ -44,11 +44,14 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     PIPELINE_LIST_LOST_JOBS,
     UNMATCHED_DETAILS_TITLE,
     ResourceReads,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRefKind,
     AutoMLJobConfig,
+    HeldTaskRun,
     ModelToUpload,
+    ModelUsageTracker,
+    RefRole,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
     VertexAIPipelineExtractor,
@@ -59,7 +62,6 @@ from datahub.ingestion.source.vertexai.vertexai_result_type_utils import (
     task_run_outcome,
 )
 from datahub.ingestion.source.vertexai.vertexai_scope import DetailResult
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.metadata.schema_classes import (
     DataProcessInstanceRunEventClass,
     MetadataChangeProposalClass,
@@ -71,6 +73,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_pipeline_job_from_fixture,
     run_pipeline_fixtures,
+    serve_listings,
 )
 
 NESTED = "nested-pipe-20261104161316"
@@ -79,6 +82,8 @@ CACHE1 = "demo-cache-20261123155235"
 FAIL = "demo-failure-20261123155239"
 CANCEL = "demo-cancel-20261123155241"
 CACHE2 = "demo-cache-20261123160226"
+LINKS = "links-pipe-20261201100000"
+LINKS_BILLING_ID = "1000000000000000100"
 EXTRACTOR = "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor"
 
 WorldAspects = Dict[str, Dict[str, List[Dict[str, Any]]]]
@@ -1249,14 +1254,14 @@ def test_job_record_run_event_times(removed: str, state: int) -> None:
 def test_training_job_run_event_is_stamped_at_create_time() -> None:
     automl: object = gen_mock_training_automl_job()
     assert isinstance(automl, MagicMock)
-    automl.state = PipelineState.PIPELINE_STATE_SUCCEEDED
-    automl.end_time = automl.create_time + timedelta(minutes=5)
+    automl.gca_resource.state = PipelineState.PIPELINE_STATE_SUCCEEDED
+    automl.gca_resource.end_time = automl.create_time + timedelta(minutes=5)
     automl.to_dict.return_value = {}
     source = bare_source(
         use_ml_metadata_for_lineage=False, extract_execution_metrics=False
     )
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_training_extractor",
         side_effect=lambda cls, *_a, **_k: (
             [automl] if cls.__name__ == "AutoMLTabularTrainingJob" else []
         ),
@@ -1464,6 +1469,30 @@ def test_job_record_urn(case: str) -> None:
         assert tracked == [expected]
 
 
+def test_kept_job_keeps_its_output_version_and_group_in_the_stale_state() -> None:
+    job = gen_custom_job_from_fixture(listed_custom_jobs()[0])
+    source = bare_source()
+    carry = source.training_extractor._carry = MagicMock()
+
+    source.training_extractor._track_listed_output_model(
+        job,
+        AutoMLJobConfig(
+            modelToUpload=ModelToUpload(
+                name="projects/1/locations/us-central1/models/234", versionId="1"
+            )
+        ),
+        None,
+    )
+
+    version = source.urn_builder.make_ml_model_version_urn(
+        source.name_formatter.format_model_name("234"), "1"
+    )
+    carry.keep_urn.assert_called_once_with(version)
+    carry.keep_model_group.assert_called_once_with(
+        "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,my-project.model_group.234,PROD)"
+    )
+
+
 @pytest.mark.parametrize("case", ["training_jobs_off", "pattern_excludes_custom_job"])
 def test_no_job_records_without_listing(case: str) -> None:
     config: Dict[str, Any] = (
@@ -1487,8 +1516,8 @@ def test_held_jobs_do_not_advance_checkpoint() -> None:
     with (
         patch.object(handler, "get_last_update_time", return_value=1),
         patch.object(handler, "update_resource_timestamp") as update,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
                 jobs if cls.__name__ == "CustomJob" else []
             ),
@@ -1538,8 +1567,8 @@ def test_kept_job_is_neither_linked_nor_checkpointed(path: str) -> None:
     with (
         patch.object(extractor.state_handler, "get_last_update_time", return_value=1),
         patch.object(extractor.state_handler, "update_resource_timestamp") as update,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
                 jobs if cls.__name__ == "CustomJob" else []
             ),
@@ -1563,8 +1592,8 @@ def test_held_jobs_are_joined_only_in_their_own_region() -> None:
     parents = {"1000000000000000001": {"1000000000000000005": run(f"{CACHE1}_flaky")}}
     listings = iter([jobs, []])
     skipped: List[List[str]] = []
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_training_extractor",
         side_effect=lambda cls, *_a, **_k: (
             next(listings) if cls.__name__ == "CustomJob" else []
         ),
@@ -1592,8 +1621,8 @@ def test_join_records_no_checkpoint_time_without_an_earlier_one() -> None:
     with (
         patch.object(handler, "get_last_update_time", return_value=None),
         patch.object(handler, "update_resource_timestamp") as update,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
                 jobs if cls.__name__ == "CustomJob" else []
             ),
@@ -1881,26 +1910,6 @@ def test_skipped_backing_jobs_not_warned_when_pipeline_list_lost() -> None:
     assert report.backing_jobs_skipped_run_not_read == len(listed_custom_jobs())
     assert not skipped_backing_job_warnings(report)
     assert [w for w in report.warnings if w.message.endswith(PIPELINE_LIST_LOST_JOBS)]
-
-
-def test_skipped_backing_jobs_warned_after_checkpoint_stop() -> None:
-    # cache_first_run was last updated before this checkpoint, so the listing stops
-    # at it and its jobs, like those of runs never listed, are skipped.
-    checkpoint = millis("2026-11-24T00:00:00Z")
-    with patch.object(
-        VertexAIStateHandler,
-        "get_last_update_time",
-        side_effect=lambda resource_type: (
-            checkpoint if resource_type == ResourceTypes.PIPELINE_JOB else None
-        ),
-    ):
-        world, report = run_world_with_report(["cache_first_run", "custom_jobs"])
-    assert not job_records(world)
-    assert report.backing_jobs_skipped_run_not_read == len(listed_custom_jobs())
-    (warning,) = skipped_backing_job_warnings(report)
-    (context,) = warning.context
-    assert f"run_not_read={len(listed_custom_jobs())}, task_not_found=0" in context
-    assert listed_job(FLAKY_MAIN)["display_name"] in context
 
 
 def test_skipped_backing_jobs_warning_names_at_most_ten() -> None:
@@ -2281,19 +2290,6 @@ def test_task_lineage_flushed_when_region_read_fails() -> None:
     assert lost == {ResourceReads.PIPELINES: error}
 
 
-def test_task_lineage_flushed_when_checkpoint_stops_listing() -> None:
-    first, second = loop_run_copies(2)
-    second["updateTime"] = "2026-11-01T00:00:00Z"
-    source = bare_source()
-    handler = source.pipeline_extractor.state_handler
-    checkpoint = millis("2026-11-02T00:00:00Z")
-    jobs = [gen_pipeline_job_from_fixture(data) for data in (first, second)]
-    with patch.object(handler, "get_last_update_time", return_value=checkpoint):
-        links = read_region_pipelines(source, lambda *_a, **_k: iter(jobs))
-    assert links
-    assert links == union_of_single_runs([first])
-
-
 def test_task_lineage_skips_runs_with_lost_details() -> None:
     lost: DetailResult[List[PipelineTaskDetail]] = DetailResult(
         value=None, keep_previous=False
@@ -2304,3 +2300,108 @@ def test_task_lineage_skips_runs_with_lost_details() -> None:
         world = run_world(["loop_run"])
     assert datajob_urns(world, "loop-pipe")
     assert not lineage_patches(world)
+
+
+def run_world_with_held_runs(
+    fixtures: Sequence[Fixture],
+) -> Tuple[WorldAspects, List[HeldTaskRun]]:
+    held: List[HeldTaskRun] = []
+    with patch.object(
+        ModelUsageTracker,
+        "hold_task_run",
+        autospec=True,
+        side_effect=lambda _tracker, held_run: held.append(held_run),
+    ):
+        world = run_world(fixtures)
+    return world, held
+
+
+def held_run_of(held: List[HeldTaskRun], run_urn: str) -> HeldTaskRun:
+    (held_run,) = [h for h in held if h.run_urn == run_urn]
+    return held_run
+
+
+def test_leaf_step_input_collects_a_use_reference_with_the_written_run_urn() -> None:
+    _, held = run_world_with_held_runs(["model_links_run"])
+
+    held_run = held_run_of(held, run(f"{LINKS}_use-model"))
+
+    assert held_run.pipeline_run_urn == pipeline_run(LINKS)
+    (task_ref,) = held_run.refs
+    assert task_ref.role == RefRole.INPUT
+    assert task_ref.ref.kind == ArtifactRefKind.MODEL
+    assert task_ref.ref.model is not None
+    assert task_ref.ref.model.alias == "champion"
+    assert not task_ref.typed_model_output
+
+
+def test_importer_output_is_recorded_as_a_use_never_a_producer_candidate() -> None:
+    _, held = run_world_with_held_runs(["model_links_run"])
+
+    importer = held_run_of(held, run(f"{LINKS}_importer"))
+    upload = held_run_of(held, run(f"{LINKS}_model-upload"))
+
+    (importer_ref,) = importer.refs
+    assert importer_ref.role == RefRole.INPUT
+    assert importer_ref.ref.kind == ArtifactRefKind.MODEL
+    assert importer_ref.typed_model_output is False
+    (upload_ref,) = [r for r in upload.refs if r.role == RefRole.OUTPUT]
+    assert upload_ref.typed_model_output is True
+
+
+def test_sdk_upload_output_string_records_no_reference() -> None:
+    data = load_fixture("nested_run")
+    sdk_upload = next(d for d in _task_details(data) if d["taskName"] == "sdk-upload")
+    sdk_upload["execution"]["metadata"] = {
+        "output:Output": "projects/123456789012/locations/us-central1/models/4242@3"
+    }
+
+    _, held = run_world_with_held_runs([data])
+
+    assert run(f"{NESTED}_exit-handler-1.sdk-upload") not in [h.run_urn for h in held]
+
+
+def test_gcs_edges_of_task_run_without_vertex_reference_unchanged() -> None:
+    world, held = run_world_with_held_runs(["model_links_run"])
+
+    urn = run(f"{LINKS}_preprocess")
+    assert urn not in [h.run_urn for h in held]
+    assert world[urn]["dataProcessInstanceInput"] == [
+        {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/train.csv,PROD)"
+                }
+            ],
+        }
+    ]
+
+
+def test_wrapper_step_collects_no_model_reference() -> None:
+    data = load_fixture("nested_run")
+    wrapper = next(d for d in _task_details(data) if d["taskName"] == "exit-handler-1")
+    wrapper["inputs"] = {
+        "model": {
+            "artifacts": [
+                {"uri": "projects/123456789012/locations/us-central1/models/4242@2"}
+            ]
+        }
+    }
+
+    _, held = run_world_with_held_runs([data])
+
+    assert run(f"{NESTED}_exit-handler-1") not in [h.run_urn for h in held]
+
+
+def test_dag_execution_schema_marks_a_wrapper_without_child_steps() -> None:
+    data = load_fixture("model_links_run")
+    use_model = next(d for d in _task_details(data) if d["taskName"] == "use-model")
+    use_model["execution"]["schemaTitle"] = "system.DagExecution"
+
+    world, held = run_world_with_held_runs([data])
+
+    urn = run(f"{LINKS}_use-model")
+    assert urn not in [h.run_urn for h in held]
+    assert "dataProcessInstanceInput" not in world[urn]
+    assert run(f"{LINKS}_importer") in [h.run_urn for h in held]

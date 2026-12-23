@@ -1,0 +1,22 @@
+{
+  "data": {
+    "data_sources": [
+      {
+        "name": "default",
+        "type": "postgres",
+        "database": "analytics",
+        "schema": "public"
+      },
+      {
+        "name": "marketing",
+        "type": "bigquery",
+        "database": "mkt-proj"
+      },
+      {
+        "name": "sales",
+        "type": "snowflake",
+        "database": "SALES_DB"
+      }
+    ]
+  }
+}

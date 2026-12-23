@@ -1,8 +1,9 @@
 namespace com.linkedin.common
 
 /**
- * AI-specific context attached to a metric, semantic model, or schema field to
- * improve disambiguation, retrieval, and generation quality (OSI ai_context shape).
+ * AI-specific context attached to a dataset, metric, semantic model, or schema
+ * field to improve disambiguation, retrieval, and generation quality (OSI
+ * ai_context shape).
  */
 @Aspect = {
   "name": "aiContext",
@@ -29,4 +30,11 @@ record AiContext {
    * Additional free-form instructions for AI model customisation.
    */
   customInstructions: optional string
+
+  /**
+   * Who stated this context and when: the source entity (for example a data
+   * contract), the actor that wrote it, and details. Unset for context written
+   * without attribution.
+   */
+  attribution: optional MetadataAttribution
 }

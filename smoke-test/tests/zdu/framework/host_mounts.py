@@ -81,3 +81,14 @@ def worktree_mount_env(
         # the YAML default and the override look identical in logs.
         out[env_var] = f"{abs_path}/"
     return out
+
+
+def upgrade_compose_env(
+    image_tag: str, mount_env: dict[str, str] | None, token_env: dict[str, str]
+) -> dict[str, str]:
+    return {
+        "DATAHUB_UPDATE_VERSION": image_tag,
+        "DATAHUB_VERSION": image_tag,
+        **(mount_env or {}),
+        **token_env,
+    }

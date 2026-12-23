@@ -35,8 +35,7 @@ TS_MILLIS = make_ts_millis(datetime(2026, 9, 11, tzinfo=timezone.utc))
 
 
 def _dataset_urn(ref: TableReference) -> str:
-    # Mirror production gen_dataset_urn, which builds the name from str(ref) so the
-    # metastore is part of the URN when include_metastore is enabled.
+    # Mirror production gen_dataset_urn, which builds the name from str(ref).
     return make_dataset_urn("databricks", str(ref), "PROD")
 
 
@@ -142,7 +141,6 @@ class _FakeProxy:
 def _extractor(
     proxy: _FakeProxy,
     config: Optional[UnityCatalogPipelineExpectationsConfig] = None,
-    metastore: Optional[str] = None,
     resolve_ingested_ref: Optional[
         Callable[[TableReference], Optional[TableReference]]
     ] = None,
@@ -155,7 +153,6 @@ def _extractor(
         report=UnityCatalogReport(),
         proxy=cast(object, proxy),  # type: ignore[arg-type]
         dataset_urn_builder=_dataset_urn,
-        metastore=metastore,
         resolve_ingested_ref=resolve_ingested_ref,
         start_time=start_time,
         end_time=end_time,
@@ -243,7 +240,7 @@ def test_info_mcp_is_dataset_row_scope_and_resolves_dataset_urn() -> None:
     assert info.customAssertion is not None
     assert info.customAssertion.scope == DatasetAssertionScopeClass.DATASET_ROWS
     expected_urn = _dataset_urn(
-        TableReference(metastore=None, catalog=CATALOG, schema=SCHEMA, table="orders")
+        TableReference(catalog=CATALOG, schema=SCHEMA, table="orders")
     )
     assert info.customAssertion.entity == expected_urn
 
@@ -306,9 +303,7 @@ def test_fully_qualified_dataset_is_not_reprefixed() -> None:
     assert isinstance(info, AssertionInfoClass)
     assert info.customAssertion is not None
     expected_urn = _dataset_urn(
-        TableReference(
-            metastore=None, catalog="other_cat", schema="other_sch", table="orders"
-        )
+        TableReference(catalog="other_cat", schema="other_sch", table="orders")
     )
     assert info.customAssertion.entity == expected_urn
 
@@ -318,9 +313,7 @@ def test_schema_qualified_dataset_uses_pipeline_catalog() -> None:
     events = [_event("u1", [_expectation("valid_id", "analytics.orders", 100, 0)])]
     wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     expected = _dataset_urn(
-        TableReference(
-            metastore=None, catalog=CATALOG, schema="analytics", table="orders"
-        )
+        TableReference(catalog=CATALOG, schema="analytics", table="orders")
     )
     assert _entity_urn(wus) == expected
 
@@ -334,23 +327,7 @@ def test_quoted_dot_identifier_is_split_on_unquoted_dots() -> None:
     ]
     wus = list(_extractor(_FakeProxy(events=_complete(events))).get_workunits())
     expected = _dataset_urn(
-        TableReference(
-            metastore=None, catalog="other_cat", schema="sch.dotted", table="orders"
-        )
-    )
-    assert _entity_urn(wus) == expected
-
-
-def test_metastore_is_included_in_entity_urn() -> None:
-    # With include_metastore on, the assertion must target the metastore-qualified URN.
-    events = [_event("u1", [_expectation("valid_id", "orders", 100, 0)])]
-    wus = list(
-        _extractor(
-            _FakeProxy(events=_complete(events)), metastore="ms-1"
-        ).get_workunits()
-    )
-    expected = _dataset_urn(
-        TableReference(metastore="ms-1", catalog=CATALOG, schema=SCHEMA, table="orders")
+        TableReference(catalog="other_cat", schema="sch.dotted", table="orders")
     )
     assert _entity_urn(wus) == expected
 
@@ -375,7 +352,7 @@ def test_disallowed_dataset_is_skipped() -> None:
     names = _aspect_names(wus)
     assert names.count("assertionInfo") == 1
     assert _entity_urn(wus) == _dataset_urn(
-        TableReference(metastore=None, catalog=CATALOG, schema=SCHEMA, table="orders")
+        TableReference(catalog=CATALOG, schema=SCHEMA, table="orders")
     )
     assert extractor.report.num_pipeline_expectation_datasets_filtered == 1
     assert extractor.report.num_expectation_assertions_emitted == 1
@@ -386,9 +363,7 @@ def test_urn_uses_canonical_ingested_ref_casing() -> None:
     # built from the canonical ingested ref, not the event-log casing, so it resolves
     # to the dataset the connector actually published.
     events = [_event("u1", [_expectation("valid_id", "Orders", 100, 0)])]
-    canonical = TableReference(
-        metastore=None, catalog=CATALOG, schema=SCHEMA, table="orders"
-    )
+    canonical = TableReference(catalog=CATALOG, schema=SCHEMA, table="orders")
     extractor = _extractor(
         _FakeProxy(events=_complete(events)),
         resolve_ingested_ref=lambda ref: canonical,
@@ -566,7 +541,7 @@ def test_pipeline_pattern_filters_pipelines() -> None:
 
 def test_assertion_urn_is_deterministic_and_namespaced() -> None:
     dataset_urn = _dataset_urn(
-        TableReference(metastore=None, catalog=CATALOG, schema=SCHEMA, table="orders")
+        TableReference(catalog=CATALOG, schema=SCHEMA, table="orders")
     )
     other = make_dataset_urn("databricks", "cat.sch.other", "PROD")
     assert make_expectation_assertion_urn(
