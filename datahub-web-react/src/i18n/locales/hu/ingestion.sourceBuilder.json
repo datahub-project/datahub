@@ -161,6 +161,8 @@
     "multiStep.connection.subtitle": "Adja meg a hitelesítő adatokat, és határozza meg, milyen metaadatokat gyűjtsön a(z) {{displayName}} forrásból.",
     "multiStep.connection.subtitleDocs": "További információért tekintse meg a(z) <docsLink>{{linkDisplayName}} útmutatót</docsLink>.",
     "multiStep.connection.thisSource": "ez a forrás",
+    "multiStep.connection.useBundledVenv.help": "A végrehajtó image-be előre telepített venv-ből fut, CLI telepítése helyett. Csak az image-ben szereplő konnektoroknál működik; a többi \"Bundled startup venv not found\" hibával leáll.",
+    "multiStep.connection.useBundledVenv.label": "Beépített venv használata",
     "multiStep.createPage.selectSourceStepLabel": "Válasszon adatforrást",
     "multiStep.createPage.successMessage": "Az adatbetöltési forrás sikeresen létrejött!",
     "multiStep.education.cli": "Inkább helyben tartaná a hitelesítő adatokat? Kezdje el a <anchor>DataHub adatbetöltési CLI-jével</anchor>",

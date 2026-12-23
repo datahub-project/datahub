@@ -192,8 +192,9 @@ ingestion:
     # system-info.
     authToken: "${INGESTION_VERSION_MATRIX_AUTH_TOKEN:}"
     # When true, the CLI version set on an ingestion source is ignored: every run takes its version
-    # from the matrix, then from defaultCliVersion. System sources keep their own version. The UI
-    # hides its CLI version input while this is on.
+    # from the matrix, then from defaultCliVersion. Still kept: `bundled`, system sources, and every
+    # version until a matrix has been read. The UI shows a "Use bundled venv" checkbox instead of the
+    # CLI version input. See docs/ingestion-cli-version-matrix.md.
     ignoreSourceVersion: ${INGESTION_VERSION_MATRIX_IGNORE_SOURCE_VERSION:false}
   # Identifier for this deployment, used for matching against `deployments` allowlists in the
   # version matrix. Sourced from DATAHUB_EXECUTOR_CUSTOMER_ID, which the Acryl Cloud Helm chart

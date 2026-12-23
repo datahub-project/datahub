@@ -161,6 +161,8 @@
     "multiStep.connection.subtitle": "請提供憑證，並定義要從 {{displayName}} 收集哪些詮釋資料。",
     "multiStep.connection.subtitleDocs": "如需更多資訊，請參閱 <docsLink>{{linkDisplayName}} 指南</docsLink>。",
     "multiStep.connection.thisSource": "此來源",
+    "multiStep.connection.useBundledVenv.help": "使用執行器映像中預建的 venv 執行，而不是安裝 CLI。僅適用於映像中包含的連接器；其他連接器會以 \"Bundled startup venv not found\" 失敗。",
+    "multiStep.connection.useBundledVenv.label": "使用內建 venv",
     "multiStep.createPage.selectSourceStepLabel": "選擇資料來源",
     "multiStep.createPage.successMessage": "已成功建立資料擷取來源！",
     "multiStep.education.cli": "想把憑證保留在本機嗎？請從 <anchor>DataHub 的資料擷取 CLI</anchor> 開始",

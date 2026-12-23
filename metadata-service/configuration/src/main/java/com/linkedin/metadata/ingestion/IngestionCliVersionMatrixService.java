@@ -45,6 +45,15 @@ public class IngestionCliVersionMatrixService {
     this.deploymentId = deploymentId;
   }
 
+  /**
+   * Whether a matrix document has been read successfully at least once. False with no matrix
+   * configured, and with one configured until its first read succeeds. A loaded matrix may still be
+   * empty.
+   */
+  public boolean hasLoadedMatrix() {
+    return source.getLastFetchedAtMillis() > 0;
+  }
+
   /** Server version key this resolver matches against. */
   public String getServerVersion() {
     return serverVersion;
