@@ -106,6 +106,9 @@ CREATE_TABLE_AS_SELECT_QUERY_TYPE = "CREATE_TABLE_AS_SELECT"
 # Snowpark's create_dataframe(<pandas DataFrame>) goes through it too.
 _WRITE_PANDAS_MARKER = "snowflake.connector.pandas_tools.write_pandas()"
 
+# IDENTIFIER('db.schema.table') names a table through a string, variable or bind.
+_IDENTIFIER_FUNCTION_RE = re.compile(r"\bIDENTIFIER\s*\(", re.IGNORECASE)
+
 
 @dataclass(frozen=True)
 class _AuditLogObjectClassification:
@@ -528,7 +531,12 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 procedure_reads.for_mutation(root_query_id, OrderedSet()).update(
                     query.upstreams
                 )
-        elif not query.upstreams and _WRITE_PANDAS_MARKER in query.query_text:
+        elif (
+            not query.upstreams
+            # The TRUNCATE that write_pandas(overwrite=True) runs has the marker too.
+            and (query.extra_info or {}).get("snowflake_query_type") == "COPY"
+            and _WRITE_PANDAS_MARKER in query.query_text
+        ):
             read_tables = procedure_reads.get(root_query_id)
             if read_tables:
                 # Restates the COPY already added, now with upstreams. Without a
@@ -1033,10 +1041,10 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 # Use DataHub's own fingerprint instead of Snowflake's opaque
                 # QUERY_SECONDARY_FINGERPRINT. fast=True uses regex-based
                 # normalization instead of full sqlglot parsing.
-                query_id=get_query_fingerprint(
+                query_id=self._get_write_query_id(
                     query_text,
-                    self.identifiers.platform,
-                    fast=True,
+                    upstreams=upstreams,
+                    downstream=target.downstream,
                     secondary_id=target.secondary_id,
                 ),
                 query_text=query_text,
@@ -1053,6 +1061,30 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 query_type=query_type,
                 extra_info=extra_info,
             )
+
+    def _get_write_query_id(
+        self,
+        query_text: str,
+        upstreams: Iterable[UrnStr],
+        downstream: Optional[UrnStr],
+        secondary_id: Optional[str] = None,
+    ) -> str:
+        """Fingerprint of a query, made specific to its tables when the text is not.
+
+        The aggregator keeps one lineage per fingerprint, but fingerprinting blanks out
+        string literals. Writes through IDENTIFIER('...') to different tables would
+        share one id, and the last one's upstreams would replace the others'.
+        """
+        if downstream and _IDENTIFIER_FUNCTION_RE.search(query_text):
+            secondary_id = "|".join(
+                [secondary_id or "", downstream, *sorted(set(upstreams))]
+            )
+        return get_query_fingerprint(
+            query_text,
+            self.identifiers.platform,
+            fast=True,
+            secondary_id=secondary_id,
+        )
 
     def _build_downstream_targets(
         self,
@@ -1182,7 +1214,18 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     )
                 )
             )
-            return TableRename(original_un, new_urn, query, session_id, timestamp)
+            return TableRename(
+                original_un,
+                new_urn,
+                query,
+                session_id,
+                timestamp,
+                query_id=self._get_write_query_id(
+                    query, upstreams=[original_un], downstream=new_urn
+                )
+                if _IDENTIFIER_FUNCTION_RE.search(query)
+                else None,
+            )
         elif object_modified_by_ddl[
             "operationType"
         ] == "ALTER" and object_modified_by_ddl["properties"].get("swapTargetName"):

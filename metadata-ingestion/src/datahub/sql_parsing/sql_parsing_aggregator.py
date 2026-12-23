@@ -359,6 +359,9 @@ class TableRename:
     query: Optional[str] = None
     session_id: str = _MISSING_SESSION_ID
     timestamp: Optional[datetime] = None
+    # Set it when the query text alone does not identify the tables, such as
+    # Snowflake's `alter table identifier(...)`. Defaults to the text's fingerprint.
+    query_id: Optional[QueryId] = None
 
 
 @dataclasses.dataclass
@@ -1324,7 +1327,7 @@ class SqlParsingAggregator(Closeable):
 
         self.add_preparsed_query(
             PreparsedQuery(
-                query_id=None,
+                query_id=table_rename.query_id,
                 query_text=table_rename.query
                 or f"--Datahub generated query text--\n"
                 f"alter table {original_table} rename to {new_table}",

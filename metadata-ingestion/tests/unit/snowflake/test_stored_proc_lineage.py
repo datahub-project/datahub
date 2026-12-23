@@ -34,6 +34,7 @@ from tests.unit.snowflake.conftest import (
 )
 
 _CALL_TEXT = "call db.s.etl_proc()"
+_WRITE_PANDAS_COMMENT = "/* Python:snowflake.connector.pandas_tools.write_pandas() */"
 _TABLES = ["raw_a", "stage_a", "final_b", "control_tbl", "audit_log"]
 GOLDEN_DIR = pathlib.Path(__file__).parent / "stored_procedure_goldens"
 
@@ -53,6 +54,10 @@ def _tables_json(names: Sequence[str], columns: Optional[List[dict]] = None) -> 
             for name in names
         ]
     )
+
+
+def _quoted_identifier(name: str) -> str:
+    return f"""identifier('"DB"."S"."{name.upper()}"')"""
 
 
 class _QueryLog:
@@ -151,19 +156,65 @@ class _QueryLog:
             ROOT_QUERY_ID=call_id,
         )
 
+    def insert_through_identifier(
+        self, call_id: Optional[str], source: str, target: str
+    ) -> None:
+        """An INSERT ... SELECT that names its tables only in string literals."""
+        self._add(
+            "INSERT",
+            f"insert into identifier('db.s.{target}') "
+            f"select * from identifier('db.s.{source}')",
+            DIRECT_OBJECTS_ACCESSED=_objects(source),
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
+        )
+
     def copy(
         self, call_id: Optional[str], target: str, write_pandas: bool = True
     ) -> None:
-        """A COPY from a stage, as write_pandas() or as a plain file load."""
-        comment = (
-            " /* Python:snowflake.connector.pandas_tools.write_pandas() */"
-            if write_pandas
-            else ""
-        )
+        """A COPY from a stage, as write_pandas() or as a plain file load.
+
+        The write_pandas() text follows what Snowflake logs: the target appears only
+        inside a string literal, so it does not depend on the table written.
+        """
+        if write_pandas:
+            query_text = (
+                f"COPY INTO {_quoted_identifier(target)} {_WRITE_PANDAS_COMMENT} "
+                f"""("COL_A") FROM (SELECT $1:"COL_A" FROM '@"DB"."S"."TMP_{target}"') """
+                "FILE_FORMAT=(TYPE=PARQUET) PURGE=TRUE ON_ERROR='abort_statement'"
+            )
+        else:
+            query_text = f"copy into db.s.{target} from @db.s.some_stage"
         self._add(
             "COPY",
-            f"copy into db.s.{target}{comment} from @db.s.some_stage",
+            query_text,
             OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
+        )
+
+    def pandas_truncate(self, call_id: Optional[str], target: str) -> None:
+        """What write_pandas(overwrite=True) runs before its COPY."""
+        self._add(
+            "TRUNCATE_TABLE",
+            f"TRUNCATE TABLE {_quoted_identifier(target)} {_WRITE_PANDAS_COMMENT}",
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
+        )
+
+    def pandas_rename(self, call_id: Optional[str], source: str, target: str) -> None:
+        """What write_pandas(overwrite=True, auto_create_table=True) ends with."""
+        self._add(
+            "RENAME_TABLE",
+            f"ALTER TABLE {_quoted_identifier(source)} "
+            f"RENAME TO {_quoted_identifier(target)} {_WRITE_PANDAS_COMMENT}",
+            OBJECT_MODIFIED_BY_DDL=json.dumps(
+                {
+                    "objectName": f"DB.S.{source.upper()}",
+                    "objectDomain": "Table",
+                    "operationType": "ALTER",
+                    "properties": {"objectName": {"value": f"DB.S.{target.upper()}"}},
+                }
+            ),
             ROOT_QUERY_ID=call_id,
         )
 
@@ -327,6 +378,61 @@ def test_pandas_write_gets_the_tables_its_execution_read_before_it() -> None:
     # Not day_1 (another execution) nor control_tbl (read after the write).
     assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
     assert extractor.report.num_stored_proc_pandas_writes_linked == 1
+
+
+def _pandas_copy(log: _QueryLog, call_id: str, target: str) -> None:
+    log.copy(call_id, target)
+
+
+def _pandas_overwrite(log: _QueryLog, call_id: str, target: str) -> None:
+    log.pandas_truncate(call_id, target)
+    log.copy(call_id, target)
+
+
+def _pandas_replace(log: _QueryLog, call_id: str, target: str) -> None:
+    log.copy(call_id, f"snowpark_temp_table_{target}")
+    log.pandas_rename(call_id, f"snowpark_temp_table_{target}", target)
+
+
+@pytest.mark.parametrize("write", [_pandas_copy, _pandas_overwrite, _pandas_replace])
+def test_pandas_writes_of_different_executions_do_not_share_upstreams(
+    write: Callable[[_QueryLog, str, str], None],
+) -> None:
+    log = _QueryLog()
+    for source, target in (("raw_a", "stage_a"), ("control_tbl", "final_b")):
+        call_id = log.call()
+        log.select(call_id, source)
+        write(log, call_id, target)
+    # Same columns again, outside any procedure: nothing to attribute.
+    log.copy(None, "audit_log")
+
+    extractor, workunits = _run(log)
+
+    assert _upstream_tables(workunits) == {
+        "stage_a": {"raw_a"},
+        "final_b": {"control_tbl"},
+    }
+    # Only the COPY counts, not the TRUNCATE that carries the same comment.
+    assert extractor.report.num_stored_proc_pandas_writes_linked == 2
+
+
+@pytest.mark.parametrize("in_procedure", [True, False])
+def test_tables_named_only_in_identifier_literals_keep_their_own_upstreams(
+    in_procedure: bool,
+) -> None:
+    log = _QueryLog()
+    call_id = log.call() if in_procedure else None
+    log.insert_through_identifier(call_id, "raw_a", "stage_a")
+    log.insert_through_identifier(call_id, "control_tbl", "final_b")
+    # A second source for the same target must not replace the first.
+    log.insert_through_identifier(call_id, "raw_a", "final_b")
+
+    _, workunits = _run(log)
+
+    assert _upstream_tables(workunits) == {
+        "stage_a": {"raw_a"},
+        "final_b": {"control_tbl", "raw_a"},
+    }
 
 
 def test_file_load_inside_a_procedure_does_not_get_the_tables_it_read() -> None:
