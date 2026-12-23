@@ -365,6 +365,24 @@ def test_dashboard_patch_builder_removes_a_dashboard():
     ]
 
 
+def test_dashboard_patch_builder_adds_and_removes_charts() -> None:
+    page = make_chart_urn(platform="powerbi", name="pages.r-1.p1")
+    visual = make_chart_urn(platform="powerbi", name="visuals.r-1.p1.v1")
+    [mcp] = (
+        DashboardPatchBuilder(make_dashboard_urn(platform="powerbi", name="r-1"))
+        .add_charts([page])
+        .remove_charts([visual])
+        .build()
+    )
+
+    assert mcp.aspectName == "dashboardInfo"
+    assert mcp.aspect is not None
+    assert json.loads(mcp.aspect.value) == [
+        {"op": "add", "path": f"/charts/{page}", "value": page},
+        {"op": "remove", "path": f"/charts/{visual}", "value": {}},
+    ]
+
+
 @pytest.mark.parametrize(
     "created_on,last_modified,expected_actor",
     [

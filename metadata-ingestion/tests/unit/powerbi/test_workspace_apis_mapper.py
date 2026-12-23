@@ -2282,6 +2282,51 @@ def test_visual_to_page_lineage_chains_columns_through_visuals() -> None:
     assert [f.schemaFieldUrn for f in card_fields] == [
         f"urn:li:schemaField:({_urn(mapper, policies)},State)"
     ]
+    # Visuals read Policies, but the filter-only Year field still points at it
+    # directly, so the page keeps its table edge too; Claims goes via visuals.
+    page_info = _aspects_of(chart_mcps, PAGE_URN)["ChartInfoClass"]
+    assert page_info.inputs == [_urn(mapper, policies)]
+
+
+def test_visual_to_page_lineage_merges_same_named_fields_of_a_visual() -> None:
+    mapper = _mapper(
+        _config(
+            extract_report_field_usage=True,
+            extract_report_visuals=True,
+            emit_visual_page_report_lineage=True,
+            platform_instance="prod",
+        )
+    )
+    policies = Table(
+        name="Policies", full_name="Model.Policies", columns=[_column("State")]
+    )
+    claims = Table(
+        name="Claims",
+        full_name="Model.Claims",
+        columns=[_column("Status"), _column("State")],
+    )
+    report = _report_with_visuals(_dataset([policies, claims]))
+    page = report.pages[0]
+    card = next(visual for visual in page.visuals if visual.name == "v-card")
+    card.field_references = [
+        PageFieldReference("Policies", "State", "column"),
+        PageFieldReference("Claims", "State", "column"),
+    ]
+    chart_mcps = mapper.pages_to_chart(
+        report.pages,
+        workspace=_workspace(),
+        ds_mcps=_model_mcps(mapper, report),
+        report=report,
+    )
+
+    card_fields = _aspects_of(chart_mcps, CARD_URN)["InputFieldsClass"].fields
+    assert len(card_fields) == 2
+    page_fields = _aspects_of(chart_mcps, PAGE_URN)["InputFieldsClass"].fields
+    assert [
+        f.schemaFieldUrn
+        for f in page_fields
+        if f.schemaFieldUrn.startswith(f"urn:li:schemaField:({CARD_URN}")
+    ] == [f"urn:li:schemaField:({CARD_URN},State)"]
 
 
 def test_visuals_are_not_emitted_when_flag_is_off() -> None:

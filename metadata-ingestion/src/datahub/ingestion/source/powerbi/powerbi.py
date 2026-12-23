@@ -162,7 +162,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
-from datahub.metadata.urns import ChartUrn, DatasetUrn
+from datahub.metadata.urns import ChartUrn, DatasetUrn, SchemaFieldUrn
 from datahub.sql_parsing.sqlglot_lineage import ColumnLineageInfo, ColumnRef
 from datahub.utilities.dedup_list import deduplicate_list
 from datahub.utilities.file_backed_collections import FileBackedDict
@@ -3514,6 +3514,18 @@ class Mapper:
                         )
                     )
 
+            chained_fields: List[InputFieldClass] = []
+            if self.__config.emit_visual_page_report_lineage and ds_input:
+                page_fields = (
+                    resolved.mcp.aspect.fields
+                    if resolved.mcp is not None
+                    and isinstance(resolved.mcp.aspect, InputFieldsClass)
+                    else []
+                )
+                chained_fields = self._page_fields_through_visuals(
+                    page_fields, visual_mcps
+                )
+
             page_inputs = ds_input
             visual_edges: Optional[List[EdgeClass]] = None
             if self.__config.emit_visual_page_report_lineage and visual_mcps:
@@ -3523,14 +3535,24 @@ class Mapper:
                 ]
                 # Tables no visual reads (only a page or report filter does, or
                 # the page's field usage is partial) keep their direct edge, so
-                # chaining through the visuals never drops a table.
+                # chaining through the visuals never drops a table. So does a
+                # table a page field still points at directly (a filter reads
+                # a column no visual reads), so table and column lineage agree.
                 visual_tables = {
                     table_urn
                     for mcp in visual_mcps
                     if isinstance(mcp.aspect, ChartInfoClass)
                     for table_urn in mcp.aspect.inputs or []
                 }
-                page_inputs = [urn for urn in ds_input if urn not in visual_tables]
+                field_tables = {
+                    SchemaFieldUrn.from_string(field.schemaFieldUrn).parent
+                    for field in chained_fields
+                }
+                page_inputs = [
+                    urn
+                    for urn in ds_input
+                    if urn not in visual_tables or urn in field_tables
+                ]
 
             chart_info_instance = ChartInfoClass(
                 title=page.displayName or "",
@@ -3552,21 +3574,11 @@ class Mapper:
             # No field edges into a model that was not emitted: they would
             # disagree with the page's (empty) table inputs.
             input_fields_mcp = resolved.mcp if ds_input else None
-            if self.__config.emit_visual_page_report_lineage and ds_input:
-                page_fields = (
-                    resolved.mcp.aspect.fields
-                    if resolved.mcp is not None
-                    and isinstance(resolved.mcp.aspect, InputFieldsClass)
-                    else []
+            if chained_fields:
+                input_fields_mcp = MetadataChangeProposalWrapper(
+                    entityUrn=chart_urn,
+                    aspect=InputFieldsClass(fields=chained_fields),
                 )
-                chained_fields = self._page_fields_through_visuals(
-                    page_fields, visual_mcps
-                )
-                if chained_fields:
-                    input_fields_mcp = MetadataChangeProposalWrapper(
-                        entityUrn=chart_urn,
-                        aspect=InputFieldsClass(fields=chained_fields),
-                    )
             if (
                 not ds_input
                 and self.__config.extract_report_field_usage
