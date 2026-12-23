@@ -13,6 +13,7 @@ from datahub.ingestion.source.sql.hive.hive_metastore_source import (
 )
 from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
+    TimeTypeClass,
     UpstreamLineageClass,
 )
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
@@ -218,6 +219,15 @@ def test_spark_schema_replaces_placeholder(
         ("dt", "date", False, "partition day", True),
     ]
     assert not source.report.warnings
+
+
+def test_timestamp_ntz_is_a_timestamp() -> None:
+    schema = json.dumps(_struct(_spark_field("seen", "timestamp_ntz")))
+    _, aspects = _run(_StubFetcher([PLACEHOLDER], [], {SCHEMA_PROPERTY: schema}))
+
+    [field] = aspects[(TABLE_URN, "schemaMetadata")].fields
+    assert isinstance(field.type.type, TimeTypeClass)
+    assert field.nativeDataType == "timestamp"
 
 
 def test_stale_spark_schema_does_not_override_metastore_columns() -> None:

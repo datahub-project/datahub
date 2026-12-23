@@ -18,6 +18,8 @@ _SPARK_TO_HIVE_PRIMITIVES = {
     "short": "smallint",
     "integer": "int",
     "long": "bigint",
+    # A Hive timestamp has no time zone either.
+    "timestamp_ntz": "timestamp",
 }
 
 
