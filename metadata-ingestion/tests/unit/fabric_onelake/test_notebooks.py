@@ -149,11 +149,10 @@ def test_get_notebook_definition_stops_on_a_terminal_failure(state: str) -> None
 
 
 def _notebook_source(
-    pattern: AllowDenyPattern, include_content: bool = True
+    pattern: AllowDenyPattern,
 ) -> tuple[MagicMock, FabricWorkspace, FabricNotebook]:
     source = MagicMock()
     source.config.include_notebooks = True
-    source.config.include_notebook_content = include_content
     source.config.notebook_pattern = pattern
     source.config.platform_instance = None
     source.config.env = "PROD"
@@ -227,17 +226,6 @@ def test_definition_failure_emits_notebook_without_properties() -> None:
     assert [w.title for w in source.report.warnings] == [
         "Failed to Get Notebook Definition"
     ]
-
-
-def test_content_is_not_fetched_unless_enabled() -> None:
-    source, workspace, _notebook = _notebook_source(
-        AllowDenyPattern.allow_all(), include_content=False
-    )
-    datasets = list(FabricOneLakeSource._process_notebooks(source, workspace))
-
-    assert len(datasets) == 1
-    assert datasets[0].custom_properties == {"path": "/Shared/analysis"}
-    source.client.get_notebook_definition.assert_not_called()
 
 
 def test_long_notebook_content_is_truncated() -> None:

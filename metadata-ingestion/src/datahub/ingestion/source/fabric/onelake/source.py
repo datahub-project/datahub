@@ -547,7 +547,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
         # One timed-out definition means the service is slow or stuck; the rest
         # of the workspace skips the fetch instead of waiting out each deadline.
-        fetch_definitions = self.config.include_notebook_content
+        fetch_definitions = True
         for notebook in notebooks:
             path = notebook_path(notebook.display_name, notebook.folder_id, folders)
             if not self.config.notebook_pattern.allowed(path):
@@ -556,10 +556,6 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
             self.report.report_notebook_scanned()
             logger.info(f"Processing notebook: {path} ({notebook.id})")
-
-            if not self.config.include_notebook_content:
-                yield self._create_notebook_dataset(workspace, notebook, path)
-                continue
 
             if not fetch_definitions:
                 self.report.notebooks_definition_skipped.append(path)

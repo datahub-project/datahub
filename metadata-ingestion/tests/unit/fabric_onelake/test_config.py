@@ -160,7 +160,6 @@ class TestFabricOneLakeSourceConfig:
         """Notebook ingestion is opt-in; the path pattern allows everything."""
         config = FabricOneLakeSourceConfig(credential=AzureCredentialConfig())
         assert config.include_notebooks is False
-        assert config.include_notebook_content is False
         assert config.notebook_pattern.allowed("/Shared/analysis") is True
 
     def test_shortcuts_defaults(self) -> None:
