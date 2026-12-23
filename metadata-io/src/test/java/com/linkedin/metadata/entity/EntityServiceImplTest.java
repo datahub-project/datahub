@@ -35,6 +35,7 @@ import static org.testng.Assert.expectThrows;
 import static org.testng.Assert.fail;
 
 import com.codahale.metrics.Counter;
+import com.codahale.metrics.MetricRegistry;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -58,6 +59,7 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpUserInfo;
 import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.BatchItem;
@@ -68,6 +70,8 @@ import com.linkedin.metadata.aspect.batch.PatchMCP;
 import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertyDefinitionPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
@@ -115,6 +119,7 @@ import io.datahubproject.metadata.context.OperationContextConfig;
 import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
@@ -125,12 +130,14 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -1878,6 +1885,161 @@ public class EntityServiceImplTest {
         .deleteAspect(
             eq(opContext), eq(fieldUrn.toString()), eq(SCHEMA_FIELD_KEY_ASPECT), any(), eq(true));
     verify(entityServiceSpy, times(1)).ingestProposalAsync(eq(opContext), any(AspectsBatch.class));
+  }
+
+  @Test
+  public void postCommitSideEffectProduceFailureIsCounted() {
+    // Regression: a failed produce of one side-effect chunk, after the source write committed,
+    // failed the write and skipped the later chunks; swallowed, it left only a log line.
+    final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    final OperationContext countingContext = contextCountingInto(meterRegistry);
+    final int sideEffectCount = EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE + 1;
+    final List<MCPItem> sideEffects = statusSideEffects(sideEffectCount);
+    final Set<Urn> firstChunk =
+        sideEffects.stream()
+            .limit(EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE)
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toSet());
+    final Urn secondChunkUrn = sideEffects.get(sideEffectCount - 1).getUrn();
+    when(mockEventProducer.produceMetadataChangeProposal(
+            any(OperationContext.class), any(Urn.class), any(MCPItem.class)))
+        .thenAnswer(
+            invocation ->
+                firstChunk.contains(invocation.<Urn>getArgument(1))
+                    ? CompletableFuture.failedFuture(new RuntimeException("produce failed"))
+                    : CompletableFuture.completedFuture(null));
+
+    entityService.applyPostCommitMcpSideEffects(countingContext, sideEffects, false);
+
+    verify(mockEventProducer, times(1))
+        .produceMetadataChangeProposal(
+            any(OperationContext.class), eq(secondChunkUrn), any(MCPItem.class));
+    assertEquals(sideEffectProduceFailures(meterRegistry), 1.0);
+  }
+
+  @Test
+  public void postCommitSideEffectValidationFailureFailsWrite() {
+    // Regression: the catch around the produce also swallowed a validator refusing a side effect,
+    // so the write reported success and the side effect was never produced.
+    final EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(List.of(new RejectingStatusValidator()))
+        .when(registry)
+        .getAllAspectPayloadValidators();
+    final OperationContext rejectingContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(registry);
+
+    assertThrows(
+        ValidationException.class,
+        () ->
+            entityService.applyPostCommitMcpSideEffects(
+                rejectingContext, statusSideEffects(1), false));
+  }
+
+  @Test
+  public void postCommitSideEffectInterruptIsNotSwallowed() throws Exception {
+    // Regression: an interrupt while waiting on the produce was swallowed with the flag cleared,
+    // and the next chunk was produced.
+    final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    // What Future.get() does when the waiting thread is interrupted.
+    final Future<?> interrupted = mock(Future.class);
+    doThrow(new InterruptedException("interrupted")).when(interrupted).get();
+    doReturn(interrupted)
+        .when(mockEventProducer)
+        .produceMetadataChangeProposal(
+            any(OperationContext.class), any(Urn.class), any(MCPItem.class));
+    try {
+      final RuntimeException thrown =
+          expectThrows(
+              RuntimeException.class,
+              () ->
+                  entityService.applyPostCommitMcpSideEffects(
+                      contextCountingInto(meterRegistry),
+                      statusSideEffects(EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE * 2),
+                      false));
+
+      assertTrue(thrown.getCause() instanceof InterruptedException);
+      assertTrue(Thread.currentThread().isInterrupted());
+      assertEquals(sideEffectProduceFailures(meterRegistry), 0.0);
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  private List<MCPItem> statusSideEffects(final int count) {
+    final List<MCPItem> sideEffects = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      sideEffects.add(
+          ChangeItemImpl.builder()
+              .urn(UrnUtils.getUrn("urn:li:corpuser:sideEffect" + i))
+              .aspectName(STATUS_ASPECT_NAME)
+              .recordTemplate(new Status().setRemoved(false))
+              .systemMetadata(new SystemMetadata())
+              .auditStamp(TEST_AUDIT_STAMP)
+              .build(opContext.getAspectRetriever()));
+    }
+    return sideEffects;
+  }
+
+  /** {@link #opContext} with its metrics recorded in {@code meterRegistry}. */
+  private OperationContext contextCountingInto(final SimpleMeterRegistry meterRegistry) {
+    return opContext.toBuilder()
+        .systemTelemetryContext(
+            SystemTelemetryContext.builder()
+                .tracer(SystemTelemetryContext.TEST.getTracer())
+                .metricUtils(MetricUtils.builder().registry(meterRegistry).build())
+                .build())
+        .build(opContext.getSystemActorContext().getAuthentication(), false);
+  }
+
+  private static double sideEffectProduceFailures(final SimpleMeterRegistry meterRegistry) {
+    return Optional.ofNullable(
+            meterRegistry
+                .find(
+                    MetricRegistry.name(
+                        EntityServiceImpl.class, "post_commit_side_effect_produce_failed"))
+                .counter())
+        .map(counter -> counter.count())
+        .orElse(0.0);
+  }
+
+  /** Refuses every proposed status write. */
+  private static final class RejectingStatusValidator extends AspectPayloadValidator {
+    private AspectPluginConfig config =
+        AspectPluginConfig.builder()
+            .className(RejectingStatusValidator.class.getName())
+            .enabled(true)
+            .supportedOperations(List.of(ChangeType.UPSERT.toString()))
+            .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+            .build();
+
+    @Override
+    public AspectPluginConfig getConfig() {
+      return config;
+    }
+
+    @Override
+    public AspectPayloadValidator setConfig(AspectPluginConfig config) {
+      this.config = config;
+      return this;
+    }
+
+    @Override
+    protected Stream<AspectValidationException> validateProposedAspects(
+        OperationFingerprint operationContext,
+        Collection<? extends BatchItem> mcpItems,
+        RetrieverContext retrieverContext) {
+      return mcpItems.stream()
+          .filter(item -> item.getAspectName().equals(STATUS_ASPECT_NAME))
+          .map(item -> AspectValidationException.forItem(item, "status write refused"));
+    }
+
+    @Override
+    protected Stream<AspectValidationException> validatePreCommitAspects(
+        OperationFingerprint operationContext,
+        Collection<ChangeMCP> changeMCPs,
+        RetrieverContext retrieverContext) {
+      return Stream.empty();
+    }
   }
 
   @Test

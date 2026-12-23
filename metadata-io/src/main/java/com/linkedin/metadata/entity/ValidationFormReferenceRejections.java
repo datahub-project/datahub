@@ -1,0 +1,55 @@
+package com.linkedin.metadata.entity;
+
+import com.linkedin.common.AuditStamp;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
+import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.List;
+import javax.annotation.Nonnull;
+
+/** The {@link FormReferenceRejections} of the entity service, built on its validation types. */
+public class ValidationFormReferenceRejections implements FormReferenceRejections {
+
+  @Override
+  public boolean endsPass(@Nonnull RuntimeException rejection) {
+    return rejection instanceof ValidationException validation
+        && validation.getValidationExceptionCollection() != null
+        && (validation
+                .getValidationExceptionCollection()
+                .getSubTypes()
+                .contains(ValidationSubType.PRECONDITION)
+            || validation
+                .getValidationExceptionCollection()
+                .getSubTypes()
+                .contains(ValidationSubType.AUTHORIZATION));
+  }
+
+  @Nonnull
+  @Override
+  public RuntimeException rejected(
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn deletedUrn,
+      int rejectedCount,
+      @Nonnull List<MetadataChangeProposal> sample) {
+    final ValidationExceptionCollection collection = ValidationExceptionCollection.newCollection();
+    final AuditStamp auditStamp = AuditStampUtils.createDefaultAuditStamp();
+    final String message = "Could not remove " + deletedUrn + " from forms";
+    boolean first = true;
+    for (MetadataChangeProposal proposal : sample) {
+      collection.addException(
+          AspectValidationException.forItem(
+              ProposedItem.builder().build(proposal, auditStamp, opContext.getEntityRegistry()),
+              first ? message + "; " + rejectedCount + " asset(s) rejected" : message));
+      first = false;
+    }
+    // Built from the collection, never from a message alone: callers read its VALIDATION subtype
+    // as a permanent failure, and a message-only exception would be retried.
+    return new ValidationException(collection);
+  }
+}

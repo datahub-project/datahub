@@ -17,6 +17,7 @@ import static io.datahubproject.metadata.context.SystemTelemetryContext.TELEMETR
 import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Suppliers;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -1876,9 +1877,32 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       .filter(item -> !isSemanticRefreshMarker(item))
                       .collect(Collectors.toList());
               if (!others.isEmpty()) {
-                long count =
-                    ingestProposalAsync(opContext, sideEffectBatch(opContext, others)).count();
-                log.debug("Generated {} MCP SideEffects for async processing", count);
+                // Built outside the try: a validator rejecting a side effect fails the call.
+                final AspectsBatch batch = sideEffectBatch(opContext, others);
+                // The source write is committed: a failed produce is logged and counted, and the
+                // next chunks and the refresh markers still run, as for the deletes above.
+                try {
+                  long count = ingestProposalAsync(opContext, batch).count();
+                  log.debug("Generated {} MCP SideEffects for async processing", count);
+                } catch (RuntimeException e) {
+                  if (causedByInterrupt(e)) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                  }
+                  log.error(
+                      "Failed post-commit side-effect produce for a chunk of {} items: {}",
+                      others.size(),
+                      e.getMessage(),
+                      e);
+                  opContext
+                      .getMetricUtils()
+                      .ifPresent(
+                          m ->
+                              m.increment(
+                                  EntityServiceImpl.class,
+                                  "post_commit_side_effect_produce_failed",
+                                  1));
+                }
               }
               if (!refreshMarkers.isEmpty()) {
                 if (synchronousSemanticApply) {
@@ -1888,6 +1912,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 }
               }
             });
+  }
+
+  private static boolean causedByInterrupt(@Nonnull Throwable failure) {
+    return Throwables.getCausalChain(failure).stream()
+        .anyMatch(InterruptedException.class::isInstance);
   }
 
   /**
@@ -3251,6 +3280,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           .collect(Collectors.toList()))
                   // Items here are a strict subset of aspectsBatch, which should have
                   // already been validated during the original AspectBatch construction
+                  .failsOnRejection(aspectsBatch.failsOnRejection())
                   .buildWithoutValidation();
 
           List<? extends MCPItem> unsupported =

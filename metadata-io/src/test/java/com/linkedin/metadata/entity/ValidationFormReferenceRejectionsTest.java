@@ -1,0 +1,98 @@
+package com.linkedin.metadata.entity;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertTrue;
+
+import com.linkedin.common.FormAssociation;
+import com.linkedin.common.FormAssociationArray;
+import com.linkedin.common.Forms;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.aspect.plugins.validation.WriteRejectedException;
+import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.util.Pair;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.List;
+import java.util.Set;
+import org.testng.annotations.Test;
+
+public class ValidationFormReferenceRejectionsTest {
+
+  private static final Urn FORM = UrnUtils.getUrn("urn:li:form:deleted");
+  private static final Urn D1 =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,d1,PROD)");
+  private static final Urn D2 =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,d2,PROD)");
+
+  private final OperationContext opContext =
+      TestOperationContexts.systemContextNoSearchAuthorization();
+  private final ValidationFormReferenceRejections rejections =
+      new ValidationFormReferenceRejections();
+
+  @Test
+  public void preconditionAndAuthorizationEndThePass() {
+    // Regression: a precondition failure or a missing privilege is counted as a rejection and
+    // reported as a 422 after the pass, instead of ending the pass so the caller sees it at once.
+    assertTrue(rejections.endsPass(rejection(ValidationSubType.PRECONDITION)));
+    assertTrue(rejections.endsPass(rejection(ValidationSubType.AUTHORIZATION)));
+  }
+
+  @Test
+  public void otherRejectionsAreCounted() {
+    // Regression: a validator rejecting one asset ends the pass and leaves the rest uncleaned.
+    assertFalse(rejections.endsPass(rejection(ValidationSubType.VALIDATION)));
+    assertFalse(rejections.endsPass(new WriteRejectedException("rejected") {}));
+  }
+
+  @Test
+  public void rejectedIsOneNonRetryableValidationFailureNamingTheSample() {
+    // Regression: a message-only exception carries no subtype and is retried as transient.
+    final RuntimeException failure =
+        rejections.rejected(opContext, FORM, 12, List.of(formsOf(D1), formsOf(D2)));
+
+    assertTrue(failure instanceof ValidationException);
+    final ValidationExceptionCollection collection =
+        ((ValidationException) failure).getValidationExceptionCollection();
+    assertNotNull(collection);
+    assertEquals(collection.getSubTypes(), Set.of(ValidationSubType.VALIDATION));
+    assertTrue(collection.containsKey(Pair.of(D1, "forms")));
+    assertTrue(collection.containsKey(Pair.of(D2, "forms")));
+  }
+
+  private static ValidationException rejection(final ValidationSubType subType) {
+    final BatchItem item = mock(BatchItem.class);
+    when(item.getChangeType()).thenReturn(ChangeType.UPSERT);
+    when(item.getUrn()).thenReturn(D1);
+    when(item.getAspectName()).thenReturn("forms");
+    final AspectValidationException exception =
+        switch (subType) {
+          case PRECONDITION -> AspectValidationException.forPrecondition(item, "version mismatch");
+          case AUTHORIZATION -> AspectValidationException.forAuth(item, "not authorized");
+          default -> AspectValidationException.forItem(item, "rejected by a validator");
+        };
+    final ValidationExceptionCollection collection = ValidationExceptionCollection.newCollection();
+    collection.addException(exception);
+    return new ValidationException(collection);
+  }
+
+  private static MetadataChangeProposal formsOf(final Urn asset) {
+    return AspectUtils.buildMetadataChangeProposal(
+        asset,
+        "forms",
+        new Forms()
+            .setIncompleteForms(
+                new FormAssociationArray(List.of(new FormAssociation().setUrn(FORM))))
+            .setCompletedForms(new FormAssociationArray()));
+  }
+}
