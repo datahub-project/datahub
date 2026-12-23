@@ -664,6 +664,7 @@ class VertexAISource(StatefulIngestionSourceBase):
         finally:
             self._report_quota_waits()
             self._report_temporary_error_retries()
+            self.pipeline_extractor.report_model_outputs_without_version()
 
     def _report_quota_waits(self) -> None:
         waited = sorted(self._quota_budget)

@@ -42,6 +42,8 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     KUBEFLOW_TIMESTAMP_SUFFIX_PATTERN,
     LINEAGE_FLUSH_PENDING_LINKS,
     LINEAGE_MAX_LINKS_PER_PATCH,
+    MODEL_OUTPUT_NO_VERSION,
+    MODEL_OUTPUT_NO_VERSION_TITLE,
     ORDER_BY_UPDATE_TIME_DESC,
     PIPELINE_BILLING_LABEL,
     TASK_RUN_FAILED_JOB_RECORDS,
@@ -145,6 +147,13 @@ def _metadata_resource_name(artifact: Artifact) -> str:
     return name if isinstance(name, str) else ""
 
 
+@dataclass(frozen=True, order=True)
+class _NewestModelOutput:
+    end_millis: int
+    names_no_version: bool
+    run_name: str
+
+
 @dataclass
 class _TaskLinks:
     input_datasets: Dict[str, None] = field(default_factory=dict)
@@ -216,6 +225,10 @@ class VertexAIPipelineExtractor:
         self._caller = caller
         self._emitted_pipeline_urns: Set[str] = set()
         self._emitted_task_urns: Set[str] = set()
+        # Per project, region and pipeline task, for the "Model output names no
+        # version" entry: a fixed task is not reported for its older runs, and a
+        # fix in one project does not hide another's.
+        self._newest_model_outputs: Dict[str, _NewestModelOutput] = {}
         # Billing id of a run whose task details were read -> task id -> task run
         # URN. The training extractor's job records are joined to it once both
         # have been read.
@@ -393,6 +406,45 @@ class VertexAIPipelineExtractor:
             raise
         yield from self._gen_task_lineage(pending)
 
+    def report_model_outputs_without_version(self) -> None:
+        for task, newest in self._newest_model_outputs.items():
+            if newest.names_no_version:
+                self.report.report_pipeline_tasks_model_output_without_version()
+                self.report.info(
+                    title=MODEL_OUTPUT_NO_VERSION_TITLE,
+                    message=MODEL_OUTPUT_NO_VERSION,
+                    context=f"{task}, newest pipeline run with a model output={newest.run_name}",
+                    log=False,
+                )
+
+    def _note_model_outputs(self, pipeline: PipelineMetadata) -> None:
+        if not self.config.include_models:
+            return
+        # A loop runs a step several times in one pipeline run: judge them together.
+        ends: Dict[str, int] = {}
+        outputs: Dict[str, List[ModelRef]] = {}
+        for task_run in pipeline.task_runs:
+            end_millis = _first_set_millis(task_run.run.detail.end_time)
+            models = [
+                held.ref.model
+                for held in task_run.artifacts.refs
+                if held.role == RefRole.OUTPUT and held.ref.model is not None
+            ]
+            if end_millis is not None and models:
+                path = task_run.run.step.path
+                ends[path] = max(end_millis, ends.get(path, end_millis))
+                outputs.setdefault(path, []).extend(models)
+        for path, models in outputs.items():
+            task = f"{self._get_scope().context()}, task={pipeline.urn.flow_id}/{path}"
+            found = _NewestModelOutput(
+                end_millis=ends[path],
+                names_no_version=any(model.version_id is None for model in models),
+                run_name=pipeline.name,
+            )
+            newest = self._newest_model_outputs.get(task)
+            if newest is None or found > newest:
+                self._newest_model_outputs[task] = found
+
     def _get_pipeline_workunits(
         self,
         pipeline_job: PipelineJob,
@@ -468,6 +520,7 @@ class VertexAIPipelineExtractor:
             if billing_id and self.config.links_pipeline_backed_jobs and not lookup_lost
             else None
         )
+        self._note_model_outputs(pipeline_meta)
         for task_run in pipeline_meta.task_runs:
             yield from self._gen_pipeline_task_run_instance(
                 task_run,

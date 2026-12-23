@@ -3563,6 +3563,8 @@ _COUNTER_NAMES = (
     "model_refs_typed_output_unresolved",
     "model_producer_run_not_read",
     "model_producer_ambiguous",
+    "model_producer_stored_step_dropped",
+    "pipeline_tasks_model_output_without_version",
     "vertex_dataset_refs_linked",
     "vertex_dataset_refs_not_written_this_run",
     "artifact_refs_not_a_model",

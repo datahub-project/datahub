@@ -5,8 +5,10 @@ from dataclasses import dataclass, replace
 from numbers import Real
 from operator import attrgetter
 from typing import (
+    AbstractSet,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -127,16 +129,26 @@ class _PlannedModel:
     versions: Optional[List[VersionInfo]]
 
 
+@dataclass(frozen=True)
+class _SourceRun:
+    urn: Optional[str]
+    # Stored steps this run found tied with another step, so the version no longer
+    # names them.
+    dropped: FrozenSet[str] = frozenset()
+
+
 def _merged_job_links(
     stored: Optional[P],
     training_jobs: Sequence[str],
     downstream_jobs: Sequence[str] = (),
     source_run: Optional[str] = None,
+    dropped: AbstractSet[str] = frozenset(),
 ) -> Tuple[Optional[List[str]], Optional[List[str]]]:
     """The stored job links with this run's added, each None when empty. A stored
     pipeline task run is dropped: it stays only while a run still links it. Given a
     version's source run (this run's pick, or the AutoML job that names it),
-    stored pipeline producers leave trainingJobs; without one, they stay."""
+    stored pipeline producers leave trainingJobs; without one, they stay, except
+    the `dropped` ones."""
     stored_downstream = (stored.downstreamJobs or []) if stored else []
     training = merge_links(stored.trainingJobs if stored else None, training_jobs)
     if source_run:
@@ -145,6 +157,7 @@ def _merged_job_links(
             for urn in training
             if urn == source_run or _pipeline_run_kind(urn) is None
         ]
+    training = [urn for urn in training if urn not in dropped]
     return (
         training or None,
         merge_links(
@@ -852,15 +865,16 @@ class VertexAIModelExtractor:
         model_version: VersionInfo,
         model_urn: str,
         model_group_urn: str,
-        training_job_urn: Optional[str],
+        source_run: _SourceRun,
         downstream_job_urns: Optional[List[str]],
         endpoint_urns: List[str],
     ) -> MetadataWorkUnit:
         training_jobs, downstream_jobs = _merged_job_links(
             self._stored_properties(model_urn, MLModelPropertiesClass),
-            [training_job_urn] if training_job_urn else [],
+            [source_run.urn] if source_run.urn else [],
             downstream_job_urns or [],
-            source_run=training_job_urn,
+            source_run=source_run.urn,
+            dropped=source_run.dropped,
         )
         return MetadataChangeProposalWrapper(
             entityUrn=model_urn,
@@ -981,7 +995,7 @@ class VertexAIModelExtractor:
                 model_group_urn, kept_job_urn
             )
 
-        training_job_urn = self._link_producer(
+        source_run = self._link_producer(
             model, model_version, model_urn, training_job_urn
         )
 
@@ -990,7 +1004,7 @@ class VertexAIModelExtractor:
             model_version,
             model_urn,
             model_group_urn,
-            training_job_urn,
+            source_run,
             downstream_job_urns,
             endpoint_urns,
         )
@@ -1026,7 +1040,7 @@ class VertexAIModelExtractor:
         model_version: VersionInfo,
         model_urn: str,
         training_job_urn: Optional[str],
-    ) -> Optional[str]:
+    ) -> _SourceRun:
         """Records the written version and the pipeline step or run that made it.
 
         The model group is left alone: a daily pipeline would add an entry a day to it.
@@ -1044,7 +1058,7 @@ class VertexAIModelExtractor:
         )
         tracker.record_written_version(version)
         if not self.config.include_pipelines:
-            return training_job_urn
+            return _SourceRun(training_job_urn)
         pick = tracker.pick_producer(version)
         if pick.producer_urn is not None:
             pipeline_run = tracker.scope.pipeline_runs.get(version.billing_id or "")
@@ -1060,15 +1074,24 @@ class VertexAIModelExtractor:
             tracker.skip_pending_lineage([model_urn])
             # Never tracked as a training job: that map is shared by every region,
             # and a later write of this version would read it back as its own.
-            return training_job_urn or pick.producer_urn
+            return _SourceRun(training_job_urn or pick.producer_urn)
         elif training_job_urn is None:
             if pick.reason == "run_not_read":
                 self.report.report_model_producer_run_not_read()
             elif pick.reason == "ambiguous":
                 self.report.report_model_producer_ambiguous()
+                # Either tied step could have made the version, so a stored one is
+                # no longer named as its source run.
+                stored = self._stored_properties(model_urn, MLModelPropertiesClass)
+                dropped = pick.tied.intersection(
+                    (stored.trainingJobs or []) if stored else []
+                )
+                if dropped:
+                    self.report.report_model_producer_stored_step_dropped()
+                    return _SourceRun(None, dropped)
             else:
                 self.report.report_model_versions_without_producer()
-        return training_job_urn
+        return _SourceRun(training_job_urn)
 
     def _get_version_set_urn(self, model: Model) -> VersionSetUrn:
         # Include project_id via format_model_name so models with the same numeric ID
