@@ -434,7 +434,7 @@ soft-deletes the old `@{...}` SQLMesh datasets. The warehouse-platform entries c
 stay; delete them if you want them gone. Anything added by hand to the old datasets (docs, owners, tags)
 has to be added to the new ones.
 
-### SQLMesh: environment names with special characters link to the right tables
+### SQLMesh: environment names with special characters link to the right tables ([#22454](https://github.com/datahub-project/datahub/pull/22454))
 
 **Affected:** SQLMesh ingestion of an environment whose name has characters other than letters, digits
 and `_`, such as `dev-1` or `feature/x`.
