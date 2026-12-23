@@ -40,7 +40,6 @@ import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSuppor
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -179,11 +178,11 @@ public final class VersionSnapshotResolvers {
       final boolean deleteHead = Boolean.TRUE.equals(input.getDeleteHead());
       return GraphQLConcurrencyUtils.supplyAsync(
           () -> {
-            final Set<Urn> toAuthorize =
-                VersionSnapshotApiSupport.urnsToAuthorizeForSetDelete(
+            final VersionSnapshotApiSupport.SetDeleteTargets targets =
+                VersionSnapshotApiSupport.targetsToAuthorizeForSetDelete(
                     context.getOperationContext(), versionSetUrn);
             if (!AuthUtil.isAuthorizedEntityUrns(
-                context.getOperationContext(), DELETE, toAuthorize)) {
+                context.getOperationContext(), DELETE, targets.urns())) {
               throw new AuthorizationException(
                   "Unauthorized to delete "
                       + versionSetUrn
@@ -191,7 +190,7 @@ public final class VersionSnapshotResolvers {
             }
             final VersionSetDeleteResult result =
                 entityVersioningService.deleteVersionSet(
-                    context.getOperationContext(), versionSetUrn, deleteHead);
+                    context.getOperationContext(), versionSetUrn, deleteHead, targets.head());
             final DeleteVersionSetResult out = new DeleteVersionSetResult();
             out.setVersionSet(result.versionSetUrn().toString());
             out.setHead(result.headUrn().toString());

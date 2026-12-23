@@ -2117,7 +2117,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                 .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
                 .andExpect(status().isForbidden());
           }
-          verify(service, never()).deleteVersionSet(any(), any(), anyBoolean());
+          verify(service, never()).deleteVersionSet(any(), any(), anyBoolean(), any());
         });
   }
 
@@ -2125,7 +2125,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   public void testDeleteVersionSetReturnsWhatWasDeleted() throws Exception {
     final EntityVersioningService service = mock(EntityVersioningService.class);
     storeSnapshotSetHead();
-    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false)))
+    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false), eq(SNAPSHOT_LIVE_URN)))
         .thenReturn(
             new VersionSetDeleteResult(
                 SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN, List.of(SNAPSHOT_URN), 3, false));
@@ -2152,10 +2152,10 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   @Test
   public void testDeleteVersionSetErrors() throws Exception {
     final EntityVersioningService service = mock(EntityVersioningService.class);
-    when(service.deleteVersionSet(any(), any(), eq(true)))
+    when(service.deleteVersionSet(any(), any(), eq(true), any()))
         .thenThrow(
             new VersionSnapshotException(VersionSnapshotException.Code.NOT_FOUND, "no such set"));
-    when(service.deleteVersionSet(any(), any(), eq(false)))
+    when(service.deleteVersionSet(any(), any(), eq(false), any()))
         .thenThrow(
             new VersionSnapshotException(
                 VersionSnapshotException.Code.NOT_SNAPSHOT_SET, "delete it directly"));

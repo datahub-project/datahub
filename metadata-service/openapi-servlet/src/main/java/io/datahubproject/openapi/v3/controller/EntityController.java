@@ -628,7 +628,9 @@ public class EntityController
       description =
           "Also deletes the snapshots' column copies and the assertion snapshots taken of them."
               + " The live entity (HEAD) stays, unversioned, unless deleteHead is true, which"
-              + " hard-deletes it as the entity delete does. Needs delete rights on the version set"
+              + " hard-deletes it with its columns and dependents, as the entity delete does."
+              + " A snapshot with a caller-supplied label is found through the search index or the"
+              + " graph, so one created moments before may be missed and left behind. Needs delete rights on the version set"
               + " and, while HEAD exists, on HEAD. Works even when version snapshots are disabled."
               + " The work is synchronous and grows"
               + " with the number of snapshots and columns; if the call fails or times out"
@@ -641,7 +643,9 @@ public class EntityController
   @ApiResponse(responseCode = "404", description = "The version set does not exist")
   @ApiResponse(
       responseCode = "409",
-      description = "Snapshots kept being added to the set while it was deleted; call again")
+      description =
+          "The set or its HEAD changed after the authorization check, or snapshots kept being"
+              + " added; call again")
   public ResponseEntity<DeleteVersionSetResponse> deleteVersionSet(
       HttpServletRequest request,
       @PathVariable("versionSetUrn") String versionSetUrnString,
@@ -663,16 +667,17 @@ public class EntityController
             authorizationChain,
             authentication,
             true);
-    Set<Urn> toAuthorize =
-        VersionSnapshotApiSupport.urnsToAuthorizeForSetDelete(opContext, versionSetUrn);
-    if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, DELETE, toAuthorize)) {
+    VersionSnapshotApiSupport.SetDeleteTargets targets =
+        VersionSnapshotApiSupport.targetsToAuthorizeForSetDelete(opContext, versionSetUrn);
+    if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, DELETE, targets.urns())) {
       throw new UnauthorizedException(
           String.format(
               "%s is unauthorized to %s version set %s and its HEAD",
               authentication.getActor().toUrnStr(), DELETE, versionSetUrnString));
     }
     VersionSetDeleteResult result =
-        entityVersioningService.deleteVersionSet(opContext, versionSetUrn, deleteHead);
+        entityVersioningService.deleteVersionSet(
+            opContext, versionSetUrn, deleteHead, targets.head());
     return ResponseEntity.ok(
         new DeleteVersionSetResponse(
             result.versionSetUrn().toString(),

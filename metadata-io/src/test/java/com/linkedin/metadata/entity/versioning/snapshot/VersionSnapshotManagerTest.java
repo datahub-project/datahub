@@ -1342,8 +1342,8 @@ public class VersionSnapshotManagerTest {
     assertNothingWritten();
 
     // A set with a HEAD can't be deleted any other way.
-    disabled.deleteVersionSet(userContext, SET, false);
-    verify(cascadeDeleter).delete(userContext, SET, false);
+    disabled.deleteVersionSet(userContext, SET, false, HEAD);
+    verify(cascadeDeleter).delete(userContext, SET, false, HEAD);
   }
 
   @Test

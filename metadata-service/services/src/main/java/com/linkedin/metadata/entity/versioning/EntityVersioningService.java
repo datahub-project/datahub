@@ -114,12 +114,18 @@ public interface EntityVersioningService {
    * Safe to call again after a failure part-way. Works whatever the version snapshot flags say: a
    * set with a HEAD can't be deleted any other way.
    *
+   * @param authorizedHead the HEAD the caller was authorized to delete, or null when the set had
+   *     none that still existed. No other HEAD is changed or deleted.
    * @throws VersionSnapshotException NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when
-   *     it has no HEAD, HEAD_MODIFIED (retryable) when snapshots keep being added to it
+   *     it has no HEAD, HEAD_MODIFIED (retryable) when its HEAD is not {@code authorizedHead} or
+   *     snapshots keep being added to it
    */
   @Nonnull
   VersionSetDeleteResult deleteVersionSet(
-      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn, boolean deleteHead);
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn versionSetUrn,
+      boolean deleteHead,
+      @Nullable Urn authorizedHead);
 
   /**
    * The time a snapshot was taken, for "as of" reads of HEAD's timeseries (profiles): read at or

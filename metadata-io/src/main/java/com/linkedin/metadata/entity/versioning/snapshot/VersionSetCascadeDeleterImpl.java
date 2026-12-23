@@ -44,6 +44,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -122,6 +123,9 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     private final Urn head;
     private final boolean deleteHead;
 
+    /** False when HEAD no longer existed when the call was authorized. */
+    private final boolean mayTouchHead;
+
     /** Reads the stored state, as the system. */
     private final OperationContext primary;
 
@@ -131,7 +135,7 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     /** The caller, allowed to write to snapshots and to delete the set. */
     private final OperationContext exemptCaller;
 
-    private final List<Urn> deletedSnapshots = new ArrayList<>();
+    private final Set<Urn> deletedSnapshots = new LinkedHashSet<>();
     private int deletedColumnCopies;
     private boolean headDeleted;
   }
@@ -141,20 +145,25 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   public VersionSetDeleteResult delete(
       @Nonnull OperationContext opContext,
       @Nonnull final Urn versionSetUrn,
-      final boolean deleteHead) {
+      final boolean deleteHead,
+      @Nullable final Urn authorizedHead) {
     final OperationContext primary = support.primary();
+    final Urn head = requireHead(primary, versionSetUrn);
+    final boolean isUnauthorizedHead = authorizedHead != null && !authorizedHead.equals(head);
+    if (isUnauthorizedHead) {
+      throw changedMeanwhile(versionSetUrn);
+    }
     final Run run =
         new Run(
             versionSetUrn,
-            requireHead(primary, versionSetUrn),
+            head,
             deleteHead,
+            authorizedHead != null,
             primary,
             opContext,
             VersionSnapshotWriters.markExempt(
                 opContext, VersionSnapshotWriters.DELETE_VERSION_SET_WRITER));
-    if (deleteHead) {
-      refuseIfHeadCannotBeDeleted(run);
-    }
+    refuseIfHeadCannotBeReleased(run);
 
     boolean setIsGone = false;
     for (int pass = 0; pass < MAX_PASSES && !setIsGone; pass++) {
@@ -171,7 +180,11 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
         run.head,
         run.headDeleted ? "deleted" : "not deleted");
     return new VersionSetDeleteResult(
-        versionSetUrn, run.head, run.deletedSnapshots, run.deletedColumnCopies, run.headDeleted);
+        versionSetUrn,
+        run.head,
+        List.copyOf(run.deletedSnapshots),
+        run.deletedColumnCopies,
+        run.headDeleted);
   }
 
   @Nonnull
@@ -191,18 +204,28 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     return set.getHead();
   }
 
-  /** Makes the checks of HEAD's own delete before the first snapshot is gone. */
-  private void refuseIfHeadCannotBeDeleted(@Nonnull final Run run) {
-    if (entityService.exists(run.primary, run.head, true)) {
+  /** Makes the checks on HEAD, those of its own delete included, before any snapshot is gone. */
+  private void refuseIfHeadCannotBeReleased(@Nonnull final Run run) {
+    if (authorizedHeadExists(run) && run.deleteHead) {
       hardDeleteService.validateDelete(run.caller, run.head);
       hardDeleteService.refuseIfDependentsOverLimit(run.caller, run.head);
     }
   }
 
+  /** Whether HEAD exists; refuses one that came back after the caller was checked without it. */
+  private boolean authorizedHeadExists(@Nonnull final Run run) {
+    final boolean exists = entityService.exists(run.primary, run.head, true);
+    if (exists && !run.mayTouchHead) {
+      throw changedMeanwhile(run.versionSet);
+    }
+    return exists;
+  }
+
   /**
    * Deletes the snapshots that can be found now; when there are none, releases HEAD and deletes the
-   * set, unless the set was written to since this pass started. Every snapshot create writes to the
-   * set in its own transaction, so a set that did not change gained no snapshot.
+   * set, unless the set was written to since this pass started. A snapshot create writes to the set
+   * in its own transaction, so a set that did not change gained no snapshot, with one exception:
+   * see {@link #deleteRecreatedLatest}.
    *
    * @return true when the set is gone; false to look again
    */
@@ -213,24 +236,50 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     if (setVersions.isEmpty()) {
       return true;
     }
-    final Set<Urn> members = storedMembers(run);
+    final VersionSetProperties set = storedSet(run);
+    final Set<Urn> members =
+        membersAmong(run.primary, run.versionSet, findMembers(run.primary, run.versionSet, set));
     final Set<Urn> snapshots = VersionSnapshotMarkers.storedSnapshotsAmong(run.primary, members);
     if (!snapshots.isEmpty()) {
       deleteSnapshots(run, snapshots);
       return false;
     }
     releaseHead(run, members.contains(run.head));
-    return deleteSet(run, setVersions.get());
+    final boolean setIsGone = deleteSet(run, setVersions.get());
+    if (setIsGone) {
+      deleteRecreatedLatest(run, set);
+    }
+    return setIsGone;
   }
 
+  /**
+   * Cleans up after a create that took the label of the deleted snapshot {@code latest} still names
+   * while the set was being deleted. It is the one create that leaves the set as it is, so the
+   * set's delete did not notice it. It may have labelled HEAD again too. When the set exists again,
+   * the create came after the delete and started a new set, which is left alone.
+   */
+  private void deleteRecreatedLatest(
+      @Nonnull final Run run, @Nonnull final VersionSetProperties deletedSet) {
+    final Set<Urn> candidates = new LinkedHashSet<>(List.of(run.head, deletedSet.getLatest()));
+    final Set<Urn> members = membersAmong(run.primary, run.versionSet, candidates);
+    if (members.isEmpty() || entityService.exists(run.primary, run.versionSet, true)) {
+      return;
+    }
+    deleteSnapshots(run, VersionSnapshotMarkers.storedSnapshotsAmong(run.primary, members));
+    if (run.mayTouchHead && members.contains(run.head)) {
+      unversionHead(run);
+    }
+  }
+
+  /** The set's stored properties; refuses a set that has another HEAD by now. */
   @Nonnull
-  private Set<Urn> storedMembers(@Nonnull final Run run) {
+  private VersionSetProperties storedSet(@Nonnull final Run run) {
     final VersionSetProperties set = support.versionSetProperties(run.primary, run.versionSet);
     final boolean isAuthorizedSet = set != null && run.head.equals(set.getHead());
     if (!isAuthorizedSet) {
       throw changedMeanwhile(run.versionSet);
     }
-    return membersAmong(run.primary, run.versionSet, findMembers(run.primary, run.versionSet, set));
+    return set;
   }
 
   private void deleteSnapshots(@Nonnull final Run run, @Nonnull final Set<Urn> snapshots) {
@@ -246,14 +295,19 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
    * entity is. It may be unversioned or gone already, from a run that stopped earlier.
    */
   private void releaseHead(@Nonnull final Run run, final boolean isVersioned) {
-    if (isVersioned) {
-      entityService.deleteAspect(
-          run.exemptCaller, run.head.toString(), VERSION_PROPERTIES_ASPECT_NAME, Map.of(), true);
+    final boolean headExists = authorizedHeadExists(run);
+    if (headExists && isVersioned) {
+      unversionHead(run);
     }
-    if (run.deleteHead && entityService.exists(run.primary, run.head, true)) {
+    if (headExists && run.deleteHead) {
       hardDeleteService.deleteEntity(run.caller, run.head);
       run.headDeleted = true;
     }
+  }
+
+  private void unversionHead(@Nonnull final Run run) {
+    entityService.deleteAspect(
+        run.exemptCaller, run.head.toString(), VERSION_PROPERTIES_ASPECT_NAME, Map.of(), true);
   }
 
   /** Deletes the set as it was at {@code versions}; false when it was written to since. */
@@ -270,13 +324,14 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   private static VersionSnapshotException changedMeanwhile(@Nonnull final Urn versionSetUrn) {
     return new VersionSnapshotException(
         VersionSnapshotException.Code.HEAD_MODIFIED,
-        versionSetUrn + " kept changing while it was being deleted; call again to finish.");
+        versionSetUrn + " or its HEAD changed while it was being deleted; call again to finish.");
   }
 
   /**
    * Hard-deletes a snapshot's column copies, then the snapshot, whose schema is what names them;
-   * returns how many copies it had. Not through {@link HardDeleteService}, whose per-request limit
-   * could leave the copies of a wide dataset behind.
+   * returns how many copies it had. Not through {@link HardDeleteService}: it would also delete the
+   * live assertions on the snapshot, keep the copies when {@code
+   * hardDelete.delete-dependents-enabled} is off, and could only queue the delete.
    */
   private int deleteSnapshot(
       @Nonnull OperationContext primary,

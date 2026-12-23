@@ -26,7 +26,8 @@ public class VersionSnapshotException extends RuntimeException {
     STALE_LATEST(409),
     /**
      * HEAD (or a column) was modified after the caller's ifUnmodifiedSince, HEAD's version set
-     * changed after the create was authorized, or the set kept changing while it was being deleted.
+     * changed after the create was authorized, the set kept changing while it was being deleted, or
+     * its HEAD is not the one its delete was authorized on.
      */
     HEAD_MODIFIED(409),
     /**

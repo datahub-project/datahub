@@ -95,6 +95,20 @@ public final class VersionSnapshotApiSupport {
   }
 
   /**
+   * What the delete of a version set is authorized on.
+   *
+   * @param versionSet the set
+   * @param head its HEAD, or null when it has none that exists; pass it on to {@link
+   *     EntityVersioningService#deleteVersionSet}, which touches no other HEAD
+   */
+  public record SetDeleteTargets(@Nonnull Urn versionSet, @Nullable Urn head) {
+    @Nonnull
+    public Set<Urn> urns() {
+      return head == null ? Set.of(versionSet) : Set.of(versionSet, head);
+    }
+  }
+
+  /**
    * What a caller must be allowed to DELETE to delete a version set: the set and its recorded HEAD,
    * whether or not HEAD is deleted with it, since the delete also takes away HEAD's history. A HEAD
    * that was hard-deleted has nothing left to authorize on, so then it is the set alone. A failed
@@ -103,7 +117,7 @@ public final class VersionSnapshotApiSupport {
    * @throws IllegalArgumentException when the URN isn't a version set
    */
   @Nonnull
-  public static Set<Urn> urnsToAuthorizeForSetDelete(
+  public static SetDeleteTargets targetsToAuthorizeForSetDelete(
       @Nonnull OperationContext opContext, @Nonnull final Urn versionSetUrn) {
     if (!VERSION_SET_ENTITY_NAME.equals(versionSetUrn.getEntityType())) {
       throw new IllegalArgumentException(versionSetUrn + " is not a version set");
@@ -115,7 +129,7 @@ public final class VersionSnapshotApiSupport {
         retriever.getLatestAspectObject(primary, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
     final Urn headUrn = aspect == null ? null : new VersionSetProperties(aspect.data()).getHead();
     final boolean headIsGone = headUrn != null && isGone(primary, retriever, headUrn);
-    return headUrn == null || headIsGone ? Set.of(versionSetUrn) : Set.of(versionSetUrn, headUrn);
+    return new SetDeleteTargets(versionSetUrn, headIsGone ? null : headUrn);
   }
 
   /** True only when the lookup answered that {@code urn} has no rows; soft-deleted still counts. */
