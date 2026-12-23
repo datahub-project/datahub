@@ -1,12 +1,3 @@
-"""Fabric notebook listing and fabricGitSource definition parsing.
-
-Notebooks are ingested as datasets with subtype Notebook, matching the
-Databricks Unity Catalog notebook emission. The path used by
-``notebook_pattern`` is the workspace folder path plus the display name
-(``/<folder>/.../<name>``), because the list API returns a folder id
-rather than a path string.
-"""
-
 import base64
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
@@ -19,6 +10,12 @@ _LANGUAGE_BY_SUFFIX = {
     ".scala": "scala",
     ".r": "r",
 }
+
+# Bounds the datasetProperties aspect: an oversized aspect is rejected by the
+# sink or GMS, which would drop every property of the notebook, not only its
+# source.
+NOTEBOOK_CONTENT_MAX_CHARS = 100_000
+NOTEBOOK_CONTENT_TRUNCATION_MARKER = "\n# ... truncated by DataHub ingestion"
 
 
 @dataclass
@@ -95,3 +92,13 @@ def decode_notebook_definition(
         source = base64.b64decode(encoded).decode("utf-8", errors="replace")
         return source, language_from_part_path(path)
     return None, None
+
+
+def truncate_notebook_content(content: str) -> Tuple[str, bool]:
+    """Cap notebook source at NOTEBOOK_CONTENT_MAX_CHARS; True when cut."""
+    if len(content) <= NOTEBOOK_CONTENT_MAX_CHARS:
+        return content, False
+    return (
+        content[:NOTEBOOK_CONTENT_MAX_CHARS] + NOTEBOOK_CONTENT_TRUNCATION_MARKER,
+        True,
+    )

@@ -142,13 +142,18 @@ public abstract class AbstractKafkaListener<E, H extends EventHook<E>, R>
 
     // Check if should skip processing
     if (shouldSkipProcessing(event)) {
-      log.info("Skipping event: {}", event);
+      logSkipped(event);
       return;
     }
 
     List<String> loggingAttributes = getFineGrainedLoggingAttributes(event);
 
     processWithHooks(event, loggingAttributes, topic, eventContext);
+  }
+
+  /** Whether one hook must not see this event. Defaults to false. */
+  protected boolean shouldSkipHook(H hook, E event) {
+    return false;
   }
 
   /**
@@ -178,6 +183,9 @@ public abstract class AbstractKafkaListener<E, H extends EventHook<E>, R>
           // Process with each hook
           for (H hook : this.hooks) {
             final String hookName = hook.getClass().getSimpleName();
+            if (shouldSkipHook(hook, event)) {
+              continue;
+            }
 
             systemOperationContext.withSpan(
                 hookName,
@@ -245,6 +253,11 @@ public abstract class AbstractKafkaListener<E, H extends EventHook<E>, R>
    * @return true if event should be skipped, false otherwise
    */
   protected abstract boolean shouldSkipProcessing(E event);
+
+  /** Logs an event {@link #shouldSkipProcessing} skipped. */
+  protected void logSkipped(E event) {
+    log.info("Skipping event: {}", event);
+  }
 
   /**
    * Gets attributes for fine-grained logging.

@@ -2,9 +2,12 @@ package datahub.client.v2.entity;
 
 import static org.junit.Assert.*;
 
+import com.linkedin.common.Edge;
+import com.linkedin.common.EdgeArray;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.TimeStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.ml.metadata.MLModelGroupProperties;
 import com.linkedin.mxe.MetadataChangeProposal;
 import datahub.event.MetadataChangeProposalWrapper;
 import java.util.Arrays;
@@ -636,5 +639,43 @@ public class MLModelGroupTest {
     } catch (UnsupportedOperationException expected) {
       // expected
     }
+  }
+
+  @Test
+  public void testJobsLinkedInTheUiAreReadReplacedAndRemoved() throws Exception {
+    MLModelGroup modelGroup =
+        MLModelGroup.builder().platform("mlflow").groupId("model-group").build();
+    String ingestedJob = "urn:li:dataProcessInstance:job1";
+    String uiJob = "urn:li:dataProcessInstance:ui_run";
+    String otherUiJob = "urn:li:dataProcessInstance:other_ui_run";
+    modelGroup.setDownstreamJobs(List.of(ingestedJob));
+    modelGroup
+        .getAspectLazy(MLModelGroupProperties.class)
+        .setDownstreamJobEdges(
+            new EdgeArray(
+                new Edge().setDestinationUrn(Urn.createFromString(uiJob)),
+                new Edge().setDestinationUrn(Urn.createFromString(otherUiJob))));
+
+    assertEquals(List.of(ingestedJob, uiJob, otherUiJob), modelGroup.getDownstreamJobs());
+
+    modelGroup.removeDownstreamJob(otherUiJob);
+    assertEquals(List.of(ingestedJob, uiJob), modelGroup.getDownstreamJobs());
+
+    modelGroup.setDownstreamJobs(List.of(ingestedJob, uiJob));
+    assertEquals(List.of(ingestedJob, uiJob), modelGroup.getDownstreamJobs());
+    MLModelGroupProperties props = modelGroup.getAspectLazy(MLModelGroupProperties.class);
+    assertEquals(List.of(Urn.createFromString(ingestedJob)), props.getDownstreamJobs());
+    assertEquals(1, props.getDownstreamJobEdges().size());
+
+    modelGroup.setDownstreamJobs(List.of(ingestedJob));
+    assertEquals(List.of(ingestedJob), modelGroup.getDownstreamJobs());
+  }
+
+  @Test
+  public void testCustomEnvironment() {
+    MLModelGroup group =
+        MLModelGroup.builder().platform("mlflow").groupId("g").env("MY_ENV").build();
+
+    assertTrue(group.getUrn().toString().endsWith(",MY_ENV)"));
   }
 }

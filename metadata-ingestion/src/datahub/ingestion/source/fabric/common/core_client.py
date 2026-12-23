@@ -28,7 +28,7 @@ class FabricCoreClient(BaseFabricClient):
         auth_helper: FabricAuthHelper,
         timeout: int = 30,
         report: Optional[FabricClientReport] = None,
-        include_owners: bool = True,
+        include_owners: bool = False,
         include_sensitivity_labels: bool = False,
     ):
         super().__init__(

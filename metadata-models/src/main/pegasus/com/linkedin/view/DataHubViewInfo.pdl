@@ -9,7 +9,7 @@ import com.linkedin.common.AuditStamp
  */
 @Aspect = {
   "name": "dataHubViewInfo",
-  "schemaVersion": 3
+  "schemaVersion": 4
 }
 record DataHubViewInfo {
   /**

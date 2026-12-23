@@ -1,20 +1,18 @@
 package com.linkedin.datahub.upgrade.system.criterion;
 
 import static com.linkedin.datahub.upgrade.system.AbstractMCLStep.LAST_URN_KEY;
-import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.DATAHUB_VIEW_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DYNAMIC_FORM_ASSIGNMENT_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.ReadItem;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -28,6 +26,7 @@ import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
@@ -35,6 +34,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -200,22 +200,8 @@ public class CriterionFilterAspectsBlockingStep implements UpgradeStep {
                               .map(
                                   CriterionFilterAspectsBlockingStep
                                       ::prepareSystemAspectForBlockingIngest)
-                              .map(
-                                  prepared ->
-                                      ChangeItemImpl.builder()
-                                          .changeType(ChangeType.UPSERT)
-                                          .urn(prepared.getUrn())
-                                          .entitySpec(prepared.getEntitySpec())
-                                          .aspectName(prepared.getAspectName())
-                                          .aspectSpec(prepared.getAspectSpec())
-                                          .recordTemplate(prepared.getRecordTemplate())
-                                          .auditStamp(prepared.getAuditStamp())
-                                          .systemMetadata(
-                                              withAppSource(prepared.getSystemMetadata()))
-                                          .headers(
-                                              versionHeaders(
-                                                  prepared.getSystemMetadata().getVersion()))
-                                          .build(opContext.getAspectRetriever()))
+                              .map(prepared -> toChangeItem(opContext, prepared))
+                              .filter(Objects::nonNull)
                               .collect(Collectors.toList());
 
                       AspectsBatch aspectsBatch =
@@ -291,20 +277,41 @@ public class CriterionFilterAspectsBlockingStep implements UpgradeStep {
     return headers;
   }
 
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    SystemMetadata result;
+  /**
+   * Builds the re-ingest item, or null when the stored value was written by a newer version (read
+   * after a rollback) and fails validation in this one. That row is left as it is instead of
+   * failing this blocking step. Any other invalid value fails the step as before.
+   */
+  @Nullable
+  @VisibleForTesting
+  ChangeItemImpl toChangeItem(
+      @Nonnull OperationContext opContext, @Nonnull final SystemAspect prepared) {
+    final SystemMetadata systemMetadata = prepared.getSystemMetadata();
     try {
-      result =
-          systemMetadata != null
-              ? new SystemMetadata(systemMetadata.copy().data())
-              : new SystemMetadata();
-    } catch (CloneNotSupportedException e) {
-      throw new RuntimeException(e);
+      return ChangeItemImpl.builder()
+          .changeType(ChangeType.UPSERT)
+          .urn(prepared.getUrn())
+          .entitySpec(prepared.getEntitySpec())
+          .aspectName(prepared.getAspectName())
+          .aspectSpec(prepared.getAspectSpec())
+          .recordTemplate(prepared.getRecordTemplate())
+          .auditStamp(prepared.getAuditStamp())
+          .systemMetadata(SystemUpdateMetadata.fromStored(systemMetadata))
+          .headers(versionHeaders(systemMetadata.getVersion()))
+          .build(opContext.getAspectRetriever());
+    } catch (ValidationException e) {
+      // Decided on the stored value when it was read, before references only a newer version
+      // understands were removed.
+      if (!prepared.isFromNewerVersion()) {
+        throw e;
+      }
+      log.warn(
+          "{}: skipping {}/{}, its stored value from a newer version fails validation here: {}",
+          id(),
+          prepared.getUrn(),
+          prepared.getAspectName(),
+          e.getMessage());
+      return null;
     }
-    StringMap properties = result.getProperties();
-    StringMap map = properties != null ? new StringMap(properties.data()) : new StringMap();
-    map.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-    result.setProperties(map);
-    return result;
   }
 }

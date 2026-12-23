@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import styled from 'styled-components';
 
-import { useEntityData } from '@app/entity/shared/EntityContext';
+import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { getAssertionsSummary } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylUtils';
 import { ContractStructuredPropertiesSummary } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/ContractStructuredPropertiesSummary';
 import { DataContractEmptyState } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/DataContractEmptyState';
@@ -11,6 +11,7 @@ import { FreshnessContractSummary } from '@app/entityV2/shared/tabs/Dataset/Vali
 import { SchemaContractSummary } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/SchemaContractSummary';
 import { DataContractBuilderModal } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/DataContractBuilderModal';
 import { createBuilderState } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/builder/utils';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 
 import { useGetDatasetContractQuery } from '@graphql/contract.generated';
 import { DataContract, DataContractState } from '@types';
@@ -32,6 +33,7 @@ const RightColumn = styled.div`
  */
 export const DataContractTab = () => {
     const { urn } = useEntityData();
+    const { canEdit: canEditContract, noPermissionMessage } = useCanEditDataContract();
 
     const { data, refetch } = useGetDatasetContractQuery({
         variables: {
@@ -79,6 +81,8 @@ export const DataContractTab = () => {
                         state={contractState}
                         summary={assertionsSummary}
                         showContractBuilder={() => setShowContractBuilder(true)}
+                        editDisabled={!canEditContract}
+                        editDisabledMessage={noPermissionMessage}
                     />
                     <Container>
                         {showLeftColumn && (
@@ -113,7 +117,10 @@ export const DataContractTab = () => {
                     </Container>
                 </>
             ) : (
-                <DataContractEmptyState showContractBuilder={() => setShowContractBuilder(true)} />
+                <DataContractEmptyState
+                    showContractBuilder={() => setShowContractBuilder(true)}
+                    disabledMessage={noPermissionMessage}
+                />
             )}
             {showContractBuilder && (
                 <DataContractBuilderModal

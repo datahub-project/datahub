@@ -1,11 +1,12 @@
-import { Empty } from 'antd';
+import { EmptyState } from '@components';
+import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { SortingState } from '@components/components/Table/types';
 
-import { useEntityData } from '@app/entity/shared/EntityContext';
+import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { TableLoadingSkeleton } from '@app/entityV2/shared/TableLoadingSkeleton';
 import { AcrylAssertionListFilters } from '@app/entityV2/shared/tabs/Dataset/Validations/AssertionList/AcrylAssertionListFilters';
 import { AcrylAssertionListTable } from '@app/entityV2/shared/tabs/Dataset/Validations/AssertionList/AcrylAssertionListTable';
@@ -40,6 +41,9 @@ import {
     SortOrder,
 } from '@src/types.generated';
 
+const ListEmptyState = styled(EmptyState)`
+    padding: 48px 0;
+`;
 const AssertionListContainer = styled.div`
     display: flex;
     height: 100%;
@@ -93,7 +97,7 @@ export const buildAssertionListFilters = (
             condition: FilterOperator.Equal,
         },
     ];
-    const { status, type, source, tags, column, owners } = selectedFilters.filterCriteria;
+    const { status, type, category, source, tags, column, owners } = selectedFilters.filterCriteria;
 
     if (status.length) {
         filters.push({
@@ -104,6 +108,9 @@ export const buildAssertionListFilters = (
     }
     if (type.length) {
         filters.push({ field: ASSERTION_TYPE_FILTER_NAME, values: type, condition: FilterOperator.Equal });
+    }
+    if (category.length) {
+        filters.push({ field: ASSERTION_CUSTOM_TYPE_FILTER_NAME, values: category, condition: FilterOperator.Equal });
     }
     if (tags.length) {
         filters.push({ field: TAGS_FILTER_NAME, values: tags, condition: FilterOperator.Equal });
@@ -265,11 +272,12 @@ export const AcrylAssertionList = () => {
             );
         }
         return (
-            <Empty
-                description={
+            <ListEmptyState
+                icon={CheckCircle}
+                title={
                     hasRefinements ? t('assertionList.noAssertionsMatchFilters') : t('assertionList.noAssertionsRun')
                 }
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                size="sm"
             />
         );
     };

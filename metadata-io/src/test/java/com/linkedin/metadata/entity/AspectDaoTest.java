@@ -35,6 +35,8 @@ import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.OpenTelemetrySdk;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.SpanExporter;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,7 +58,12 @@ public class AspectDaoTest {
           () -> ObjectMapperContext.DEFAULT,
           () -> {
             // Set up OpenTelemetry SDK for testing
-            SdkTracerProvider tracerProvider = SdkTracerProvider.builder().build();
+            // OTel SDK 1.67+ returns a no-op tracer (invalid span contexts) when no span
+            // processor is registered, so register one that exports nowhere.
+            SdkTracerProvider tracerProvider =
+                SdkTracerProvider.builder()
+                    .addSpanProcessor(SimpleSpanProcessor.create(SpanExporter.composite()))
+                    .build();
             OpenTelemetry openTelemetry =
                 OpenTelemetrySdk.builder().setTracerProvider(tracerProvider).build();
 
@@ -88,6 +95,14 @@ public class AspectDaoTest {
             new Status().setRemoved(false),
             metadata,
             AuditStampUtils.createDefaultAuditStamp());
+  }
+
+  /**
+   * A stored row always carries aspectCreated, and applyUpsert copies it onto the write before the
+   * DAO compares the two system metadata. Mirror that so a no-op compares like with like.
+   */
+  private static void copyStoredAspectCreated(SystemAspect stored, SystemAspect proposed) {
+    proposed.getSystemMetadata().setAspectCreated(stored.getSystemMetadata().getAspectCreated());
   }
 
   @Test
@@ -167,6 +182,7 @@ public class AspectDaoTest {
     SystemAspect newAspect = createSystemAspect("1");
     SystemAspect dbAspect = createSystemAspect("1");
     currentAspect.setDatabaseAspect(dbAspect);
+    copyStoredAspectCreated(currentAspect.getDatabaseAspect().orElseThrow(), newAspect);
 
     // Execute
     Pair<Optional<EntityAspect>, Optional<EntityAspect>> result =
@@ -256,6 +272,7 @@ public class AspectDaoTest {
     SystemAspect newAspect = createSystemAspect("1");
     SystemAspect dbAspect = createSystemAspect("1");
     currentAspect.setDatabaseAspect(dbAspect);
+    copyStoredAspectCreated(currentAspect.getDatabaseAspect().orElseThrow(), newAspect);
 
     // Execute
     Pair<Optional<EntityAspect>, Optional<EntityAspect>> result =
@@ -498,6 +515,11 @@ public class AspectDaoTest {
     @Override
     public int countUrnRows(OperationContext opContext, String urn) {
       return 0;
+    }
+
+    @Override
+    public List<EntityAspect> getLatestRowsOfUrn(OperationContext opContext, String urn) {
+      return List.of();
     }
 
     @Override

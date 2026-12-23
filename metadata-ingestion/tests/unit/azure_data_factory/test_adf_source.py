@@ -18,9 +18,11 @@ from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+from azure.mgmt.datafactory import models as adf
 from azure.mgmt.datafactory.models import Activity
 
 from datahub.api.entities.dataprocess.dataprocess_instance import InstanceRunResult
+from datahub.configuration.common import ConfigurationWarning
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -49,24 +51,17 @@ from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
     FineGrainedLineageDownstreamTypeClass,
     FineGrainedLineageUpstreamTypeClass,
-    OtherSchemaClass,
-    SchemaFieldClass,
-    SchemaFieldDataTypeClass,
-    SchemaMetadataClass,
-    StringTypeClass,
 )
 from datahub.metadata.urns import DataJobUrn
 from datahub.sdk.dataflow import DataFlow
-
-
-def make_source() -> AzureDataFactorySource:
-    with patch(
-        "datahub.ingestion.source.azure_data_factory.adf_source.AzureDataFactoryClient"
-    ):
-        return AzureDataFactorySource(
-            AzureDataFactoryConfig(subscription_id="test-sub"),
-            PipelineContext(run_id="test"),
-        )
+from tests.unit.azure_data_factory.conftest import (
+    build_adf_source,
+    dataset_resource,
+    ls_ref,
+    raw,
+    schema_metadata,
+)
+from tests.unit.conftest import log_titles
 
 
 class TestLinkedServicePlatformMapping:
@@ -187,7 +182,7 @@ class TestNestedActivityTraversal:
     """
 
     def _make_source(self) -> AzureDataFactorySource:
-        return make_source()
+        return build_adf_source()
 
     @pytest.mark.timeout(5)
     def test_find_activity_by_name_terminates_on_self_referencing_container(
@@ -277,46 +272,6 @@ class TestActivitySubtypeMapping:
             assert "Databricks" in subtype
 
 
-class TestTableNameExtractionLogic:
-    """Tests for the logic patterns used in table name extraction.
-
-    These tests verify the extraction logic that would be used in
-    _extract_table_name without needing a full source instance.
-    """
-
-    def test_extract_simple_table_name(self) -> None:
-        """Should extract tableName property directly."""
-        type_props = {"tableName": "dbo.customers"}
-        # Logic pattern from _extract_table_name
-        table_name = type_props.get("tableName")
-        assert table_name == "dbo.customers"
-
-    def test_combine_schema_and_table(self) -> None:
-        """Should combine separate schema and table fields."""
-        type_props = {"schema": "sales", "table": "orders"}
-        # Logic pattern from _extract_table_name
-        schema = type_props.get("schema", "")
-        table = type_props.get("table", "")
-        result = f"{schema}.{table}" if schema and table else table or schema
-        assert result == "sales.orders"
-
-    def test_schema_only_returns_schema(self) -> None:
-        """Should return schema when table is missing."""
-        type_props = {"schema": "dbo"}
-        schema = type_props.get("schema", "")
-        table = type_props.get("table", "")
-        result = f"{schema}.{table}" if schema and table else table or schema
-        assert result == "dbo"
-
-    def test_table_only_returns_table(self) -> None:
-        """Should return table when schema is missing."""
-        type_props = {"table": "orders"}
-        schema = type_props.get("schema", "")
-        table = type_props.get("table", "")
-        result = f"{schema}.{table}" if schema and table else table or schema
-        assert result == "orders"
-
-
 class TestExpressionParameterResolution:
     """Tests for resolving ADF dynamic-content dataset typeProperties
     (e.g. "@dataset().table_name") via activity/dataset parameters.
@@ -330,7 +285,7 @@ class TestExpressionParameterResolution:
 
     def _make_source(self) -> AzureDataFactorySource:
         config = AzureDataFactoryConfig(subscription_id="test-sub")
-        source = make_source()
+        source = build_adf_source()
         source.config = config
         source.report = AzureDataFactorySourceReport()
         source._datasets_cache = {}
@@ -934,27 +889,28 @@ class TestExpressionParameterResolution:
         )
         assert result == "prod_catalog"
 
-    def test_resolve_default_database_databricks_catalog_map_with_metastore(
-        self,
-    ) -> None:
-        """When a metastore is also configured for the mapping, it's
-        folded ahead of the catalog as "metastore.catalog" - a single
-        opaque segment that DataHub's own URN join treats no differently
-        than a plain catalog, producing
-        metastore.catalog.schema.table overall (matching the shape
-        DataHub's own Unity Catalog source uses with
-        include_metastore enabled)."""
-        source = self._make_source()
-        source.config.databricks_catalog_map = {
-            "MyDatabricksLS": DatabricksCatalogMapping(
-                catalog="prod_catalog", metastore="prod_metastore"
+    def test_databricks_catalog_map_ignores_removed_metastore(self) -> None:
+        """Old recipes that still set a metastore parse with a warning naming
+        the linked service, and the metastore no longer prefixes the catalog."""
+        with pytest.warns(ConfigurationWarning, match="MyDatabricksLS"):
+            config = AzureDataFactoryConfig.model_validate(
+                {
+                    "subscription_id": "test-sub",
+                    "databricks_catalog_map": {
+                        "MyDatabricksLS": {
+                            "catalog": "prod_catalog",
+                            "metastore": "prod_metastore",
+                        }
+                    },
+                }
             )
-        }
+        source = self._make_source()
+        source.config.databricks_catalog_map = config.databricks_catalog_map
         linked_service = SimpleNamespace(properties=SimpleNamespace(domain=None))
         result = source._resolve_default_database(
             linked_service, "databricks", "rg/factory", ls_ref_name="MyDatabricksLS"
         )
-        assert result == "prod_metastore.prod_catalog"
+        assert result == "prod_catalog"
 
     def test_resolve_default_database_databricks_catalog_map_falls_back_to_default(
         self,
@@ -1203,6 +1159,22 @@ class TestExpressionParameterResolution:
             == "my_db.orders"
         )
 
+    @pytest.mark.parametrize(
+        ("statement", "expected"),
+        [
+            ("TRUNCATE TABLE dbo.sales", "my_db.dbo.sales"),
+            ("DROP TABLE IF EXISTS dbo.sales", "my_db.dbo.sales"),
+            # The index and the procedure are not the copy's destination.
+            ("DROP INDEX IX_sales_date ON dbo.sales", None),
+            ("EXEC @rc = dbo.usp_prepare_sales", None),
+        ],
+    )
+    def test_ddl_target_table_skips_statements_naming_other_objects(
+        self, statement: str, expected: Optional[str]
+    ) -> None:
+        source = self._make_source()
+        assert source._extract_ddl_target_table(statement, "mssql", "my_db") == expected
+
     def test_resolve_literal_or_global_parameter_resolves_global_reference(
         self,
     ) -> None:
@@ -1230,140 +1202,6 @@ class TestExpressionParameterResolution:
             "@pipeline().globalParameters.unknown_param", "rg/factory"
         )
         assert result is None
-
-    def test_derive_databricks_platform_instance_from_literal_domain(self) -> None:
-        """The workspace instance ID (e.g. "adb-1234567890123456") is the
-        first dot-separated label of the workspace URL's host - matching
-        how DataHub's Unity Catalog source derives its platform_instance
-        from workspace_url under include_metastore."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="https://adb-1234567890123456.4.azuredatabricks.net/"
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result == "adb-1234567890123456"
-
-    def test_derive_databricks_platform_instance_via_linked_service_default(
-        self,
-    ) -> None:
-        """A "parameterized" linked service's domain
-        ("@{linkedService().dbx_domain}") resolves via its own declared
-        parameter default, the same chain used for database names."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="@{linkedService().dbx_domain}",
-                parameters={
-                    "dbx_domain": SimpleNamespace(
-                        default_value="https://adb-1234567890123456.4.azuredatabricks.net/"
-                    )
-                },
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result == "adb-1234567890123456"
-
-    def test_derive_databricks_platform_instance_via_activity_global_parameter(
-        self,
-    ) -> None:
-        """Regression test: an activity commonly overrides a dataset's
-        domain-forwarding parameter with a reference to a factory-level
-        global parameter (e.g.
-        "@pipeline().globalParameters.databricks_workspace_url") rather
-        than a literal - this must resolve just as well as a literal
-        override, since global parameters are tenant-wide constants
-        available without any run history."""
-        source = self._make_source()
-        source._global_parameters_cache["rg/factory"] = {
-            "databricks_workspace_url": "https://adb-1234567890123456.4.azuredatabricks.net/"
-        }
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="@{linkedService().dbx_domain}",
-                parameters={
-                    "dbx_domain": SimpleNamespace(
-                        default_value="https://adb-9999999999999999.18.azuredatabricks.net/"
-                    )
-                },
-            )
-        )
-        dataset = SimpleNamespace(
-            properties=SimpleNamespace(
-                linked_service_name=SimpleNamespace(
-                    parameters={
-                        "dbx_domain": {
-                            "value": "@dataset().workspace_url",
-                            "type": "Expression",
-                        }
-                    }
-                ),
-                parameters={"workspace_url": SimpleNamespace(default_value=None)},
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service,
-            "rg/factory",
-            dataset=dataset,
-            activity_dataset_parameters={
-                "workspace_url": {
-                    "value": "@pipeline().globalParameters.databricks_workspace_url",
-                    "type": "Expression",
-                }
-            },
-        )
-        assert result == "adb-1234567890123456"
-
-    def test_derive_databricks_platform_instance_unresolvable_returns_none(
-        self,
-    ) -> None:
-        """No default anywhere and no global parameter match - must not
-        guess, just leave platform_instance unset."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain="@{linkedService().dbx_domain}",
-                parameters={"dbx_domain": SimpleNamespace(default_value=None)},
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result is None
-
-    @pytest.mark.parametrize(
-        "domain",
-        [
-            "@linkedService().dbx_domain",
-            {"value": "@{linkedService().dbx_domain}", "type": "Expression"},
-            {"value": "@linkedService().dbx_domain", "type": "Expression"},
-        ],
-    )
-    def test_derive_databricks_platform_instance_other_self_reference_shapes(
-        self, domain: Any
-    ) -> None:
-        """The domain self-reference resolves whether it's interpolated,
-        a whole-value expression, or Expression-wrapped."""
-        source = self._make_source()
-        linked_service = SimpleNamespace(
-            properties=SimpleNamespace(
-                domain=domain,
-                parameters={
-                    "dbx_domain": SimpleNamespace(
-                        default_value="https://adb-1234567890123456.4.azuredatabricks.net/"
-                    )
-                },
-            )
-        )
-        result = source._derive_databricks_platform_instance(
-            linked_service, "rg/factory"
-        )
-        assert result == "adb-1234567890123456"
 
     def test_substitute_pipeline_run_parameters_accepts_resolved_value(
         self,
@@ -1439,290 +1277,22 @@ class TestExpressionParameterResolution:
         assert len(resolved) == 2
 
 
-class TestFilePathExtractionLogic:
-    """Tests for file path extraction from dataset properties."""
-
-    def test_combine_folder_and_filename(self) -> None:
-        """Should combine folderPath and fileName."""
-        type_props = {"folderPath": "raw/data", "fileName": "file.csv"}
-        folder = type_props.get("folderPath", "")
-        filename = type_props.get("fileName", "")
-        result = f"{folder}/{filename}" if folder and filename else filename or folder
-        assert result == "raw/data/file.csv"
-
-    def test_folder_only_returns_folder(self) -> None:
-        """Should return folder when filename is missing."""
-        type_props = {"folderPath": "raw/data"}
-        folder = type_props.get("folderPath", "")
-        filename = type_props.get("fileName", "")
-        result = f"{folder}/{filename}" if folder and filename else filename or folder
-        assert result == "raw/data"
-
-    def test_nested_location_extraction(self) -> None:
-        """Should extract path components from nested location object."""
-        type_props = {
-            "location": {
-                "container": "mycontainer",
-                "folderPath": "data/raw",
-                "fileName": "output.parquet",
-            }
-        }
-        location = type_props.get("location", {})
-        if isinstance(location, dict):
-            container = location.get("container", "")
-            folder = location.get("folderPath", "")
-            filename = location.get("fileName", "")
-            parts = [p for p in [container, folder, filename] if p]
-            result = "/".join(parts) if parts else None
-        else:
-            result = None
-        assert result == "mycontainer/data/raw/output.parquet"
-
-
-class TestRunStatusMapping:
-    """Tests for mapping ADF run status to DataHub InstanceRunResult."""
-
-    def test_succeeded_maps_to_success(self) -> None:
-        """Succeeded status should map to SUCCESS result."""
-        status_map = {
-            "Succeeded": InstanceRunResult.SUCCESS,
-            "Failed": InstanceRunResult.FAILURE,
-            "Cancelled": InstanceRunResult.SKIPPED,
-        }
-        assert status_map["Succeeded"] == InstanceRunResult.SUCCESS
-
-    def test_failed_maps_to_failure(self) -> None:
-        """Failed status should map to FAILURE result."""
-        status_map = {
-            "Succeeded": InstanceRunResult.SUCCESS,
-            "Failed": InstanceRunResult.FAILURE,
-            "Cancelled": InstanceRunResult.SKIPPED,
-        }
-        assert status_map["Failed"] == InstanceRunResult.FAILURE
-
-    def test_cancelled_maps_to_skipped(self) -> None:
-        """Cancelled status should map to SKIPPED result."""
-        status_map = {
-            "Cancelled": InstanceRunResult.SKIPPED,
-        }
-        assert status_map["Cancelled"] == InstanceRunResult.SKIPPED
-
-    def test_in_progress_should_return_none(self) -> None:
-        """In-progress statuses should not have a final result."""
-        incomplete_statuses = ["InProgress", "Queued", "Cancelling"]
-        status_map = {
-            "InProgress": None,
-            "Queued": None,
-            "Cancelling": None,
-        }
-        for status in incomplete_statuses:
-            assert status_map.get(status) is None
-
-
-class TestResourceGroupExtractionLogic:
-    """Tests for extracting resource group from Azure resource ID."""
-
-    def test_extract_from_standard_resource_id(self) -> None:
-        """Should extract resource group from standard Azure resource ID."""
-        resource_id = (
-            "/subscriptions/12345678-1234-1234-1234-123456789012"
-            "/resourceGroups/my-resource-group"
-            "/providers/Microsoft.DataFactory/factories/my-factory"
-        )
-        parts = resource_id.split("/")
-        rg_index = parts.index("resourceGroups")
-        resource_group = parts[rg_index + 1]
-        assert resource_group == "my-resource-group"
-
-    def test_extract_with_complex_resource_group_name(self) -> None:
-        """Should handle resource groups with hyphens, underscores, and numbers."""
-        test_cases = [
-            ("prod-data-rg-001", "prod-data-rg-001"),
-            ("RG_Production_123", "RG_Production_123"),
-            ("simple", "simple"),
-        ]
-        for rg_name, expected in test_cases:
-            resource_id = (
-                f"/subscriptions/00000000-0000-0000-0000-000000000000"
-                f"/resourceGroups/{rg_name}"
-                f"/providers/Microsoft.DataFactory/factories/factory1"
-            )
-            parts = resource_id.split("/")
-            rg_index = parts.index("resourceGroups")
-            extracted = parts[rg_index + 1]
-            assert extracted == expected
-
-
-class TestActivityRunPropertyExtraction:
-    """Tests for activity run property extraction logic.
-
-    Activity runs create DataProcessInstance entities linked to DataJobs.
-    These tests verify the property extraction patterns.
-    """
-
-    def test_activity_run_properties_extracted(self) -> None:
-        """Verify essential activity run properties are extracted."""
-        activity_run: dict[str, object] = {
-            "activityRunId": "act-run-123",
-            "activityName": "CopyData",
-            "activityType": "Copy",
-            "pipelineRunId": "pipe-run-456",
-            "status": "Succeeded",
-            "durationInMs": 45000,
-        }
-
-        # Logic pattern from _emit_activity_runs
-        properties: dict[str, str] = {
-            "activity_run_id": str(activity_run["activityRunId"]),
-            "activity_type": str(activity_run["activityType"]),
-            "pipeline_run_id": str(activity_run["pipelineRunId"]),
-            "status": str(activity_run["status"]),
-        }
-
-        if activity_run.get("durationInMs") is not None:
-            properties["duration_ms"] = str(activity_run["durationInMs"])
-
-        assert properties["activity_run_id"] == "act-run-123"
-        assert properties["activity_type"] == "Copy"
-        assert properties["pipeline_run_id"] == "pipe-run-456"
-        assert properties["status"] == "Succeeded"
-        assert properties["duration_ms"] == "45000"
-
-    def test_activity_run_error_truncated(self) -> None:
-        """Verify error messages are truncated to prevent oversized properties."""
-        MAX_RUN_MESSAGE_LENGTH = 500
-        long_error = "E" * 1000  # 1000 character error
-
-        activity_run: dict[str, object] = {
-            "activityRunId": "act-run-err",
-            "error": {"message": long_error},
-        }
-
-        # Logic pattern from _emit_activity_runs
-        truncated = ""
-        error = activity_run.get("error")
-        if isinstance(error, dict):
-            error_msg = str(error.get("message", ""))
-            if error_msg:
-                truncated = error_msg[:MAX_RUN_MESSAGE_LENGTH]
-
-        assert len(truncated) == MAX_RUN_MESSAGE_LENGTH
-        assert len(truncated) < len(long_error)
-
-    def test_activity_run_missing_optional_fields(self) -> None:
-        """Verify graceful handling of missing optional fields."""
-        activity_run: dict[str, object] = {
-            "activityRunId": "act-run-minimal",
-            "activityName": "MinimalActivity",
-            "activityType": "Copy",
-            "pipelineRunId": "pipe-run-789",
-            "status": "Succeeded",
-            # No durationInMs, error, input, output
-        }
-
-        properties: dict[str, str] = {
-            "activity_run_id": str(activity_run["activityRunId"]),
-            "activity_type": str(activity_run["activityType"]),
-            "pipeline_run_id": str(activity_run["pipelineRunId"]),
-            "status": str(activity_run["status"]),
-        }
-
-        # Optional fields should not cause errors
-        if activity_run.get("durationInMs") is not None:
-            properties["duration_ms"] = str(activity_run["durationInMs"])
-
-        error = activity_run.get("error")
-        if isinstance(error, dict):
-            error_msg = str(error.get("message", ""))
-            if error_msg:
-                properties["error"] = error_msg[:500]
-
-        assert "duration_ms" not in properties
-        assert "error" not in properties
-        assert len(properties) == 4
-
-
-class TestActivityRunToDataJobUrnMapping:
-    """Tests for mapping activity runs to DataJob URNs.
-
-    Activity runs must link to DataJob URNs (not DataFlow URNs) so the
-    Runs tab appears on DataJob pages in the UI.
-    """
-
-    def test_datajob_urn_constructed_from_activity_run(self) -> None:
-        """DataJob URN should use activity name as job_id."""
-        from datahub.metadata.urns import DataFlowUrn, DataJobUrn
-
-        factory_name = "my-factory"
-        pipeline_name = "DataPipeline"
-        activity_name = "CopyActivity"
-        env = "PROD"
-        platform = "azure-data-factory"
-
-        # Logic pattern from _emit_activity_runs
-        flow_name = f"{factory_name}.{pipeline_name}"
-        flow_urn = DataFlowUrn.create_from_ids(
-            orchestrator=platform,
-            flow_id=flow_name,
-            env=env,
-        )
-        job_urn = DataJobUrn.create_from_ids(
-            data_flow_urn=str(flow_urn),
-            job_id=activity_name,
-        )
-
-        # Verify URN structure
-        assert "dataJob" in str(job_urn)
-        assert activity_name in str(job_urn)
-        assert flow_name in str(job_urn)
-        assert platform in str(job_urn)
-
-    def test_activity_run_links_to_datajob_not_dataflow(self) -> None:
-        """Verify activity runs link to DataJob, enabling the Runs tab in UI."""
-        from datahub.metadata.urns import DataFlowUrn, DataJobUrn
-
-        flow_urn = DataFlowUrn.create_from_ids(
-            orchestrator="azure-data-factory",
-            flow_id="factory.pipeline",
-            env="PROD",
-        )
-        job_urn = DataJobUrn.create_from_ids(
-            data_flow_urn=str(flow_urn),
-            job_id="MyActivity",
-        )
-
-        # The URN type should be dataJob, not dataFlow
-        assert job_urn.entity_type == "dataJob"
-        assert flow_urn.entity_type == "dataFlow"
-
-        # The job URN should reference the flow URN
-        assert str(flow_urn) in str(job_urn)
-
-    def test_multiple_activities_get_unique_urns(self) -> None:
-        """Each activity in a pipeline should have a unique DataJob URN."""
-        from datahub.metadata.urns import DataFlowUrn, DataJobUrn
-
-        flow_urn = DataFlowUrn.create_from_ids(
-            orchestrator="azure-data-factory",
-            flow_id="factory.pipeline",
-            env="PROD",
-        )
-
-        activities = ["CopyData", "TransformData", "LoadData"]
-        job_urns = [
-            DataJobUrn.create_from_ids(
-                data_flow_urn=str(flow_urn),
-                job_id=activity,
-            )
-            for activity in activities
-        ]
-
-        # All URNs should be unique
-        assert len(set(str(u) for u in job_urns)) == len(activities)
-
-        # Each URN should contain its activity name
-        for activity, urn in zip(activities, job_urns, strict=False):
-            assert activity in str(urn)
+@pytest.mark.parametrize(
+    "status, expected",
+    [
+        ("Succeeded", InstanceRunResult.SUCCESS),
+        ("Failed", InstanceRunResult.FAILURE),
+        ("Cancelled", InstanceRunResult.SKIPPED),
+        # Not finished: no result yet, so no COMPLETE event is emitted.
+        ("InProgress", None),
+        ("Queued", None),
+        ("Cancelling", None),
+    ],
+)
+def test_run_status_maps_to_an_instance_result(
+    status: str, expected: Optional[InstanceRunResult]
+) -> None:
+    assert build_adf_source()._map_run_status(status) == expected
 
 
 # =============================================================================
@@ -2152,67 +1722,44 @@ class TestSinkColumnCasing:
 
 
 class TestSourceDatasetSchemaExtraction:
-    """Tests for dataset schema extraction logic.
+    @pytest.mark.parametrize(
+        "schema, structure, expected",
+        [
+            pytest.param(
+                [{"name": "id", "type": "int"}, {"name": "name"}],
+                [{"name": "legacy"}],
+                ["id", "name"],
+                id="schema-wins-over-structure",
+            ),
+            pytest.param(
+                None,
+                [{"name": "column_a"}, {"name": "column_b"}],
+                ["column_a", "column_b"],
+                id="structure-is-the-fallback",
+            ),
+            pytest.param(None, None, None, id="neither-gives-no-schema"),
+        ],
+    )
+    def test_dataset_columns_come_from_schema_then_structure(
+        self,
+        schema: Optional[List[Dict[str, str]]],
+        structure: Optional[List[Dict[str, str]]],
+        expected: Optional[List[str]],
+    ) -> None:
+        """The newer `schema` property is read first and the legacy `structure`
+        only when it yields no columns; a dataset with neither has no schema."""
+        dataset = dataset_resource(
+            "ds",
+            adf.AzureSqlTableDataset(
+                linked_service_name=ls_ref("sql_ls"),
+                schema=raw(schema),
+                structure=raw(structure),
+            ),
+        )
 
-    These tests verify the schema extraction patterns used by
-    _get_source_dataset_schema and _extract_dataset_schema.
-    """
+        info = build_adf_source()._extract_dataset_schema(dataset)
 
-    def test_extract_columns_from_schema_definition(self) -> None:
-        """Should extract columns from dataset's schema property (newer format)."""
-        schema = [
-            {"name": "id", "type": "int"},
-            {"name": "name", "type": "string"},
-            {"name": "created_at", "type": "datetime"},
-        ]
-
-        # Logic pattern from _extract_dataset_schema
-        columns = []
-        for field in schema:
-            if isinstance(field, dict):
-                name = field.get("name")
-                if name:
-                    columns.append(str(name))
-
-        assert columns == ["id", "name", "created_at"]
-
-    def test_extract_columns_from_structure(self) -> None:
-        """Should extract columns from dataset's structure property (legacy format)."""
-        structure = [
-            {"name": "column_a"},
-            {"name": "column_b"},
-        ]
-
-        columns = []
-        for field in structure:
-            if isinstance(field, dict):
-                name = field.get("name")
-                if name:
-                    columns.append(str(name))
-
-        assert columns == ["column_a", "column_b"]
-
-    def test_returns_empty_when_no_schema(self) -> None:
-        """Should return empty list when no schema or structure."""
-        schema = None
-        structure = None
-
-        columns: list[str] = []
-        if schema and isinstance(schema, list):
-            for field in schema:
-                if isinstance(field, dict):
-                    name = field.get("name")
-                    if name:
-                        columns.append(str(name))
-
-        if not columns and structure and isinstance(structure, list):
-            for field in structure:
-                if isinstance(field, dict):
-                    name = field.get("name")
-                    if name:
-                        columns.append(str(name))
-
-        assert columns == []
+        assert (info.columns if info else None) == expected
 
 
 class TestFineGrainedLineageOutput:
@@ -2343,7 +1890,7 @@ class TestSimpleSelectStarDetection:
     where falling back to a DataHub-graph schema lookup is safe."""
 
     def _make_source(self) -> AzureDataFactorySource:
-        source = make_source()
+        source = build_adf_source()
         source.report = AzureDataFactorySourceReport()
         return source
 
@@ -2384,35 +1931,18 @@ class TestGraphSchemaColumnLineageFallback:
     connector no column list of its own to work from."""
 
     def _make_source(self, graph: Optional[Any]) -> AzureDataFactorySource:
-        source = make_source()
+        source = build_adf_source()
         source.report = AzureDataFactorySourceReport()
         source.ctx = PipelineContext(run_id="test", graph=graph)
         source._graph_schema_cache = {}
         return source
-
-    def _schema_metadata(self, columns: list) -> SchemaMetadataClass:
-        return SchemaMetadataClass(
-            schemaName="test",
-            platform="urn:li:dataPlatform:mssql",
-            version=0,
-            hash="",
-            platformSchema=OtherSchemaClass(rawSchema=""),
-            fields=[
-                SchemaFieldClass(
-                    fieldPath=col,
-                    type=SchemaFieldDataTypeClass(type=StringTypeClass()),
-                    nativeDataType="varchar",
-                )
-                for col in columns
-            ],
-        )
 
     def test_resolves_schema_and_builds_same_name_mappings(self) -> None:
         source_urn = "urn:li:dataset:(urn:li:dataPlatform:mssql,my_db.orders,PROD)"
         sink_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,orders,PROD)"
 
         mock_graph = MagicMock()
-        mock_graph.get_schema_metadata.return_value = self._schema_metadata(
+        mock_graph.get_schema_metadata.return_value = schema_metadata(
             ["id", "customer_name"]
         )
         source = self._make_source(graph=mock_graph)
@@ -2449,8 +1979,8 @@ class TestGraphSchemaColumnLineageFallback:
 
         mock_graph = MagicMock()
         schemas_by_urn = {
-            source_urn: self._schema_metadata(["Customer_Name"]),
-            sink_urn: self._schema_metadata(["customer_name"]),
+            source_urn: schema_metadata(["Customer_Name"]),
+            sink_urn: schema_metadata(["customer_name"]),
         }
         mock_graph.get_schema_metadata.side_effect = lambda urn: schemas_by_urn.get(urn)
         source = self._make_source(graph=mock_graph)
@@ -2475,7 +2005,7 @@ class TestGraphSchemaColumnLineageFallback:
         sink_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,orders,PROD)"
 
         mock_graph = MagicMock()
-        mock_graph.get_schema_metadata.return_value = self._schema_metadata(
+        mock_graph.get_schema_metadata.return_value = schema_metadata(
             ["[version=2.0].[type=struct].id", "[version=2.0].[type=struct].name"]
         )
         source = self._make_source(graph=mock_graph)
@@ -2500,7 +2030,7 @@ class TestGraphSchemaColumnLineageFallback:
         sink_urn = "urn:li:dataset:(urn:li:dataPlatform:postgres,orders,PROD)"
 
         mock_graph = MagicMock()
-        mock_graph.get_schema_metadata.return_value = self._schema_metadata(["id"])
+        mock_graph.get_schema_metadata.return_value = schema_metadata(["id"])
         source = self._make_source(graph=mock_graph)
 
         source._infer_column_lineage_from_graph_schema(source_urn, sink_urn)
@@ -2542,7 +2072,7 @@ class TestGraphSchemaColumnLineageFallback:
 
     def test_schema_with_no_fields_returns_empty(self) -> None:
         mock_graph = MagicMock()
-        mock_graph.get_schema_metadata.return_value = self._schema_metadata([])
+        mock_graph.get_schema_metadata.return_value = schema_metadata([])
         source = self._make_source(graph=mock_graph)
 
         mappings = source._infer_column_lineage_from_graph_schema(
@@ -2574,10 +2104,6 @@ def _io_aspects(
     return aspects
 
 
-def _warning_titles(source: AzureDataFactorySource) -> set[Optional[str]]:
-    return {w.title for w in source.report.warnings}
-
-
 class TestDynamicLineageFanOut:
     """_emit_dynamic_lineage_augmentation for an activity whose execution
     history has many distinct sources and many distinct sinks."""
@@ -2599,7 +2125,7 @@ class TestDynamicLineageFanOut:
         stateful: bool = False,
         description: Optional[str] = None,
     ) -> tuple[AzureDataFactorySource, list[MetadataWorkUnit]]:
-        source = make_source()
+        source = build_adf_source()
         config: dict[str, Any] = {
             "subscription_id": "test-sub",
             "include_column_lineage": False,
@@ -2715,7 +2241,7 @@ class TestDynamicLineageFanOut:
         # Not unioned onto the parent either.
         assert self.PARENT_JOB_URN not in _io_aspects(workunits)
         assert source.report.dynamic_lineage_pairs_over_cap == 1
-        assert "Dynamic Lineage Pair Cap Exceeded" in _warning_titles(source)
+        assert "Dynamic Lineage Pair Cap Exceeded" in log_titles(source.report.warnings)
 
     def test_exactly_cap_pairs_is_not_over_cap(self) -> None:
         source, workunits = self._run(
@@ -2888,11 +2414,11 @@ class TestDynamicLineageFanOut:
 
         source, _ = self._run(pairs, stateful=True)
         assert "Per-Pair DataJobs Without Stale Metadata Removal" not in (
-            _warning_titles(source)
+            log_titles(source.report.warnings)
         )
 
     def test_missing_dataflow_warns_and_emits_nothing(self) -> None:
-        source = make_source()
+        source = build_adf_source()
         source._dataflow_cache = {}
         activity = SimpleNamespace(name="CopyActivity", type="Copy", description=None)
 
@@ -2912,12 +2438,14 @@ class TestDynamicLineageFanOut:
         )
 
         assert workunits == []
-        assert "Missing Cached DataFlow for Sibling DataJob" in _warning_titles(source)
+        assert "Missing Cached DataFlow for Sibling DataJob" in log_titles(
+            source.report.warnings
+        )
 
     def test_display_name_truncates_more_than_three_names(self) -> None:
         pair = LineagePair.of([_table_urn(t) for t in "abcd"], [_table_urn("sink")])
 
-        name = make_source()._pair_sibling_display_name("CopyActivity", pair)
+        name = build_adf_source()._pair_sibling_display_name("CopyActivity", pair)
 
         assert name == "CopyActivity (a, b, c and 1 more -> sink)"
 
@@ -2927,7 +2455,7 @@ class TestDynamicLineageColumnRecompute:
     since extractors only read inlets[0]/outlets[0]."""
 
     def _make_source(self, include_column_lineage: bool) -> AzureDataFactorySource:
-        source = make_source()
+        source = build_adf_source()
         source.config = AzureDataFactoryConfig(
             subscription_id="test-sub", include_column_lineage=include_column_lineage
         )
@@ -3017,32 +2545,14 @@ class TestDynamicLineageColumnRecompute:
         ]
 
 
-def _schema_metadata(columns: list[str]) -> SchemaMetadataClass:
-    return SchemaMetadataClass(
-        schemaName="test",
-        platform="urn:li:dataPlatform:mssql",
-        version=0,
-        hash="",
-        platformSchema=OtherSchemaClass(rawSchema=""),
-        fields=[
-            SchemaFieldClass(
-                fieldPath=col,
-                type=SchemaFieldDataTypeClass(type=StringTypeClass()),
-                nativeDataType="varchar",
-            )
-            for col in columns
-        ],
-    )
-
-
 class TestSinkSchemaFromDataHub:
     """Auto-mapped column lineage uses the sink schema DataHub already has."""
 
     def _make_source(self, schemas: dict[str, list[str]]) -> AzureDataFactorySource:
-        source = make_source()
+        source = build_adf_source()
         graph = MagicMock()
         graph.get_schema_metadata.side_effect = lambda urn: (
-            _schema_metadata(schemas[urn]) if urn in schemas else None
+            schema_metadata(schemas[urn]) if urn in schemas else None
         )
         source.ctx = PipelineContext(run_id="test", graph=graph)
         return source
@@ -3092,7 +2602,7 @@ class TestSinkSchemaFromDataHub:
             [f"urn:li:schemaField:({_table_urn('stg_orders')},id)"]
         ]
         assert source.report.column_lineage_sink_columns_unmatched == 1
-        assert "Column Not Found in Sink Schema" in _warning_titles(source)
+        assert "Column Not Found in Sink Schema" in log_titles(source.report.warnings)
 
     def test_query_parsed_column_uses_sink_casing(self) -> None:
         sink_urn = "urn:li:dataset:(urn:li:dataPlatform:mssql,dest,PROD)"

@@ -49,13 +49,15 @@ public class DelegatingMappingsBuilderTest {
     if (entityIndexConfiguration.getV2().isEnabled()) {
       builders.add(
           new V2MappingsBuilder(
-              entityIndexConfiguration, OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG));
+              entityIndexConfiguration,
+              OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+              ESUtils.KEYWORD_MAXLENGTH));
     }
     if (entityIndexConfiguration.getV3().isEnabled()) {
       try {
         builders.add(
             new MultiEntityMappingsBuilder(
-                entityIndexConfiguration, null, ESUtils.KEYWORD_MAXLENGTH, List.of()));
+                entityIndexConfiguration, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false));
       } catch (IOException e) {
         throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);
       }
@@ -117,7 +119,10 @@ public class DelegatingMappingsBuilderTest {
     // Create DelegatingMappingsBuilder with only v2 builder
     List<MappingsBuilder> builders = new ArrayList<>();
     builders.add(
-        new V2MappingsBuilder(v2OnlyConfig, OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG));
+        new V2MappingsBuilder(
+            v2OnlyConfig,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH));
     DelegatingMappingsBuilder v2OnlyBuilder = new DelegatingMappingsBuilder(builders);
     Collection<IndexMapping> result = v2OnlyBuilder.getIndexMappings(operationContext);
 
@@ -145,7 +150,8 @@ public class DelegatingMappingsBuilderTest {
     List<MappingsBuilder> builders = new ArrayList<>();
     try {
       builders.add(
-          new MultiEntityMappingsBuilder(v3OnlyConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of()));
+          new MultiEntityMappingsBuilder(
+              v3OnlyConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false));
     } catch (IOException e) {
       throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);
     }
@@ -237,7 +243,7 @@ public class DelegatingMappingsBuilderTest {
     try {
       builders.add(
           new MultiEntityMappingsBuilder(
-              invalidConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of()));
+              invalidConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false));
     } catch (IOException e) {
       throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);
     }
@@ -259,10 +265,13 @@ public class DelegatingMappingsBuilderTest {
 
     // This should throw RuntimeException wrapping IOException from MultiEntityMappingsBuilder
     List<MappingsBuilder> builders = new ArrayList<>();
-    builders.add(new V2MappingsBuilder(config, OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG));
+    builders.add(
+        new V2MappingsBuilder(
+            config, OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG, ESUtils.KEYWORD_MAXLENGTH));
     try {
       builders.add(
-          new MultiEntityMappingsBuilder(config, null, ESUtils.KEYWORD_MAXLENGTH, List.of()));
+          new MultiEntityMappingsBuilder(
+              config, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false));
     } catch (IOException e) {
       throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);
     }
@@ -286,7 +295,8 @@ public class DelegatingMappingsBuilderTest {
     List<MappingsBuilder> builders = new ArrayList<>();
     try {
       builders.add(
-          new MultiEntityMappingsBuilder(config, null, ESUtils.KEYWORD_MAXLENGTH, List.of()));
+          new MultiEntityMappingsBuilder(
+              config, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false));
     } catch (IOException e) {
       throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);
     }
@@ -1243,10 +1253,12 @@ public class DelegatingMappingsBuilderTest {
     // STRING mapping payloads differ between V2 and V3.
     V2MappingsBuilder v2 =
         new V2MappingsBuilder(
-            entityIndexConfiguration, OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG);
+            entityIndexConfiguration,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH);
     MultiEntityMappingsBuilder v3 =
         new MultiEntityMappingsBuilder(
-            entityIndexConfiguration, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+            entityIndexConfiguration, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     Urn urnDot = UrnUtils.getUrn("urn:li:structuredProperty:certification.status");
     Urn urnUnderscore = UrnUtils.getUrn("urn:li:structuredProperty:certification_status");

@@ -43,7 +43,7 @@ from datahub.ingestion.source.fabric.onelake.source import (
     LakehouseKey,
 )
 from datahub.sdk.dataset import Dataset
-from tests.unit.fabric_onelake.onelake_fakes import (
+from tests.unit.fabric_onelake.conftest import (
     ENDPOINT_HOST,
     LH_ID,
     PROVISIONED,
@@ -386,6 +386,14 @@ def test_a_refused_lakehouse_table_listing_is_a_failure_not_an_empty_list() -> N
     assert run.warnings == []
 
 
+def test_a_refused_schema_is_a_warning_and_the_other_tables_still_answer() -> None:
+    client = FakeOneLakeClient()
+    client.refused_schema = ("shortcut", 403)
+    run = _run({}, "tables", {**_ORDERS, "item_type": "Lakehouse"}, client=client)
+    assert run.failures == []
+    assert any("shortcut" in w and "403" in w for w in run.warnings)
+
+
 def test_a_tables_command_resolves_the_workspace_once() -> None:
     probe, client = _probe()
     probe.tables(
@@ -705,3 +713,18 @@ def test_a_refused_lakehouse_listing_is_said_once() -> None:
     with pytest.raises(ProbeReadFailed) as excinfo:
         _run({}, "tables", {**_ORDERS, "item_type": "Lakehouse"}, client=client)
     assert str(excinfo.value).count("403") == 1
+
+
+def test_probe_client_skips_owner_and_label_lookups() -> None:
+    config = FabricOneLakeSourceConfig.model_validate(
+        {
+            "extract_owners": {"enabled": True},
+            "extract_sensitivity_label": {"enabled": True},
+        }
+    )
+
+    probe = FabricOneLakeMetadataProbe.for_config(config)
+
+    assert probe._client.include_owners is False
+    assert probe._client.include_sensitivity_labels is False
+    probe._client.close()

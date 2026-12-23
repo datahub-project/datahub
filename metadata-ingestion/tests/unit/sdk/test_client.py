@@ -1,4 +1,5 @@
-from typing import Any
+import json
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import Mock, patch
 
 import pytest
@@ -8,7 +9,12 @@ from datahub.ingestion.graph.client import (
     DataHubGraph,
     entity_type_to_graphql,
 )
-from datahub.metadata.schema_classes import CorpUserEditableInfoClass
+from datahub.ingestion.graph.filters import dataset_key_filters
+from datahub.metadata.schema_classes import (
+    CorpUserEditableInfoClass,
+    DatasetProfileClass,
+)
+from datahub.sql_parsing.schema_resolver import GraphQLSchemaMetadata
 
 
 @patch("datahub.emitter.rest_emitter.DataHubRestEmitter.test_connection")
@@ -46,6 +52,7 @@ def test_graphql_entity_types() -> None:
         "dataProduct": "DATA_PRODUCT",
         "dataHubExecutionRequest": "EXECUTION_REQUEST",
         "document": "DOCUMENT",
+        "ownershipType": "CUSTOM_OWNERSHIP_TYPE",
     }
 
     for entity_type, graphql_type in known_mappings.items():
@@ -151,10 +158,102 @@ def test_get_dataset_urns_ignoring_case_asks_under_both_fields() -> None:
 
 
 def test_get_dataset_urns_ignoring_case_dedupes() -> None:
-    # A urn matching under both fields would otherwise read as two stored casings.
     graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
 
     with patch.object(
         graph, "get_urns_by_filter", return_value=iter([_STORED, _STORED])
     ):
         assert graph.get_dataset_urns_ignoring_case(_LOWERCASED) == [_STORED]
+
+
+_SCHEMA: GraphQLSchemaMetadata = {
+    "fields": [{"fieldPath": "a", "nativeDataType": "INT"}]
+}
+
+
+def test_bulk_fetch_yields_schemaless_datasets() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    entities = [
+        {"urn": "urn:with-schema", "schemaMetadata": _SCHEMA},
+        {"urn": "urn:schemaless", "schemaMetadata": None},
+    ]
+    with patch.object(
+        graph, "_scroll_across_entities", side_effect=lambda *_: iter(entities)
+    ):
+        every_dataset = list(graph._bulk_fetch_dataset_schemas(platform="snowflake"))
+    expected: List[Tuple[str, Optional[GraphQLSchemaMetadata]]] = [
+        ("urn:with-schema", _SCHEMA),
+        ("urn:schemaless", None),
+    ]
+    assert every_dataset == expected
+
+
+def test_bulk_fetch_matches_the_key_on_the_alias_or_the_urn() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    with patch.object(
+        graph, "_scroll_across_entities", return_value=iter([])
+    ) as scroll:
+        list(
+            graph._bulk_fetch_dataset_schemas(
+                platform="snowflake", extra_or_filters=dataset_key_filters(_LOWERCASED)
+            )
+        )
+    or_filters = scroll.call_args.args[1]["orFilters"]
+    # Two OR branches, one key rule each: in one AND branch an all-lowercase
+    # dataset, which has no alias, would never match.
+    assert len(or_filters) == 2
+    key_rules = [
+        [
+            rule["field"]
+            for rule in branch["and"]
+            if rule["field"] in ("lowercasedUrn", "urn")
+        ]
+        for branch in or_filters
+    ]
+    assert sorted(key_rules) == [["lowercasedUrn"], ["urn"]]
+    for branch in or_filters:
+        assert any(rule["field"] == "platform.keyword" for rule in branch["and"]), (
+            branch
+        )
+
+
+_PROFILED_DATASET = "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.events,PROD)"
+
+
+def _timeseries_response(*values: Dict[str, object]) -> Dict[str, object]:
+    return {"value": {"values": [{"aspect": {"value": json.dumps(v)}} for v in values]}}
+
+
+def test_get_timeseries_values_raw_keeps_fields_the_model_lacks() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+    value = {"timestampMillis": 1, "rowCount": 5, "fieldOnlyANewerServerHas": "x"}
+
+    with patch.object(
+        graph, "_post_generic", return_value=_timeseries_response(value)
+    ) as mock_post:
+        raw = graph.get_timeseries_values_raw(
+            _PROFILED_DATASET, "datasetProfile", filter={}, limit=3
+        )
+
+    assert raw == [value]
+    query = mock_post.call_args.args[1]
+    assert query["entity"] == "dataset"
+    assert query["aspect"] == "datasetProfile"
+    assert query["limit"] == 3
+
+
+def test_get_timeseries_values_returns_typed_aspects() -> None:
+    graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
+
+    with patch.object(
+        graph,
+        "_post_generic",
+        return_value=_timeseries_response({"timestampMillis": 1, "rowCount": 5}),
+    ):
+        profiles = graph.get_timeseries_values(
+            _PROFILED_DATASET, DatasetProfileClass, filter={}
+        )
+
+    assert len(profiles) == 1
+    assert isinstance(profiles[0], DatasetProfileClass)
+    assert profiles[0].rowCount == 5

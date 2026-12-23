@@ -40,12 +40,13 @@ from datetime import datetime
 from typing import Sequence
 
 from ._shared import old_image_window, read_token_passthrough
-from .base import Phase, PhaseResult
+from .base import PhaseResult
+from .sweep_env import MigrationSweepPhase, launch_sweep, migration_env
 from ..constants import REPO_ROOT
 from ..context import BatchDelayCapture, TestContext
 from ..datahub_client import DataHubClient
 from ..docker_compose import DockerComposeClient
-from ..host_mounts import worktree_mount_env
+from ..host_mounts import upgrade_compose_env, worktree_mount_env
 from ..mysql_client import MySQLClient
 
 log = logging.getLogger(__name__)
@@ -65,7 +66,8 @@ _DEFAULT_RUN_TIMEOUT_S = 600
 _CONTAINER_NAME = "zdu-tc325-batch-delay-upgrade"
 
 
-class BatchDelaySweepPhase(Phase):
+class BatchDelaySweepPhase(MigrationSweepPhase):
+    revision = _MIGRATE_REVISION
     name = "batch_delay_sweep"
 
     def __init__(
@@ -293,62 +295,18 @@ class BatchDelaySweepPhase(Phase):
             self._docker, self._gms_service, purpose="batch_delay_sweep"
         )
         mount_env = worktree_mount_env(REPO_ROOT, self._build_images_root, "new")
-        compose_env = {
-            "DATAHUB_UPDATE_VERSION": self._new_image_tag,
-            "DATAHUB_VERSION": self._new_image_tag,
-            **(mount_env or {}),
-            **token_env,
-        }
+        compose_env = upgrade_compose_env(self._new_image_tag, mount_env, token_env)
         env_overrides = {
-            **token_env,
-            "ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED": "true",
-            "SYSTEM_UPDATE_MIGRATE_ASPECTS_ENABLED": "true",
-            # Give this sweep its own upgrade id so its state/cursor assertions
-            # describe its own job. MigrateAspects ids are
-            # "migrate-aspects-<gitVersion>-<revision>" and the framework controls
-            # only the revision, so a private one separates this sweep from the
-            # boot-time run (revision 0), the upgrade phases (1) and the other
-            # sweeps. Without it MigrateAspectsStep short-circuits on whichever
-            # sweep finished first and left a SUCCEEDED result.
-            "DATAHUB_REVISION": _MIGRATE_REVISION,
-            "ASPECT_MIGRATION_MUTATOR_ENABLED": "true",
-            # Loads ZduTestMutatorConfiguration so the test-only mutator beans
-            # wire into the chain (independent flag from production gate above).
-            "ZDU_TEST_FRAMEWORK_ENABLED": "true",
+            **migration_env(token_env, _MIGRATE_REVISION),
             "SYSTEM_UPDATE_MIGRATE_ASPECTS_BATCH_SIZE": str(self._batch_size),
             "SYSTEM_UPDATE_MIGRATE_ASPECTS_DELAY_MS": str(self._delay_ms),
         }
-        return self._docker.run_upgrade_job(
-            env_overrides=env_overrides,
-            service=self._upgrade_service,
-            extra_args=["-u", "SystemUpdateNonBlocking"],
-            compose_env=compose_env,
-            container_name=_CONTAINER_NAME,
-        )
-
-    def _find_migrate_result(self) -> tuple[str | None, dict | None]:
-        """Locate this phase's own ``migrate-aspects-*`` upgrade result.
-
-        Matched by the private ``DATAHUB_REVISION`` this phase runs its sweep
-        under (325). MigrateAspects derives its upgrade id as
-        ``migrate-aspects-<gitVersion>-<revision>``
-        (``NonBlockingConfigs.java``), and the framework knows only the
-        revision half — so the revision is the suffix we match on. Note
-        ``SYSTEM_UPDATE_MIGRATE_ASPECTS_UPGRADE_VERSION`` is NOT a way to do
-        this: no such property exists in application.yaml, so setting it has no
-        effect at all.
-        """
-        return self._mysql.find_upgrade_result_by_urn_prefix_suffix(
-            "migrate-aspects-", f"-{_MIGRATE_REVISION}"
-        )
-
-    def _fail(self, started_at: datetime, duration_s: float, error: str) -> PhaseResult:
-        return PhaseResult(
-            phase_name=self.name,
-            status="failed",
-            started_at=started_at,
-            duration_s=duration_s,
-            error=error,
+        return launch_sweep(
+            self._docker,
+            self._upgrade_service,
+            env_overrides,
+            compose_env,
+            _CONTAINER_NAME,
         )
 
 

@@ -3,9 +3,9 @@ import i18next from 'i18next';
 import React from 'react';
 import styled from 'styled-components';
 
-import { GenericEntityProperties } from '@app/entity/shared/types';
 import { AssertionGroup, AssertionStatusSummary } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylTypes';
 import { sortAssertions } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
+import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { ASSERTION_TYPE_TO_ICON_MAP } from '@src/app/entityV2/shared/tabs/Dataset/Validations/shared/constant';
 import { GetDatasetAssertionsWithRunEventsQuery } from '@src/graphql/dataset.generated';
 
@@ -188,7 +188,7 @@ export const getAssertionType = (assertion: Assertion): string | undefined => {
 /**
  * Free-text type reported for a CUSTOM assertion (e.g. "dbt", or a Monte Carlo monitor type such as
  * "FRESHNESS"). The custom assertion API documents it as how the assertion is categorized, so the
- * list shows it on hover over the Custom type rather than replacing that type.
+ * list shows it under the Custom type rather than replacing that type.
  */
 export const getCustomAssertionType = (assertion: Assertion): string | undefined => {
     if (assertion?.info?.type !== AssertionType.Custom) {

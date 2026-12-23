@@ -1,6 +1,7 @@
 import ipaddress
 import logging
 import pathlib
+import re
 import socket
 import tempfile
 from collections import OrderedDict, defaultdict
@@ -16,7 +17,6 @@ from looker_sdk.error import SDKError
 from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
-from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -264,6 +264,15 @@ class LookerManifest:
 
     local_dependencies: List[str]
     remote_dependencies: List[LookerRemoteDependency]
+
+
+# A remote_dependency name is free text in manifest.lkml. Only plain identifiers
+# are accepted, because the name is also used as a project key in include paths.
+_REMOTE_DEPENDENCY_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def is_valid_remote_dependency_name(name: str) -> bool:
+    return _REMOTE_DEPENDENCY_NAME_RE.fullmatch(name) is not None
 
 
 # git:// is omitted: it is unauthenticated and not a typical Looker remote_dependency URL.
@@ -744,12 +753,15 @@ class LookMLSource(StatefulIngestionSourceBase):
             looker_view
         )
 
+        platform_detail = self.source_config.view_platform_detail(
+            looker_view.id.project_name
+        )
         yield Dataset(
             platform=self.source_config.platform_name,
             name=looker_view.id.get_view_dataset_name(self.source_config),
             display_name=looker_view.id.view_name,
-            platform_instance=self.source_config.platform_instance,
-            env=self.source_config.env,
+            platform_instance=platform_detail.platform_instance,
+            env=platform_detail.env,
             subtype=DatasetSubTypes.VIEW,
             parent_container=looker_view.id.get_view_dataset_parent_container(
                 self.source_config
@@ -942,11 +954,25 @@ class LookMLSource(StatefulIngestionSourceBase):
                 # we don't need to clone it again.
                 continue
 
+            if not is_valid_remote_dependency_name(remote_project.name):
+                self.reporter.num_remote_dependencies_skipped += 1
+                self.reporter.warning(
+                    title="Skipped remote LookML dependency with an invalid name",
+                    message=(
+                        "Did not clone a remote_dependency from manifest.lkml because "
+                        "its name is not a plain identifier (letters, digits, '_', "
+                        "'-' and '.')."
+                    ),
+                    context=f"project={remote_project.name!r}",
+                )
+                continue
+
             url_check = check_remote_dependency_url(
                 url=remote_project.url,
                 allowed_pattern=self.source_config.remote_dependency_domain_pattern,
             )
             if not url_check.allowed:
+                self.reporter.num_remote_dependencies_skipped += 1
                 self.reporter.warning(
                     title="Skipped remote LookML dependency",
                     message=(
@@ -961,7 +987,9 @@ class LookMLSource(StatefulIngestionSourceBase):
                 )
                 continue
 
-            p_cloner = GitClone(f"{tmp_dir}/_remote_/{remote_project.name}")
+            # GitClone adds its own uuid folder, so the untrusted name never
+            # becomes part of a filesystem path.
+            p_cloner = GitClone(f"{tmp_dir}/_remote_")
             try:
                 # TODO: For 100% correctness, we should be consulting
                 # the manifest lock file for the exact ref to use.
@@ -1266,6 +1294,12 @@ class LookMLSource(StatefulIngestionSourceBase):
                                 view_urn = maybe_looker_view.id.get_urn(
                                     self.source_config
                                 )
+                                if self._is_owned_by_another_recipe(
+                                    maybe_looker_view.id.project_name
+                                ):
+                                    self.reporter.report_view_owned_elsewhere(view_urn)
+                                    processed_view_files.add(include.include)
+                                    continue
 
                                 view_connection_mapping = view_connection_map.get(
                                     view_urn
@@ -1324,11 +1358,19 @@ class LookMLSource(StatefulIngestionSourceBase):
             self.source_config.tag_measures_and_dimensions
             and self.reporter.events_produced != 0
         ):
-            # Emit tag MCEs for measures and dimensions if we produced any explores:
-            for tag_mce in LookerUtil.get_tag_mces():
-                # Convert MCE to MCPs
-                for mcp in mcps_from_mce(tag_mce):
-                    yield mcp.as_workunit()
+            # Emit tag definitions for measures and dimensions if we produced any metadata:
+            yield from LookerUtil.gen_tag_workunits()
+
+    def _is_owned_by_another_recipe(self, project_name: str) -> bool:
+        # A project mapped to another platform instance or env is ingested by
+        # that instance's own recipe. Emitting its views here would write onto
+        # entities this recipe doesn't own (and stale-entity removal could then
+        # soft-delete them), so they are only referenced through lineage.
+        platform_detail = self.source_config.view_platform_detail(project_name)
+        return (
+            platform_detail.platform_instance != self.source_config.platform_instance
+            or platform_detail.env != self.source_config.env
+        )
 
     def gen_project_containers(self, project_name: str) -> Iterable[Container]:
         project_key = gen_project_key(

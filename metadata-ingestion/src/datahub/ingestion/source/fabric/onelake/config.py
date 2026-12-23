@@ -96,9 +96,10 @@ class NotebookExecutionConfig(ConfigModel):
             "API (`livySessions` + the Spark History Server SQL API) - grouped "
             "per write so each output table gets its own precise upstreams, "
             "accumulated across runs (which may each execute different cells), "
-            "keeping only edges to tables ingested in the same run; and (2) run "
-            "history as DataProcessInstances of the DataFlow from the Job "
-            "Scheduler API (`GET /workspaces/{id}/items/{id}/jobs/instances`). "
+            "including edges to tables this run did not ingest; and (2) run "
+            "history as DataProcessInstances of the DataFlow, one per run, from "
+            "the Job Scheduler API "
+            "(`GET /workspaces/{id}/items/{id}/jobs/instances`). "
             "Adds API calls per notebook run. Requires `include_notebooks=True`."
         ),
     )
@@ -306,6 +307,9 @@ class FabricOneLakeSourceConfig(
         ),
     )
 
+    # No Filters marker: this pattern picks which ingested tables get profiled,
+    # not which tables are ingested, so the probe must not treat it as a table
+    # filter alongside table_pattern.
     profile_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
         description=(
@@ -352,7 +356,10 @@ class FabricOneLakeSourceConfig(
 
     include_notebooks: bool = Field(
         default=False,
-        description="Ingest notebooks, represented as DataHub datasets.",
+        description=(
+            "Ingest notebooks as DataHub datasets, with their source code in the "
+            "`content` custom property. Notebook code can contain credentials."
+        ),
     )
 
     notebook_pattern: AllowDenyPattern = Field(
@@ -361,7 +368,7 @@ class FabricOneLakeSourceConfig(
             "Regex patterns to filter notebooks for ingestion. "
             "Specify regex to match the full notebook path. "
             "The path is `/<folder>/.../<name>`, or `/<name>` when the notebook "
-            "is in the workspace root. Example: `/Shared/.*`"
+            "is in the workspace root. Example: `^/Shared/.*`"
         ),
     )
 
@@ -419,7 +426,9 @@ class FabricOneLakeSourceConfig(
             "Table and column profiling, run through the SQL Analytics Endpoint "
             "with the Microsoft ODBC Driver for SQL Server. Uses the same "
             "profiler and options as the `mssql-odbc` source. Disabled by default. "
-            "Requires `sql_endpoint.enabled=True`."
+            "Requires `sql_endpoint.enabled=True`. `profile_table_row_limit`, "
+            "`profile_table_size_limit` and `profile_if_updated_since_days` are "
+            "not enforced; use `profile_pattern` to exclude large tables."
         ),
     )
 
@@ -528,7 +537,11 @@ class FabricOneLakeSourceConfig(
 
     @model_validator(mode="after")
     def pass_profile_pattern_to_profiling(self):
-        """Column filters inside the SQL profiler read `profiling._allow_deny_patterns`."""
-        if self.profiling.enabled:
-            self.profiling._allow_deny_patterns = self.profile_pattern
+        """Column filters inside the SQL profiler read `profiling._allow_deny_patterns`.
+
+        Copied whether or not profiling is enabled: the copy is cheap, and the
+        profiler then never runs with the allow-all default in place of the
+        recipe's pattern.
+        """
+        self.profiling._allow_deny_patterns = self.profile_pattern
         return self

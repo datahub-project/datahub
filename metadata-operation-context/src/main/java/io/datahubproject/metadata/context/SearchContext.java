@@ -6,6 +6,7 @@ import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.query.LineageFlags;
 import com.linkedin.metadata.query.SearchFlags;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.metadata.utils.elasticsearch.SearchClusterAccess;
@@ -18,7 +19,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Builder;
@@ -97,11 +97,42 @@ public class SearchContext implements ContextInterface {
   @Nullable private final List<String> prioritizedDatahubEntityTypes;
 
   /**
+   * Fields on caller-supplied optional filter branches. System filters deliberately do not appear
+   * here, even when their Elasticsearch representation is an OR.
+   */
+  @Nullable private final Set<String> callerOptionalFilterFields;
+
+  /**
+   * Whether the caller's own filter, with its view, had a criterion before a GraphQL resolver added
+   * the published-document default. Null when the entry point does not say, as on Rest.li and
+   * OpenAPI, which cannot set it: every filter criterion is then the caller's.
+   */
+  @Nullable private final Boolean callerFiltered;
+
+  /**
+   * A filter a similarity anchor must pass besides the default search filters. GraphQL search
+   * resolvers set it to the document visibility rule they add to the request filter, on its own and
+   * whatever types the request searches, so a viewer cannot anchor a search on a document that
+   * search would not show them. Null when the entry point sets none, as on Rest.li and OpenAPI. Not
+   * part of {@link #getCacheKeyComponent()}: bind checks the anchor before the result cache and
+   * stamps its answer into the template's cache identity, so two viewers whose rules decide the
+   * same anchor differently never share a cached page.
+   */
+  @Nullable private final Filter anchorFilter;
+
+  /**
    * Search V3 template surface ({@code searchEntities}, {@code scrollEntities}, ...). Selection
    * reads this. It is not an API operation name and not itself a cache component; the resolved
    * template URN is.
    */
   @Nullable private final String searchSurface;
+
+  /**
+   * Whether {@code searchFlags.searchTemplate} came from the View the search runs through rather
+   * than from the caller. Selection reads it only to set the engine slot, {@code view} rather than
+   * {@code caller}. Not part of {@link #getCacheKeyComponent()}; the resolved template URN is.
+   */
+  private final boolean searchTemplateFromView;
 
   /**
    * Template chosen for this search invocation. Selection does not read it. Each invocation
@@ -128,25 +159,29 @@ public class SearchContext implements ContextInterface {
     return SearchContext.withLineageFlagDefaults(this, flagDefaults);
   }
 
-  /**
-   * Currently relying on the consistent hashing of String
-   *
-   * @return
-   */
+  /** The search flags, lineage flags, resolved template and caller-filter markers, as strings. */
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     // The index-name prefix is intentionally NOT part of this key. It is resolved per operation
     // (see IndexPrefixResolver) and this context carries no OperationFingerprint to resolve it.
     // Here the prefix is a static deploy-wide constant (contributes nothing distinguishing); a
     // deployment that scopes the prefix per operation MUST fold that discriminator into the
     // OperationContext-level cache key via its enrichment, not here.
-    // Absent resolution contributes 0, so templates that are off do not move existing cache keys.
+    // Absent resolution contributes an empty template part.
     String templateKey =
         resolvedSearchTemplate == null ? "" : resolvedSearchTemplate.cacheKeyComponent();
     return Optional.of(
-        Stream.of(keySearchFlags().toString(), keyLineageFlags(), templateKey)
-            .mapToInt(String::hashCode)
-            .sum());
+        String.join(
+            "\n",
+            "flags=" + keySearchFlags(),
+            "lineage=" + keyLineageFlags(),
+            "template=" + templateKey,
+            "callerOptionalFilterFields="
+                + Optional.ofNullable(callerOptionalFilterFields).orElse(Set.of()).stream()
+                    .sorted()
+                    .collect(Collectors.joining(",")),
+            "callerFiltered="
+                + Optional.ofNullable(callerFiltered).map(String::valueOf).orElse("")));
   }
 
   /**
@@ -239,7 +274,11 @@ public class SearchContext implements ContextInterface {
           this.defaultBrowseEntityNames,
           this.prioritizedSourceEntityTypes,
           this.prioritizedDatahubEntityTypes,
+          this.callerOptionalFilterFields,
+          this.callerFiltered,
+          this.anchorFilter,
           this.searchSurface,
+          this.searchTemplateFromView,
           this.resolvedSearchTemplate,
           this.skipTemplateExecution);
     }

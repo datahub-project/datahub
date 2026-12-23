@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
@@ -25,6 +26,7 @@ import com.linkedin.datahub.graphql.generated.PageModuleParamsInput;
 import com.linkedin.datahub.graphql.generated.PageModuleScope;
 import com.linkedin.datahub.graphql.generated.RichTextModuleParamsInput;
 import com.linkedin.datahub.graphql.generated.UpsertPageModuleInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
@@ -36,6 +38,7 @@ import com.linkedin.module.RichTextModuleParams;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -93,6 +96,29 @@ public class UpsertPageModuleResolverTest {
     verify(mockService, times(1))
         .upsertPageModule(any(), eq(TEST_MODULE_URN), any(), any(), any(), any());
     verify(mockService, times(1)).getPageModuleEntityResponse(any(), eq(moduleUrn));
+  }
+
+  @Test
+  public void testCommittedUpsertWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    UpsertPageModuleInput input = new UpsertPageModuleInput();
+    input.setUrn(TEST_MODULE_URN);
+    input.setName(TEST_MODULE_NAME);
+    input.setType(DataHubPageModuleType.RICH_TEXT);
+    input.setScope(PageModuleScope.PERSONAL);
+    RichTextModuleParamsInput richTextParams = new RichTextModuleParamsInput();
+    richTextParams.setContent(TEST_RICH_TEXT_CONTENT);
+    PageModuleParamsInput paramsInput = new PageModuleParamsInput();
+    paramsInput.setRichTextParams(richTextParams);
+    input.setParams(paramsInput);
+    Urn moduleUrn = UrnUtils.getUrn(TEST_MODULE_URN);
+    when(mockEnvironment.getArgument("input")).thenReturn(input);
+    when(mockEnvironment.getContext()).thenReturn(mockQueryContext);
+    when(mockService.upsertPageModule(any(), eq(TEST_MODULE_URN), any(), any(), any(), any()))
+        .thenReturn(moduleUrn);
+    when(mockService.getPageModuleEntityResponse(any(), eq(moduleUrn))).thenReturn(null);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnvironment).join()));
   }
 
   @Test

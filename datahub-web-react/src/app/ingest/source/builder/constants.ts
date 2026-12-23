@@ -2,6 +2,7 @@ import aerospikeLogo from '@images/aerospike.png';
 import airbyteLogo from '@images/airbytelogo.png';
 import athenaLogo from '@images/awsathenalogo.png';
 import azureLogo from '@images/azure-ad.png';
+import azureAnalysisServicesLogo from '@images/azureanalysisserviceslogo.svg';
 import azureDataFactoryLogo from '@images/azuredatafactorylogo.svg';
 import bigidLogo from '@images/bigidlogo.png';
 import bigqueryLogo from '@images/bigquerylogo.png';
@@ -30,6 +31,7 @@ import flinkLogo from '@images/flinklogo.svg';
 import glueLogo from '@images/gluelogo.png';
 import googleSheetsLogo from '@images/google-sheets-logo.png';
 import grafanaLogo from '@images/grafana.png';
+import hightouchLogo from '@images/hightouchlogo.png';
 import hiveLogo from '@images/hivelogo.png';
 import informixLogo from '@images/informixlogo.png';
 import kafkaLogo from '@images/kafkalogo.png';
@@ -79,6 +81,8 @@ const AIRBYTE = 'airbyte';
 const AIRBYTE_URN = `urn:li:dataPlatform:${AIRBYTE}`;
 const ATHENA = 'athena';
 const ATHENA_URN = `urn:li:dataPlatform:${ATHENA}`;
+const AZURE_ANALYSIS_SERVICES = 'azure-analysis-services';
+const AZURE_ANALYSIS_SERVICES_URN = `urn:li:dataPlatform:${AZURE_ANALYSIS_SERVICES}`;
 export const AZURE = 'azure-ad';
 const AZURE_URN = `urn:li:dataPlatform:${AZURE}`;
 const AZURE_DATA_FACTORY = 'azure-data-factory';
@@ -201,6 +205,8 @@ export const VERTICA = 'vertica';
 const VERTICA_URN = `urn:li:dataPlatform:${VERTICA}`;
 const FIVETRAN = 'fivetran';
 const FIVETRAN_URN = `urn:li:dataPlatform:${FIVETRAN}`;
+const HIGHTOUCH = 'hightouch';
+const HIGHTOUCH_URN = `urn:li:dataPlatform:${HIGHTOUCH}`;
 export const CSV = 'csv-enricher';
 const CSV_URN = `urn:li:dataPlatform:${CSV}`;
 const FILE = 'file';
@@ -245,6 +251,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [AEROSPIKE_URN]: aerospikeLogo,
     [AIRBYTE_URN]: airbyteLogo,
     [ATHENA_URN]: athenaLogo,
+    [AZURE_ANALYSIS_SERVICES_URN]: azureAnalysisServicesLogo,
     [AZURE_URN]: azureLogo,
     [AZURE_DATA_FACTORY_URN]: azureDataFactoryLogo,
     [BIGQUERY_URN]: bigqueryLogo,
@@ -300,6 +307,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [VERTICA_URN]: verticaLogo,
     [DLT_URN]: dltLogo,
     [FIVETRAN_URN]: fivetranLogo,
+    [HIGHTOUCH_URN]: hightouchLogo,
     [CSV_URN]: csvLogo,
     [FILE_URN]: fileLogo,
     [QLIK_SENSE_URN]: qlikLogo,

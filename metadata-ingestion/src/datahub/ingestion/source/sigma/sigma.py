@@ -1,18 +1,25 @@
+import heapq
 import logging
 import re
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from typing import (
     Any,
+    Callable,
     Collection,
     Dict,
     FrozenSet,
     Iterable,
     List,
     Literal,
+    NamedTuple,
     Optional,
     Set,
     Tuple,
 )
+
+from sqlglot.errors import TokenError
+from sqlglot.tokens import TokenType
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
@@ -78,6 +85,11 @@ from datahub.ingestion.source.sigma.formula_parser import (
     extract_bracket_refs,
 )
 from datahub.ingestion.source.sigma.sigma_api import SigmaAPI
+from datahub.ingestion.source.sigma.spec_parser import (
+    DataModelSpecIndex,
+    SpecColumnRef,
+    parse_data_model_spec,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
@@ -120,11 +132,18 @@ from datahub.metadata.schema_classes import (
     TagAssociationClass,
 )
 from datahub.metadata.urns import SchemaFieldUrn
+from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.sql_parsing.sql_parsing_common import (
     PLATFORMS_WITH_CASE_SENSITIVE_TABLES,
 )
-from datahub.sql_parsing.sqlglot_lineage import create_lineage_sql_parsed_result
+from datahub.sql_parsing.sqlglot_lineage import (
+    SqlParsingResult,
+    create_lineage_sql_parsed_result,
+    sqlglot_lineage,
+)
+from datahub.sql_parsing.sqlglot_utils import get_dialect
 from datahub.utilities.urns.dataset_urn import DatasetUrn
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -141,10 +160,65 @@ logger = logging.getLogger(__name__)
 SIGMA_DM_UNKNOWN_COLUMN_NATIVE_TYPE = "unknown"
 
 # FGL confidence scores for customSQL element lineage.
-_FGL_CONFIDENCE_SQL_PARSED: float = (
-    0.2  # aggregator-derived; matches SqlParsingAggregator
-)
-_FGL_CONFIDENCE_FORMULA_DERIVED: float = 0.1  # SELECT * synthesis from formula refs
+_FGL_CONFIDENCE_SQL_PARSED: float = 0.2  # matches SqlParsingAggregator
+# A column of a custom SQL element reads a SQL output column as
+# ``[Custom SQL/<output column>]``: the prefix is this literal whatever the
+# element is named.
+_CUSTOM_SQL_REF_SOURCE = "custom sql"
+_SIGMA_ELEMENT_CALL = re.compile(r"\bsigma_element\s*\(", re.IGNORECASE)
+# A DM element edge to a sibling /lineage omits: inferred from the formula and
+# the sibling's schema, so ranked below the edges /lineage reports. Well above
+# the SQL-parsed (0.2) guesses: the formula names this
+# sibling and column, and every collision the guards know of is declined.
+_FGL_CONFIDENCE_ORPHAN_RECOVERED: float = 0.8
+# The table is exact, but the column is derived from its display name.
+_FGL_CONFIDENCE_WAREHOUSE_NAME_DERIVED: float = 0.5
+# Confidence that a union branch feeds the output column, which /spec states;
+# not that the values are equal, since a branch may transform its column.
+_FGL_CONFIDENCE_UNION_BRANCH: float = 1.0
+# A join predicate says two key columns are equal on matched rows, not that one
+# copies the other, so its edges score below a formula's; under an outer join
+# the equality holds on fewer rows still.
+_FGL_CONFIDENCE_JOIN_KEY: float = 0.7
+_FGL_CONFIDENCE_JOIN_KEY_OUTER: float = 0.6
+# GraphQL's FineGrainedLineage carries no confidence; this marks the edge so
+# consumers can tell a join-key edge from a formula's.
+_JOIN_KEY_TRANSFORM = "JOIN_KEY"
+# How a union element's column names the union's output: `[Union of 2
+# Sources/Out]`, whatever the element is called. On our dev tenant a bare
+# `[Out]` fails to type-check (bare refs name the element's own columns), and
+# a branch-qualified `[Branch/Col]` reads that branch's column, not the output.
+_UNION_OUTPUT_QUALIFIER = re.compile(r"union of \d+ sources?", re.IGNORECASE)
+# An unquoted Snowflake identifier; a derived column name must be one.
+_UNQUOTED_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+
+
+def _union_output_readers(
+    element: SigmaDataModelElement, output_column: str
+) -> List[str]:
+    """Names of the element's columns whose formula reads the union output.
+
+    /spec keeps an output's name when the element's column is renamed, so the
+    column's own name proves nothing; only its formula does.
+    """
+    winners, _ = _dedup_dm_element_columns(element.columns)
+    target = output_column.strip().lower()
+    readers: List[str] = []
+    for col in winners.values():
+        for ref in extract_bracket_refs(col.formula):
+            segments = [s.lower() for s in ref.segments]
+            if (
+                len(segments) == 2
+                and segments[1] == target
+                and _UNION_OUTPUT_QUALIFIER.fullmatch(segments[0])
+            ):
+                readers.append(col.name)
+                break
+    return readers
+
+
+def _has_formula(column: SigmaDataModelColumn) -> bool:
+    return bool((column.formula or "").strip())
 
 
 def _dm_column_ranks_above(
@@ -157,8 +231,8 @@ def _dm_column_ranks_above(
     columnId so the choice is stable across runs even if /columns ordering
     shifts.
     """
-    if bool(candidate.formula) != bool(incumbent.formula):
-        return bool(candidate.formula)
+    if _has_formula(candidate) != _has_formula(incumbent):
+        return _has_formula(candidate)
     return candidate.columnId < incumbent.columnId
 
 
@@ -228,6 +302,7 @@ _WAREHOUSE_LOWERCASE_PLATFORMS: frozenset[str] = frozenset({"snowflake"})
 
 # Expected root segment of the /files path for warehouse tables.
 _FILES_PATH_ROOT = "Connection Root"
+_FILES_TYPE_TABLE = "table"
 
 
 def _fold_name(name: str) -> str:
@@ -337,6 +412,31 @@ def _normalize_warehouse_identifier(
 
 
 @dataclass(frozen=True)
+class _OwnWarehouseColumnId:
+    """A Data Model columnId ``inode-<url_id>/<column>`` naming one of its
+    element's own sources."""
+
+    url_id: str
+    column: str
+
+
+def _own_warehouse_column_id(
+    column: SigmaDataModelColumn, element: SigmaDataModelElement
+) -> Optional[_OwnWarehouseColumnId]:
+    col_id = column.columnId or ""
+    if not col_id.startswith("inode-"):
+        return None
+    url_id, sep, warehouse_col = col_id[len("inode-") :].partition("/")
+    if not sep or not warehouse_col:
+        return None
+    # A url_id that is not one of the element's sources names another
+    # element's table (or drifted data); it is not this column's warehouse.
+    if f"inode-{url_id}" not in element.source_ids:
+        return None
+    return _OwnWarehouseColumnId(url_id=url_id, column=warehouse_col)
+
+
+@dataclass(frozen=True)
 class _WarehouseTableRef:
     """Resolved warehouse table coordinates.
 
@@ -400,6 +500,26 @@ class _ElementInputFields:
 
     fields: List[InputFieldClass]
     loaded_dm_inputs: Set[str]
+    # Charts a /schema-recovered column reads, which ChartInfo lists too.
+    schema_chart_inputs: Set[str]
+
+
+# (elementId, column name) -> the (chart urn, column name) pairs it reads.
+_SchemaRefs = Dict[Tuple[str, str], List[Tuple[str, str]]]
+
+
+class _LazySchemaRefs:
+    """A workbook's /schema refs, fetched on first use so a workbook whose
+    columns all resolve by name costs no extra call."""
+
+    def __init__(self, load: Callable[[], _SchemaRefs]) -> None:
+        self._load = load
+        self._refs: Optional[_SchemaRefs] = None
+
+    def upstreams(self, element_id: str, column: str) -> List[Tuple[str, str]]:
+        if self._refs is None:
+            self._refs = self._load()
+        return self._refs.get((element_id, column), [])
 
 
 @dataclass
@@ -412,13 +532,176 @@ class _ResolvedRef:
 
 
 @dataclass
-class _CustomSqlRegistration:
-    """Carries the per-kind variant parameters for _register_customsql_with_aggregator."""
+class _ColumnLookup:
+    """An element's columns by display name, column id and folded name.
 
+    /spec names a column without saying whether it used the id or the name.
+    An id can equal another column's lowercased name, so they are kept apart
+    and tried in order, and a case-insensitive match that is ambiguous claims
+    nothing.
+    """
+
+    exact: Set[str] = field(default_factory=set)
+    by_id: Dict[str, str] = field(default_factory=dict)
+    folded: Dict[str, List[str]] = field(default_factory=dict)
+
+    def resolve(self, name: str) -> Optional[str]:
+        if name in self.exact:
+            return name
+        if name in self.by_id:
+            return self.by_id[name]
+        matches = self.folded.get(name.strip().lower(), [])
+        return matches[0] if len(matches) == 1 else None
+
+
+def _is_bare_column(side: SpecColumnRef) -> bool:
+    """Whether a join side is exactly ``[Col]``, not a function of it."""
+    refs = extract_bracket_refs(side.expression)
+    return len(refs) == 1 and refs[0].raw == side.expression.strip()
+
+
+class _JoinPartner(NamedTuple):
+    """The other side of a join predicate, and the join that states it."""
+
+    join_element_id: str
     urn: str
-    registered_set: Set[str]
-    counter_prefix: str  # "dm_customsql" or "workbook_customsql"
-    label: str  # "DM element" or "workbook chart"
+    field_urn: str
+    is_outer: bool
+
+
+@dataclass(frozen=True)
+class _CustomSqlTarget:
+    """Where a customSQL definition runs, resolved from its Sigma connection."""
+
+    definition: str
+    platform: str
+    env: str
+    platform_instance: Optional[str]
+    default_db: Optional[str]
+    default_schema: Optional[str]
+
+
+def _reads_sigma_element(sql: str, platform: str) -> bool:
+    """Whether the SQL calls sigma_element(), ignoring comments and string literals."""
+    try:
+        tokens = get_dialect(platform).tokenize(sql)
+    except TokenError:
+        return bool(_SIGMA_ELEMENT_CALL.search(sql))
+    return any(
+        token.text.lower() == "sigma_element" and nxt.token_type == TokenType.L_PAREN
+        for token, nxt in zip(tokens, tokens[1:], strict=False)
+    )
+
+
+def _cross_dm_source_url_ids(element: SigmaDataModelElement) -> Set[str]:
+    """The url ids of other Data Models this element reads.
+
+    Cross-DM source_ids are ``<dm-url-id>/<suffix>``; intra-DM ones are bare
+    elementIds and warehouse ones start with ``inode-``.
+    """
+    return {
+        sid.partition("/")[0]
+        for sid in element.source_ids
+        if "/" in sid and not sid.startswith("inode-")
+    }
+
+
+def _warehouse_ref_sources(
+    element: SigmaDataModelElement, inode_names: Dict[str, Set[str]]
+) -> Optional[FrozenSet[str]]:
+    """Lowercased names of the tables (or Sigma Datasets) the element reads:
+    what its inode source_ids are known as, and the sources its passthrough
+    columns on those inodes name. A same-named sibling only collides with
+    these.
+
+    None when an inode is in neither (its /files lookup failed, its path did
+    not parse, or it is a Sigma Dataset not ingested): its name is then
+    unknown, not absent.
+
+    Every column is read, not the deduplicated ones, so a calculated field
+    shadowing a passthrough does not hide the table.
+    """
+    inodes = {sid for sid in element.source_ids if sid.startswith("inode-")}
+    tables: Set[str] = set()
+    named: Set[str] = set()
+    for sid in inodes:
+        names = inode_names.get(sid[len("inode-") :])
+        if names:
+            tables.update(names)
+            named.add(sid)
+    for col in element.columns:
+        # Only its own inodes: a columnId can carry another element's inode.
+        inode = col.columnId.partition("/")[0]
+        if not col.formula or inode not in inodes:
+            continue
+        sources = [
+            ref.source.lower()
+            for ref in extract_bracket_refs(col.formula)
+            if ref.column is not None
+        ]
+        if sources:
+            tables.update(sources)
+            named.add(inode)
+    if named != inodes:
+        return None
+    return frozenset(tables)
+
+
+@dataclass
+class _DmRecoveryContext:
+    """Per-Data-Model state for orphan recovery, built on its first use in
+    that model because it parses every formula there."""
+
+    # elementId -> _warehouse_ref_sources of that element.
+    tables_of: Dict[str, Optional[FrozenSet[str]]]
+    # elementId -> the ids it reads: its source_ids, plus the siblings its
+    # formulas name. Formula names count because recovery adds exactly the
+    # edges /lineage leaves out.
+    reads: Dict[str, Set[str]]
+    # elementId -> every id it reads through any chain, filled on demand.
+    reachable: Dict[str, FrozenSet[str]] = field(default_factory=dict)
+
+    def reads_element(self, start_id: str, target_id: str) -> bool:
+        reach = self.reachable.get(start_id)
+        if reach is None:
+            seen: Set[str] = set()
+            pending = [start_id]
+            while pending:
+                current = pending.pop()
+                if current in seen:
+                    continue
+                seen.add(current)
+                pending.extend(self.reads.get(current, ()))
+            reach = frozenset(seen)
+            self.reachable[start_id] = reach
+        return target_id in reach
+
+
+def _dm_recovery_context(
+    data_model: SigmaDataModel,
+    element_name_to_eids: Dict[str, List[str]],
+    inode_names: Dict[str, Set[str]],
+) -> _DmRecoveryContext:
+    tables_of: Dict[str, Optional[FrozenSet[str]]] = {}
+    reads: Dict[str, Set[str]] = {}
+    for el in data_model.elements:
+        tables = _warehouse_ref_sources(el, inode_names)
+        tables_of[el.elementId] = tables
+        edges = set(el.source_ids)
+        for col in el.columns:
+            if not col.formula:
+                continue
+            for ref in extract_bracket_refs(col.formula):
+                source = ref.source.lower()
+                # Unknown tables exclude nothing: more edges only decline more.
+                if ref.column is None or (tables is not None and source in tables):
+                    continue
+                named = element_name_to_eids.get(source, [])
+                # As the resolver does: a listed same-named element is the one.
+                listed = [eid for eid in named if eid in el.source_ids]
+                edges.update(eid for eid in listed or named if eid != el.elementId)
+        reads[el.elementId] = edges
+    return _DmRecoveryContext(tables_of=tables_of, reads=reads)
 
 
 @platform_name("Sigma")
@@ -479,31 +762,41 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         # dataModelIds whose bridge key collided with an earlier DM. The
         # emit loop skips these to avoid unlinked orphan Containers.
         self.dm_collided_data_model_ids: Set[str] = set()
-        # Per-platform SqlParsingAggregator instances for customSQL DM elements,
-        # keyed by (platform, env, platform_instance).
+        # Per-platform SqlParsingAggregator instances for workbook customSQL
+        # charts, keyed by (platform, env, platform_instance).
         self._sql_aggregators: Dict[
             Tuple[str, str, Optional[str]], SqlParsingAggregator
         ] = {}
-        # element_dataset_urn -> {sql_col_lower -> sigma_col_name}.
-        # Built from ALL formula refs for FGL rewriting of named-column SELECTs.
-        self._customsql_col_mappings: Dict[str, Dict[str, str]] = {}
-        # Same key, but only single-ref (passthrough) formulas.
-        # Used for SELECT * synthesis to avoid fabricating upstream edges for
-        # computed expressions that reference multiple SQL columns.
+        # Per-platform schema resolvers for DM customSQL parsing, same key.
+        # Backed by the DataHub graph when the pipeline has one, so SELECT *
+        # and unqualified columns resolve against the warehouse's ingested schemas.
+        self._customsql_schema_resolvers: Dict[
+            Tuple[str, str, Optional[str]], SchemaResolver
+        ] = {}
+        # chart_urn -> {sql_col_lower -> chart column name} for single-ref
+        # (passthrough) formulas; used for SELECT * synthesis.
         self._customsql_passthrough_mappings: Dict[str, Dict[str, str]] = {}
-        # Element URNs registered with an aggregator via add_view_definition.
-        # Used to guard against multiple customSQL source_ids on one element
-        # and to scope dm_customsql_upstream_emitted to known registrations.
-        self._customsql_registered_urns: Set[str] = set()
-        # element_urn -> non-customSQL Upstream / FGL objects stashed from the
-        # per-element emit path.  Merged into the aggregator's UpstreamLineage
-        # MCP at drain so the final aspect is consolidated.
-        self._customsql_extra_upstreams: Dict[str, List[Upstream]] = {}
-        self._customsql_extra_fgls: Dict[str, List[FineGrainedLineageClass]] = {}
         # Chart URNs registered with the aggregator via the workbook customSQL path.
-        # Separate from _customsql_registered_urns (DM Dataset URNs) to prevent
-        # counter bleed between the two namespaces.
         self._workbook_customsql_registered_urns: Set[str] = set()
+        # Upstream DM elements already warned about for an empty column list.
+        self._upstream_schema_unavailable_warned: Set[str] = set()
+        # dataModelId -> _DmRecoveryContext, built on the first recovery check
+        # in that model and dropped when the model's workunits are done. Keyed
+        # by id alone because each Data Model is emitted once per run.
+        self._dm_recovery_contexts: Dict[str, _DmRecoveryContext] = {}
+        # Sigma Dataset urlId -> name: how a DM formula names one it reads.
+        self.sigma_dataset_name_by_url_id: Dict[str, str] = {}
+        # Per Data Model id, so each model's /spec is fetched once per run.
+        self._dm_spec_index_cache: Dict[str, DataModelSpecIndex] = {}
+        self._dm_spec_drift_logged = False
+        # (data model id, element id -> column lookup) for the model in hand.
+        self._dm_column_lookup_cache: Optional[Tuple[str, Dict[str, _ColumnLookup]]] = (
+            None
+        )
+        # (data model id, schemaField urn -> join partners) for the model in hand.
+        self._join_partner_cache: Optional[Tuple[str, Dict[str, Set[_JoinPartner]]]] = (
+            None
+        )
         # chart_urn → formula-derived InputField list stashed at emit time.
         # Merged at drain time so warehouse-resolved fields supplement
         # (not replace) formula-derived column entries.
@@ -569,6 +862,8 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         # Inodes whose /files path already produced an unparseable warning;
         # prevents N identical warnings when the same inode spans N DMs (H3).
         self._files_path_unparseable_seen: Set[str] = set()
+        # urlId -> table looked up for a Data Model element, or None.
+        self._warehouse_ref_by_url_id: Dict[str, Optional[_WarehouseTableRef]] = {}
         # Sigma Dataset url_id -> warehouse tables behind it. One dataset is
         # read by many elements, and the result does not depend on the element
         # asking. [] is a cached negative, so failures are not retried.
@@ -604,6 +899,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         self._bridge_unresolved_warned: Set[Tuple[str, str]] = set()
         # Once-per-run gate flags so noisy global conditions don't flood logs.
         self._registry_empty_warned: bool = False
+        self._workbook_schema_shape_warned: bool = False
         # Per-platform set: platforms for which we've emitted a "first emission"
         # info message noting that casing is unverified.
         self._warned_unvalidated_platforms: Set[str] = set()
@@ -1328,6 +1624,50 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             )
         return result
 
+    def _dm_warehouse_ref(
+        self, url_id: str, warehouse_map: Dict[str, _WarehouseTableRef]
+    ) -> Optional[_WarehouseTableRef]:
+        """The table an element's ``inode-<url_id>`` names, looked up on a map miss.
+
+        A Data Model's /lineage does not list every table its elements read, so
+        a url_id absent from the map is looked up directly, unless it is a
+        Sigma Dataset this run ingested. One lookup per url_id.
+        """
+        ref = warehouse_map.get(url_id)
+        if ref is not None or url_id in self.sigma_dataset_urn_by_url_id:
+            return ref
+        if url_id not in self._warehouse_ref_by_url_id:
+            self._warehouse_ref_by_url_id[url_id] = self._lookup_warehouse_ref(url_id)
+        return self._warehouse_ref_by_url_id[url_id]
+
+    def _lookup_warehouse_ref(self, url_id: str) -> Optional[_WarehouseTableRef]:
+        """Resolve a url_id via /files/{urlId}, then /connections/paths/{inodeId}.
+
+        /files names no connection, so its ``id`` (the inodeId) is passed on to
+        /connections/paths, which returns the table's own connectionId.
+        Anything other than a ``table`` entry (e.g. a Sigma Dataset the run did
+        not ingest) is not a warehouse table and is dropped uncounted.
+        """
+        entry = self.sigma_api.get_file_metadata(url_id, by_url_id=True)
+        if entry is None or entry.get("type") != _FILES_TYPE_TABLE:
+            return None
+        inode_id = entry.get("id")
+        if not isinstance(inode_id, str) or not inode_id:
+            self.reporter.dm_element_warehouse_url_id_lookup_failed += 1
+            self.reporter.warning(
+                title="Sigma /files entry for a Data Model table has no id",
+                message=(
+                    "The table cannot be tied to a connection without its "
+                    "inodeId; warehouse lineage to it is skipped."
+                ),
+                context=f"url_id={url_id}",
+            )
+            return None
+        ref = self._resolve_inode_to_warehouse_ref(inode_id)
+        if ref is not None:
+            self.reporter.dm_element_warehouse_resolved_by_url_id += 1
+        return ref
+
     def _resolve_dm_element_warehouse_upstream(
         self,
         *,
@@ -1338,8 +1678,8 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         warehouse Dataset URN via the connection registry.
 
         Returns None silently (no counter) when:
-          - url_id_suffix is not in warehouse_map — this inode is a Sigma Dataset,
-            not a warehouse table; not a failure, just not applicable here.
+          - url_id_suffix is not in warehouse_map. The Data Model element
+            route looks such ids up via _dm_warehouse_ref instead.
 
         Returns None and bumps the appropriate counter when:
           - connection_id is not in the registry or is_mappable=False
@@ -1628,129 +1968,12 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             nativeDataType="String",
         )
 
-    def _extract_customsql_sql_col_name(
-        self, column_id: Optional[str]
-    ) -> Optional[str]:
-        """Extract the SQL column name from a Sigma customSQL columnId.
-
-        Two valid formats:
-          - ``inode-{urlId}/{NATIVE_NAME}``: warehouse-backed passthrough; return NATIVE_NAME.
-          - ``{bare_sql_id}`` with no slash: strict UPPER_SNAKE identifier only
-            (e.g. ``CUSTOMER_ID``).  Only uppercase is accepted — lowercase and
-            mixed-case identifiers are not yet confirmed safe for non-Snowflake
-            tenants and are left to a future probe.
-
-        Returns None and increments ``dm_customsql_col_mapping_columnid_rejected`` for
-        any columnId that cannot be used as a SQL column name — opaque hashes (composition
-        formulas), non-inode slash-shaped IDs, and inode entries with an empty native part.
-        Empty/None columnIds are silently ignored (no counter).
-        """
-        if not column_id:
-            return None
-        if "/" in column_id:
-            prefix, _, native = column_id.partition("/")
-            if prefix.startswith("inode-") and native:
-                return native
-            # Non-inode slash-shaped ID or empty native part — unrecognised format.
-            self.reporter.dm_customsql_col_mapping_columnid_rejected += 1
-            logger.debug(
-                "customSQL columnId %r rejected: slash-shaped but not inode- prefix "
-                "or empty native part; skipping column bridge.",
-                column_id,
-            )
-            return None
-        # Bare identifier heuristic: UPPER_SNAKE only (e.g. CUSTOMER_ID, TOTAL_SPENT).
-        # Snowflake dev-tenant probe shows all valid passthrough columnIds are uppercase;
-        # opaque Sigma hashes always contain mixed case, hyphens, or leading digits and
-        # never match this pattern. Lowercase and mixed-case bare identifiers are
-        # counted but not bridged until confirmed safe on non-Snowflake tenants.
-        if re.match(r"^[A-Z][A-Z0-9_]*$", column_id):
-            return column_id
-        self.reporter.dm_customsql_col_mapping_columnid_rejected += 1
-        logger.debug(
-            "customSQL columnId %r rejected: not UPPER_SNAKE bare identifier "
-            "(opaque hash or mixed-case); skipping column bridge.",
-            column_id,
+    @classmethod
+    def _input_field(cls, column: str, schema_field_urn: str) -> InputFieldClass:
+        return InputFieldClass(
+            schemaFieldUrn=schema_field_urn,
+            schemaField=cls._make_string_schema_field(column),
         )
-        return None
-
-    def _build_customsql_col_mapping(
-        self,
-        element: SigmaDataModelElement,
-        element_dataset_urn: str,
-    ) -> None:
-        """Populate ``_customsql_col_mappings`` for one customSQL-backed element.
-
-        Two complementary paths populate the mapping:
-
-        1. **columnId path** (new): for each column, ``_extract_customsql_sql_col_name``
-           extracts the SQL identifier from the column's ``columnId`` field.  Handles
-           pure-passthrough columns and columns whose formula bracket-ref source name
-           does not match the element name (e.g. element "Custom SQL2" with formula
-           ``[Custom SQL/CUSTOMER_ID]``).
-
-        2. **formula-ref path** (existing): scans each column's formula for bracket refs
-           of the form ``[{element.name}/COL]`` and maps SQL name (lowercased) to the
-           Sigma display column name.  Only refs whose namespace matches the element's
-           own name are registered.
-
-        Both paths write to the same ``mapping`` dict with identical collision semantics.
-        When both paths produce an entry for the same SQL column, the formula-ref result
-        overwrites the columnId result; if both agree, no collision is logged.
-        """
-        mapping: Dict[str, str] = {}
-        passthrough: Dict[str, str] = {}
-        via_columnid = False
-
-        for col in element.columns:
-            # columnId path
-            sql_col = self._extract_customsql_sql_col_name(col.columnId)
-            if sql_col is not None:
-                sql_col_lower = sql_col.lower()
-                existing = mapping.get(sql_col_lower)
-                if existing is not None and existing != col.name:
-                    logger.warning(
-                        "DM element %r: SQL column %r (via columnId) referenced by "
-                        "multiple Sigma display columns (%r and %r); using the latter.",
-                        element_dataset_urn,
-                        sql_col,
-                        existing,
-                        col.name,
-                    )
-                mapping[sql_col_lower] = col.name
-                passthrough[sql_col_lower] = col.name
-                via_columnid = True
-
-            # formula-ref path
-            refs = extract_bracket_refs(col.formula)
-            for ref in refs:
-                if (
-                    ref.column is not None
-                    and ref.source.lower() == element.name.lower()
-                ):
-                    sql_col_lower = ref.column.lower()
-                    if sql_col_lower in mapping and mapping[sql_col_lower] != col.name:
-                        logger.warning(
-                            "DM element %r: SQL column %r referenced by multiple Sigma "
-                            "display columns (%r and %r); using the latter for FGL.",
-                            element_dataset_urn,
-                            ref.column,
-                            mapping[sql_col_lower],
-                            col.name,
-                        )
-                    mapping[sql_col_lower] = col.name
-                    # Single-ref formula = direct passthrough of an upstream column.
-                    # Multi-ref = computed expression; exclude from SELECT * synthesis
-                    # to avoid fabricating upstream edges for non-existent columns.
-                    if len(refs) == 1:
-                        passthrough[sql_col_lower] = col.name
-
-        if mapping:
-            self._customsql_col_mappings[element_dataset_urn] = mapping
-            if via_columnid:
-                self.reporter.dm_customsql_col_mapping_via_columnid += 1
-        if passthrough:
-            self._customsql_passthrough_mappings[element_dataset_urn] = passthrough
 
     def _build_workbook_customsql_registry(
         self,
@@ -1815,8 +2038,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         surfaces them in formula refs verbatim (e.g. ``[Custom SQL/customer_id]``),
         so the SQL column name is the display name without any alias translation.
         If Sigma ever allows renaming customSQL columns in the workbook UI (as DM
-        elements do), this assumption breaks and a ``_customsql_col_mappings`` pass
-        like the DM path would be needed.
+        elements do), this assumption breaks.
         """
         passthrough: Dict[str, str] = {}
         for sigma_col, formula in element.column_formulas.items():
@@ -1832,7 +2054,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             self._customsql_passthrough_mappings[chart_urn] = passthrough
 
     def _parse_customsql_upstream_dataset_urns(
-        self, customsql_entry: CustomSqlEntry
+        self, customsql_entry: CustomSqlEntry, target: _CustomSqlTarget
     ) -> List[str]:
         """Synchronously parse customSQL definition to extract upstream dataset URNs.
 
@@ -1848,32 +2070,14 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         in the UI immediately.  In practice both parses use identical inputs and
         produce identical URN lists.
         """
-        definition = (customsql_entry.definition or "").strip()
-        connection_id = customsql_entry.connectionId
-        if not definition or not connection_id:
-            return []
-        record = self.connection_registry.get(connection_id)
-        if record is None or not record.is_mappable:
-            return []
-        override = self.config.connection_to_platform_map.get(connection_id)
-        default_db = (
-            override.default_database if override else None
-        ) or record.default_database
-        default_schema = (
-            override.default_schema if override else None
-        ) or record.default_schema
-        target_env = override.env if override else self.config.env
-        target_platform_instance = (
-            override.platform_instance if override else self.config.platform_instance
-        )
         try:
             result = create_lineage_sql_parsed_result(
-                query=definition,
-                default_db=default_db,
-                default_schema=default_schema,
-                platform=record.datahub_platform,
-                env=target_env,
-                platform_instance=target_platform_instance,
+                query=target.definition,
+                default_db=target.default_db,
+                default_schema=target.default_schema,
+                platform=target.platform,
+                env=target.env,
+                platform_instance=target.platform_instance,
                 generate_column_lineage=False,
             )
             return result.in_tables or []
@@ -1887,115 +2091,345 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             )
             return []
 
-    def _register_customsql_with_aggregator(
+    def _resolve_customsql_target(
         self,
-        reg: _CustomSqlRegistration,
         customsql_entry: CustomSqlEntry,
-    ) -> None:
-        """Register one customSQL view with the SQL aggregator.
-
-        Shared by the DM-element and workbook-chart paths.  Guard clauses are
-        identical; per-kind variation (counters, warning labels, registered set)
-        is carried in ``reg``.
-        """
-        if reg.urn in reg.registered_set:
-            self._inc_counter(reg.counter_prefix, "skipped")
-            self.reporter.warning(
-                title=f"Sigma {reg.label} has multiple customSQL source_ids",
-                message="Only the first customSQL source is used for warehouse lineage; subsequent sources are skipped.",
-                context=f"urn={reg.urn!r}, customsql_name={customsql_entry.name!r}",
-            )
-            return
+        *,
+        urn: str,
+        label: str,
+        counter_prefix: Literal["dm_customsql", "workbook_customsql"],
+    ) -> Optional[_CustomSqlTarget]:
+        """Resolve the connection a customSQL definition runs on; None (counted) if it has none usable."""
         definition = (customsql_entry.definition or "").strip()
         if not definition:
-            self._inc_counter(reg.counter_prefix, "skipped")
-            return
+            self._inc_counter(counter_prefix, "skipped")
+            return None
         connection_id = customsql_entry.connectionId
         if not connection_id:
-            self._inc_counter(reg.counter_prefix, "skipped")
-            return
+            self._inc_counter(counter_prefix, "skipped")
+            return None
         record = self.connection_registry.get(connection_id)
         if record is None:
-            self._inc_counter(reg.counter_prefix, "skipped")
+            self._inc_counter(counter_prefix, "skipped")
             self.reporter.warning(
-                title=f"Sigma {reg.label} customSQL connection not found",
+                title=f"Sigma {label} customSQL connection not found",
                 message="connectionId not found in connection registry; warehouse lineage will be absent. Check /v2/connections scope/permissions.",
-                context=f"urn={reg.urn!r}, connection_id={connection_id!r}",
+                context=f"urn={urn!r}, connection_id={connection_id!r}",
             )
-            return
+            return None
         if not record.is_mappable:
-            self._inc_counter(reg.counter_prefix, "skipped")
+            self._inc_counter(counter_prefix, "skipped")
             self.reporter.warning(
-                title=f"Sigma {reg.label} customSQL platform not mapped",
+                title=f"Sigma {label} customSQL platform not mapped",
                 message="Sigma connection type is not mapped to a DataHub platform; warehouse lineage will be absent. Add it to SIGMA_TYPE_TO_DATAHUB_PLATFORM_MAP if supported.",
-                context=f"urn={reg.urn!r}, sigma_type={record.sigma_type!r}",
+                context=f"urn={urn!r}, sigma_type={record.sigma_type!r}",
             )
-            return
+            return None
         override = self.config.connection_to_platform_map.get(connection_id)
-        default_db = (
-            override.default_database if override else None
-        ) or record.default_database
-        default_schema = (
-            override.default_schema if override else None
-        ) or record.default_schema
-        target_env = override.env if override else self.config.env
-        target_platform_instance = (
-            override.platform_instance if override else self.config.platform_instance
-        )
-        aggregator = self._get_sql_aggregator(
+        return _CustomSqlTarget(
+            definition=definition,
             platform=record.datahub_platform,
-            env=target_env,
-            platform_instance=target_platform_instance,
+            env=override.env if override else self.config.env,
+            # The Sigma recipe's platform_instance names Sigma, not the warehouse.
+            platform_instance=override.platform_instance if override else None,
+            default_db=(override.default_database if override else None)
+            or record.default_database,
+            default_schema=(override.default_schema if override else None)
+            or record.default_schema,
         )
-        try:
-            aggregator.add_view_definition(
-                view_urn=reg.urn,
-                view_definition=definition,
-                default_db=default_db,
-                default_schema=default_schema,
-            )
-            self._inc_counter(reg.counter_prefix, "aggregator_invocations")
-            reg.registered_set.add(reg.urn)
-        except Exception as e:
-            self._inc_counter(reg.counter_prefix, "aggregator_invocation_errors")
-            self.reporter.warning(
-                title=f"Sigma {reg.label} customSQL registration failed",
-                message="SqlParsingAggregator.add_view_definition raised; this entity will be emitted without warehouse lineage.",
-                context=f"urn={reg.urn!r}, customsql_name={customsql_entry.name!r}, connection_id={connection_id!r}, platform={record.datahub_platform}",
-                exc=e,
-            )
 
     def _process_workbook_customsql_element(
         self,
         chart_urn: str,
         customsql_entry: CustomSqlEntry,
-    ) -> None:
-        """Register one workbook customSQL chart with the per-platform aggregator."""
-        self._register_customsql_with_aggregator(
-            _CustomSqlRegistration(
-                urn=chart_urn,
-                registered_set=self._workbook_customsql_registered_urns,
-                counter_prefix="workbook_customsql",
-                label="workbook chart",
-            ),
+    ) -> Optional[_CustomSqlTarget]:
+        """Register one workbook customSQL chart with the per-platform aggregator; returns its target."""
+        if chart_urn in self._workbook_customsql_registered_urns:
+            self.reporter.workbook_customsql_skipped += 1
+            self.reporter.warning(
+                title="Sigma workbook chart has multiple customSQL source_ids",
+                message="Only the first customSQL source is used for warehouse lineage; subsequent sources are skipped.",
+                context=f"urn={chart_urn!r}, customsql_name={customsql_entry.name!r}",
+            )
+            return None
+        target = self._resolve_customsql_target(
             customsql_entry,
+            urn=chart_urn,
+            label="workbook chart",
+            counter_prefix="workbook_customsql",
+        )
+        if target is None:
+            return None
+        aggregator = self._get_sql_aggregator(
+            platform=target.platform,
+            env=target.env,
+            platform_instance=target.platform_instance,
+        )
+        try:
+            aggregator.add_view_definition(
+                view_urn=chart_urn,
+                view_definition=target.definition,
+                default_db=target.default_db,
+                default_schema=target.default_schema,
+            )
+            self.reporter.workbook_customsql_aggregator_invocations += 1
+            self._workbook_customsql_registered_urns.add(chart_urn)
+        except Exception as e:
+            self.reporter.workbook_customsql_aggregator_invocation_errors += 1
+            self.reporter.warning(
+                title="Sigma workbook chart customSQL registration failed",
+                message="SqlParsingAggregator.add_view_definition raised; this entity will be emitted without warehouse lineage.",
+                context=f"urn={chart_urn!r}, customsql_name={customsql_entry.name!r}, connection_id={customsql_entry.connectionId!r}, platform={target.platform}",
+                exc=e,
+            )
+        return target
+
+    def _get_customsql_schema_resolver(
+        self, target: _CustomSqlTarget
+    ) -> SchemaResolver:
+        key = (target.platform, target.env, target.platform_instance)
+        if self.ctx.graph is None and not self._customsql_schema_resolvers:
+            self.reporter.warning(
+                title="Sigma DM customSQL column lineage needs a DataHub connection",
+                message="No DataHub graph is available (no datahub_api in the recipe and no datahub-rest sink), so warehouse table schemas cannot be looked up. Column lineage of multi-table or SELECT * custom SQL elements will be missing.",
+            )
+        if key not in self._customsql_schema_resolvers:
+            self._customsql_schema_resolvers[key] = make_schema_resolver(
+                platform=target.platform,
+                platform_instance=target.platform_instance,
+                env=target.env,
+                graph=self.ctx.graph,
+            )
+        return self._customsql_schema_resolvers[key]
+
+    def _gen_dm_customsql_upstream_lineage(
+        self,
+        element: SigmaDataModelElement,
+        element_dataset_urn: str,
+        data_model: SigmaDataModel,
+    ) -> Optional[UpstreamLineage]:
+        """Warehouse table and column lineage of a customSQL-backed DM element."""
+        entries = [
+            data_model.custom_sql_by_name[sid]
+            for sid in dict.fromkeys(element.source_ids)
+            if sid in data_model.custom_sql_by_name
+        ]
+        if not entries:
+            return None
+        if len(entries) > 1:
+            self.reporter.dm_customsql_skipped += 1
+            self.reporter.warning(
+                title="Sigma DM element has multiple customSQL sources",
+                message="The element's SQL cannot be told apart, so no warehouse lineage is emitted for it.",
+                context=f"urn={element_dataset_urn!r}, customsql_names={[e.name for e in entries]!r}",
+            )
+            return None
+        target = self._resolve_customsql_target(
+            entries[0],
+            urn=element_dataset_urn,
+            label="DM element",
+            counter_prefix="dm_customsql",
+        )
+        if target is None:
+            return None
+        resolver = self._get_customsql_schema_resolver(target)
+        parsed = sqlglot_lineage(
+            target.definition,
+            schema_resolver=resolver,
+            default_db=target.default_db,
+            default_schema=target.default_schema,
+        )
+        if parsed.debug_info.table_error:
+            self.reporter.dm_customsql_parse_failed += 1
+            self.reporter.warning(
+                title="Sigma DM customSQL lineage could not be computed",
+                message="No warehouse lineage is emitted for this element. Common causes: Sigma templating such as {{#identifier}} or {{#formula}} in the SQL, or a failed schema lookup in DataHub.",
+                context=f"urn={element_dataset_urn!r}, error={parsed.debug_info.table_error}",
+            )
+            return None
+        reads_sigma_element = _reads_sigma_element(target.definition, target.platform)
+        if reads_sigma_element:
+            # T-SQL parses sigma_element('x') as a table named sigma_element.
+            parsed.in_tables = [
+                urn
+                for urn in parsed.in_tables
+                if DatasetUrn.from_string(urn).name.split(".")[-1].lower()
+                != "sigma_element"
+            ]
+            self.reporter.info(
+                title="Sigma DM customSQL reads other Sigma elements",
+                message="Lineage from elements referenced with sigma_element() is not emitted.",
+                context=f"urn={element_dataset_urn!r}",
+                log=False,
+            )
+        if not parsed.in_tables:
+            # Reading only sigma_element() is already reported above.
+            if not reads_sigma_element:
+                self.reporter.dm_customsql_skipped += 1
+                logger.debug(
+                    f"Sigma DM customSQL reads no warehouse tables, no lineage emitted: urn={element_dataset_urn!r}"
+                )
+            return None
+        fgls = self._build_dm_customsql_fine_grained_lineages(
+            element=element,
+            element_dataset_urn=element_dataset_urn,
+            parsed=parsed,
+            resolver=resolver,
+            reads_sigma_element=reads_sigma_element,
+        )
+        self.reporter.dm_customsql_upstream_emitted += 1
+        if fgls:
+            self.reporter.dm_customsql_column_lineage_emitted += 1
+        return UpstreamLineage(
+            upstreams=[
+                Upstream(dataset=urn, type=DatasetLineageType.TRANSFORMED)
+                for urn in sorted(parsed.in_tables)
+            ],
+            fineGrainedLineages=fgls or None,
         )
 
-    def _process_dm_customsql_element(
+    def _build_dm_customsql_fine_grained_lineages(
         self,
+        *,
+        element: SigmaDataModelElement,
         element_dataset_urn: str,
-        customsql_entry: CustomSqlEntry,
-    ) -> None:
-        """Register one customSQL DM element with the per-platform aggregator."""
-        self._register_customsql_with_aggregator(
-            _CustomSqlRegistration(
-                urn=element_dataset_urn,
-                registered_set=self._customsql_registered_urns,
-                counter_prefix="dm_customsql",
-                label="DM element",
-            ),
-            customsql_entry,
+        parsed: SqlParsingResult,
+        resolver: SchemaResolver,
+        reads_sigma_element: bool,
+    ) -> List[FineGrainedLineageClass]:
+        """Join SQL output -> warehouse lineage with Sigma column -> SQL output formula refs.
+
+        A column gets an edge only when every SQL output it reads, directly or
+        through sibling columns, resolves to exactly one parsed output; the rest
+        are reported by reason.
+        """
+        # Sources whose columns the parser cannot see: tables without a schema
+        # in DataHub, and Sigma elements read with sigma_element().
+        unresolved_tables = sorted(
+            t for t in parsed.in_tables if not resolver.has_urn(t)
         )
+        unknown_sources = [
+            *unresolved_tables,
+            *(["sigma_element()"] if reads_sigma_element else []),
+        ]
+        if parsed.debug_info.column_error:
+            missing_reason = f"the SQL's column lineage could not be derived ({parsed.debug_info.column_error})"
+        elif unknown_sources:
+            missing_reason = (
+                f"its source columns cannot be determined while the columns of "
+                f"{unknown_sources} are unknown; "
+                + (
+                    "no DataHub connection is available to look up table schemas"
+                    if self.ctx.graph is None
+                    else "the table schemas were not found in DataHub or the lookup failed"
+                )
+            )
+        else:
+            missing_reason = "the SQL has no output column of that name"
+        name_counts = Counter(
+            cll.downstream.column.lower() for cll in parsed.column_lineage or []
+        )
+        # With an unknown source among several, the parser drops the columns
+        # it cannot attribute, so any output may be missing an upstream; with
+        # one source, an output without upstreams may still not be a constant.
+        trusted_lineage = (
+            []
+            if unknown_sources and len(parsed.in_tables) + reads_sigma_element > 1
+            else [
+                cll
+                for cll in parsed.column_lineage or []
+                if cll.upstreams or not unknown_sources
+            ]
+        )
+        # Lowercased output name -> upstream schemaField URNs.
+        outputs: Dict[str, List[str]] = {
+            cll.downstream.column.lower(): [
+                builder.make_schema_field_urn(u.table, u.column) for u in cll.upstreams
+            ]
+            for cll in trusted_lineage
+        }
+
+        by_name, _ = _dedup_dm_element_columns(element.columns)
+        by_lower = {name.lower(): col for name, col in by_name.items()}
+        # Column name -> upstreams, for columns already resolved successfully.
+        resolved: Dict[str, Set[str]] = {}
+
+        def resolve(
+            column: SigmaDataModelColumn, visiting: Set[str]
+        ) -> Tuple[Set[str], Optional[str], Set[str]]:
+            """Upstreams of a column via the SQL outputs it reads, or a failure reason.
+
+            The third value names the columns of a reference cycle still being
+            resolved, whose upstreams this result does not include yet.
+            """
+            if column.name in resolved:
+                return resolved[column.name], None, set()
+            upstreams: Set[str] = set()
+            pending: Set[str] = set()
+            for ref in extract_bracket_refs(column.formula):
+                if ref.column is None:
+                    # Parameters and unknown names read no SQL output.
+                    sibling = by_lower.get(ref.source.lower())
+                    if ref.is_parameter or sibling is None:
+                        continue
+                    if sibling.name in visiting:
+                        pending.add(sibling.name)
+                        continue
+                    sibling_upstreams, reason, sibling_pending = resolve(
+                        sibling, visiting | {sibling.name}
+                    )
+                    if reason:
+                        return set(), reason, set()
+                    upstreams |= sibling_upstreams
+                    pending |= sibling_pending
+                elif ref.source.lower() == _CUSTOM_SQL_REF_SOURCE:
+                    key = ref.column.lower()
+                    if name_counts[key] > 1:
+                        return (
+                            set(),
+                            "the SQL outputs more than one column of that name",
+                            set(),
+                        )
+                    if key not in outputs:
+                        return set(), missing_reason, set()
+                    upstreams.update(outputs[key])
+                # Refs to other sources are mapped by
+                # _build_dm_element_fine_grained_lineages.
+            pending.discard(column.name)
+            # A result cut short by a cycle is recomputed when its column is resolved.
+            if not pending:
+                resolved[column.name] = upstreams
+            return upstreams, None, pending
+
+        fgls: List[FineGrainedLineageClass] = []
+        unresolved: Dict[str, List[str]] = {}
+        for column in sorted(by_name.values(), key=lambda c: c.name):
+            upstreams, reason, _ = resolve(column, {column.name})
+            if reason:
+                unresolved.setdefault(reason, []).append(column.name)
+                continue
+            if not upstreams:
+                continue
+            self.reporter.dm_customsql_columns_resolved += 1
+            fgls.append(
+                FineGrainedLineageClass(
+                    upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                    upstreams=sorted(upstreams),
+                    downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                    downstreams=[
+                        builder.make_schema_field_urn(element_dataset_urn, column.name)
+                    ],
+                    confidenceScore=_FGL_CONFIDENCE_SQL_PARSED,
+                )
+            )
+        for reason, columns in unresolved.items():
+            self.reporter.dm_customsql_columns_unresolved += len(columns)
+            self.reporter.warning(
+                title="Sigma custom SQL column lineage not emitted",
+                message="Columns of a custom SQL element got no column lineage; the context gives the reason.",
+                context=f"reason: {reason}; urn={element_dataset_urn!r}, columns={columns!r}",
+            )
+        return fgls
 
     def _build_workbook_chart_input_fields_mcp(
         self,
@@ -2081,134 +2515,25 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
     def _rewrite_fgl_downstreams(
         self, mcp: MetadataChangeProposalWrapper
     ) -> MetadataChangeProposalWrapper:
-        """Rewrite FGL downstream schemaField URNs to use Sigma column names.
+        """Convert a workbook chart's aggregator UpstreamLineage into InputFields.
 
-        The aggregator derives downstream field names from the SQL SELECT list
-        (e.g. ``customer_id``), but DataHub's SchemaMetadata for Sigma elements
-        uses the display names from ``/columns`` (e.g. ``Customer Id``).
-        ``_customsql_col_mappings`` bridges the two via the formula ref
-        ``[Custom SQL/CUSTOMER_ID]`` that Sigma stores on each column.
-
-        FGL entries whose downstreams cannot be rewritten are dropped; the
-        entity-level ``upstreams`` list on the aspect is always preserved.
+        DataHub's chart entity does not accept the ``upstreamLineage`` aspect.
         """
         aspect = mcp.aspect
-        if not isinstance(aspect, UpstreamLineage):
-            return mcp
         entity_urn = str(mcp.entityUrn)
-
-        # Workbook chart URNs: convert UpstreamLineage to InputFields, since
-        # DataHub's chart entity does not accept the upstreamLineage aspect.
-        if entity_urn in self._workbook_customsql_registered_urns:
+        if (
+            isinstance(aspect, UpstreamLineage)
+            and entity_urn in self._workbook_customsql_registered_urns
+        ):
             return self._build_workbook_chart_input_fields_mcp(entity_urn, aspect)
-
-        # Only count MCPs for element URNs we registered — the aggregator
-        # should only emit for those, but guard in case of future changes.
-        if entity_urn in self._customsql_registered_urns:
-            self.reporter.dm_customsql_upstream_emitted += 1
-
-        # Merge non-customSQL upstreams stashed from the per-element emit so the
-        # final aspect is consolidated rather than the second emission overwriting.
-        extra_upstreams = self._customsql_extra_upstreams.get(entity_urn)
-        if extra_upstreams:
-            aspect.upstreams = list(aspect.upstreams or []) + extra_upstreams
-
-        # Extra FGLs come from the non-customSQL path and already use Sigma
-        # display names — keep them separate from the aggregator FGL so the
-        # rewrite loop below doesn't try to remap them.
-        extra_fgls = self._customsql_extra_fgls.get(entity_urn)
-
-        if not aspect.fineGrainedLineages:
-            # For SELECT * on a single upstream, synthesize FGL from passthrough
-            # formula refs: only single-ref formulas are included so computed
-            # expressions (If([X]>0,[Y],0)) don't fabricate non-existent upstream
-            # column edges.  Confidence 0.1 (formula-derived, lower than SQL-parsed 0.2).
-            if len(aspect.upstreams) == 1:
-                col_mapping = self._customsql_passthrough_mappings.get(entity_urn)
-                if col_mapping:
-                    upstream_urn = aspect.upstreams[0].dataset
-                    aspect.fineGrainedLineages = [
-                        FineGrainedLineageClass(
-                            upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
-                            upstreams=[
-                                builder.make_schema_field_urn(upstream_urn, sql_col)
-                            ],
-                            downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
-                            downstreams=[
-                                builder.make_schema_field_urn(entity_urn, sigma_col)
-                            ],
-                            confidenceScore=_FGL_CONFIDENCE_FORMULA_DERIVED,
-                        )
-                        for sql_col, sigma_col in col_mapping.items()
-                    ]
-                    self.reporter.dm_customsql_column_lineage_emitted += 1
-                    if extra_fgls:
-                        aspect.fineGrainedLineages = (
-                            list(aspect.fineGrainedLineages) + extra_fgls
-                        )
-                    return mcp
-            # No synthesis possible; still merge stashed non-customSQL FGL.
-            if extra_fgls:
-                aspect.fineGrainedLineages = extra_fgls
-            return mcp
-
-        rewritten_fgls = []
-        for fgl in aspect.fineGrainedLineages:
-            rewritten_downstreams = []
-            for ds_urn in fgl.downstreams or []:
-                try:
-                    sfu = SchemaFieldUrn.from_string(ds_urn)
-                except InvalidUrnError:
-                    self.reporter.dm_customsql_fgl_downstream_unmapped += 1
-                    logger.warning(
-                        "Aggregator emitted malformed schemaField URN %r; dropping FGL entry.",
-                        ds_urn,
-                    )
-                    continue
-                ds_parent_urn, field_path = sfu.parent, sfu.field_path
-                col_mapping = self._customsql_col_mappings.get(ds_parent_urn)
-                if col_mapping is None:
-                    rewritten_downstreams.append(ds_urn)
-                    continue
-                sigma_col = col_mapping.get(field_path.lower())
-                if sigma_col:
-                    rewritten_downstreams.append(
-                        builder.make_schema_field_urn(ds_parent_urn, sigma_col)
-                    )
-                else:
-                    self.reporter.dm_customsql_fgl_downstream_unmapped += 1
-            if rewritten_downstreams:
-                rewritten_fgls.append(
-                    FineGrainedLineageClass(
-                        upstreamType=fgl.upstreamType,
-                        upstreams=fgl.upstreams,
-                        downstreamType=fgl.downstreamType,
-                        downstreams=rewritten_downstreams,
-                        confidenceScore=fgl.confidenceScore,
-                    )
-                )
-
-        # Append non-customSQL FGL after rewriting; they use Sigma display names
-        # already and must not be passed through the rewrite loop above.
-        all_fgls = rewritten_fgls + (extra_fgls or [])
-        aspect.fineGrainedLineages = all_fgls or None
-        if rewritten_fgls:
-            self.reporter.dm_customsql_column_lineage_emitted += 1
         return mcp
 
     def _drain_sql_aggregators(self) -> Iterable[MetadataWorkUnit]:
-        """Drain all per-platform aggregators and emit lineage workunits.
+        """Drain the workbook customSQL aggregators and emit their lineage workunits.
 
-        Intentionally deferred to the end of ``get_workunits_internal``: all DM
-        elements must be registered via ``add_view_definition`` before parsing
-        runs, so the aggregator sees the full view set in one pass.  The
-        consolidated ``UpstreamLineage`` MCP emitted here is the source of truth
-        for customSQL-backed element lineage; any earlier per-element
-        ``UpstreamLineage`` MCP (for non-customSQL upstreams) is superseded by
-        the merged aspect yielded below.  FGL downstream schemaField URNs are
-        rewritten to Sigma display names before yielding.  Each aggregator is
-        closed in a finally block so SQLite-backed tempfiles are released even
-        if gen_metadata raises.
+        Deferred to the end of ``get_workunits_internal`` so every chart is
+        registered before parsing runs. Each aggregator is closed in a finally
+        block so SQLite-backed tempfiles are released even if gen_metadata raises.
         """
         for cache_key, aggregator in sorted(
             self._sql_aggregators.items(),
@@ -2217,26 +2542,13 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             try:
                 for mcp in aggregator.gen_metadata():
                     yield self._rewrite_fgl_downstreams(mcp).as_workunit()
-                agg_report = aggregator.report
-                fail_urns: Dict[str, Any] = agg_report.views_parse_failures or {}
-                wb_failures = sum(
-                    u in self._workbook_customsql_registered_urns for u in fail_urns
+                self.reporter.workbook_customsql_parse_failed += (
+                    aggregator.report.num_views_failed
                 )
-                dm_failures = sum(
-                    u in self._customsql_registered_urns for u in fail_urns
-                )
-                # views_parse_failures is lossy past 10 entries; use num_views_failed
-                # for the accurate total and attribute any residual (past-10 failures)
-                # to the DM counter as best-effort.
-                residual = max(
-                    0, agg_report.num_views_failed - wb_failures - dm_failures
-                )
-                self.reporter.workbook_customsql_parse_failed += wb_failures
-                self.reporter.dm_customsql_parse_failed += dm_failures + residual
             except Exception as e:
                 self.reporter.warning(
-                    title="Sigma DM customSQL aggregator drain failed",
-                    message="SqlParsingAggregator.gen_metadata raised; warehouse lineage for this platform's customSQL elements may be partial.",
+                    title="Sigma workbook customSQL aggregator drain failed",
+                    message="SqlParsingAggregator.gen_metadata raised; warehouse lineage for this platform's customSQL charts may be partial.",
                     context=f"aggregator_key={cache_key!r}",
                     exc=e,
                 )
@@ -2285,11 +2597,9 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 # preserves the Sigma-Dataset hop.  Downstream lineage queries
                 # may see the warehouse table as a direct upstream of the DM
                 # element — this is correct for the entity-level graph.
-                warehouse_urn = self._resolve_dm_element_warehouse_upstream(
-                    url_id_suffix=url_id_suffix,
-                    warehouse_map=warehouse_url_id_map,
-                )
                 upstream_urn = self._resolve_dm_element_external_upstream(source_id)
+                wh_ref = self._dm_warehouse_ref(url_id_suffix, warehouse_url_id_map)
+                warehouse_urn = self._warehouse_ref_to_urn(wh_ref) if wh_ref else None
                 shape = "external"
                 # Both URN types use the same ``seen`` set so a warehouse URN
                 # and an SD URN that happen to collide are still deduped.
@@ -2305,7 +2615,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 # resolves (which would leave source_id out of unresolved_seen).
                 if (
                     warehouse_urn is None
-                    and url_id_suffix in warehouse_url_id_map
+                    and wh_ref is not None
                     and source_id not in warehouse_failure_seen
                 ):
                     warehouse_failure_seen.add(source_id)
@@ -2320,7 +2630,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                     self.reporter.data_model_element_upstreams_unresolved += 1
                     logger.debug(
                         "DM %s element %s: external upstream %r unresolved "
-                        "(target Sigma Dataset filtered out or not ingested)",
+                        "(no ingested Sigma Dataset or warehouse table)",
                         data_model.dataModelId,
                         element.elementId,
                         source_id,
@@ -2343,15 +2653,9 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                         source_id,
                         cross_dm_outcome,
                     )
-            elif source_id in data_model.custom_sql_by_name:
-                # customSQL source: register with the aggregator for deferred
-                # SQL parsing.  The aggregator emits UpstreamLineage + FGL at
-                # drain time; no upstream_urn is added to the entity-level list
-                # here because the aggregator owns that emission.
-                self._process_dm_customsql_element(
-                    element_dataset_urn,
-                    data_model.custom_sql_by_name[source_id],
-                )
+            elif data_model.is_custom_sql_source(source_id):
+                # Lineage through the SQL comes from
+                # _gen_dm_customsql_upstream_lineage.
                 shape = "customSQL"
             else:
                 # Any other shape we don't parse (future Sigma vendor
@@ -2397,8 +2701,13 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         # Sort for deterministic emission order: Sigma's /lineage API does
         # not document ordering, and Upstream entries have no semantic order.
         upstream_urns.sort()
+        # Deliberate: with no /lineage upstream, neither orphan recovery nor
+        # /spec union branches add edges.
         if not upstream_urns:
             return None
+        discovered_upstreams: Set[str] = set()
+        union_upstreams: Set[str] = set()
+        join_key_upstreams: Set[str] = set()
         fine_grained = self._build_dm_element_fine_grained_lineages(
             element=element,
             element_dataset_urn=element_dataset_urn,
@@ -2407,6 +2716,23 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             entity_level_upstream_urns=set(upstream_urns),
             data_model=data_model,
             warehouse_url_id_map=warehouse_url_id_map,
+            discovered_upstreams=discovered_upstreams,
+            union_upstreams=union_upstreams,
+            join_key_upstreams=join_key_upstreams,
+        )
+        # An edge to a Dataset missing from ``upstreams`` is not rendered.
+        listed = set(upstream_urns)
+        self.reporter.data_model_element_intra_upstreams_recovered += len(
+            discovered_upstreams - listed
+        )
+        self.reporter.data_model_element_union_upstreams_added += len(
+            union_upstreams - listed - discovered_upstreams
+        )
+        self.reporter.data_model_element_join_key_upstreams_added += len(
+            join_key_upstreams - listed - discovered_upstreams - union_upstreams
+        )
+        upstream_urns = sorted(
+            listed | discovered_upstreams | union_upstreams | join_key_upstreams
         )
         return UpstreamLineage(
             upstreams=[
@@ -2494,40 +2820,27 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         resolution failure.  Counter bookkeeping and dedup (emitted_pairs) are
         the caller's responsibility so that None unambiguously means failure.
         """
-        # Parse columnId → url_id + warehouse column name.
-        col_id = column.columnId or ""
-        if not col_id.startswith("inode-"):
+        own_id = _own_warehouse_column_id(column, element)
+        if own_id is None:
             return None
-        suffix = col_id[len("inode-") :]
-        url_id, sep, warehouse_col = suffix.partition("/")
-        if not sep or not warehouse_col:
-            return None
+        url_id = own_id.url_id
+        warehouse_col = own_id.column
 
-        # Verify this url_id is one of the element's declared warehouse sources.
-        # Mismatches can occur if a column belongs to a different element's inode
-        # (shouldn't happen with well-formed API data, but guards against drift).
-        if f"inode-{url_id}" not in element.source_ids:
-            return None
-
-        # Guard: url_id must resolve in the warehouse map (i.e. /files succeeded).
-        wh_ref = warehouse_url_id_map.get(url_id)
+        wh_ref = self._dm_warehouse_ref(url_id, warehouse_url_id_map)
         if wh_ref is None:
             return None
 
         # Resolve the parent Dataset URN.  This is the only allowed path for
         # URN construction — env, platform_instance, and casing all live here,
         # so bypassing it risks orphan schemaFields on casing or instance drift.
-        parent_urn = self._resolve_dm_element_warehouse_upstream(
-            url_id_suffix=url_id,
-            warehouse_map=warehouse_url_id_map,
-        )
+        parent_urn = self._warehouse_ref_to_urn(wh_ref)
         if parent_urn is None:
             return None
 
         # Normalize column casing to match the platform convention used by the
-        # warehouse connector.  _resolve_dm_element_warehouse_upstream already
-        # resolved the registry record and override, so these lookups are cheap
-        # dict hits on the same objects.
+        # warehouse connector.  _warehouse_ref_to_urn already resolved the
+        # registry record and override, so these lookups are cheap dict hits on
+        # the same objects.
         record = self.connection_registry.get(wh_ref.connection_id)
         if record is None:
             return None
@@ -2574,15 +2887,14 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         contains only bare intra-DM element IDs or is empty entirely.
 
         Note: when this returns False because _resolve_cross_dm_fgl deferred,
-        both data_model_element_fgl_cross_dm_deferred (from the callee) and
+        data_model_element_fgl_cross_dm_deferred (from the callee) and
         data_model_element_fgl_warehouse_passthrough_deferred (from the caller's
-        fall-through) are incremented for the same ref. This is intentional —
-        the two counters measure independent dimensions (cross-DM attempt outcome
-        vs. warehouse-passthrough gate), and operators should not sum them.
+        fall-through, per _count_warehouse_deferred) can both count the same
+        ref. This is intentional — the two counters measure independent
+        dimensions (cross-DM attempt outcome vs. warehouse-passthrough gate),
+        and operators should not sum them.
         """
-        if not any(
-            "/" in sid and not sid.startswith("inode-") for sid in element.source_ids
-        ):
+        if not _cross_dm_source_url_ids(element):
             logger.debug(
                 "element %s: no cross-DM source_ids — skipping self-named cross-DM FGL",
                 element.elementId,
@@ -2617,6 +2929,175 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             self.reporter.data_model_element_fgl_cross_dm_resolved += 1
         return True
 
+    def _resolve_ref_outside_data_model(
+        self,
+        *,
+        ref: "BracketRef",
+        column: SigmaDataModelColumn,
+        element: SigmaDataModelElement,
+        element_dataset_urn: str,
+        entity_level_upstream_urns: Set[str],
+        downstream_field: str,
+        warehouse_url_id_map: Dict[str, _WarehouseTableRef],
+        emitted_pairs: Set[Tuple[str, str]],
+        declined_refs: Set[Tuple[str, str]],
+        fgls: List[FineGrainedLineageClass],
+        cross_dm_fgls: List[FineGrainedLineageClass],
+    ) -> None:
+        """A ref naming no element of this Data Model: a warehouse table the
+        element reads, else an element of another Data Model that Sigma's
+        /lineage reported for this element. The table is declined when such
+        an element shares its name, or when a Data Model the element reads was
+        not loaded, so the order does not matter."""
+        if self._try_emit_warehouse_table_name_fgl(
+            ref=ref,
+            column=column,
+            element=element,
+            element_dataset_urn=element_dataset_urn,
+            downstream_field=downstream_field,
+            warehouse_url_id_map=warehouse_url_id_map,
+            emitted_pairs=emitted_pairs,
+            declined_refs=declined_refs,
+            fgls=fgls,
+        ):
+            return
+        cross_dm_fgl = self._resolve_cross_dm_fgl(
+            ref=ref,
+            element=element,
+            element_dataset_urn=element_dataset_urn,
+            entity_level_upstream_urns=entity_level_upstream_urns,
+            downstream_field=downstream_field,
+        )
+        if cross_dm_fgl is None:
+            return
+        # Resolved after all, as the self-named path would have it.
+        declined_refs.discard((downstream_field, ref.raw))
+        assert cross_dm_fgl.upstreams
+        pair = (downstream_field, cross_dm_fgl.upstreams[0])
+        if pair not in emitted_pairs:
+            emitted_pairs.add(pair)
+            cross_dm_fgls.append(cross_dm_fgl)
+            self.reporter.data_model_element_fgl_cross_dm_resolved += 1
+
+    def _try_emit_warehouse_table_name_fgl(
+        self,
+        *,
+        ref: "BracketRef",
+        column: SigmaDataModelColumn,
+        element: SigmaDataModelElement,
+        element_dataset_urn: str,
+        downstream_field: str,
+        warehouse_url_id_map: Dict[str, _WarehouseTableRef],
+        emitted_pairs: Set[Tuple[str, str]],
+        declined_refs: Set[Tuple[str, str]],
+        fgls: List[FineGrainedLineageClass],
+    ) -> bool:
+        """Lineage for a ref naming a warehouse table the element reads,
+        e.g. ``[ORDERS/Order Id]``, on a column whose columnId is not
+        ``inode-<url_id>/<COL>``; that one is the passthrough path's.
+
+        The table must be one the element's ``source_ids`` name, and the only
+        thing the ref's name can mean: no other table, Sigma Dataset on
+        another inode, or other Data Model's element the element reads has
+        it, and every source's name is known, including the element names of
+        every other Data Model it reads. The column is exact when the
+        formula is just this ref and the columnId is ``<url_id>/<NATIVE>``;
+        otherwise it is derived from the display name, only where identifiers
+        are lowercased, since the derived case is a guess, and only when it is
+        a plain identifier. Declined refs go into ``declined_refs`` for the
+        caller to count.
+        """
+        if ref.column is None or (column.columnId or "").startswith("inode-"):
+            return False
+        source = ref.source.lower()
+        # The element-level lookup already asked /files for these url_ids, so
+        # this makes no new API calls.
+        tables: Dict[str, _WarehouseTableRef] = {}
+        dataset_named: Set[str] = set()
+        ambiguous = False
+        for sid in element.source_ids:
+            if not sid.startswith("inode-"):
+                continue
+            url_id = sid[len("inode-") :]
+            dataset_name = self.sigma_dataset_name_by_url_id.get(url_id)
+            declared = self._dm_warehouse_ref(url_id, warehouse_url_id_map)
+            # An unknown name may be this one.
+            if declared is None and dataset_name is None:
+                ambiguous = True
+            if dataset_name is not None and dataset_name.lower() == source:
+                dataset_named.add(url_id)
+            if declared is not None and declared.table.lower() == source:
+                tables[url_id] = declared
+        if not tables:
+            return False
+        # A Sigma Dataset on an inode that is also this table means the table.
+        if dataset_named - tables.keys():
+            ambiguous = True
+        cross_dm_url_ids = _cross_dm_source_url_ids(element)
+        # A Data Model this run did not load has unknown element names.
+        if cross_dm_url_ids - self.dm_element_urn_by_name.keys():
+            ambiguous = True
+        cross_dm_named = any(
+            urn != element_dataset_urn
+            for dm_url_id in cross_dm_url_ids
+            for urn in self.dm_element_urn_by_name.get(dm_url_id, {}).get(source, [])
+        )
+        wh_ref = next(iter(tables.values()))
+        parent_urn = self._warehouse_ref_to_urn(wh_ref)
+        record = self.connection_registry.get(wh_ref.connection_id)
+        # A three-part ref's column belongs to the relationship's target table.
+        if (
+            ambiguous
+            or cross_dm_named
+            or len(ref.segments) != 2
+            or len(set(tables.values())) != 1
+            or parent_urn is None
+            or record is None
+        ):
+            declined_refs.add((downstream_field, ref.raw))
+            return False
+        conn_override = self.config.connection_to_platform_map.get(wh_ref.connection_id)
+        lowercase = conn_override.convert_urns_to_lowercase if conn_override else True
+        # Sigma gives a column passed straight through from a table the
+        # columnId <url_id>/<NATIVE>, without the inode- prefix.
+        prefix, _, native = (column.columnId or "").partition("/")
+        exact = (
+            prefix in tables
+            and bool(native)
+            and (column.formula or "").strip() == ref.raw
+        )
+        if not exact:
+            if not _should_lowercase_identifiers(
+                record.datahub_platform, lowercase=lowercase, explicit=False
+            ):
+                declined_refs.add((downstream_field, ref.raw))
+                return False
+            # Sigma shows a warehouse column ORDER_ID as "Order Id".
+            native = ref.column.replace(" ", "_")
+            if not _UNQUOTED_IDENTIFIER.fullmatch(native):
+                declined_refs.add((downstream_field, ref.raw))
+                return False
+        upstream_field = builder.make_schema_field_urn(
+            parent_urn,
+            _normalize_warehouse_identifier(native, record.datahub_platform, lowercase),
+        )
+        pair = (downstream_field, upstream_field)
+        if pair not in emitted_pairs:
+            emitted_pairs.add(pair)
+            fgls.append(
+                FineGrainedLineageClass(
+                    downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                    downstreams=[downstream_field],
+                    upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                    upstreams=[upstream_field],
+                    confidenceScore=(
+                        1.0 if exact else _FGL_CONFIDENCE_WAREHOUSE_NAME_DERIVED
+                    ),
+                )
+            )
+            self.reporter.data_model_element_fgl_warehouse_table_name_resolved += 1
+        return True
+
     def _resolve_cross_dm_fgl(
         self,
         *,
@@ -2635,13 +3116,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         assert (
             ref.column is not None
         )  # callers guard on ref.column is None before dispatching
-        # Cross-DM source_ids use the shape <dm-url-id>/<suffix>; intra-DM
-        # source_ids are bare elementIds (no "/"). Filter accordingly.
-        source_dm_url_ids = {
-            sid.partition("/")[0]
-            for sid in element.source_ids
-            if "/" in sid and not sid.startswith("inode-")
-        }
+        source_dm_url_ids = _cross_dm_source_url_ids(element)
         cross_dm_candidate_urns = sorted(
             {
                 urn
@@ -2702,6 +3177,9 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         fgls: List[FineGrainedLineageClass],
         cross_dm_fgls: List[FineGrainedLineageClass],
         emitted_pairs: Set[Tuple[str, str]],
+        discovered_upstreams: Set[str],
+        element_name_to_eids: Dict[str, List[str]],
+        warehouse_url_id_map: Dict[str, _WarehouseTableRef],
     ) -> None:
         """Resolve a formula ref against intra-DM sibling elements.
 
@@ -2728,7 +3206,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             #       upstream is cross-DM (e.g. two "Custom SQL" elements in one
             #       DM where the consumer pulls from a cross-DM "Custom SQL")
             #   (b) genuine orphan: Sigma /lineage reporting gap
-            # Try cross-DM first; falls through to orphan-drop for case (b).
+            # Try cross-DM first; case (b) falls through to orphan recovery.
             if self._try_emit_self_named_cross_dm_fgl(
                 ref=ref,
                 element=element,
@@ -2739,7 +3217,20 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 cross_dm_fgls=cross_dm_fgls,
             ):
                 return
-            self.reporter.data_model_element_fgl_dropped_orphan_upstream += 1
+            self._recover_orphan_intra_dm_ref(
+                ref=ref,
+                element=element,
+                data_model=data_model,
+                candidate_eids=candidate_eids_after_self_strip,
+                elementId_to_dataset_urn=elementId_to_dataset_urn,
+                urn_to_cols=urn_to_cols,
+                downstream_field=downstream_field,
+                fgls=fgls,
+                emitted_pairs=emitted_pairs,
+                discovered_upstreams=discovered_upstreams,
+                element_name_to_eids=element_name_to_eids,
+                warehouse_url_id_map=warehouse_url_id_map,
+            )
             return
 
         # Collision handling: multiple siblings passed /lineage filter.
@@ -2763,6 +3254,14 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         # Validate and normalise ref.column against the chosen upstream
         # element's schema winners to avoid a dangling schemaField URN.
         source_cols = urn_to_cols.get(chosen_upstream_urn, {})
+        if not source_cols:
+            # The column cannot be checked; told apart from a missing column
+            # because the fix is a /columns fetch, not the formula.
+            self.reporter.data_model_element_fgl_upstream_schema_unavailable += 1
+            self._warn_upstream_schema_unavailable(
+                chosen_upstream_urn, element, data_model
+            )
+            return
         canonical_col = source_cols.get(ref.column.lower())
         if canonical_col is None:
             self.reporter.data_model_element_fgl_dropped_unknown_upstream_column += 1
@@ -2777,12 +3276,127 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             )
             return
 
-        upstream_field = builder.make_schema_field_urn(
-            chosen_upstream_urn, canonical_col
+        self._append_intra_dm_fgl(
+            downstream_field=downstream_field,
+            upstream_field=builder.make_schema_field_urn(
+                chosen_upstream_urn, canonical_col
+            ),
+            fgls=fgls,
+            emitted_pairs=emitted_pairs,
         )
+
+    def _recover_orphan_intra_dm_ref(
+        self,
+        *,
+        ref: BracketRef,
+        element: SigmaDataModelElement,
+        data_model: SigmaDataModel,
+        candidate_eids: List[str],
+        elementId_to_dataset_urn: Dict[str, str],
+        urn_to_cols: Dict[str, Dict[str, str]],
+        downstream_field: str,
+        fgls: List[FineGrainedLineageClass],
+        emitted_pairs: Set[Tuple[str, str]],
+        discovered_upstreams: Set[str],
+        element_name_to_eids: Dict[str, List[str]],
+        warehouse_url_id_map: Dict[str, _WarehouseTableRef],
+    ) -> None:
+        """Emit a ref to a sibling /lineage omits when that sibling alone owns
+        the column, and promote it to an upstream.
+
+        Declined when the ref may be a name collision rather than a sibling:
+        the element reads another Data Model or custom SQL, the ref names a
+        warehouse table
+        it reads (or one of those tables' names is unknown), or it names the
+        element itself. Declined when the owner is
+        not certain: /columns arrived partial, two siblings own the column, or
+        a sibling's columns are unknown. And declined when the owner reads this element, by /lineage
+        or by name, through any chain, since the edge would close a cycle.
+        """
+        assert ref.column is not None
+        source = ref.source.lower()
+        column = ref.column.lower()
+        candidates = [
+            (eid, elementId_to_dataset_urn[eid])
+            for eid in candidate_eids
+            if eid in elementId_to_dataset_urn
+        ]
+        owning = [
+            (eid, urn) for eid, urn in candidates if column in urn_to_cols.get(urn, {})
+        ]
+        declined = (
+            # A partial listing can hide the column on a same-named sibling,
+            # and the formulas the guards below read.
+            not data_model.columns_complete
+            or bool(_cross_dm_source_url_ids(element))
+            # A custom SQL element's columns read [Custom SQL/COL] even after
+            # it is renamed, so a sibling still named "Custom SQL" collides.
+            or any(data_model.is_custom_sql_source(sid) for sid in element.source_ids)
+            or source == element.name.lower()
+            or any(not urn_to_cols.get(urn) for _, urn in candidates)
+            or len(owning) != 1
+        )
+        if not declined:
+            # Built only once a ref passes the cheap checks above.
+            context = self._dm_recovery_context_for(
+                data_model, element_name_to_eids, warehouse_url_id_map
+            )
+            tables = context.tables_of.get(element.elementId)
+            declined = (
+                tables is None
+                or source in tables
+                or context.reads_element(owning[0][0], element.elementId)
+            )
+        if declined:
+            self.reporter.data_model_element_fgl_dropped_orphan_upstream += 1
+            return
+        chosen = owning[0][1]
+        if self._append_intra_dm_fgl(
+            downstream_field=downstream_field,
+            upstream_field=builder.make_schema_field_urn(
+                chosen, urn_to_cols[chosen][column]
+            ),
+            fgls=fgls,
+            emitted_pairs=emitted_pairs,
+            confidence=_FGL_CONFIDENCE_ORPHAN_RECOVERED,
+        ):
+            discovered_upstreams.add(chosen)
+            self.reporter.data_model_element_fgl_orphan_recovered += 1
+
+    def _dm_recovery_context_for(
+        self,
+        data_model: SigmaDataModel,
+        element_name_to_eids: Dict[str, List[str]],
+        warehouse_url_id_map: Dict[str, _WarehouseTableRef],
+    ) -> _DmRecoveryContext:
+        context = self._dm_recovery_contexts.get(data_model.dataModelId)
+        if context is None:
+            # Every name: one inode can be catalogued as both a Sigma Dataset
+            # and a warehouse table.
+            inode_names: Dict[str, Set[str]] = {}
+            for url_id, name in self.sigma_dataset_name_by_url_id.items():
+                inode_names.setdefault(url_id, set()).add(name.lower())
+            for url_id, table_ref in warehouse_url_id_map.items():
+                inode_names.setdefault(url_id, set()).add(table_ref.table.lower())
+            context = _dm_recovery_context(
+                data_model, element_name_to_eids, inode_names
+            )
+            self._dm_recovery_contexts[data_model.dataModelId] = context
+        return context
+
+    @staticmethod
+    def _append_intra_dm_fgl(
+        *,
+        downstream_field: str,
+        upstream_field: str,
+        fgls: List[FineGrainedLineageClass],
+        emitted_pairs: Set[Tuple[str, str]],
+        confidence: float = 1.0,
+    ) -> bool:
+        """Append the edge unless already emitted; True if appended."""
         pair = (downstream_field, upstream_field)
         if pair in emitted_pairs:
-            return
+            return False
         emitted_pairs.add(pair)
         fgls.append(
             FineGrainedLineageClass(
@@ -2790,9 +3404,354 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 downstreams=[downstream_field],
                 upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
                 upstreams=[upstream_field],
-                confidenceScore=1.0,
+                confidenceScore=confidence,
             )
         )
+        return True
+
+    def _get_dm_spec_index(self, data_model: SigmaDataModel) -> DataModelSpecIndex:
+        """The Data Model's /spec index, fetched once per run.
+
+        Empty when the flag is off or the fetch failed; the API client counts
+        and reports a failure. A read the parser flags as drift is counted per
+        model; _add_union_fgls decides what of it to trust.
+        """
+        dm_id = data_model.dataModelId
+        cached = self._dm_spec_index_cache.get(dm_id)
+        if cached is not None:
+            return cached
+        index = DataModelSpecIndex()
+        if self.config.extract_data_model_spec_lineage:
+            spec = self.sigma_api.get_data_model_spec(dm_id)
+            if spec is not None:
+                index = parse_data_model_spec(spec)
+                if index.drift_detected:
+                    self.reporter.data_model_spec_drift_detected += 1
+                    # Grouped by title in the report; logged once, as one
+                    # Sigma change usually hits every model.
+                    self.reporter.warning(
+                        title="Sigma Data Model spec not fully read",
+                        message=(
+                            "A Data Model's /spec did not match the shape this "
+                            "connector expects, so "
+                            + (
+                                "column lineage read from it may be incomplete."
+                                if index.is_supported_schema
+                                else "it is not used: the schemaVersion is not "
+                                "one this connector reads."
+                            )
+                            + " Upgrading the connector usually fixes this."
+                        ),
+                        context=(
+                            f"data_model={dm_id}, schema_version={index.schema_version}"
+                        ),
+                        log=not self._dm_spec_drift_logged,
+                    )
+                    self._dm_spec_drift_logged = True
+        self._dm_spec_index_cache[dm_id] = index
+        return index
+
+    @staticmethod
+    def _dm_element_column_lookup(element: SigmaDataModelElement) -> _ColumnLookup:
+        winners, _ = _dedup_dm_element_columns(element.columns)
+        lookup = _ColumnLookup()
+        for col in winners.values():
+            lookup.exact.add(col.name)
+            if col.columnId:
+                lookup.by_id[col.columnId] = col.name
+            lookup.folded.setdefault(col.name.strip().lower(), []).append(col.name)
+        return lookup
+
+    def _dm_column_lookups(
+        self, data_model: SigmaDataModel
+    ) -> Dict[str, _ColumnLookup]:
+        """Per-element column lookups for one Data Model, built once per model:
+        every union element of the model asks for them."""
+        dm_id = data_model.dataModelId
+        cached = self._dm_column_lookup_cache
+        if cached is not None and cached[0] == dm_id:
+            return cached[1]
+        lookups = {
+            dm_el.elementId: self._dm_element_column_lookup(dm_el)
+            for dm_el in data_model.elements
+        }
+        self._dm_column_lookup_cache = (dm_id, lookups)
+        return lookups
+
+    def _add_union_fgls(
+        self,
+        *,
+        element: SigmaDataModelElement,
+        element_dataset_urn: str,
+        data_model: SigmaDataModel,
+        elementId_to_dataset_urn: Dict[str, str],
+        fgls: List[FineGrainedLineageClass],
+        emitted_pairs: Set[Tuple[str, str]],
+        union_upstreams: Set[str],
+    ) -> None:
+        """One edge per branch for every column that reads a union output.
+
+        A union's output has an upstream in every branch, but a column reading
+        it names the output, not a branch, so the branches are reachable only
+        from /spec. Not from a read the parser distrusts: an unknown schema
+        version, or a union whose branches and column slots do not line up,
+        where pairing a slot with a branch is a guess.
+        """
+        index = self._get_dm_spec_index(data_model)
+        if (
+            not index.is_supported_schema
+            or element.elementId in index.unreadable_union_element_ids
+        ):
+            return
+        outputs = [u for u in index.unions if u.union_element_id == element.elementId]
+        if not outputs:
+            return
+        branch_columns = self._dm_column_lookups(data_model)
+        for output in outputs:
+            # Empty when no column reads the output (/spec can keep one the
+            # element no longer uses) or a bare ref to it is ambiguous.
+            readers = _union_output_readers(element, output.output_column)
+            for branch in output.branches:
+                if branch.element_id is None or branch.data_model_id is not None:
+                    # A warehouse table or another Data Model's element.
+                    self.reporter.data_model_element_fgl_union_branch_unmapped += 1
+                    continue
+                branch_urn = elementId_to_dataset_urn.get(branch.element_id)
+                lookup = branch_columns.get(branch.element_id)
+                upstream_name = lookup.resolve(branch.column) if lookup else None
+                if not readers or branch_urn is None or upstream_name is None:
+                    self.reporter.data_model_element_fgl_union_unresolved += 1
+                    continue
+                upstream_field = builder.make_schema_field_urn(
+                    branch_urn, upstream_name
+                )
+                for reader in readers:
+                    downstream_field = builder.make_schema_field_urn(
+                        element_dataset_urn, reader
+                    )
+                    pair = (downstream_field, upstream_field)
+                    if pair in emitted_pairs or downstream_field == upstream_field:
+                        continue
+                    emitted_pairs.add(pair)
+                    fgls.append(
+                        FineGrainedLineageClass(
+                            downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                            downstreams=[downstream_field],
+                            upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                            upstreams=[upstream_field],
+                            confidenceScore=_FGL_CONFIDENCE_UNION_BRANCH,
+                        )
+                    )
+                    union_upstreams.add(branch_urn)
+                    self.reporter.data_model_element_fgl_union_resolved += 1
+
+    def _is_union_output_ref(self, source: str, union_untrusted: bool) -> bool:
+        """Whether a ref in a union element names the union's own output.
+
+        _add_union_fgls reads such a ref, so it is neither a warehouse nor
+        another Data Model's ref; when that method will not read it, it is
+        counted here instead.
+        """
+        if not _UNION_OUTPUT_QUALIFIER.fullmatch(source):
+            return False
+        if union_untrusted:
+            self.reporter.data_model_element_fgl_union_unresolved += 1
+        return True
+
+    def _join_partners(
+        self,
+        *,
+        index: DataModelSpecIndex,
+        data_model: SigmaDataModel,
+        elementId_to_dataset_urn: Dict[str, str],
+    ) -> Dict[str, Set[_JoinPartner]]:
+        """schemaField urn -> the other side of every join predicate naming
+        it, built once per Data Model."""
+        dm_id = data_model.dataModelId
+        cached = self._join_partner_cache
+        if cached is not None and cached[0] == dm_id:
+            return cached[1]
+        lookups = self._dm_column_lookups(data_model)
+
+        def resolve(side: SpecColumnRef) -> Optional[Tuple[str, str]]:
+            assert side.element_id is not None
+            urn = elementId_to_dataset_urn.get(side.element_id)
+            lookup = lookups.get(side.element_id)
+            name = lookup.resolve(side.column) if lookup else None
+            return (urn, name) if urn is not None and name is not None else None
+
+        partners: Dict[str, Set[_JoinPartner]] = {}
+        repeating = set(index.repeated_side_join_element_ids)
+        self.reporter.data_model_join_key_repeated_side_skipped += len(repeating)
+        for predicate in index.pairs:
+            if predicate.join_element_id in repeating:
+                continue
+            sides = (predicate.left, predicate.right)
+            if any(s.element_id is None or s.data_model_id for s in sides):
+                # A warehouse table or another Data Model's element.
+                self.reporter.data_model_join_key_partner_unmapped += 1
+                continue
+            if not all(_is_bare_column(s) for s in sides):
+                # Left([Zip], 3) = [Zip3] matches values, but Zip is not Zip3.
+                self.reporter.data_model_join_key_partner_transformed += 1
+                continue
+            a, b = resolve(predicate.left), resolve(predicate.right)
+            if a is None or b is None:
+                self.reporter.data_model_join_key_partner_unresolved += 1
+                continue
+            join_id, outer = predicate.join_element_id, predicate.is_outer
+            a_field = builder.make_schema_field_urn(*a)
+            b_field = builder.make_schema_field_urn(*b)
+            partners.setdefault(a_field, set()).add(
+                _JoinPartner(join_id, b[0], b_field, outer)
+            )
+            partners.setdefault(b_field, set()).add(
+                _JoinPartner(join_id, a[0], a_field, outer)
+            )
+        self._join_partner_cache = (dm_id, partners)
+        return partners
+
+    def _add_join_key_fgls(
+        self,
+        *,
+        element: SigmaDataModelElement,
+        element_dataset_urn: str,
+        data_model: SigmaDataModel,
+        elementId_to_dataset_urn: Dict[str, str],
+        fgls: List[FineGrainedLineageClass],
+        emitted_pairs: Set[Tuple[str, str]],
+        join_key_upstreams: Set[str],
+    ) -> None:
+        """Add every key column an edge's upstream is joined to as equal.
+
+        A join's output column has a formula naming one side, so the other
+        key column is reachable only from the ON clause. Only the element's
+        own join is read: a descendant names the join, not its sides, and an
+        earlier join's rule does not hold for this join's rows. A column
+        reached through any outer entry scores as outer; the best score over
+        every edge's walk wins.
+        """
+        index = self._get_dm_spec_index(data_model)
+        if not index.pairs or not index.is_supported_schema:
+            return
+        partners = self._join_partners(
+            index=index,
+            data_model=data_model,
+            elementId_to_dataset_urn=elementId_to_dataset_urn,
+        )
+        if not partners:
+            return
+        existing = {
+            (fgl.downstreams[0], upstream)
+            for fgl in fgls
+            if fgl.downstreams
+            for upstream in fgl.upstreams or []
+        }
+        # (downstream, upstream) -> (is_outer, upstream's dataset urn)
+        best: Dict[Tuple[str, str], Tuple[bool, str]] = {}
+        for fgl in fgls:
+            if not fgl.upstreams or not fgl.downstreams:
+                continue
+            downstream_field = fgl.downstreams[0]
+            # Best-first, so an inner path settles a column before an outer one.
+            heap: List[Tuple[bool, str, str]] = [(False, fgl.upstreams[0], "")]
+            settled: Set[str] = set()
+            while heap:
+                is_outer, field_urn, owner = heapq.heappop(heap)
+                if field_urn in settled:
+                    continue
+                settled.add(field_urn)
+                pair = (downstream_field, field_urn)
+                if owner and pair not in existing:
+                    best[pair] = min(best.get(pair, (True, owner)), (is_outer, owner))
+                for partner in partners.get(field_urn, ()):
+                    if (
+                        partner.join_element_id == element.elementId
+                        and partner.urn != element_dataset_urn
+                    ):
+                        heapq.heappush(
+                            heap,
+                            (
+                                is_outer or partner.is_outer,
+                                partner.field_urn,
+                                partner.urn,
+                            ),
+                        )
+        for pair, (is_outer, owner) in sorted(best.items()):
+            if pair in emitted_pairs:
+                continue
+            emitted_pairs.add(pair)
+            fgls.append(
+                FineGrainedLineageClass(
+                    downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                    downstreams=[pair[0]],
+                    upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                    upstreams=[pair[1]],
+                    confidenceScore=(
+                        _FGL_CONFIDENCE_JOIN_KEY_OUTER
+                        if is_outer
+                        else _FGL_CONFIDENCE_JOIN_KEY
+                    ),
+                    transformOperation=_JOIN_KEY_TRANSFORM,
+                )
+            )
+            join_key_upstreams.add(owner)
+            self.reporter.data_model_element_fgl_join_key_resolved += 1
+
+    def _warn_upstream_schema_unavailable(
+        self,
+        upstream_urn: str,
+        element: SigmaDataModelElement,
+        data_model: SigmaDataModel,
+    ) -> None:
+        """Warn once per upstream element whose column list came back empty."""
+        if upstream_urn in self._upstream_schema_unavailable_warned:
+            return
+        self._upstream_schema_unavailable_warned.add(upstream_urn)
+        self.reporter.warning(
+            title="Sigma DM element upstream schema unavailable",
+            message=(
+                "A formula references a column on an upstream Data Model element "
+                "whose column list came back empty, so the column-level lineage "
+                "edge was dropped. Usually its /columns fetch failed: look for a "
+                "`Sigma paginated endpoint aborted` or `Dropped malformed entry` "
+                "warning for that Data Model. Otherwise the element may "
+                "genuinely have no columns."
+            ),
+            context=(
+                f"upstream={upstream_urn}, element={element.elementId}, "
+                f"data_model={data_model.dataModelId}"
+            ),
+        )
+
+    def _count_warehouse_deferred(
+        self, column: SigmaDataModelColumn, element: SigmaDataModelElement
+    ) -> None:
+        """Count a column whose columnId warehouse edge did not resolve.
+
+        Only a well-formed columnId naming one of the element's own sources
+        counts; an ingested Sigma Dataset is not a warehouse table.
+        """
+        own_id = _own_warehouse_column_id(column, element)
+        if own_id is not None and own_id.url_id not in self.sigma_dataset_urn_by_url_id:
+            self.reporter.data_model_element_fgl_warehouse_passthrough_deferred += 1
+
+    def _append_empty_formula_warehouse_fgl(
+        self,
+        *,
+        column: SigmaDataModelColumn,
+        element: SigmaDataModelElement,
+        warehouse_fgl: Optional[FineGrainedLineageClass],
+        fgls: List[FineGrainedLineageClass],
+    ) -> None:
+        """The columnId alone names the warehouse column; never match siblings
+        by name, which would invent edges. The downstream field is unique to
+        the column, so no dedup is needed."""
+        if warehouse_fgl is not None:
+            fgls.append(warehouse_fgl)
+            self.reporter.data_model_element_fgl_warehouse_resolved += 1
+        else:
+            self._count_warehouse_deferred(column, element)
 
     def _build_dm_element_fine_grained_lineages(
         self,
@@ -2804,8 +3763,17 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         entity_level_upstream_urns: Set[str],
         data_model: SigmaDataModel,
         warehouse_url_id_map: Dict[str, _WarehouseTableRef],
+        discovered_upstreams: Set[str],
+        union_upstreams: Optional[Set[str]] = None,
+        join_key_upstreams: Optional[Set[str]] = None,
     ) -> List[FineGrainedLineageClass]:
-        """Build FineGrainedLineage entries for intra-DM [ElementName/col] refs.
+        """Build FineGrainedLineage entries for a Data Model element's columns.
+
+        ``discovered_upstreams``, ``union_upstreams`` and ``join_key_upstreams``
+        are out-parameters: siblings an edge points at that Sigma's /lineage
+        did not list, found by orphan recovery, by /spec union branches and by
+        /spec join keys respectively, for the caller to add to the entity-level
+        upstreams.
 
         element_name_to_eids maps lowercased element name → list of elementIds.
         Self-references are stripped before resolution: when a DM element is named
@@ -2820,6 +3788,11 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         used elsewhere in this connector and Sigma's server-side coalescing behaviour).
         """
         by_name, _ = _dedup_dm_element_columns(element.columns)
+        # ``[Custom SQL/col]`` names the element's own SQL, not an element
+        # called "Custom SQL"; _gen_dm_customsql_upstream_lineage maps those.
+        reads_custom_sql = any(
+            data_model.is_custom_sql_source(sid) for sid in element.source_ids
+        )
 
         # Build URN → winner-column map directly from elementId_to_dataset_urn,
         # which gives an unambiguous elementId→URN mapping for every DM element.
@@ -2836,9 +3809,20 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         # multiple occurrences of the same bracket ref in one formula
         # (e.g. If([A/x] = 0, [A/x], [A/x] / 2) → one FGL, not three).
         emitted_pairs: Set[Tuple[str, str]] = set()
+        spec_index = self._get_dm_spec_index(data_model)
+        is_union_element = (
+            element.elementId in spec_index.unreadable_union_element_ids
+            or any(u.union_element_id == element.elementId for u in spec_index.unions)
+        )
+        # Mirrors _add_union_fgls' gate: an output ref it will not read.
+        union_untrusted = (
+            not spec_index.is_supported_schema
+            or element.elementId in spec_index.unreadable_union_element_ids
+        )
+        # (downstream, ref) pairs, so the declined counter counts each ref once
+        # per column, as the resolved counter counts unique edges.
+        declined_refs: Set[Tuple[str, str]] = set()
         for column in sorted(by_name.values(), key=lambda c: c.name):
-            if not column.formula:
-                continue
             downstream_field = builder.make_schema_field_urn(
                 element_dataset_urn, column.name
             )
@@ -2852,11 +3836,30 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 downstream_field=downstream_field,
                 warehouse_url_id_map=warehouse_url_id_map,
             )
+            # Only an empty formula: a non-empty one with no followable ref
+            # (constant, parameters, bare [col]) no longer reads the column
+            # its columnId names.
+            if not _has_formula(column):
+                self._append_empty_formula_warehouse_fgl(
+                    column=column,
+                    element=element,
+                    warehouse_fgl=warehouse_fgl,
+                    fgls=fgls,
+                )
+                continue
             warehouse_consumed = False
             for ref in extract_bracket_refs(column.formula):
-                if ref.is_parameter or ref.column is None:
+                if (
+                    ref.is_parameter
+                    or ref.column is None
+                    or (
+                        reads_custom_sql
+                        and ref.source.lower() == _CUSTOM_SQL_REF_SOURCE
+                    )
+                ):
                     # [P_*] parameter refs and bare [col] intra-element refs
-                    # are not cross-Dataset lineage; skip.
+                    # are not cross-Dataset lineage; [Custom SQL/col] refs are
+                    # mapped by _gen_dm_customsql_upstream_lineage.
                     continue
 
                 candidate_eids = element_name_to_eids.get(ref.source.lower(), [])
@@ -2868,6 +3871,13 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 candidate_eids_after_self_strip = [
                     eid for eid in candidate_eids if eid != element.elementId
                 ]
+
+                if (
+                    is_union_element
+                    and not candidate_eids_after_self_strip
+                    and self._is_union_output_ref(ref.source, union_untrusted)
+                ):
+                    continue
 
                 if not candidate_eids_after_self_strip:
                     if candidate_eids:
@@ -2886,10 +3896,22 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                         ):
                             continue
                         # No cross-DM match; element is named after its warehouse source.
+                        if self._try_emit_warehouse_table_name_fgl(
+                            ref=ref,
+                            column=column,
+                            element=element,
+                            element_dataset_urn=element_dataset_urn,
+                            downstream_field=downstream_field,
+                            warehouse_url_id_map=warehouse_url_id_map,
+                            emitted_pairs=emitted_pairs,
+                            declined_refs=declined_refs,
+                            fgls=fgls,
+                        ):
+                            continue
                         if not warehouse_consumed:
                             warehouse_consumed = True
                             if warehouse_fgl is None:
-                                self.reporter.data_model_element_fgl_warehouse_passthrough_deferred += 1
+                                self._count_warehouse_deferred(column, element)
                             else:
                                 assert warehouse_fgl.upstreams
                                 pair = (downstream_field, warehouse_fgl.upstreams[0])
@@ -2903,8 +3925,9 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                     # the warehouse table name as the formula source (e.g.
                     # "[CUSTOMERS/col]" on an element that isn't named "CUSTOMERS")
                     # rather than the element name — columnId is authoritative.
-                    # If columnId is warehouse-shaped but resolution failed,
-                    # count as warehouse-deferred rather than cross-DM-deferred.
+                    # If columnId names one of the element's own sources but
+                    # resolution failed, count as warehouse-deferred rather
+                    # than cross-DM-deferred.
                     if not warehouse_consumed:
                         warehouse_consumed = True
                         if warehouse_fgl is not None:
@@ -2915,26 +3938,23 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                                 fgls.append(warehouse_fgl)
                                 self.reporter.data_model_element_fgl_warehouse_resolved += 1
                             continue
-                        if (column.columnId or "").startswith("inode-"):
-                            self.reporter.data_model_element_fgl_warehouse_passthrough_deferred += 1
+                        if _own_warehouse_column_id(column, element) is not None:
+                            self._count_warehouse_deferred(column, element)
                             continue
 
-                    # Source not in this DM — resolve via cross-DM sources that
-                    # Sigma's /lineage explicitly reported for this element.
-                    cross_dm_fgl = self._resolve_cross_dm_fgl(
+                    self._resolve_ref_outside_data_model(
                         ref=ref,
+                        column=column,
                         element=element,
                         element_dataset_urn=element_dataset_urn,
                         entity_level_upstream_urns=entity_level_upstream_urns,
                         downstream_field=downstream_field,
+                        warehouse_url_id_map=warehouse_url_id_map,
+                        emitted_pairs=emitted_pairs,
+                        declined_refs=declined_refs,
+                        fgls=fgls,
+                        cross_dm_fgls=cross_dm_fgls,
                     )
-                    if cross_dm_fgl is not None:
-                        assert cross_dm_fgl.upstreams
-                        pair = (downstream_field, cross_dm_fgl.upstreams[0])
-                        if pair not in emitted_pairs:
-                            emitted_pairs.add(pair)
-                            cross_dm_fgls.append(cross_dm_fgl)
-                            self.reporter.data_model_element_fgl_cross_dm_resolved += 1
                     continue
 
                 self._resolve_intra_dm_fgl(
@@ -2950,12 +3970,38 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                     fgls=fgls,
                     cross_dm_fgls=cross_dm_fgls,
                     emitted_pairs=emitted_pairs,
+                    discovered_upstreams=discovered_upstreams,
+                    element_name_to_eids=element_name_to_eids,
+                    warehouse_url_id_map=warehouse_url_id_map,
                 )
-        # fgl_emitted is the umbrella count for intra-DM AND warehouse-passthrough
-        # FGL (both appended to `fgls`). Cross-DM is tracked separately via
+        self._add_union_fgls(
+            element=element,
+            element_dataset_urn=element_dataset_urn,
+            data_model=data_model,
+            elementId_to_dataset_urn=elementId_to_dataset_urn,
+            fgls=fgls,
+            emitted_pairs=emitted_pairs,
+            union_upstreams=set() if union_upstreams is None else union_upstreams,
+        )
+        self._add_join_key_fgls(
+            element=element,
+            element_dataset_urn=element_dataset_urn,
+            data_model=data_model,
+            elementId_to_dataset_urn=elementId_to_dataset_urn,
+            fgls=fgls,
+            emitted_pairs=emitted_pairs,
+            join_key_upstreams=set()
+            if join_key_upstreams is None
+            else join_key_upstreams,
+        )
+        # fgl_emitted is the umbrella count for intra-DM, warehouse-passthrough,
+        # union and join-key FGL (all appended to `fgls`). Cross-DM is tracked separately via
         # fgl_cross_dm_resolved. Warehouse-passthrough is also sub-counted in
         # fgl_warehouse_resolved (overlap intentional for independent triage).
         self.reporter.data_model_element_fgl_emitted += len(fgls)
+        self.reporter.data_model_element_fgl_warehouse_table_name_declined += len(
+            declined_refs
+        )
         all_fgls = fgls + cross_dm_fgls
         all_fgls.sort(
             key=lambda fgl: (
@@ -3101,14 +4147,6 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 aspect=BrowsePathsV2Class(browse_entries),
             ).as_workunit()
 
-            has_customsql = any(
-                sid in data_model.custom_sql_by_name for sid in element.source_ids
-            )
-            # Build formula-based col mapping before processing lineage so
-            # _drain_sql_aggregators can rewrite FGL downstream field names.
-            if has_customsql:
-                self._build_customsql_col_mapping(element, element_dataset_urn)
-
             upstream_lineage = self._gen_data_model_element_upstream_lineage(
                 element,
                 data_model,
@@ -3117,29 +4155,33 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 element_name_to_eids=element_name_to_eids,
                 warehouse_url_id_map=warehouse_url_id_map,
             )
+            customsql_lineage = self._gen_dm_customsql_upstream_lineage(
+                element, element_dataset_urn, data_model
+            )
+            if upstream_lineage is None:
+                upstream_lineage = customsql_lineage
+            elif customsql_lineage is not None:
+                upstream_lineage = UpstreamLineage(
+                    upstreams=sorted(
+                        {
+                            u.dataset: u
+                            for u in [
+                                *customsql_lineage.upstreams,
+                                *upstream_lineage.upstreams,
+                            ]
+                        }.values(),
+                        key=lambda u: u.dataset,
+                    ),
+                    fineGrainedLineages=[
+                        *(upstream_lineage.fineGrainedLineages or []),
+                        *(customsql_lineage.fineGrainedLineages or []),
+                    ]
+                    or None,
+                )
             if upstream_lineage is not None:
-                if (
-                    has_customsql
-                    and element_dataset_urn in self._customsql_registered_urns
-                ):
-                    # customSQL pre-flight succeeded: stash non-customSQL
-                    # upstreams/FGL and skip the immediate emit.  Drain will
-                    # merge them into the single consolidated UpstreamLineage
-                    # MCP, avoiding a redundant overwrite.
-                    if upstream_lineage.upstreams:
-                        self._customsql_extra_upstreams[element_dataset_urn] = list(
-                            upstream_lineage.upstreams
-                        )
-                    if upstream_lineage.fineGrainedLineages:
-                        self._customsql_extra_fgls[element_dataset_urn] = list(
-                            upstream_lineage.fineGrainedLineages
-                        )
-                else:
-                    # No customSQL registration (pre-flight failed or no
-                    # customSQL on this element): emit immediately.
-                    yield MetadataChangeProposalWrapper(
-                        entityUrn=element_dataset_urn, aspect=upstream_lineage
-                    ).as_workunit()
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=element_dataset_urn, aspect=upstream_lineage
+                ).as_workunit()
 
             self.reporter.data_model_elements_emitted += 1
             if data_model.workspaceId:
@@ -4450,6 +5492,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         wb_only_warehouse_keys: FrozenSet[str] = frozenset(),
         workbook_dm_url_ids: FrozenSet[str] = frozenset(),
         chart_source_names: Optional[FrozenSet[str]] = None,
+        schema_refs: Optional[_LazySchemaRefs] = None,
     ) -> _ElementInputFields:
         """Emit exactly one InputField per chart column.
 
@@ -4473,6 +5516,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         upstreams_by_column: Dict[str, List[str]] = {}
         sibling_pending: Dict[str, _PendingSiblingColumn] = {}
         loaded_dm_inputs: Set[str] = set()
+        schema_chart_inputs: Set[str] = set()
         for column in element.columns:
             formula = element.column_formulas.get(column)
             refs: List[BracketRef] = []
@@ -4550,12 +5594,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                         self.reporter.chart_input_fields_warehouse_qualified += 1
                         if rr.ref.source.upper() in wb_only_warehouse_keys:
                             self.reporter.chart_input_fields_warehouse_qualified_via_workbook_index += 1
-                    fields.append(
-                        InputFieldClass(
-                            schemaFieldUrn=schema_field_urn,
-                            schemaField=self._make_string_schema_field(column),
-                        )
-                    )
+                    fields.append(self._input_field(column, schema_field_urn))
                     upstreams_by_column.setdefault(column, []).append(schema_field_urn)
             else:
                 siblings = [r.source for r in refs if r.column is None]
@@ -4573,20 +5612,138 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 elif all_param:
                     self.reporter.chart_input_fields_skipped_parameter += 1
                 else:
+                    recovered = (
+                        schema_refs.upstreams(element.elementId, column)
+                        if schema_refs is not None
+                        else []
+                    )
+                    if recovered:
+                        self.reporter.chart_input_fields_resolved += 1
+                        self.reporter.chart_input_fields_recovered_from_schema += 1
+                        self.reporter.chart_input_fields_multi_ref_extra += (
+                            len(recovered) - 1
+                        )
+                        for upstream_urn, upstream_field in recovered:
+                            schema_field_urn = builder.make_schema_field_urn(
+                                upstream_urn, upstream_field
+                            )
+                            fields.append(self._input_field(column, schema_field_urn))
+                            upstreams_by_column.setdefault(column, []).append(
+                                schema_field_urn
+                            )
+                            schema_chart_inputs.add(upstream_urn)
+                        continue
                     self.reporter.chart_input_fields_self_ref_fallback += 1
                 schema_field_urn = builder.make_schema_field_urn(chart_urn, column)
-                fields.append(
-                    InputFieldClass(
-                        schemaFieldUrn=schema_field_urn,
-                        schemaField=self._make_string_schema_field(column),
-                    )
-                )
+                fields.append(self._input_field(column, schema_field_urn))
         return _ElementInputFields(
             fields=self._inherit_sibling_upstreams(
                 fields, element.columns, upstreams_by_column, sibling_pending
             ),
             loaded_dm_inputs=loaded_dm_inputs,
+            schema_chart_inputs=schema_chart_inputs,
         )
+
+    @staticmethod
+    def _schema_name_ref_paths(formula: Any) -> List[List[str]]:
+        """Every ``nameRef`` path in a /schema formula tree, however nested."""
+        found: List[List[str]] = []
+        stack: List[Any] = [formula]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                path = node.get("path")
+                if node.get("type") == "nameRef" and isinstance(path, list):
+                    found.append([str(part) for part in path])
+                # Reversed so the stack pops refs in formula order.
+                stack.extend(reversed(list(node.values())))
+            elif isinstance(node, list):
+                stack.extend(reversed(node))
+        return found
+
+    def _load_workbook_schema_refs(
+        self, workbook: Workbook, elementId_to_chart_urn: Dict[str, str]
+    ) -> _SchemaRefs:
+        """Each chart column's ``[sheetId, columnId]`` refs from /schema, as the
+        upstream chart columns they name.
+
+        A sheet maps to an element only when exactly one element renders it,
+        and a ref to the column's own element is dropped: refusing beats
+        attaching lineage to the wrong chart. Warehouse, sibling and Data
+        Model refs are not read here.
+        """
+        schema = self.sigma_api.get_workbook_schema(workbook.workbookId)
+        if schema is None:
+            return {}
+        sheets = schema.get("sheets")
+        schema_elements = schema.get("elements")
+        if not isinstance(sheets, dict) or not isinstance(schema_elements, dict):
+            self.reporter.workbook_schema_incomplete += 1
+            # The endpoint is deprecated, so a new shape likely means every
+            # workbook; one warning, not one per workbook.
+            if not self._workbook_schema_shape_warned:
+                self._workbook_schema_shape_warned = True
+                self.reporter.warning(
+                    title="Sigma workbook schema not recognised",
+                    message="/workbooks/{id}/schema answered without 'sheets' "
+                    "and 'elements' objects, so chart columns no formula "
+                    "reference resolves by name keep pointing at themselves. "
+                    "workbook_schema_incomplete counts the workbooks affected.",
+                    context=f"first workbook {workbook.workbookId}",
+                )
+            return {}
+        # Sole ownership below is only as good as this list: an element missing
+        # from it could render the same sheet as the one that looks sole.
+        if not set(elementId_to_chart_urn) <= {str(k) for k in schema_elements}:
+            self.reporter.workbook_schema_incomplete += 1
+            return {}
+        owners_by_sheet: Dict[str, List[str]] = {}
+        for element_id, meta in schema_elements.items():
+            viz = meta.get("viz") if isinstance(meta, dict) else None
+            sheet_id = viz.get("sheetId") if isinstance(viz, dict) else None
+            if sheet_id:
+                owners_by_sheet.setdefault(str(sheet_id), []).append(str(element_id))
+        sole_owner = {
+            sheet_id: owners[0]
+            for sheet_id, owners in owners_by_sheet.items()
+            if len(owners) == 1
+        }
+        # Keyed by element too: /columns lists one columnId under every
+        # element that surfaces it, so a columnId alone has no single owner.
+        # A columnId two names share maps to None, refusing both.
+        name_by_column: Dict[Tuple[str, str], Optional[str]] = {}
+        for page in workbook.pages:
+            for element in page.elements:
+                for name, column_id in element.column_id_by_name.items():
+                    key = (element.elementId, column_id)
+                    name_by_column[key] = None if key in name_by_column else name
+
+        refs: _SchemaRefs = {}
+        for sheet_id, element_id in sole_owner.items():
+            sheet = sheets.get(sheet_id)
+            columns = sheet.get("columns") if isinstance(sheet, dict) else None
+            if not isinstance(columns, dict):
+                continue
+            for column_id, column in columns.items():
+                column_name = name_by_column.get((element_id, column_id))
+                if column_name is None or not isinstance(column, dict):
+                    continue
+                upstreams: List[Tuple[str, str]] = []
+                for path in self._schema_name_ref_paths(column.get("formula")):
+                    if len(path) != 2:
+                        continue
+                    upstream_id = sole_owner.get(path[0])
+                    if upstream_id is None or upstream_id == element_id:
+                        continue
+                    upstream_name = name_by_column.get((upstream_id, path[1]))
+                    upstream_urn = elementId_to_chart_urn.get(upstream_id)
+                    if upstream_name is None or upstream_urn is None:
+                        continue
+                    if (upstream_urn, upstream_name) not in upstreams:
+                        upstreams.append((upstream_urn, upstream_name))
+                if upstreams:
+                    refs[(element_id, column_name)] = upstreams
+        return refs
 
     def _inherit_sibling_upstreams(
         self,
@@ -4665,6 +5822,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         wb_warehouse_table_index: Optional[_WorkbookWarehouseIndex],
         customsql_extra_inputs: Optional[Dict[str, List[str]]] = None,
         workbook_dm_url_ids: FrozenSet[str] = frozenset(),
+        schema_refs: Optional[_LazySchemaRefs] = None,
     ) -> Iterable[MetadataWorkUnit]:
         """
         Map Sigma page element to Datahub Chart
@@ -4819,8 +5977,13 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 chart_source_names=self._chart_source_names(
                     element, chart_urn, dataset_inputs
                 ),
+                schema_refs=schema_refs,
             )
             element_input_fields = element_inputs.fields
+            if element_inputs.schema_chart_inputs:
+                chart_input_urns = sorted(
+                    set(chart_input_urns) | element_inputs.schema_chart_inputs
+                )
 
             # After the input fields, so a Data Model element the loaded-DM
             # lookup resolved is an entity input as well as a column input.
@@ -4899,8 +6062,21 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             wb_warehouse_table_index = self._build_workbook_warehouse_table_index(
                 workbook
             )
+            schema_refs: Optional[_LazySchemaRefs] = None
+            # A ref to the column's own element is dropped, so a workbook with
+            # one chart has nothing /schema could recover.
+            if (
+                self.config.resolve_chart_refs_from_workbook_schema
+                and len(elementId_to_chart_urn) > 1
+            ):
+                schema_refs = _LazySchemaRefs(
+                    lambda: self._load_workbook_schema_refs(
+                        workbook, elementId_to_chart_urn
+                    )
+                )
         else:
             wb_warehouse_table_index = None
+            schema_refs = None
 
         for page in workbook.pages:
             dashboard_urn = self._gen_dashboard_urn(page.get_urn_part())
@@ -4935,6 +6111,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 wb_warehouse_table_index,
                 customsql_extra_inputs or {},
                 workbook_dm_url_ids=workbook_dm_url_ids,
+                schema_refs=schema_refs,
             )
 
             yield MetadataChangeProposalWrapper(
@@ -4981,12 +6158,16 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 element = element_by_id.get(element_id)
                 if element is not None:
                     self._build_workbook_customsql_col_mapping(element, chart_urn)
-                self._process_workbook_customsql_element(chart_urn, customsql_entry)
+                target = self._process_workbook_customsql_element(
+                    chart_urn, customsql_entry
+                )
+                if target is None:
+                    continue
                 # The upstream_urns here come from a synchronous pre-drain parse;
                 # the aggregator produces the same list at drain time from the same SQL.
                 # See _parse_customsql_upstream_dataset_urns for details.
                 upstream_urns = self._parse_customsql_upstream_dataset_urns(
-                    customsql_entry
+                    customsql_entry, target
                 )
                 if upstream_urns:
                     customsql_extra_inputs[element_id] = upstream_urns
@@ -5114,16 +6295,15 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         logger.info("Sigma plugin execution is started")
         # Reset per-run customSQL state so re-invoking this method on the same
         # instance (e.g. in test harnesses) does not leak state from a prior run.
-        # Close existing aggregators before clearing so SQLite tempfiles are released.
-        for _agg in self._sql_aggregators.values():
-            _agg.close()
-        self._sql_aggregators.clear()
-        self._customsql_col_mappings.clear()
+        self._close_customsql_state()
         self._customsql_passthrough_mappings.clear()
-        self._customsql_registered_urns.clear()
-        self._customsql_extra_upstreams.clear()
-        self._customsql_extra_fgls.clear()
         self._workbook_customsql_registered_urns.clear()
+        self._upstream_schema_unavailable_warned.clear()
+        self._dm_recovery_contexts.clear()
+        self._dm_spec_index_cache.clear()
+        self._dm_spec_drift_logged = False
+        self._dm_column_lookup_cache = None
+        self._join_partner_cache = None
         self._workbook_customsql_formula_fields.clear()
         self._dm_element_field_paths.clear()
         self._dm_key_by_element_urn.clear()
@@ -5159,6 +6339,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             # Same pre-pass, so _get_dataset_warehouse_refs resolves regardless
             # of emission order.
             self.sigma_dataset_id_by_url_id[dataset.get_urn_part()] = dataset.datasetId
+            self.sigma_dataset_name_by_url_id[dataset.get_urn_part()] = dataset.name
 
         for dataset in datasets:
             yield from self._gen_dataset_workunit(dataset)
@@ -5356,6 +6537,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 yield from self._gen_data_model_workunit(
                     data_model, elementId_maps_by_dm[data_model.dataModelId]
                 )
+                self._dm_recovery_contexts.pop(data_model.dataModelId, None)
         for workbook in self.sigma_api.get_sigma_workbooks():
             yield from self._gen_workbook_workunit(workbook)
 
@@ -5375,6 +6557,20 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 )
         yield from self._gen_sigma_dataset_upstream_lineage_workunit()
         yield from self._drain_sql_aggregators()
+
+    def _close_customsql_state(self) -> None:
+        """Close the SQL aggregators and schema resolvers so their SQLite temp files are released."""
+        for aggregator in self._sql_aggregators.values():
+            aggregator.close()
+        self._sql_aggregators.clear()
+        for resolver in self._customsql_schema_resolvers.values():
+            resolver.close()
+        self._customsql_schema_resolvers.clear()
+
+    def close(self) -> None:
+        # Also covers a run that fails before get_workunits_internal ends.
+        self._close_customsql_state()
+        super().close()
 
     def get_report(self) -> SourceReport:
         return self.reporter

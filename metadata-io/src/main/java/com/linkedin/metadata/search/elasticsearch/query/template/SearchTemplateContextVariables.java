@@ -12,7 +12,8 @@ import javax.annotation.Nullable;
  * SearchTemplateCapabilities#API_VERSION}. {@link #STABLE} is the public context. {@link #INTERNAL}
  * names are still filled so older bodies keep rendering, and {@code synonymPriority} is set only in
  * the write-time sample. {@link #NESTED} names are fields of a list element, not top-level keys.
- * {@link #PATHS} are dotted lookups under a stable object.
+ * {@link #PATHS} are dotted lookups under a stable object. {@code lists} maps each template word
+ * list to its words and {@code listsJson} to the words as an encoded JSON array.
  */
 public final class SearchTemplateContextVariables {
   public static final String QUERY = "query";
@@ -33,13 +34,20 @@ public final class SearchTemplateContextVariables {
   public static final String LETTER_DIGIT_QUERY = "letterDigitQuery";
   public static final String FQN_QUERY = "fqnQuery";
   public static final String DEFAULT_QUERY_FIELDS_JSON = "defaultQueryFieldsJson";
-  public static final String DEFAULT_FIELDS_WITHOUT_QUALIFIED_NAME_JSON =
-      "defaultFieldsWithoutQualifiedNameJson";
+  public static final String DEFAULT_FIELDS_WITHOUT_IDENTITY_JSON =
+      "defaultFieldsWithoutIdentityJson";
   public static final String IDENTITY_QUERY_FIELDS_JSON = "identityQueryFieldsJson";
+  public static final String NAME_FIELDS = "nameFields";
   public static final String NAME_FIELDS_JSON = "nameFieldsJson";
   public static final String QUALIFIED_NAME_FIELDS = "qualifiedNameFields";
   public static final String QUALIFIED_NAME_FIELDS_JSON = "qualifiedNameFieldsJson";
+  public static final String ID_FIELDS = "idFields";
+  public static final String ID_FIELDS_JSON = "idFieldsJson";
   public static final String LIGHT_FIELDS_JSON = "lightFieldsJson";
+  public static final String HAS_DEFAULT_QUERY_FIELDS = "hasDefaultQueryFields";
+  public static final String HAS_DEFAULT_FIELDS_WITHOUT_IDENTITY =
+      "hasDefaultFieldsWithoutIdentity";
+  public static final String HAS_LIGHT_FIELDS = "hasLightFields";
   public static final String LIGHT_OPERATOR = "lightOperator";
   public static final String ENTITY_NAME_FIELD = "entityNameField";
   public static final String NAME_KEYWORD = "nameKeyword";
@@ -54,6 +62,10 @@ public final class SearchTemplateContextVariables {
   public static final String PLATFORM_FIELD = "platformField";
   public static final String COLUMN_NAME_FIELD = "columnNameField";
   public static final String ID_KEYWORD = "idKeyword";
+  public static final String EMAIL_FIELDS = "emailFields";
+  public static final String EMAIL_FIELDS_JSON = "emailFieldsJson";
+  public static final String EMAIL_KEYWORD = "emailKeyword";
+  public static final String EMAIL_TEXT = "emailText";
   public static final String URN_EXACT_FIELD = "urnExactField";
   public static final String URN_FOLDED_FIELD = "urnFoldedField";
   public static final String URN_PARSED_FIELD = "urnParsedField";
@@ -69,6 +81,7 @@ public final class SearchTemplateContextVariables {
   public static final String FUZZY_MAX_EXPANSIONS = "fuzzyMaxExpansions";
   public static final String PREFIX_MAX_EXPANSIONS = "prefixMaxExpansions";
   public static final String PREFIX_FIELD = "prefixField";
+  public static final String PREFIX_KEYWORD = "prefixKeyword";
   public static final String STRUCTURED_QUERY = "structuredQuery";
   public static final String FLAGS = "flags";
   public static final String SYNONYMS = "synonyms";
@@ -79,7 +92,15 @@ public final class SearchTemplateContextVariables {
    */
   public static final String SYNONYM = "synonym";
 
+  /**
+   * Synonyms of the whole query only, as {@link #SYNONYM} elements. {@link #SYNONYMS} also holds
+   * each word's synonyms, which are not synonyms of a longer query, so a clause that must not treat
+   * them as the query's, such as an exact-name term, can read this list.
+   */
+  public static final String EXACT_SYNONYMS = "exactSynonyms";
+
   public static final String MULTI_WORD = "multiWord";
+  public static final String NAME_ONLY = "nameOnly";
   public static final String LONG_QUERY = "longQuery";
   public static final String DOTTED_QUERY = "dottedQuery";
   public static final String FULLY_QUALIFIED_NAME = "fullyQualifiedName";
@@ -141,12 +162,20 @@ public final class SearchTemplateContextVariables {
           LETTER_DIGIT_QUERY,
           FQN_QUERY,
           DEFAULT_QUERY_FIELDS_JSON,
-          DEFAULT_FIELDS_WITHOUT_QUALIFIED_NAME_JSON,
+          DEFAULT_FIELDS_WITHOUT_IDENTITY_JSON,
           IDENTITY_QUERY_FIELDS_JSON,
+          NAME_FIELDS,
           NAME_FIELDS_JSON,
           QUALIFIED_NAME_FIELDS,
           QUALIFIED_NAME_FIELDS_JSON,
+          ID_FIELDS,
+          ID_FIELDS_JSON,
+          EMAIL_FIELDS,
+          EMAIL_FIELDS_JSON,
           LIGHT_FIELDS_JSON,
+          HAS_DEFAULT_QUERY_FIELDS,
+          HAS_DEFAULT_FIELDS_WITHOUT_IDENTITY,
+          HAS_LIGHT_FIELDS,
           LIGHT_OPERATOR,
           ENTITY_NAME_FIELD,
           NAME_KEYWORD,
@@ -161,6 +190,8 @@ public final class SearchTemplateContextVariables {
           PLATFORM_FIELD,
           COLUMN_NAME_FIELD,
           ID_KEYWORD,
+          EMAIL_KEYWORD,
+          EMAIL_TEXT,
           URN_EXACT_FIELD,
           URN_FOLDED_FIELD,
           URN_PARSED_FIELD,
@@ -176,10 +207,13 @@ public final class SearchTemplateContextVariables {
           FUZZY_MAX_EXPANSIONS,
           PREFIX_MAX_EXPANSIONS,
           PREFIX_FIELD,
+          PREFIX_KEYWORD,
           STRUCTURED_QUERY,
           FLAGS,
           SYNONYMS,
+          EXACT_SYNONYMS,
           MULTI_WORD,
+          NAME_ONLY,
           LONG_QUERY,
           DOTTED_QUERY,
           FULLY_QUALIFIED_NAME,
@@ -205,7 +239,9 @@ public final class SearchTemplateContextVariables {
           SearchTemplateViewer.URN,
           SearchTemplateViewer.GROUPS,
           SearchTemplateViewer.DOMAINS,
-          SearchTemplateViewer.DOMAIN_LIST);
+          SearchTemplateViewer.DOMAIN_LIST,
+          SearchTemplateWordLists.LISTS,
+          SearchTemplateWordLists.LISTS_JSON);
 
   /**
    * Aliases of a stable name, plus {@code synonymPriority}, which the write-time sample sets and
@@ -226,7 +262,11 @@ public final class SearchTemplateContextVariables {
   public static final Set<String> NESTED =
       names(FIELD, VALUE_JSON, WEIGHT, FACTOR, MISSING, MODIFIER, BOOST, SYNONYM);
 
-  /** Dotted paths a template may branch on. The parent object is a stable top-level name. */
+  /**
+   * Dotted paths a template may branch on. The parent object is a stable top-level name. A list is
+   * read by its own path, {@code lists.<name>} or {@code listsJson.<name>}, so those are not
+   * listed.
+   */
   public static final Set<String> PATHS =
       names(FLAGS_ALPHANUMERIC_SPLIT, FLAGS_EXACT_NAME_LETTER_DIGIT);
 
@@ -239,7 +279,8 @@ public final class SearchTemplateContextVariables {
     return STABLE.contains(name)
         || INTERNAL.contains(name)
         || NESTED.contains(name)
-        || PATHS.contains(name);
+        || PATHS.contains(name)
+        || SearchTemplateWordLists.isListPath(name);
   }
 
   /**

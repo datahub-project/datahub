@@ -2,12 +2,23 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+import requests
+
 from datahub.emitter.mce_builder import make_user_urn
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.fabric.common.core_client import FabricCoreClient
 from datahub.ingestion.source.fabric.common.models import (
     FabricItem,
     FabricWorkspace,
     WorkspaceKey,
+)
+from datahub.ingestion.source.fabric.common.report import (
+    FabricClientReport,
+    report_owner_lookup_gaps,
+)
+from datahub.ingestion.source.fabric.common.sensitivity import (
+    SensitivityLabelEmitter,
 )
 from datahub.ingestion.source.fabric.data_factory.models import PipelineActivity
 from datahub.ingestion.source.fabric.data_factory.source import FabricDataFactorySource
@@ -19,6 +30,12 @@ from datahub.metadata.schema_classes import OwnershipTypeClass
 from datahub.sdk.dataflow import DataFlow
 
 
+def _no_labels() -> SensitivityLabelEmitter:
+    return SensitivityLabelEmitter(
+        enabled=False, output="tag", auth_helper=MagicMock(), timeout=1
+    )
+
+
 def _json_response(payload: dict) -> MagicMock:
     response = MagicMock()
     response.json.return_value = payload
@@ -27,7 +44,9 @@ def _json_response(payload: dict) -> MagicMock:
 
 def test_list_lakehouses_reads_default_identity_upn() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
 
     def get(endpoint: str, params: object = None) -> MagicMock:
         if endpoint == "workspaces/ws-1/lakehouses":
@@ -52,7 +71,9 @@ def test_list_lakehouses_reads_default_identity_upn() -> None:
 
 def test_list_warehouses_reads_owner_from_warehouse_endpoint() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
     called: list[str] = []
 
     def get(endpoint: str, params: object = None) -> MagicMock:
@@ -80,7 +101,9 @@ def test_list_warehouses_reads_owner_from_warehouse_endpoint() -> None:
 
 def test_list_warehouses_reads_owner_from_admin_creator_principal() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
     called: list[str] = []
 
     def get(endpoint: str, params: object = None) -> MagicMock:
@@ -126,7 +149,9 @@ def test_list_warehouses_reads_owner_from_admin_creator_principal() -> None:
 
 def test_list_notebooks_reads_default_identity_upn() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
 
     def get(endpoint: str, params: object = None) -> MagicMock:
         if endpoint == "workspaces/ws-1/notebooks":
@@ -152,7 +177,9 @@ def test_list_notebooks_reads_default_identity_upn() -> None:
 
 def test_list_notebooks_reads_owner_from_admin_creator_principal() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
     called: list[str] = []
 
     def get(endpoint: str, params: object = None) -> MagicMock:
@@ -190,7 +217,9 @@ def test_list_notebooks_reads_owner_from_admin_creator_principal() -> None:
 
 def test_service_principal_identity_is_not_replaced_by_the_creator() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
     called: list[str] = []
 
     def get(endpoint: str, params: object = None) -> MagicMock:
@@ -213,7 +242,9 @@ def test_service_principal_identity_is_not_replaced_by_the_creator() -> None:
 
 def test_list_items_reads_default_identity_upn() -> None:
     client = FabricCoreClient.__new__(FabricCoreClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
 
     def get(endpoint: str, params: object = None) -> MagicMock:
         if endpoint == "workspaces/ws-1/items":
@@ -243,7 +274,9 @@ def test_list_items_reads_default_identity_upn() -> None:
 
 def test_failed_default_identity_lookup_still_lists_the_item() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = True
+    client.include_sensitivity_labels = False
 
     def get(endpoint: str, params: object = None) -> MagicMock:
         if endpoint == "workspaces/ws-1/lakehouses":
@@ -256,11 +289,20 @@ def test_failed_default_identity_lookup_still_lists_the_item() -> None:
 
     assert lakehouses[0].name == "Sales"
     assert lakehouses[0].owner_user_principal_name is None
+    # The lost owner shows up in the run report, not only in the log.
+    assert list(client.report.item_lookup_failures) == ["workspace=ws-1, item=lh-1"]
+    source_report = SourceReport()
+    report_owner_lookup_gaps(source_report, client.report)
+    assert [w.title for w in source_report.warnings] == [
+        "Item Owner or Label Lookup Failed"
+    ]
 
 
 def test_owner_lookup_skipped_when_disabled() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
     client.include_owners = False
+    client.include_sensitivity_labels = False
     called: list[str] = []
 
     def get(endpoint: str, params: object = None) -> MagicMock:
@@ -277,6 +319,7 @@ def test_owner_lookup_skipped_when_disabled() -> None:
 
 def test_lakehouse_container_owner_is_user_principal_name() -> None:
     source = FabricOneLakeSource.__new__(FabricOneLakeSource)
+    source._labels = _no_labels()
     source.config = MagicMock()
     source.config.platform_instance = None
     source.config.env = "PROD"
@@ -311,6 +354,7 @@ def test_lakehouse_container_owner_is_user_principal_name() -> None:
 
 def test_notebook_dataset_owner_is_user_principal_name() -> None:
     source = FabricOneLakeSource.__new__(FabricOneLakeSource)
+    source._labels = _no_labels()
     source.config = MagicMock()
     source.config.platform_instance = None
     source.config.env = "PROD"
@@ -340,6 +384,7 @@ def _source_for_tables(
     *, cascade: bool, ownership_type: str, enabled: bool = True
 ) -> FabricOneLakeSource:
     source = FabricOneLakeSource.__new__(FabricOneLakeSource)
+    source._labels = _no_labels()
     source.config = MagicMock()
     source.config.platform_instance = None
     source.config.env = "PROD"
@@ -354,6 +399,7 @@ def _source_for_tables(
     source.report = MagicMock()
     source._ingested_dataset_names = set()
     source._ingested_columns = {}
+    source._stale_handler = None
     source.client = MagicMock()
     source.client.list_lakehouse_tables.return_value = [
         FabricTable(
@@ -436,6 +482,7 @@ def test_schema_and_table_stay_unowned_when_ownership_is_disabled() -> None:
 
 def test_activity_inherits_pipeline_owner() -> None:
     source = FabricDataFactorySource.__new__(FabricDataFactorySource)
+    source._labels = _no_labels()
     source.config = MagicMock()
     source.config.extract_owners.enabled = True
     source.config.extract_owners.ownership_type = "BUSINESS_OWNER"
@@ -466,3 +513,40 @@ def test_activity_inherits_pipeline_owner() -> None:
     assert emitted[0].owners is not None  # type: ignore[union-attr]
     assert emitted[0].owners[0].owner == make_user_urn("jane.doe@contoso.com")  # type: ignore[union-attr]
     assert emitted[0].owners[0].type == OwnershipTypeClass.BUSINESS_OWNER  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("status", "title"),
+    [
+        (403, "Owner Lookup Needs Fabric Admin API Access"),
+        # Throttling is not a permission problem, so it gets its own warning.
+        (429, "Admin Item API Throttled"),
+    ],
+)
+def test_admin_api_refusal_stops_owner_lookups_and_warns_once(
+    status: int, title: str
+) -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.report = FabricClientReport()
+    client.include_owners = True
+    client.include_sensitivity_labels = False
+    admin_calls: list[str] = []
+
+    def get(endpoint: str, params: object = None) -> MagicMock:
+        if endpoint.startswith("admin/"):
+            admin_calls.append(endpoint)
+            denied = requests.Response()
+            denied.status_code = status
+            raise requests.HTTPError(response=denied)
+        return _json_response({"id": endpoint.rsplit("/", 1)[-1]})
+
+    client.get = get  # type: ignore[method-assign]
+
+    for item_id in ("item-1", "item-2"):
+        annotations = client.get_item_annotations("ws-1", item_id)
+        assert annotations.owner_user_principal_name is None
+
+    assert admin_calls == ["admin/workspaces/ws-1/items/item-1"]
+    source_report = SourceReport()
+    report_owner_lookup_gaps(source_report, client.report)
+    assert [w.title for w in source_report.warnings] == [title]

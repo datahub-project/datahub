@@ -5,7 +5,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from datahub.ingestion.source.fabric.common.models import FabricSparkSession
+from datahub.ingestion.source.fabric.common.models import (
+    FabricSparkSession,
+    SparkSqlPlans,
+)
 from datahub.ingestion.source.fabric.onelake.notebook_code_lineage import (
     CodeTable,
     extract_notebook_code_lineage,
@@ -272,33 +275,22 @@ def _emit_dim_user(
     content: str = _NOTEBOOK,
     report: Optional[FabricOneLakeSourceReport] = None,
 ) -> DataJobInputOutputClass:
-    orders = SparkTableRef(workspace_id=WS, item_id=LH, table="orders", schema="silver")
-    customers = SparkTableRef(
-        workspace_id=WS, item_id=LH, table="customers", schema="silver"
-    )
-    products = SparkTableRef(
-        workspace_id=WS, item_id=LH, table="products", schema="silver"
-    )
-    dim_user = SparkTableRef(
-        workspace_id=WS, item_id=LH, table="dim_user", schema="gold"
-    )
-    known = {
-        ref.to_urn("PROD", None) for ref in (orders, customers, products, dim_user)
-    }
     client = MagicMock()
     client.list_notebook_spark_sessions.return_value = [
         FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
     ]
-    client.get_spark_sql_plans.return_value = [
-        _plan(
-            "Tables/gold/dim_user",
-            [
-                "Tables/silver/orders/_delta_log/0.json",
-                "Tables/silver/customers/_delta_log/0.json",
-                "Tables/silver/products/_delta_log/0.json",
-            ],
-        )
-    ]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[
+            _plan(
+                "Tables/gold/dim_user",
+                [
+                    "Tables/silver/orders/_delta_log/0.json",
+                    "Tables/silver/customers/_delta_log/0.json",
+                    "Tables/silver/products/_delta_log/0.json",
+                ],
+            )
+        ]
+    )
     client.get_notebook_runs.return_value = []
     emitter = NotebookProcessEmitter(
         platform_instance=None,
@@ -306,7 +298,6 @@ def _emit_dim_user(
         execution_history_days=30,
         report=report or FabricOneLakeSourceReport(),
         client=client,
-        known_table_urns=known,
         normalize_name=lambda name: name,
         owners_fn=lambda _upn: None,
         reconcile_code=reconcile_code,

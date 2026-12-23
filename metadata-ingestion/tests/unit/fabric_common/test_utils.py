@@ -1,5 +1,9 @@
 """Unit tests for shared Fabric connector utilities."""
 
+from datetime import datetime, timezone
+
+import pytest
+
 from datahub.ingestion.source.fabric.common.models import (
     FabricWorkspace,
     default_identity_user_principal_name,
@@ -8,6 +12,7 @@ from datahub.ingestion.source.fabric.common.models import (
 from datahub.ingestion.source.fabric.common.utils import (
     build_workspace_container,
     owners_from_user_principal_name,
+    parse_iso_datetime,
 )
 from datahub.metadata.urns import CorpUserUrn
 
@@ -32,6 +37,18 @@ def test_workspace_container_includes_external_url() -> None:
     assert (
         container.external_url
         == f"https://app.fabric.microsoft.com/groups/{workspace.id}/list"
+    )
+
+
+@pytest.mark.parametrize(
+    "iso_str",
+    ["2024-03-01T10:20:30Z", "2024-03-01T10:20:30", "2024-03-01T11:20:30+01:00"],
+)
+def test_fabric_timestamps_parse_to_the_same_utc_instant(iso_str: str) -> None:
+    """Fabric mixes a Z suffix, an explicit offset and no zone at all for the
+    same instant; all must compare equal once parsed."""
+    assert parse_iso_datetime(iso_str) == datetime(
+        2024, 3, 1, 10, 20, 30, tzinfo=timezone.utc
     )
 
 
@@ -101,3 +118,14 @@ def test_default_identity_user_principal_name() -> None:
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "iso_str", ["2024-03-01T10:20:30.1234567Z", "2024-03-01T10:20:30.1Z"]
+)
+def test_fabric_fractional_seconds_parse_at_any_precision(iso_str: str) -> None:
+    parsed = parse_iso_datetime(iso_str)
+    assert parsed.replace(microsecond=0) == datetime(
+        2024, 3, 1, 10, 20, 30, tzinfo=timezone.utc
+    )
+    assert parsed.microsecond in (123456, 100000)

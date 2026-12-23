@@ -9,11 +9,8 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { BasePage } from './base.page';
 import type { DataHubLogger } from '../utils/logger';
 import { GraphQLHelper } from '../helpers/graphql-helper';
-import { ModalComponent } from './common/modal-component';
 
 export class GlossaryPage extends BasePage {
-  readonly modalComponent: ModalComponent;
-
   // ── Navigation ──────────────────────────────────────────────────────────────
   readonly sidebarContainer: Locator;
   readonly activeTabPanel: Locator;
@@ -71,6 +68,7 @@ export class GlossaryPage extends BasePage {
   readonly tagsSectionContainer: Locator;
   readonly addTagsButton: Locator;
   readonly tagTermModalInput: Locator;
+  readonly tagTermModalCaret: Locator;
   readonly tagTermInput: Locator;
   readonly addTagFromModalButton: Locator;
   readonly tagUnassignConfirmButton: Locator;
@@ -80,8 +78,6 @@ export class GlossaryPage extends BasePage {
   constructor(page: Page, logger?: DataHubLogger, logDir?: string) {
     super(page, logger, logDir);
     this.graphqlHelper = new GraphQLHelper(page);
-
-    this.modalComponent = new ModalComponent(page);
 
     this.sidebarContainer = page.getByTestId('glossary-browser-sidebar');
     // eslint-disable-next-line playwright/no-raw-locators -- Ant Design active tab panel CSS class; no semantic role for the active tabpanel
@@ -141,6 +137,7 @@ export class GlossaryPage extends BasePage {
     this.tagsSectionContainer = page.locator('#entity-profile-tags');
     this.addTagsButton = this.tagsSectionContainer.getByTestId('add-tags-button');
     this.tagTermModalInput = page.getByTestId('tag-term-modal-input');
+    this.tagTermModalCaret = this.tagTermModalInput.getByTestId('select-caret');
     // Alchemy SimpleSelect: search input lives in the portaled dropdown; open the trigger first.
     this.tagTermInput = page.getByTestId('dropdown-search-input');
     this.addTagFromModalButton = page.getByTestId('add-tag-term-from-modal-btn');
@@ -221,9 +218,8 @@ export class GlossaryPage extends BasePage {
    * Assign a tag via the glossary term profile sidebar Tags section.
    *
    * Multi-select SimpleSelect only commits via the alchemy Checkbox
-   * (`checkbox-base`); the native input is visually hidden. Dismiss the
-   * dropdown by clicking the modal title (Escape closes the whole modal),
-   * then confirm Add.
+   * (`checkbox-base`); the native input is visually hidden. Close the
+   * dropdown by toggling its trigger, then confirm Add.
    */
   async assignTag(tagName: string, tagUrn = `urn:li:tag:${tagName}`): Promise<void> {
     this.logger?.step('assignTag', { tagName, tagUrn });
@@ -245,8 +241,10 @@ export class GlossaryPage extends BasePage {
     await expect(checkbox).toHaveAttribute('data-checked', 'true', { timeout: 10000 });
     await expect(this.page.getByTestId(`selected-${tagName}`)).toBeVisible({ timeout: 10000 });
 
-    // Dismiss the search dropdown without clearing selection or closing the modal.
-    await addTagsDialog.getByRole('heading', { name: 'Add Tags' }).click();
+    // Close via the caret: the dropdown can flip up over the modal title or down over the confirm
+    // button, and a click on the trigger's body can land on the selected pill's remove icon.
+    await this.tagTermModalCaret.click();
+    await expect(this.tagTermInput).toBeHidden();
 
     await expect(this.addTagFromModalButton).toBeEnabled({ timeout: 10000 });
     await this.addTagFromModalButton.click();
@@ -441,7 +439,10 @@ export class GlossaryPage extends BasePage {
     await this.page.getByTestId('tag-term-modal-input').click();
     await this.filterTagSelectInput.fill(tagName);
     await this.getTagFilterOption(tagName).click();
-    await this.modalComponent.title.click();
+    // Toggle the trigger to close the dropdown: when it flips upward it covers the modal title,
+    // and below it covers the confirm button (same pattern as dataset.page.ts).
+    await this.page.getByTestId('tag-term-modal-input').click();
+    await expect(this.filterTagSelectInput).toBeHidden();
     await this.addTagsConfirmButton.click();
   }
 

@@ -1,13 +1,6 @@
-"""Table and column profiling for Fabric OneLake via the SQL Analytics Endpoint.
-
-Profiling uses the same SQLAlchemy profiler and MSSQL adapter as the
-`mssql-odbc` source. The SQL Analytics Endpoint is reached with
-`mssql+pyodbc` and the Microsoft ODBC Driver for SQL Server.
-"""
-
 import logging
 from dataclasses import dataclass
-from typing import Callable, Iterable, List, Optional, cast
+from typing import Callable, Dict, Iterable, List, Optional
 
 from sqlalchemy.engine import Engine
 
@@ -18,7 +11,6 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.profiling.common import ProfilerRequest
 from datahub.ingestion.source.profiling.config import ProfilingConfig
-from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.sql_utils import check_table_with_profile_pattern
 
 logger = logging.getLogger(__name__)
@@ -54,7 +46,7 @@ def emit_dataset_profiles(
 ) -> Iterable[MetadataWorkUnit]:
     """Profile ingested tables and emit datasetProfile aspects on their URNs."""
     requests: List[ProfilerRequest] = []
-    dataset_names_by_pretty_name: dict[str, str] = {}
+    dataset_names_by_pretty_name: Dict[str, str] = {}
     for target in targets:
         pretty_name = f"{target.schema_name}.{target.table_name}"
         if not check_table_with_profile_pattern(profile_pattern, pretty_name):
@@ -72,7 +64,6 @@ def emit_dataset_profiles(
                 },
             )
         )
-        report.report_entity_profiled(target.dataset_name)
 
     if not requests:
         return
@@ -83,9 +74,7 @@ def emit_dataset_profiles(
 
     profiler = SQLAlchemyProfiler(
         conn=engine,
-        # The profiler types its report as SQLSourceReport. Fabric's report
-        # implements the methods the profiler calls.
-        report=cast(SQLSourceReport, report),
+        report=report,
         config=profiling,
         platform=PROFILING_SQL_PLATFORM,
         env=env,
@@ -94,26 +83,41 @@ def emit_dataset_profiles(
     logger.info(
         f"Profiling {len(requests)} table(s) through the SQL Analytics Endpoint"
     )
-    for request, profile in profiler.generate_profiles(
-        requests,
-        profiling.max_workers,
-        platform=PROFILING_SQL_PLATFORM,
-    ):
-        if profile is None:
-            continue
-        dataset_name = dataset_names_by_pretty_name.get(request.pretty_name)
-        if dataset_name is None:
-            logger.warning(
-                f"No Fabric dataset name for profile of {request.pretty_name}"
+    try:
+        for request, profile in profiler.generate_profiles(
+            requests,
+            profiling.max_workers,
+            platform=PROFILING_SQL_PLATFORM,
+        ):
+            if profile is None:
+                continue
+            dataset_name = dataset_names_by_pretty_name.get(request.pretty_name)
+            if dataset_name is None:
+                logger.warning(
+                    f"No Fabric dataset name for profile of {request.pretty_name}"
+                )
+                continue
+            dataset_urn = make_dataset_urn_with_platform_instance(
+                platform,
+                dataset_name,
+                platform_instance,
+                env,
             )
-            continue
-        dataset_urn = make_dataset_urn_with_platform_instance(
-            platform,
-            dataset_name,
-            platform_instance,
-            env,
+            report.report_entity_profiled(dataset_name)
+            yield MetadataChangeProposalWrapper(
+                entityUrn=dataset_urn,
+                aspect=profile,
+            ).as_workunit()
+    except Exception as e:
+        # A failure in the profiler's thread pool or query combiner surfaces here.
+        # Stop profiling this item instead of failing the lakehouse or warehouse.
+        report.warning(
+            title="Profiling Failed",
+            message=(
+                "Table and column profiling stopped for this item. "
+                "Profiles already emitted are kept."
+            ),
+            context=f"tables={len(requests)}",
+            exc=e,
         )
-        yield MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=profile,
-        ).as_workunit()
+        return

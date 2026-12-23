@@ -41,6 +41,7 @@ Before you submit your Pull Request (PR), consider the following guidelines:
 - Open a pull request (PR) following [GitHub’s standard workflow](https://help.github.com/en/github/collaborating-with-issues-and-pull-requests/creating-a-pull-request-from-a-fork).
 - Please make sure to follow our [PR Title Format](#pr-title-format) for clarity and consistency.
 - PRs are squashed and merged, resulting in a single commit with the PR title as the commit message.
+- Draft PRs skip the heavy CI workflows (E2E, build & test, metadata-io, metadata ingestion, GMS-lite, docs). They run when you mark the PR **Ready for review**. To run them on a draft, add the `ci:run-on-draft` label, then push.
 - If there are any breaking changes, potential downtime, deprecations, or big features, please add an update in [Breaking Changes under Next](how/breaking-changes.md).
 - That's it! Thank you for your contribution!
 

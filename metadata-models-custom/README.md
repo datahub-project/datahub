@@ -38,6 +38,9 @@ The entity registry has a few important fields to pay attention to:
 
 - id: The name of your registry. This drives naming, artifact generation, so make sure you pick a unique name that will not conflict with other names you might create for other registries.
 - entities: A list of entities with aspects attached to them that you are creating additional aspects for as well as any new entities you wish to define. In this example, we are adding the aspect `customDataQualityRules` to the `dataset` entity.
+  A new entity can also list core aspects such as `status`, `ownership` or `globalTags` next to its own aspects.
+  A new entity can list `referenceableFrom` entries so URN fields of existing aspects, such as data product assets, accept
+  it. See [referencing a plugin entity from existing URN fields](../docs/modeling/extending-the-metadata-model.md#referencing-a-plugin-entity-from-existing-urn-fields).
 
 ## Build your new model
 
@@ -270,6 +273,13 @@ plugins:
           aspectName: customDataQualityRules
 ```
 
+PATCH writes reach the two integration points differently. A PATCH request reaches `validateProposedAspects` only
+when `PATCH` is listed in `supportedOperations`, and even then it carries no aspect: `getRecordTemplate()` is null,
+because the patch has not been applied yet. The patched aspect reaches `validatePreCommitAspects` as an `UPSERT`
+change, whose `getMetadataChangeProposal().getChangeType()` is `PATCH`. A rule implemented only in
+`validateProposedAspects` is therefore bypassed by a PATCH. To enforce it on PATCH writes too, check the aspect in
+`validatePreCommitAspects` with `UPSERT` in `supportedOperations`.
+
 To see an example working validator, please refer to the [Demo Dataset Validator](../contrib/metadata-model-extensions/datahub-demo-dataset-governance-validator).
 
 #### Custom Mutator
@@ -492,6 +502,16 @@ plugins:
         - entityName: "dataset"
           aspectName: customDataQualityRules
 ```
+
+#### Plugins and version snapshots
+
+A version snapshot is a frozen copy of an entity, and a snapshot's column copies are frozen copies of its `schemaField`s. Plugins skip writes to these rows by default, so a custom plugin does not change or react to a frozen copy unless it asks to. This holds for MCP side effects, MCL side effects, mutation hooks and aspect payload validators. MCL hooks in the MAE consumer skip snapshot events too.
+
+To run on snapshot rows as well, override `appliesToVersionSnapshots()` in your plugin and return `true`.
+
+`VersionSnapshotMarker` (in `entity-registry`) has helpers for plugins that need to tell snapshots apart themselves. `isSnapshotRow(item)` says whether a batch item writes to a snapshot row, and `isSnapshotEvent(urn, systemMetadata, previousSystemMetadata)` says the same for a change log event. Neither reads storage. `isSnapshot(ctx, aspectRetriever, urn)` answers for any other URN, such as the destination of a relationship, by reading that entity's key aspect: one read per call, with no caching. Use the first two when deciding about the event's own row.
+
+A snapshot row is recognised by a marker that the server puts on the snapshot create call. A caller's own write to an existing snapshot carries no marker at proposal time, so validators see it as an ordinary write; the server rejects such writes separately.
 
 #### Spring Support
 
