@@ -43,6 +43,7 @@ from datahub.ingestion.source.aws_messaging.lineage import (
 from datahub.ingestion.source.aws_messaging.mapper import (
     AwsRegionKey,
     secondary,
+    shared_browse_path,
 )
 from datahub.ingestion.source.aws_messaging.report import AwsMessagingReportBase
 from datahub.ingestion.source.aws_messaging.resolver import ResourceResolver
@@ -436,6 +437,7 @@ class AwsMessagingSourceBase(StatefulIngestionSourceBase, TestableSource):
                     # run stops placing anything there. gen_containers already
                     # writes their status.
                     yield from secondary(container)
+                    yield shared_browse_path(key)
                 first = False
             yield workunit
 

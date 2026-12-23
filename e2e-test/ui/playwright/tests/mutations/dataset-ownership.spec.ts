@@ -56,8 +56,8 @@ test.describe.skip('add, remove ownership for dataset', () => {
     // Create user via invite link
     await page.goto('/settings/identities/users');
     await page.getByText('Invite Users').click();
-    await expect(page.getByText(/signup\?invite_token=\w{32}/)).toBeVisible({ timeout: 15000 });
-    const inviteLink = (await page.getByText(/signup\?invite_token=\w{32}/).textContent()) ?? '';
+    await expect(page.getByText(/signup#invite_token=\w{32}/)).toBeVisible({ timeout: 15000 });
+    const inviteLink = (await page.getByText(/signup#invite_token=\w{32}/).textContent()) ?? '';
     await page.goto('/settings/identities/users');
 
     await page.getByTestId('manage-account-menu').click();

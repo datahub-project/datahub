@@ -4,8 +4,13 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Literal, Optional, Set
 
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
-    MeasureReference,
+    DaxFieldReference,
+    FieldModelProperties,
+    RefreshPolicy,
     Relationship,
+)
+from datahub.ingestion.source.powerbi.rest_api_wrapper.dax_parser import (
+    extract_dax_references,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     DefinitionPart,
@@ -14,6 +19,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
 logger = logging.getLogger(__name__)
 
 TMDL_TABLES_PREFIX = "definition/tables/"
+TMDL_ROLES_PREFIX = "definition/roles/"
 TMDL_RELATIONSHIPS_PATH = "definition/relationships.tmdl"
 TMDL_EXPRESSIONS_PATH = "definition/expressions.tmdl"
 TMDL_SUFFIX = ".tmdl"
@@ -24,8 +30,13 @@ KEYWORD_MEASURE = "measure"
 KEYWORD_PARTITION = "partition"
 KEYWORD_RELATIONSHIP = "relationship"
 KEYWORD_EXPRESSION = "expression"
+KEYWORD_ROLE = "role"
+KEYWORD_TABLE_PERMISSION = "tablePermission"
+KEYWORD_REFRESH_POLICY = "refreshPolicy"
+KEYWORD_KPI = "kpi"
 
 PROP_DATA_TYPE = "dataType"
+PROP_FILTER_EXPRESSION = "filterExpression"
 PROP_SOURCE_COLUMN = "sourceColumn"
 PROP_MODE = "mode"
 PROP_SOURCE = "source"
@@ -36,7 +47,20 @@ PROP_EXPRESSION_SOURCE = "expressionSource"
 PROP_FROM_COLUMN = "fromColumn"
 PROP_TO_COLUMN = "toColumn"
 PROP_IS_ACTIVE = "isActive"
+PROP_TYPE = "type"
+PROP_FORMAT_STRING = "formatString"
+PROP_DISPLAY_FOLDER = "displayFolder"
+PROP_DATA_CATEGORY = "dataCategory"
+PROP_SORT_BY_COLUMN = "sortByColumn"
+PROP_SUMMARIZE_BY = "summarizeBy"
+PROP_ROLLING_WINDOW_GRANULARITY = "rollingWindowGranularity"
+PROP_ROLLING_WINDOW_PERIODS = "rollingWindowPeriods"
+PROP_INCREMENTAL_GRANULARITY = "incrementalGranularity"
+PROP_INCREMENTAL_PERIODS = "incrementalPeriods"
 FLAG_IS_HIDDEN = "isHidden"
+FLAG_IS_KEY = "isKey"
+FLAG_IS_NULLABLE = "isNullable"
+COLUMN_TYPE_CALCULATED = "calculated"
 
 PartitionKind = Literal["m", "query", "calculated", "entity"]
 PARTITION_KIND_M: PartitionKind = "m"
@@ -50,6 +74,10 @@ PARTITION_KINDS: Dict[str, PartitionKind] = {
     PARTITION_KIND_ENTITY: PARTITION_KIND_ENTITY,
 }
 PARTITION_MODE_DIRECT_LAKE = "directLake"
+PARTITION_MODE_IMPORT = "import"
+PARTITION_MODE_DIRECT_QUERY = "directQuery"
+PARTITION_MODE_DUAL = "dual"
+PARTITION_MODE_PUSH = "push"
 
 # Keywords of the objects the connector reads. An unrecognised line opening
 # one of them is an object that went missing; any other unrecognised line
@@ -61,6 +89,7 @@ TRACKED_OBJECT_KEYWORDS = frozenset(
 
 DOC_COMMENT_PREFIX = "///"
 FALSE_LITERAL = "false"
+TRUE_LITERAL = "true"
 
 # TMDL writes TOM data types in camelCase; the scan API (and FIELD_TYPE_MAPPING)
 # use the TOM enum casing. Unknown types fall through unchanged.
@@ -80,14 +109,8 @@ OBJECT_LINE_RE = re.compile(
     r"^(?P<keyword>[A-Za-z_]\w*)(?:\s+(?P<name>'(?:[^']|'')*'|[^=\s]\S*))?\s*(?:=(?P<value>.*))?$"
 )
 PROPERTY_LINE_RE = re.compile(r"^(?P<key>[A-Za-z_]\w*)\s*:\s*(?P<value>.*)$")
-# `'Table'[Column]`, `Table[Column]` or a bare `[Measure]` reference in DAX.
-DAX_REFERENCE_RE = re.compile(
-    r"(?:'(?P<quoted>(?:[^']|'')+)'|(?P<bare>[A-Za-z_][\w]*))?\[(?P<field>[^\]]+)\]"
-)
 # `Sql.Database("<server>", "<sql endpoint id>")` inside a shared expression.
 SQL_DATABASE_RE = re.compile(r'Sql\.Database\(\s*"([^"]+)"\s*,\s*"([^"]+)"')
-# A quoted DAX table name, `'Table Name'`; `''` escapes a quote.
-DAX_QUOTED_TABLE_RE = re.compile(r"'((?:[^']|'')+)'")
 
 
 @dataclass
@@ -130,6 +153,15 @@ class ParsedColumn:
     is_hidden: bool
     description: Optional[str]
     expression: Optional[str]
+    # `column X = <DAX>` or `type: calculated`: the column is computed in the
+    # model and has no column in the partition's source.
+    is_calculated: bool = False
+    # Model fields the calculated column's DAX reads, and whether that DAX
+    # iterates a table (a bare `[Column]` then belongs to the iterated table).
+    references: List[DaxFieldReference] = field(default_factory=list)
+    has_row_context_iterators: bool = False
+    # Model properties beyond the data type (extract_model_properties).
+    model_properties: Optional[FieldModelProperties] = None
 
 
 @dataclass
@@ -138,7 +170,11 @@ class ParsedMeasure:
     expression: str
     is_hidden: bool
     description: Optional[str]
-    references: List[MeasureReference]
+    references: List[DaxFieldReference]
+    # Whether the DAX iterates a table (a bare `[Column]` then belongs to the
+    # iterated table rather than naming a measure).
+    has_row_context_iterators: bool = False
+    model_properties: Optional[FieldModelProperties] = None
 
 
 @dataclass
@@ -157,7 +193,24 @@ class ParsedTable:
     description: Optional[str]
     columns: List[ParsedColumn]
     measures: List[ParsedMeasure]
+    # The first partition; `partition_count` counts all of them (incremental
+    # refresh splits a table into one partition per period).
     partition: Optional[ParsedPartition]
+    partition_count: int = 0
+    # The distinct modes of every partition, in order: a hybrid table mixes
+    # import and directQuery partitions.
+    partition_modes: List[str] = field(default_factory=list)
+    refresh_policy: Optional[RefreshPolicy] = None
+
+
+@dataclass
+class ParsedRole:
+    """A row-level-security role. Its `member` children are identities and
+    are deliberately never read."""
+
+    name: str
+    # table name -> DAX filter expression
+    table_permissions: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -173,11 +226,15 @@ class ParsedModel:
     tables: List[ParsedTable] = field(default_factory=list)
     relationships: List[Relationship] = field(default_factory=list)
     shared_expressions: Dict[str, ParsedSharedExpression] = field(default_factory=dict)
+    roles: List[ParsedRole] = field(default_factory=list)
     # Part paths whose content could not be parsed; the caller reports them.
     failed_parts: List[str] = field(default_factory=list)
     # Table part paths that parsed but had a column, measure or partition
     # line the parser could not read; that object is missing from the table.
     incomplete_parts: List[str] = field(default_factory=list)
+    # Role parts that could not be parsed; losing one only loses RLS
+    # enrichment, so the caller reports them apart from failed_parts.
+    failed_roles: List[str] = field(default_factory=list)
     # Relationship names whose fromColumn/toColumn could not be split.
     skipped_relationships: List[str] = field(default_factory=list)
 
@@ -300,23 +357,36 @@ def parse_tmdl(text: str, unparsed: Optional[List[str]] = None) -> List[TmdlNode
     return roots
 
 
-def _dax_references(expression: str) -> List[MeasureReference]:
-    references: List[MeasureReference] = []
-    seen: Set[str] = set()
-    for match in DAX_REFERENCE_RE.finditer(expression):
-        table = match.group("quoted") or match.group("bare")
-        field_name = match.group("field").strip()
-        # `[@Alias]` is a row-context variable, not a model field.
-        if field_name.startswith("@"):
-            continue
-        if table is not None:
-            table = table.replace("''", "'")
-        key = f"{table}|{field_name}"
-        if key in seen:
-            continue
-        seen.add(key)
-        references.append(MeasureReference(table=table, field=field_name))
-    return references
+def _dax_references(expression: str) -> List[DaxFieldReference]:
+    return extract_dax_references(expression).fields
+
+
+def _bool_property(node: TmdlNode, key: str) -> Optional[bool]:
+    """TMDL writes a true boolean as a bare word and a non-default false as
+    ``key: false``; None when the property is absent."""
+    if key in node.flags:
+        return True
+    value = node.properties.get(key)
+    if value is None:
+        return None
+    return value.strip().lower() == TRUE_LITERAL
+
+
+def _parse_refresh_policy(node: TmdlNode) -> Optional[RefreshPolicy]:
+    policies = [
+        child
+        for child in node.children
+        if child.keyword == KEYWORD_REFRESH_POLICY and child.name is None
+    ]
+    if not policies:
+        return None
+    props = policies[0].properties
+    return RefreshPolicy(
+        rolling_window_granularity=props.get(PROP_ROLLING_WINDOW_GRANULARITY),
+        rolling_window_periods=props.get(PROP_ROLLING_WINDOW_PERIODS),
+        incremental_granularity=props.get(PROP_INCREMENTAL_GRANULARITY),
+        incremental_periods=props.get(PROP_INCREMENTAL_PERIODS),
+    )
 
 
 def _parse_partition(node: TmdlNode) -> ParsedPartition:
@@ -333,13 +403,17 @@ def _parse_partition(node: TmdlNode) -> ParsedPartition:
             if child.keyword == PROP_SOURCE and child.name is None
         ]
         source_props = source_nodes[0].properties if source_nodes else {}
+        # TMDL quotes a name with spaces (`'DirectQuery to AS - Sales'`); the
+        # shared-expression index and the lakehouse table name need the bare name.
+        entity_name = source_props.get(PROP_ENTITY_NAME)
+        expression_source = source_props.get(PROP_EXPRESSION_SOURCE)
         return ParsedPartition(
             kind=kind,
             mode=mode or PARTITION_MODE_DIRECT_LAKE,
             source=None,
-            entity_name=_property_text(source_props.get(PROP_ENTITY_NAME)),
+            entity_name=_property_text(entity_name) or None,
             schema_name=_property_text(source_props.get(PROP_SCHEMA_NAME)),
-            expression_source=_property_text(source_props.get(PROP_EXPRESSION_SOURCE)),
+            expression_source=_property_text(expression_source) or None,
         )
     source = node.property_expression(PROP_SOURCE)
     if source is None and kind == PARTITION_KIND_QUERY:
@@ -355,6 +429,62 @@ def _parse_partition(node: TmdlNode) -> ParsedPartition:
     return ParsedPartition(kind=kind, mode=mode, source=source)
 
 
+def _parse_field_properties(node: TmdlNode) -> FieldModelProperties:
+    """The column / measure properties beyond the data type. Properties a
+    measure cannot have are simply absent on its node. Text values are
+    unquoted, so a `sortByColumn` naming a spaced column matches the field."""
+    return FieldModelProperties(
+        format_string=_property_text(node.properties.get(PROP_FORMAT_STRING)),
+        display_folder=_property_text(node.properties.get(PROP_DISPLAY_FOLDER)),
+        data_category=_property_text(node.properties.get(PROP_DATA_CATEGORY)),
+        sort_by_column=_property_text(node.properties.get(PROP_SORT_BY_COLUMN)),
+        summarize_by=_property_text(node.properties.get(PROP_SUMMARIZE_BY)),
+        is_key=_bool_property(node, FLAG_IS_KEY) is True,
+        is_nullable=_bool_property(node, FLAG_IS_NULLABLE),
+        has_kpi=KEYWORD_KPI in node.flags,
+    )
+
+
+def _parse_column(node: TmdlNode) -> Optional[ParsedColumn]:
+    if node.name is None:
+        return None
+    raw_type = node.properties.get(PROP_DATA_TYPE)
+    expression = node.expression
+    is_calculated = (
+        expression is not None
+        or node.properties.get(PROP_TYPE, "").strip() == COLUMN_TYPE_CALCULATED
+    )
+    dax = extract_dax_references(expression)
+    return ParsedColumn(
+        name=node.name,
+        data_type=TMDL_DATA_TYPE_TO_SCAN.get(raw_type, raw_type) if raw_type else None,
+        source_column=_property_text(node.properties.get(PROP_SOURCE_COLUMN)),
+        is_hidden=_bool_property(node, FLAG_IS_HIDDEN) is True,
+        description=node.description,
+        expression=expression,
+        is_calculated=is_calculated,
+        references=dax.fields,
+        has_row_context_iterators=dax.has_row_context_iterators,
+        model_properties=_parse_field_properties(node),
+    )
+
+
+def _parse_measure(node: TmdlNode) -> Optional[ParsedMeasure]:
+    if node.name is None:
+        return None
+    expression = node.expression or ""
+    dax = extract_dax_references(expression)
+    return ParsedMeasure(
+        name=node.name,
+        expression=expression,
+        is_hidden=_bool_property(node, FLAG_IS_HIDDEN) is True,
+        description=node.description,
+        references=dax.fields,
+        has_row_context_iterators=dax.has_row_context_iterators,
+        model_properties=_parse_field_properties(node),
+    )
+
+
 def parse_table(
     text: str, unparsed: Optional[List[str]] = None
 ) -> Optional[ParsedTable]:
@@ -367,48 +497,26 @@ def parse_table(
     if node.name is None:
         return None
 
-    columns: List[ParsedColumn] = []
-    for column in node.child_values(KEYWORD_COLUMN):
-        if column.name is None:
-            continue
-        raw_type = column.properties.get(PROP_DATA_TYPE)
-        columns.append(
-            ParsedColumn(
-                name=column.name,
-                data_type=TMDL_DATA_TYPE_TO_SCAN.get(raw_type, raw_type)
-                if raw_type
-                else None,
-                source_column=column.properties.get(PROP_SOURCE_COLUMN),
-                is_hidden=FLAG_IS_HIDDEN in column.flags,
-                description=column.description,
-                expression=column.expression,
-            )
-        )
-
-    measures: List[ParsedMeasure] = []
-    for measure in node.child_values(KEYWORD_MEASURE):
-        if measure.name is None:
-            continue
-        expression = measure.expression or ""
-        measures.append(
-            ParsedMeasure(
-                name=measure.name,
-                expression=expression,
-                is_hidden=FLAG_IS_HIDDEN in measure.flags,
-                description=measure.description,
-                references=_dax_references(expression),
-            )
-        )
-
-    partitions = node.child_values(KEYWORD_PARTITION)
-    partition = _parse_partition(partitions[0]) if partitions else None
+    columns = [_parse_column(child) for child in node.child_values(KEYWORD_COLUMN)]
+    measures = [_parse_measure(child) for child in node.child_values(KEYWORD_MEASURE)]
+    partitions = [
+        _parse_partition(child) for child in node.child_values(KEYWORD_PARTITION)
+    ]
+    partition = partitions[0] if partitions else None
+    partition_modes: List[str] = []
+    for parsed in partitions:
+        if parsed.mode is not None and parsed.mode not in partition_modes:
+            partition_modes.append(parsed.mode)
 
     return ParsedTable(
         name=node.name,
         description=node.description,
-        columns=columns,
-        measures=measures,
+        columns=[column for column in columns if column is not None],
+        measures=[measure for measure in measures if measure is not None],
         partition=partition,
+        partition_count=len(partitions),
+        partition_modes=partition_modes,
+        refresh_policy=_parse_refresh_policy(node),
     )
 
 
@@ -473,6 +581,40 @@ def parse_shared_expressions(text: str) -> Dict[str, ParsedSharedExpression]:
     return expressions
 
 
+def parse_roles(text: str, malformed: Optional[List[str]] = None) -> List[ParsedRole]:
+    """Roles of one ``definition/roles/<Name>.tmdl`` part: the role name and
+    its per-table DAX filters. ``member`` children are identities and are
+    never read. A ``tablePermission`` without a table name is appended to
+    ``malformed`` (as its role name) so the caller can report it; one
+    without a filter only carries column-level security and is skipped."""
+    roles: List[ParsedRole] = []
+    for node in parse_tmdl(text):
+        if node.keyword != KEYWORD_ROLE or node.name is None:
+            continue
+        table_permissions: Dict[str, str] = {}
+        for permission in node.child_values(KEYWORD_TABLE_PERMISSION):
+            if permission.name is None:
+                if malformed is not None:
+                    malformed.append(node.name)
+                continue
+            # The filter is the permission's default property, `= <DAX>`, but
+            # may also be written as an explicit `filterExpression` property.
+            filter_expression = (
+                permission.expression
+                or permission.property_expression(PROP_FILTER_EXPRESSION)
+                or _property_text(permission.properties.get(PROP_FILTER_EXPRESSION))
+            )
+            if filter_expression is None or not filter_expression.strip():
+                continue
+            table_permissions[permission.name] = filter_expression.strip()
+        roles.append(ParsedRole(name=node.name, table_permissions=table_permissions))
+    return roles
+
+
+def is_role_part(path: str) -> bool:
+    return path.startswith(TMDL_ROLES_PREFIX) and path.endswith(TMDL_SUFFIX)
+
+
 def parse_semantic_model(parts: List[DefinitionPart]) -> ParsedModel:
     model = ParsedModel()
     for part in parts:
@@ -488,6 +630,12 @@ def parse_semantic_model(parts: List[DefinitionPart]) -> ParsedModel:
                     model.tables.append(table)
                     if unparsed:
                         model.incomplete_parts.append(part.path)
+            elif is_role_part(part.path):
+                malformed: List[str] = []
+                roles = parse_roles(part.text, malformed)
+                if not roles or malformed:
+                    model.failed_roles.append(part.path)
+                model.roles.extend(roles)
             elif part.path == TMDL_RELATIONSHIPS_PATH:
                 model.relationships.extend(
                     parse_relationships(part.text, model.skipped_relationships)
@@ -498,22 +646,13 @@ def parse_semantic_model(parts: List[DefinitionPart]) -> ParsedModel:
             # A malformed part must not take the whole model down; the caller
             # reports failed_parts and still gets the tables that parsed.
             logger.debug("Failed to parse TMDL part %s: %s", part.path, e)
-            model.failed_parts.append(part.path)
+            if is_role_part(part.path):
+                model.failed_roles.append(part.path)
+            else:
+                model.failed_parts.append(part.path)
     return model
 
 
 def dax_table_references(expression: str) -> List[str]:
     """Distinct model tables a DAX expression reads from, in order of appearance."""
-    tables: List[str] = []
-    for reference in _dax_references(expression):
-        if reference.table and reference.table not in tables:
-            tables.append(reference.table)
-    # Quoted names are consumed left to right so a closing quote is never
-    # paired with the opening quote of the next reference.
-    for match in DAX_QUOTED_TABLE_RE.finditer(expression):
-        if expression[match.end() : match.end() + 1] == "[":
-            continue
-        table = match.group(1).replace("''", "'")
-        if table not in tables:
-            tables.append(table)
-    return tables
+    return extract_dax_references(expression).tables

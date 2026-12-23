@@ -852,7 +852,7 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-radio-group {
         color: ${(props) => props.theme.colors.text};
     }
-    .ant-radio-inner {
+    .ant-radio-wrapper .ant-radio-inner {
         background-color: ${(props) => props.theme.colors.bgInput};
         border-color: ${(props) => props.theme.colors.radioButtonBorder};
     }
@@ -861,10 +861,10 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-radio-input:focus + .ant-radio-inner {
         border-color: ${(props) => props.theme.colors.borderHover};
     }
-    .ant-radio-checked .ant-radio-inner {
+    .ant-radio-wrapper .ant-radio-checked .ant-radio-inner {
         border-color: ${(props) => props.theme.colors.borderBrand};
     }
-    .ant-radio-inner::after {
+    .ant-radio-wrapper .ant-radio-inner::after {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
     }
     .ant-radio-wrapper .ant-radio-checked::after {
@@ -1259,29 +1259,30 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     .ant-steps-item-description {
         color: ${(props) => props.theme.colors.textSecondary};
     }
-    .ant-steps-item-icon {
+    .ant-steps .ant-steps-item-icon,
+    .ant-steps .ant-steps-item-wait .ant-steps-item-icon {
         background-color: ${(props) => props.theme.colors.bg};
         border-color: ${(props) => props.theme.colors.border};
     }
-    .ant-steps-item-icon > .ant-steps-icon,
-    .ant-steps-item-wait .ant-steps-item-icon > .ant-steps-icon {
+    .ant-steps .ant-steps-item-icon > .ant-steps-icon,
+    .ant-steps .ant-steps-item-wait .ant-steps-item-icon > .ant-steps-icon {
         color: ${(props) => props.theme.colors.icon};
     }
-    .ant-steps-item-process .ant-steps-item-icon,
-    .ant-steps-item-finish .ant-steps-item-icon {
+    .ant-steps .ant-steps-item-process .ant-steps-item-icon,
+    .ant-steps .ant-steps-item-finish .ant-steps-item-icon {
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
         border-color: ${(props) => props.theme.colors.borderBrand};
     }
-    .ant-steps-item-process .ant-steps-item-icon > .ant-steps-icon,
-    .ant-steps-item-finish .ant-steps-item-icon > .ant-steps-icon {
+    .ant-steps .ant-steps-item-process .ant-steps-item-icon > .ant-steps-icon,
+    .ant-steps .ant-steps-item-finish .ant-steps-item-icon > .ant-steps-icon {
         color: ${(props) => props.theme.colors.iconOnFillBrand};
     }
-    .ant-steps-item-error .ant-steps-item-icon {
+    .ant-steps .ant-steps-item-error .ant-steps-item-icon {
         background-color: ${(props) => props.theme.colors.bgSurfaceError};
         border-color: ${(props) => props.theme.colors.borderError};
     }
-    .ant-steps-item-error .ant-steps-item-icon > .ant-steps-icon,
-    .ant-steps-item-error .ant-steps-item-title {
+    .ant-steps .ant-steps-item-error .ant-steps-item-icon > .ant-steps-icon,
+    .ant-steps .ant-steps-item-error .ant-steps-item-title {
         color: ${(props) => props.theme.colors.textError};
     }
     .ant-steps-item-tail::after {

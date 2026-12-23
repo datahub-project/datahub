@@ -210,4 +210,31 @@ public class FilterUtilsTest {
 
     Assert.assertEquals(expectedResult, result);
   }
+
+  @Test
+  public static void testExcludeVersionSnapshotsAddsNegatedCriterionToEveryBranch() {
+    Filter filter = twoBranchFilter();
+    Filter original = twoBranchFilter();
+
+    Filter result = FilterUtils.excludeVersionSnapshots(filter);
+
+    Assert.assertEquals(result.getOr().size(), 2);
+    for (int i = 0; i < 2; i++) {
+      CriterionArray and = result.getOr().get(i).getAnd();
+      Assert.assertEquals(and.size(), 2);
+      Assert.assertEquals(and.get(0), original.getOr().get(i).getAnd().get(0));
+      Assert.assertEquals(and.get(1), buildCriterion("isSnapshot", Condition.EQUAL, true, "true"));
+    }
+    Assert.assertEquals(filter, original);
+  }
+
+  private static Filter twoBranchFilter() {
+    return new Filter()
+        .setOr(
+            new ConjunctiveCriterionArray(
+                new ConjunctiveCriterion()
+                    .setAnd(new CriterionArray(buildCriterion("a", Condition.EQUAL, "1"))),
+                new ConjunctiveCriterion()
+                    .setAnd(new CriterionArray(buildCriterion("b", Condition.EQUAL, "2")))));
+  }
 }

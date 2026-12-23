@@ -68,6 +68,7 @@
     "pagination.nextPage": "Página siguiente",
     "pagination.pageSize": "{{size}} / página",
     "pagination.previousPage": "Página anterior",
+    "pill.beta": "Beta",
     "radio.label": "Etiqueta",
     "resizablePills.moreHiddenCount_one": "{{count}} elemento más oculto",
     "resizablePills.moreHiddenCount_other": "{{count}} elementos más ocultos",

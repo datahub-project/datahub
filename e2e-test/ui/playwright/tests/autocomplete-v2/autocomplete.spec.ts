@@ -7,11 +7,13 @@
  * 3. Multiple entity types searchable (datasets, dashboards, dataflows)
  * 4. Clearing input and searching again works
  * 5. Clicking a result navigates to entity profile with correct URN
+ * 6. The Types filter lists every matching entity type, beyond the backend's default of 20 facet values
  *
  * Test Data (fixtures/data.json):
  * - SamplePlaywrightHdfsDataset (DATASET / hdfs)
  * - SamplePlaywrightDashboard (DASHBOARD / looker)
  * - SamplePlaywrightDataflow (DATA_JOB / airflow)
+ * - One "Quillfeather ..." entity for each of the 22 types in MANY_TYPES
  */
 
 import { test } from '../../fixtures/base-test';
@@ -27,6 +29,32 @@ const SAMPLE_DASHBOARD_NAME = 'SamplePlaywrightDashboard';
 const SAMPLE_DASHBOARD_URN = 'urn:li:dashboard:(looker,sample-dashboard)';
 const SAMPLE_CHART_NAME = 'SamplePlaywrightChart';
 const SAMPLE_CHART_URN = 'urn:li:chart:(looker,sample-chart)';
+const MANY_TYPES_KEYWORD = 'Quillfeather';
+// More types than the backend's default of 20 facet values; each count is 1, so any cut drops some.
+const MANY_TYPES = [
+  'APPLICATION',
+  'BUSINESS_ATTRIBUTE',
+  'CHART',
+  'CONTAINER',
+  'CORP_GROUP',
+  'CORP_USER',
+  'DASHBOARD',
+  'DATASET',
+  'DATA_FLOW',
+  'DATA_JOB',
+  'DATA_PRODUCT',
+  'DOMAIN',
+  'GLOSSARY_NODE',
+  'GLOSSARY_TERM',
+  'METRIC',
+  'MLFEATURE',
+  'MLFEATURE_TABLE',
+  'MLMODEL',
+  'MLMODEL_GROUP',
+  'MLPRIMARY_KEY',
+  'SEMANTIC_MODEL',
+  'TAG',
+];
 
 test.describe('Autocomplete Search Bar', () => {
   let autocompletePage: AutocompletePage;
@@ -58,4 +86,11 @@ test.describe('Autocomplete Search Bar', () => {
       await autocompletePage.searchAndNavigateToEntity(SAMPLE_DATASET_NAME, SAMPLE_DATASET_URN);
     },
   );
+
+  test('should list every matching entity type in the Types filter', { tag: [DomainTag.Catalog] }, async () => {
+    await autocompletePage.typeInSearchBar(MANY_TYPES_KEYWORD);
+    await autocompletePage.expectAutocompleteVisible();
+    await autocompletePage.openEntityTypeFilter();
+    await autocompletePage.expectEntityTypeFilterOptions(MANY_TYPES);
+  });
 });

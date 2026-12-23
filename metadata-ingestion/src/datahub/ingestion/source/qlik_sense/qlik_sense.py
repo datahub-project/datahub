@@ -140,6 +140,7 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._pending_table_lineage = []
         self._pending_stored_files = []
         self._app_table_urns_by_qri = {}
+        self._script_graph_table_urns = {}
         self._table_urns_by_app = {}
         self._previous_app_table_urns = set()
         self._apps_tables_known = set()
@@ -166,6 +167,8 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._dataset_store_sources = {}
         self._dataset_store_field_sources = {}
         self._dataset_store_fields_unknown = set()
+        self._dataset_file_names = {}
+        self._app_stored_file_names = {}
         self._untyped_tables = {}
         self._dataset_field_types = {}
         self._field_names_by_id = {}
@@ -193,7 +196,7 @@ class QlikSenseSource(EndOfRunMixin, StatefulIngestionSourceBase, TestableSource
         self._change_check_failures = []
         self._checkpoint_load_failures = []
         self._checkpoint_unread_apps = set()
-        if config.skips_unchanged_apps() and not self._skips_unchanged_apps():
+        if config.skip_unchanged_apps and not self._skips_unchanged_apps():
             self.reporter.warning(
                 title="skip_unchanged_apps is ignored",
                 message="Skipping unchanged apps needs stateful ingestion, so every "

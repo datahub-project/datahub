@@ -3,7 +3,7 @@
 Authoring guide: `smoke-test/AGENTS.md`. Do not flag style (logging, `domain(...)`,
 placement in `test_e2e.py`) here.
 
-If code under `smoke-test/tests/read_only/` asserts a non-empty deployment state
+If code under `smoke-test/tests/e2e/read_only/` asserts a non-empty deployment state
 (e.g. `total > 0`, required entity presence) without handling the empty case,
 then:
 
