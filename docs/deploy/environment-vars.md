@@ -490,6 +490,18 @@ When `entityService.impl=cassandra`, GMS can route non-locking aspect reads to a
 | `ELASTIC_ID_HASH_ALGO`                     | `MD5`           | ID hash algorithm                                                                                                                                                                                                                              | GMS, MAE Consumer, MCE Consumer, System Update |
 | `ELASTICSEARCH_DATA_NODE_COUNT`            | `1`             | Number of Elasticsearch data nodes                                                                                                                                                                                                             | GMS, MAE Consumer, MCE Consumer, System Update |
 
+#### Dedicated read connection pool (optional)
+
+When `ELASTICSEARCH_READ_POOL_ENABLED=true`, each cluster's search client shim opens a separate HTTP connection pool for read operations (`search`, `scroll`, `count`, `explain`, PIT, kNN, metadata lookups) so interactive queries are isolated from bulk indexing and admin writes (`_bulk`, by-query, index mutations, `getDocument` read-before-write during V3 indexing).
+
+| Environment Variable                                 | Default                                               | Description                                                                                | Components                                     |
+| ---------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `ELASTICSEARCH_READ_POOL_ENABLED`                    | `false`                                               | Enable a dedicated HTTP connection pool for search read operations                         | GMS, MAE Consumer, MCE Consumer, System Update |
+| `ELASTICSEARCH_READ_POOL_THREAD_COUNT`               | _inherits cluster / `ELASTICSEARCH_THREAD_COUNT`_     | I/O reactor thread count for the read pool                                                 | GMS, MAE Consumer, MCE Consumer, System Update |
+| `ELASTICSEARCH_READ_POOL_MAX_CONNECTIONS`            | `2 * max(2, read threadCount)` (`4` by default)       | Maximum concurrent HTTP connections for the read pool                                      | GMS, MAE Consumer, MCE Consumer, System Update |
+| `ELASTICSEARCH_READ_POOL_CONNECTION_REQUEST_TIMEOUT` | _inherits `ELASTICSEARCH_CONNECTION_REQUEST_TIMEOUT`_ | Connection request timeout (ms) for the read pool (does not inherit MAE timeout increases) | GMS, MAE Consumer, MCE Consumer, System Update |
+| `ELASTICSEARCH_READ_POOL_SOCKET_TIMEOUT`             | _inherits `ELASTICSEARCH_SOCKET_TIMEOUT`_             | Socket timeout (ms) for the read pool (does not inherit MAE timeout increases)             | GMS, MAE Consumer, MCE Consumer, System Update |
+
 #### Optional second search cluster
 
 DataHub can connect to more than one search cluster. Clusters are named: `primary` is required and
