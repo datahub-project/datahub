@@ -820,7 +820,6 @@ class GlueSourceReport(StaleEntityRemovalSourceReport):
     num_resource_link_database_tables: int = 0
     num_resource_link_missing_target: int = 0
     num_resource_link_self_referential: int = 0
-    num_resource_link_origin_unlinked: int = 0
     num_tables_with_reserved_parameters: int = 0
     # Storage lineage (emit_storage_lineage) outcomes per S3 table Location.
     num_storage_lineage_folded: int = 0
@@ -1158,25 +1157,6 @@ class GlueSource(StatefulIngestionSourceBase):
             return f"{prefix}:table/{database}/{table}"
         return f"{prefix}:database/{database}"
 
-    def _catalog_arn(self, catalog_id: str) -> str:
-        """ARN authority ``arn:{partition}:glue:{region}:{account}`` keying catalog_to_platform_instance."""
-        region = self.source_config.aws_region or ""
-        return f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
-
-    def _owner_catalog_is_resolvable(
-        self, owner_catalog_id: str, link_catalog_id: Optional[str]
-    ) -> bool:
-        """Whether an owner URN built for ``owner_catalog_id`` names the dataset its own ingestion
-        emits: the owner lives in the link's own catalog, or its catalog is mapped in
-        catalog_to_platform_instance. Otherwise the URN only borrows this source's instance and
-        usually names a dataset nobody ingests."""
-        if owner_catalog_id == link_catalog_id:
-            return True
-        return (
-            self._catalog_arn(owner_catalog_id)
-            in self.source_config.catalog_to_platform_instance
-        )
-
     def _resolve_platform_instance(self, catalog_id: Optional[str]) -> ResolvedTarget:
         """Resolve the platform_instance/env to stamp on a table owned by ``catalog_id``.
 
@@ -1190,9 +1170,9 @@ class GlueSource(StatefulIngestionSourceBase):
         instance = self.source_config.platform_instance
         env = self.env
         if catalog_id and self.source_config.catalog_to_platform_instance:
-            detail = self.source_config.catalog_to_platform_instance.get(
-                self._catalog_arn(catalog_id)
-            )
+            region = self.source_config.aws_region or ""
+            arn = f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
+            detail = self.source_config.catalog_to_platform_instance.get(arn)
             if detail is not None:
                 if detail.platform_instance is not None:
                     instance = detail.platform_instance
@@ -1267,13 +1247,13 @@ class GlueSource(StatefulIngestionSourceBase):
         return owner_urn
 
     def _resource_link_properties(
-        self, table: Mapping[str, Any], upstream_urn: Optional[str], dataset_urn: str
+        self, table: Mapping[str, Any], upstream_urn: Optional[str]
     ) -> Dict[str, str]:
         """Custom properties identifying the shared table a resource link points at.
 
         Each TargetTable identifier is written when Glue returns it. ``upstream_urn`` is the owner
-        URN ``_resource_link_upstream_urn`` accepted, so never the link itself; it is written only
-        when its catalog is resolvable (see ``_owner_catalog_is_resolvable``), otherwise reported.
+        URN ``_resource_link_upstream_urn`` emitted the upstream edge to (``None`` when it reported a
+        missing target or a self-referential owner), so the origin link and the lineage always agree.
         """
         target = _resource_link_target(table)
         if target is None:
@@ -1288,28 +1268,8 @@ class GlueSource(StatefulIngestionSourceBase):
             )
             if target.get(field)
         }
-        if upstream_urn is None:
-            # Already reported by _resource_link_upstream_urn.
-            return props
-        # A non-None upstream_urn means the target has a CatalogId (see _resource_link_owner_urn).
-        owner_catalog_id = target["CatalogId"]
-        if self._owner_catalog_is_resolvable(owner_catalog_id, table.get("CatalogId")):
+        if upstream_urn is not None:
             props[SHARED_COPY_ORIGIN_URN_PROP] = upstream_urn
-        else:
-            # A database-level link hits this for every table it exposes; the warning is grouped
-            # by title/message.
-            self.report.num_resource_link_origin_unlinked += 1
-            self.report.warning(
-                title="Resource link origin not linked",
-                message="A Lake Formation resource link's owning catalog is not in "
-                "catalog_to_platform_instance, so the Shared copy badge names the origin's "
-                "account and table but does not link to it. Its upstream edge still uses this "
-                "source's platform_instance/env, which usually names a dataset that is not "
-                "ingested. Map the owning account (arn:<partition>:glue:<region>:<account_id>) "
-                "in catalog_to_platform_instance to the platform_instance/env its own Glue "
-                "ingestion uses.",
-                context=f"{dataset_urn} -> owning catalog {owner_catalog_id}",
-            )
         return props
 
     def _resource_link_schema(
@@ -3119,7 +3079,7 @@ class GlueSource(StatefulIngestionSourceBase):
             dataset_properties.customProperties, dataset_urn
         )
         dataset_properties.customProperties.update(
-            self._resource_link_properties(table, resource_link_owner_urn, dataset_urn)
+            self._resource_link_properties(table, resource_link_owner_urn)
         )
         aspects: List[_Aspect] = [Status(removed=False), dataset_properties]
 

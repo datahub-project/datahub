@@ -1342,10 +1342,10 @@ def test_glue_ingest_cross_account_and_resource_links(
     )
 
 
-def test_table_resource_link_unmapped_owner_names_origin_without_linking() -> None:
+def test_table_resource_link_unmapped_owner_links_origin_like_lineage() -> None:
     # A table-level link (Glue returns the TargetTable itself) whose owning account is not in
-    # catalog_to_platform_instance: the badge still names the origin, but its URN would guess an
-    # instance, so it is left out and reported.
+    # catalog_to_platform_instance: the owner falls back to this source's instance, which is right
+    # when the owner ingests with the same values. The badge links where the upstream edge points.
     source = GlueSource(
         ctx=PipelineContext(run_id="glue-source-test"),
         config=GlueSourceConfig(
@@ -1385,16 +1385,14 @@ def test_table_resource_link_unmapped_owner_names_origin_without_linking() -> No
         "Table",
         "Shared Copy",
     ]
-    custom_properties = _custom_properties(wus, link_urn)
-    assert "shared_copy_origin_urn" not in custom_properties
-    assert custom_properties["shared_copy_origin_account"] == "432143214321"
-    assert source.report.num_resource_link_origin_unlinked == 1
-    assert (
-        sum(
-            w.title == "Resource link origin not linked" for w in source.report.warnings
-        )
-        == 1
+    owner_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_domain.test-database.transactions,PROD)"
     )
+    assert _upstream_urns(wus, link_urn) == [owner_urn]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties["shared_copy_origin_urn"] == owner_urn
+    assert custom_properties["shared_copy_origin_account"] == "432143214321"
 
 
 def test_extract_urns_from_query_applies_target_platform_instance():
@@ -1735,7 +1733,6 @@ def test_same_account_resource_link_links_origin_without_mapping() -> None:
     assert origin_urn in {wu.get_urn() for wu in wus}
     custom_properties = _custom_properties(wus, link_urn)
     assert custom_properties["shared_copy_origin_urn"] == origin_urn
-    assert source.report.num_resource_link_origin_unlinked == 0
 
 
 def _expected_database_link_tables() -> List[Dict[str, Any]]:
@@ -1992,7 +1989,6 @@ def test_database_resource_link_emits_owner_lineage_with_catalog_mapping() -> No
         "arn:aws:glue:us-east-1:123412341234:table/resource-link-test-database/transactions"
     ]
     assert source.report.num_resource_link_self_referential == 0
-    assert source.report.num_resource_link_origin_unlinked == 0
 
 
 def test_database_resource_link_fills_in_an_empty_target_table() -> None:
@@ -2018,7 +2014,7 @@ def test_database_resource_link_fills_in_an_empty_target_table() -> None:
 
 
 def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None:
-    source, _, wus = _ingest_database_resource_link({})
+    _, _, wus = _ingest_database_resource_link({})
 
     link_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
@@ -2026,25 +2022,16 @@ def test_database_resource_link_without_catalog_mapping_keeps_link_urn() -> None
     )
     assert link_urn in {wu.get_urn() for wu in wus}
     # Without a mapping the owner falls back to the source's own instance, matching the existing
-    # table-level link behaviour.
-    assert _upstream_urns(wus, link_urn) == [
+    # table-level link behaviour. The badge links to the same URN the upstream edge points at.
+    owner_urn = (
         "urn:li:dataset:(urn:li:dataPlatform:glue,"
         "consumer_inst.test-database.transactions,PROD)"
-    ]
-    # That fallback URN borrows the consumer's instance and names no ingested dataset, so the
-    # shared copy must not link to it; the raw identifiers still name the origin.
+    )
+    assert _upstream_urns(wus, link_urn) == [owner_urn]
     custom_properties = _custom_properties(wus, link_urn)
-    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_urn"] == owner_urn
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["shared_copy_origin_table"] == "transactions"
-    # The run report must say why the badge has no link.
-    assert source.report.num_resource_link_origin_unlinked == 1
-    assert (
-        sum(
-            w.title == "Resource link origin not linked" for w in source.report.warnings
-        )
-        == 1
-    )
 
 
 def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
@@ -2069,8 +2056,6 @@ def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
         )
         assert _upstream_urns(wus, link_urn) == []
     assert source.report.num_resource_link_self_referential == 2
-    # Already reported as self-referential; not reported a second time as unlinked.
-    assert source.report.num_resource_link_origin_unlinked == 0
 
     unmapped = [
         w
@@ -2079,33 +2064,6 @@ def test_database_resource_link_same_name_unmapped_owner_warns_once() -> None:
     ]
     assert len(unmapped) == 1
     assert len(unmapped[0].context) == 2
-
-
-def test_database_resource_link_unmapped_owner_counts_each_table_once_grouped() -> None:
-    # Every table under a database link with an unmapped owner loses its origin URN: the counter
-    # says how many, while the report keeps one grouped entry naming each table.
-    tables_response = copy.deepcopy(get_tables_response_for_target_database)
-    second_table = copy.deepcopy(tables_response["TableList"][0])
-    second_table["Name"] = "orders"
-    tables_response["TableList"].append(second_table)
-
-    source, _, wus = _ingest_database_resource_link({}, tables_response)
-
-    for name in ("transactions", "orders"):
-        link_urn = (
-            "urn:li:dataset:(urn:li:dataPlatform:glue,"
-            f"consumer_inst.resource-link-test-database.{name},PROD)"
-        )
-        custom_properties = _custom_properties(wus, link_urn)
-        assert "shared_copy_origin_urn" not in custom_properties
-    assert source.report.num_resource_link_origin_unlinked == 2
-    unlinked = [
-        w
-        for w in source.report.warnings
-        if w.title == "Resource link origin not linked"
-    ]
-    assert len(unlinked) == 1
-    assert len(unlinked[0].context) == 2
 
 
 def test_database_resource_link_marked_as_shared_copy() -> None:
@@ -2123,8 +2081,8 @@ def test_database_resource_link_marked_as_shared_copy() -> None:
 
 
 def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
-    # A table parameter named like a shared copy key must not survive: on this unmapped link it
-    # would put back the origin URN ingestion withheld, and on any table it would show the badge.
+    # A table parameter named like a shared copy key must not survive: on a link it would replace
+    # the origin ingestion resolved, and on any table it would show the badge.
     tables_response = copy.deepcopy(get_tables_response_for_target_database)
     tables_response["TableList"][0]["Parameters"] = {
         "shared_copy_origin_urn": "urn:li:dataset:(urn:li:dataPlatform:glue,other.table,PROD)",
@@ -2134,7 +2092,10 @@ def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
     source, _, wus = _ingest_database_resource_link({}, tables_response)
 
     custom_properties = _custom_properties(wus, DB_LINK_URN)
-    assert "shared_copy_origin_urn" not in custom_properties
+    assert custom_properties["shared_copy_origin_urn"] == (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
     assert custom_properties["classification"] == "parquet"
     assert source.report.num_tables_with_reserved_parameters == 1
