@@ -34,6 +34,23 @@ def lowercased_urn(urn: str) -> Optional[str]:
     return str(DatasetUrn(platform=dataset.platform, name=lowercased, env=dataset.env))
 
 
+def pick_match(urn: str, matches: List[str]) -> Optional[str]:
+    """The one URN out of `matches` that `urn` names, or None if none of them settles it.
+
+    A collision between casings settles on the lowercase-named URN — the form GMS
+    normalizes every casing to — rather than leaving the reference unresolved. An exact
+    match always wins: the reference names a real entity whatever else exists.
+    """
+    if urn in matches:
+        return urn
+    if len(matches) == 1:
+        return matches[0]
+    for match in matches:
+        if lowercased_urn(match) == match:
+            return match
+    return None
+
+
 class UrnAliasResolver:
     """An index of the casings DataHub stores for a dataset name.
 

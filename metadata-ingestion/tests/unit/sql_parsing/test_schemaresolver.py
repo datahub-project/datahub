@@ -1,6 +1,6 @@
 import json
 import pathlib
-from typing import List
+from typing import List, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -10,17 +10,24 @@ from sqlglot.expressions import Table
 
 from datahub.ingestion.extractor.schema_util import avro_schema_to_mce_fields
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.metadata.schema_classes import SchemaFieldClass, SchemaMetadataClass
+from datahub.metadata.schema_classes import (
+    DataHubUpgradeResultClass,
+    DataHubUpgradeStateClass,
+    SchemaFieldClass,
+    SchemaMetadataClass,
+)
 from datahub.sql_parsing.schema_resolver import (
     GraphQLSchemaMetadata,
     SchemaInfo,
     SchemaResolver,
+    SchemaResolverReport,
     _SchemaResolverWithExtras,
     _TableName,
     match_columns_to_schema,
 )
 from datahub.sql_parsing.sqlglot_lineage import _table_name_from_sqlglot_table
 from datahub.utilities.hive_schema_to_avro import get_schema_fields_for_hive_column
+from datahub.utilities.urn_aliases.resolver import lowercased_urn
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 
 
@@ -292,7 +299,10 @@ class TestResolveTableBatching:
 
         assert schema_info is None
         assert mock_graph.get_entities.call_count == 1
-        mock_graph.get_aspect.assert_not_called()
+        # No per-URN schema fetch; the only read is the aliases backfill marker.
+        assert [call.args[1] for call in mock_graph.get_aspect.call_args_list] == [
+            DataHubUpgradeResultClass
+        ]
 
         # Verify URNs are cached as None to prevent repeated lookups
         resolved_urn2, schema_info2 = schema_resolver.resolve_table(table)
@@ -865,3 +875,252 @@ def test_reopened_cache_file_restores_schemas_and_original_field_paths(tmp_path)
         "col_a": "[version=2.0].[type=long].col_a",
         "Col_B": "[version=2.0].[type=string].Col_B",
     }
+
+
+def _datahub_holding(
+    *urns: str, aliases_backfilled: bool = True, schemaless: Tuple[str, ...] = ()
+) -> MagicMock:
+    """A graph that stores a schema for each of `urns` and nothing else, and
+    answers a case-insensitive lookup the way GMS does."""
+    stored = set(urns)
+    graph = MagicMock(spec=DataHubGraph)
+    graph.get_entities.side_effect = lambda entity_name, urns, **_: {
+        urn: {
+            SchemaMetadataClass.ASPECT_NAME: (
+                create_mock_schema([("col_a", "VARCHAR")]),
+                None,
+            )
+        }
+        for urn in urns
+        if urn in stored
+    }
+    graph.get_aspect.return_value = DataHubUpgradeResultClass(
+        timestampMs=0,
+        state=DataHubUpgradeStateClass.SUCCEEDED
+        if aliases_backfilled
+        else DataHubUpgradeStateClass.IN_PROGRESS,
+    )
+    graph.get_dataset_urns_ignoring_case.side_effect = lambda key: [
+        urn for urn in (*urns, *schemaless) if lowercased_urn(urn) == key
+    ]
+    return graph
+
+
+def _teradata_urn(db_schema: str, table: str) -> str:
+    return SchemaResolver(platform="teradata", env="PROD").get_urn_for_table(
+        _TableName(database=None, db_schema=db_schema, table=table)
+    )
+
+
+class TestCaseInsensitiveResolution:
+    def test_lowercase_reference_resolves_to_cached_mixed_case_urn(self) -> None:
+        report = SchemaResolverReport()
+        resolver = SchemaResolver(platform="teradata", env="PROD", report=report)
+        registered = _teradata_urn("Sales", "Orders")
+        resolver.add_raw_schema_info(registered, {"col_a": "VARCHAR"})
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert urn == registered
+        assert schema == {"col_a": "VARCHAR"}
+        assert report.num_case_insensitive_hits == 1
+
+    def test_lazy_resolver_finds_a_casing_nothing_cached(self) -> None:
+        registered = _teradata_urn("Sales", "Orders")
+        report = SchemaResolverReport()
+        resolver = SchemaResolver(
+            platform="teradata",
+            env="PROD",
+            graph=_datahub_holding(registered),
+            report=report,
+        )
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert urn == registered
+        assert schema == {"col_a": "VARCHAR"}
+        assert report.num_case_insensitive_hits == 1
+
+    def test_exact_casing_in_datahub_wins_over_another_cached_casing(self) -> None:
+        cached = _teradata_urn("Sales", "Orders")
+        exact = _teradata_urn("SALES", "ORDERS")
+        resolver = SchemaResolver(
+            platform="teradata", env="PROD", graph=_datahub_holding(cached, exact)
+        )
+        resolver.resolve_table(
+            _TableName(database=None, db_schema="Sales", table="Orders")
+        )
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="SALES", table="ORDERS")
+        )
+
+        assert urn == exact
+        assert schema is not None
+
+    def test_collision_counts_casings_nothing_cached(self) -> None:
+        cached = _teradata_urn("Sales", "Orders")
+        report = SchemaResolverReport()
+        resolver = SchemaResolver(
+            platform="teradata",
+            env="PROD",
+            graph=_datahub_holding(cached, _teradata_urn("SALES", "ORDERS")),
+            report=report,
+        )
+        resolver.resolve_table(
+            _TableName(database=None, db_schema="Sales", table="Orders")
+        )
+        table = _TableName(database=None, db_schema="SaLeS", table="OrDeRs")
+
+        urn, schema = resolver.resolve_table(table)
+
+        assert schema is None
+        assert urn == resolver.get_urn_for_unresolved_table(table)
+        assert report.num_case_insensitive_collisions == 1
+
+    def test_casing_registered_this_run_resolves_before_datahub_has_it(
+        self,
+    ) -> None:
+        registered = _teradata_urn("Sales", "Orders")
+        resolver = SchemaResolver(
+            platform="teradata", env="PROD", graph=_datahub_holding()
+        )
+        resolver.add_raw_schema_info(registered, {"col_a": "VARCHAR"})
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert urn == registered
+        assert schema == {"col_a": "VARCHAR"}
+
+    def test_casing_without_a_schema_does_not_win(self) -> None:
+        with_schema = _teradata_urn("Sales", "Orders")
+        resolver = SchemaResolver(
+            platform="teradata",
+            env="PROD",
+            graph=_datahub_holding(
+                with_schema, schemaless=(_teradata_urn("SALES", "ORDERS"),)
+            ),
+        )
+
+        urn, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="SALES", table="ORDERS")
+        )
+
+        assert urn == with_schema
+        assert schema is not None
+
+    def test_failed_lookup_is_not_retried_for_later_tables(self) -> None:
+        graph = _datahub_holding()
+        graph.get_dataset_urns_ignoring_case.side_effect = ConnectionError("down")
+        report = SchemaResolverReport()
+        resolver = SchemaResolver(
+            platform="teradata", env="PROD", graph=graph, report=report
+        )
+
+        for table in ("orders", "customers"):
+            resolver.resolve_table(
+                _TableName(database=None, db_schema="sales", table=table)
+            )
+
+        assert graph.get_dataset_urns_ignoring_case.call_count == 1
+        assert report.num_case_insensitive_lookups_failed == 1
+
+    def test_without_aliases_backfill_only_cached_casings_count(self) -> None:
+        registered = _teradata_urn("Sales", "Orders")
+        graph = _datahub_holding(registered, aliases_backfilled=False)
+        resolver = SchemaResolver(platform="teradata", env="PROD", graph=graph)
+
+        _, schema = resolver.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert schema is None
+        graph.get_dataset_urns_ignoring_case.assert_not_called()
+
+    def test_several_registered_casings_stay_unresolved(self) -> None:
+        report = SchemaResolverReport()
+        resolver = SchemaResolver(platform="teradata", env="PROD", report=report)
+        for db_schema in ("Sales", "SALES"):
+            resolver.add_raw_schema_info(
+                resolver.get_urn_for_table(
+                    _TableName(database=None, db_schema=db_schema, table="Orders")
+                ),
+                {"col_a": "VARCHAR"},
+            )
+        table = _TableName(database=None, db_schema="sales", table="orders")
+
+        urn, schema = resolver.resolve_table(table)
+
+        assert schema is None
+        assert urn == resolver.get_urn_for_unresolved_table(table)
+        assert report.num_case_insensitive_collisions == 1
+
+    @pytest.mark.parametrize("platform", ["bigquery", "db2"])
+    def test_case_sensitive_platform_does_not_match_other_casing(
+        self, platform: str
+    ) -> None:
+        resolver = SchemaResolver(platform=platform, env="PROD")
+        resolver.add_raw_schema_info(
+            resolver.get_urn_for_table(
+                _TableName(database="proj", db_schema="ds", table="MyTable")
+            ),
+            {"c": "STRING"},
+        )
+        table = _TableName(database="proj", db_schema="ds", table="mytable")
+
+        urn, schema = resolver.resolve_table(table)
+
+        assert schema is None
+        assert urn == resolver.get_urn_for_unresolved_table(table)
+
+    def test_temp_table_shadows_registered_table_in_another_casing(self) -> None:
+        resolver = SchemaResolver(platform="teradata", env="PROD")
+        registered = resolver.get_urn_for_table(
+            _TableName(database=None, db_schema="Sales", table="Orders")
+        )
+        resolver.add_raw_schema_info(registered, {"persistent_col": "VARCHAR"})
+        session_resolver = resolver.with_temp_tables(
+            {
+                registered: [
+                    SchemaFieldClass(
+                        fieldPath="temp_col", nativeDataType="int", type=MagicMock()
+                    )
+                ]
+            }
+        )
+
+        urn, schema = session_resolver.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert urn == registered
+        assert schema is not None and "temp_col" in schema
+
+    def test_index_survives_reopening_the_cache_file(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        cache_file = tmp_path / "schema_cache.db"
+        resolver = SchemaResolver(
+            platform="teradata", env="PROD", _cache_filename=cache_file
+        )
+        registered = resolver.get_urn_for_table(
+            _TableName(database=None, db_schema="Sales", table="Orders")
+        )
+        resolver.add_raw_schema_info(registered, {"col_a": "VARCHAR"})
+        resolver.close()
+
+        reopened = SchemaResolver(
+            platform="teradata", env="PROD", _cache_filename=cache_file
+        )
+        urn, schema = reopened.resolve_table(
+            _TableName(database=None, db_schema="sales", table="orders")
+        )
+
+        assert urn == registered
+        assert schema == {"col_a": "VARCHAR"}
