@@ -27,11 +27,7 @@ record DatasetAssertionInfo {
     /**
     * Scope of the Assertion. What part of the dataset does this assertion apply to?
     **/
-    @Searchable = {
-      "v3": {
-        "queryByDefault": true
-      }
-    }
+    @Searchable = {}
     scope: DatasetAssertionScope
 
     /**
