@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import (
     Annotated,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -140,6 +141,8 @@ class ProducerPick:
     reason: Optional[Literal["run_not_read", "ambiguous", "no_label_no_candidate"]] = (
         None
     )
+    # The steps an ambiguous pick could not choose between.
+    tied: FrozenSet[str] = frozenset()
 
 
 # A join reads held runs a page at a time, so a large scope is never loaded whole.
@@ -909,9 +912,11 @@ class ModelUsageTracker(BaseModel):
         )
         if len(candidates) == 1:
             return ProducerPick(candidates[0].run_urn)
-        return ProducerPick(
-            None, "ambiguous" if candidates else "no_label_no_candidate"
-        )
+        if candidates:
+            return ProducerPick(
+                None, "ambiguous", frozenset(run.run_urn for run in candidates)
+            )
+        return ProducerPick(None, "no_label_no_candidate")
 
     def unjoined_runs(self) -> int:
         return self.scope.held.count - self.scope.joined_runs

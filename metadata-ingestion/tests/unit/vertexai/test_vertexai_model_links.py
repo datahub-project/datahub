@@ -9,6 +9,7 @@ from typing import (
     Callable,
     ContextManager,
     Dict,
+    Generator,
     Iterable,
     Iterator,
     List,
@@ -39,6 +40,7 @@ from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINKS_LOST_ON_STOP,
+    MODEL_OUTPUT_NO_VERSION_TITLE,
     REFUSALS_BEFORE_STOP,
     DetailCalls,
     ResourceTypes,
@@ -58,6 +60,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
     VertexAIPipelineExtractor,
+    _NewestModelOutput,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import DetailReader, DetailResult
@@ -738,6 +741,30 @@ def test_no_producer_pick_keeps_the_stored_source_run(
 
     assert written[_version_urn(version_id)].trainingJobs == [_OLD_STEP]
     assert getattr(source.report, counter) == 1
+    assert source.report.model_producer_stored_step_dropped == 0
+
+
+def test_a_tie_that_includes_the_stored_step_drops_it() -> None:
+    # The stored step and a second one both ran while the version was created, so
+    # either could have made it.
+    stored = _held("s1", f"{MODELS}@1", window=WORLD_WINDOW)
+    source = _source_storing("1", [stored.run_urn, _OTHER_JOB])
+    for run in (stored, _held("s2", f"{MODELS}@1", window=WORLD_WINDOW)):
+        source.model_usage_tracker.hold_task_run(run)
+
+    written = _properties(_write_models(source, [_links_model(["1"])]))
+    outputs: Dict[str, List[str]] = {}
+    for wu in source.pipeline_extractor.gen_held_task_run_aspects(
+        source.model_usage_tracker.scope, write=True, datasets_lost_for_now=False
+    ):
+        aspect = getattr(wu.metadata, "aspect", None)
+        if isinstance(aspect, DataProcessInstanceOutputClass):
+            outputs[wu.get_urn()] = [e.destinationUrn for e in aspect.outputEdges or []]
+
+    assert written[_version_urn("1")].trainingJobs == [_OTHER_JOB]
+    assert outputs[stored.run_urn] == []
+    assert source.report.model_producer_ambiguous == 1
+    assert source.report.model_producer_stored_step_dropped == 1
 
 
 def test_a_model_checkpoint_between_two_runs_leaves_every_model_written() -> None:
@@ -812,6 +839,7 @@ DATASET_URN = (
 )
 GCS_PREPARED = "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/prepared,PROD)"
 GCS_MODEL = "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/model/v2,PROD)"
+GCS_MODEL_URI = "gs://my-bucket/model/v2"
 # Holds the create time the offline world gives its versions.
 VERSION_WINDOW = ("2022-03-21T15:59:00Z", "2022-03-21T16:01:00Z")
 SECOND_JOB = "automl-second"
@@ -2819,6 +2847,254 @@ def test_unlabelled_untyped_maker_beats_typed_pass_through_failing_time_check(
     assert _inputs(world, OTHER_WRITER) == [version]
     assert not _outputs(world, OTHER_WRITER)
     assert world.report.model_links_producer_task_run == 2
+
+
+def test_plain_model_output_with_versioned_resource_name_names_its_producer(
+    tmp_path: Path,
+) -> None:
+    def sdk_upload(run: Dict[str, Any]) -> None:
+        _leaf(run, "sdk-upload", outputs=[f"{MODELS}@1"], window=VERSION_WINDOW)
+        _set_output_schema(run, "sdk-upload", "system.Model")
+
+    world = _run_links_world(
+        tmp_path, {"include_training_jobs": False}, edit_run=sdk_upload
+    )
+
+    version = _version_urn("1")
+    step = _task_run("sdk-upload")
+    assert _training_jobs(world, version) == [[step]]
+    assert _outputs(world, step) == [version]
+
+
+def test_versioned_name_only_in_output_metadata_names_no_producer(
+    tmp_path: Path,
+) -> None:
+    # The URI wins over the metadata, and KFP fills it with a gs:// path.
+    def sdk_upload(run: Dict[str, Any]) -> None:
+        _leaf(run, "sdk-upload", outputs=[GCS_MODEL_URI], window=VERSION_WINDOW)
+        (artifact,) = _task(run, "sdk-upload")["outputs"]["out0"]["artifacts"]
+        artifact["schemaTitle"] = "system.Model"
+        artifact["metadata"] = {"resourceName": f"{MODELS}@1"}
+
+    world = _run_links_world(
+        tmp_path, {"include_training_jobs": False}, edit_run=sdk_upload
+    )
+
+    step = _task_run("sdk-upload")
+    assert step not in _training_jobs(world, _version_urn("1"))[-1]
+    assert _outputs(world, step) == [GCS_MODEL]
+
+
+SECOND_RUN_ID = "links-pipe-20261202100000"
+NAMED = f"{MODELS}@1"
+# One time a step ran: its model output, if any, and the minute it ended, if it has.
+StepPass = Tuple[Optional[str], Optional[int]]
+
+
+def _upload_loop(run: Dict[str, Any], root_id: str, passes: List[StepPass]) -> None:
+    run["pipelineSpec"]["root"]["dag"]["tasks"]["loop"] = _step_spec(
+        "loop", parameterIterator={"itemInput": "item", "items": {"raw": "[1, 2]"}}
+    )
+    run["pipelineSpec"].setdefault("components", {})["comp-loop"] = {
+        "dag": {"tasks": {"sdk-upload": _step_spec("sdk-upload")}}
+    }
+    loop_id = _detail(run, "loop", parent_id=root_id)
+    for index, (output, minute) in enumerate(passes):
+        worker_id = _detail(run, f"loop-worker-{index}", parent_id=loop_id)
+        _detail(
+            run,
+            "sdk-upload",
+            parent_id=worker_id,
+            typed_outputs=[output] if output else [],
+            window=("2026-12-02T10:00:00Z", f"2026-12-02T10:{minute or 0:02}:00Z"),
+            state=2 if minute is None else 3 if output else 7,
+        )
+        if minute is None:
+            del run["jobDetail"]["taskDetails"][-1]["endTime"]
+
+
+def _second_run(passes: List[StepPass]) -> Dict[str, Any]:
+    run = _root_only_run()
+    run["name"] = run["name"].replace(RUN_ID, SECOND_RUN_ID)
+    run["labels"] = {}
+    (root,) = run["jobDetail"]["taskDetails"]
+    root["taskName"] = SECOND_RUN_ID
+    _upload_loop(run, root["taskId"], passes)
+    return run
+
+
+def _no_version_entries(world: LinksWorld) -> List[str]:
+    entries = [
+        context
+        for i in world.report.infos
+        if i.title == MODEL_OUTPUT_NO_VERSION_TITLE
+        for context in i.context
+    ]
+    assert world.report.pipeline_tasks_model_output_without_version == len(entries)
+    return entries
+
+
+def _entry(run_id: str, task: str = "loop.sdk-upload", project: str = PROJECT) -> str:
+    return (
+        f"project={project}, region=us-central1, task=links-pipe/{task}, "
+        f"newest pipeline run with a model output={run_id}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "reported_run"),
+    [
+        pytest.param([(MODELS, 5)], [(NAMED, 8), (NAMED, 9)], None, id="fixed"),
+        pytest.param([(NAMED, 9)], [(MODELS, 5)], None, id="fixed_and_read_first"),
+        pytest.param(
+            [(NAMED, 5)], [(f"{MODELS}@champion", 9)], SECOND_RUN_ID, id="alias"
+        ),
+        pytest.param([(MODELS, 5)], [(NAMED, None)], RUN_ID, id="newest_is_running"),
+        pytest.param([(MODELS, 5)], [(None, 9)], RUN_ID, id="newest_wrote_no_output"),
+        pytest.param(
+            [(NAMED, 5)], [(NAMED, 8), (MODELS, 9)], SECOND_RUN_ID, id="guess_ends_last"
+        ),
+        # The runs overlap: the newest one's guess ended before the other run did.
+        pytest.param(
+            [(NAMED, 5)],
+            [(MODELS, 1), (NAMED, 9)],
+            SECOND_RUN_ID,
+            id="guess_ends_first",
+        ),
+        pytest.param(
+            [(MODELS, 1), (NAMED, 9)], [(NAMED, 5)], RUN_ID, id="guess_run_read_first"
+        ),
+        pytest.param([(NAMED, 9)], [(MODELS, 9)], SECOND_RUN_ID, id="same_end"),
+    ],
+)
+def test_model_output_without_version_is_judged_by_the_newest_pipeline_run(
+    tmp_path: Path,
+    first: List[StepPass],
+    second: List[StepPass],
+    reported_run: Optional[str],
+) -> None:
+    world = _run_links_world(
+        tmp_path,
+        edit_run=lambda run: _upload_loop(run, ROOT_TASK_ID, first),
+        extra_runs=[_second_run(second)],
+    )
+
+    assert _no_version_entries(world) == (
+        [_entry(reported_run)] if reported_run else []
+    )
+
+
+def test_a_lost_artifact_read_keeps_the_entry(tmp_path: Path) -> None:
+    read = VertexAIPipelineExtractor._collect_task_run_refs
+
+    def lose_the_named_output(extractor: Any, detail: Any, step_kind: Any) -> Any:
+        uris = [a.uri for out in detail.outputs.values() for a in out.artifacts]
+        if NAMED in uris:
+            raise TypeError("bad artifact")
+        return read(extractor, detail, step_kind)
+
+    with patch.object(
+        VertexAIPipelineExtractor, "_collect_task_run_refs", lose_the_named_output
+    ):
+        world = _run_links_world(
+            tmp_path,
+            edit_run=lambda run: _upload_loop(run, ROOT_TASK_ID, [(MODELS, 5)]),
+            extra_runs=[_second_run([(NAMED, 9)])],
+            allow_failures=True,
+        )
+
+    assert _no_version_entries(world) == [_entry(RUN_ID)]
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reported"),
+    [
+        pytest.param({"include_models": False}, 0, id="models_off"),
+        pytest.param({"include_pipelines": False}, 0, id="pipelines_off"),
+        pytest.param({"regions": ["us-central1", "us-east1"]}, 2, id="two_regions"),
+    ],
+)
+def test_model_output_without_version_is_reported_per_project_and_region(
+    tmp_path: Path, overrides: Dict[str, object], reported: int
+) -> None:
+    world = _run_links_world(
+        tmp_path,
+        overrides,
+        # An untyped output, as an SDK upload in a custom step writes it.
+        edit_run=lambda run: _leaf(run, "sdk-upload", outputs=[MODELS]),
+    )
+
+    assert len(set(_no_version_entries(world))) == reported
+
+
+@pytest.mark.parametrize("two_projects", [False, True])
+def test_a_fix_elsewhere_does_not_hide_a_step(
+    tmp_path: Path, two_projects: bool
+) -> None:
+    """Newer fixed steps of the same name: nested, and in another pipeline or project."""
+    fixed = _second_run([(NAMED, 9)])
+    _leaf(
+        fixed, "sdk-upload", typed_outputs=[NAMED], window=("2026-12-03T10:00:00Z",) * 2
+    )
+    projects = {}
+    if two_projects:
+        projects = {RUN_ID: "prod-project", SECOND_RUN_ID: "dev-project"}
+    else:
+        fixed["pipelineSpec"]["pipelineInfo"]["name"] = "other-pipe"
+    original = VertexAIPipelineExtractor._get_pipeline_workunits
+
+    def own_runs_only(
+        extractor: VertexAIPipelineExtractor, job: Any, *args: Any, **kwargs: Any
+    ) -> Iterable[MetadataWorkUnit]:
+        project = extractor._get_scope().project
+        if projects.get(job.name, project) == project:
+            yield from original(extractor, job, *args, **kwargs)
+
+    def guess(run: Dict[str, Any]) -> None:
+        _leaf(run, "sdk-upload", typed_outputs=[MODELS])
+        _upload_loop(run, ROOT_TASK_ID, [(NAMED, 9)])
+
+    with patch.object(
+        VertexAIPipelineExtractor, "_get_pipeline_workunits", new=own_runs_only
+    ):
+        world = _run_links_world(
+            tmp_path,
+            {"project_id": None, "project_ids": sorted(projects.values(), reverse=True)}
+            if two_projects
+            else {},
+            edit_run=guess,
+            extra_runs=[fixed],
+        )
+
+    project = projects.get(RUN_ID, PROJECT)
+    assert _no_version_entries(world) == [_entry(RUN_ID, "sdk-upload", project)]
+
+
+@pytest.mark.parametrize("closed_early", [False, True])
+def test_entries_survive_a_run_that_is_cut_short(closed_early: bool) -> None:
+    source = _links_source()
+    found = _NewestModelOutput(end_millis=1, names_no_version=True, run_name="run")
+    source.pipeline_extractor._newest_model_outputs["task=upload"] = found
+
+    def read_then_fail(_project_id: str) -> Iterable[MetadataWorkUnit]:
+        yield MagicMock()
+        raise TypeError("bug")
+
+    with (
+        patch.object(source, "_projects", [PROJECT]),
+        patch.object(source, "_gen_workunits_for_project", read_then_fail),
+        patch.object(source, "_resolve_project_regions", return_value={PROJECT: ["r"]}),
+    ):
+        stream = cast(
+            Generator[MetadataWorkUnit, None, None], source.get_workunits_internal()
+        )
+        next(stream)
+        if closed_early:
+            stream.close()
+        else:
+            assert not list(stream)
+
+    assert source.report.pipeline_tasks_model_output_without_version == 1
 
 
 def test_duplicate_listing_with_an_unlabelled_version_keeps_one_producer(

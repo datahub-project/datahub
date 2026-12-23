@@ -3,6 +3,8 @@ import logging
 from abc import ABCMeta, abstractmethod
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
+from typing_extensions import deprecated
+
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.aspect import ASPECT_MAP
 from datahub.emitter.mce_builder import Aspect
@@ -14,6 +16,7 @@ from datahub.metadata.schema_classes import (
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
 )
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 from datahub.utilities.urns.urn import Urn, guess_entity_type
 
 log = logging.getLogger(__name__)
@@ -36,9 +39,22 @@ class HandleEndOfStreamTransformer:
         return []
 
 
+# category=None: typing_extensions<4.9 breaks instantiating subclasses of a decorated mixin,
+# so the runtime warning is raised by __init_subclass__ instead.
+@deprecated(
+    (
+        "LegacyMCETransformer is deprecated and will be removed no earlier than June 2027. "
+        "Use SingleAspectTransformer or MultipleAspectTransformer instead."
+    ),
+    category=None,
+)
 class LegacyMCETransformer(
     Transformer, HandleEndOfStreamTransformer, metaclass=ABCMeta
 ):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        warn_deprecated_once(deprecation_message(LegacyMCETransformer))
+
     @abstractmethod
     def transform_one(self, mce: MetadataChangeEventClass) -> MetadataChangeEventClass:
         pass
@@ -137,7 +153,7 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
     Architecture:
         BaseTransformer uses a mixin pattern where concrete transformers must inherit from
         both BaseTransformer and one of the allowed mixins:
-        - LegacyMCETransformer: For full MCE transformation
+        - LegacyMCETransformer: For full MCE transformation (deprecated)
         - SingleAspectTransformer: For transforming a single aspect type
         - MultipleAspectTransformer: For transforming one aspect into multiple aspects
 
@@ -247,9 +263,9 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
             # If we find a type corresponding to the aspect name we look for it in the mce
             # It's possible that the aspect is supported by the entity but not in the MCE
             # snapshot union. In those cases, we just want to record the urn as seen.
-            supports_aspect = builder.can_add_aspect(mce, aspect_type)
+            supports_aspect = builder._can_add_aspect(mce, aspect_type)
             if supports_aspect:
-                old_aspect = builder.get_aspect_if_available(
+                old_aspect = builder._get_aspect_if_available(
                     mce,
                     aspect_type,
                 )
@@ -265,7 +281,7 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                     )
 
                     # If transformed_aspect is None, this will remove the aspect.
-                    builder.set_aspect(
+                    builder._set_aspect(
                         mce,
                         aspect_type=aspect_type,
                         aspect=transformed_aspect,
@@ -275,8 +291,8 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                     self._mark_processed(mce.proposedSnapshot.urn)
         elif isinstance(self, MultipleAspectTransformer):
             input_aspect_type = ASPECT_MAP.get(self.aspect_name())
-            if input_aspect_type and builder.can_add_aspect(mce, input_aspect_type):
-                old_aspect = builder.get_aspect_if_available(mce, input_aspect_type)
+            if input_aspect_type and builder._can_add_aspect(mce, input_aspect_type):
+                old_aspect = builder._get_aspect_if_available(mce, input_aspect_type)
                 if old_aspect is not None:
                     for output_aspect_name, output_aspect in self.transform_aspects(
                         entity_urn=mce.proposedSnapshot.urn,
@@ -284,10 +300,10 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                         aspect=old_aspect,
                     ):
                         output_aspect_type = ASPECT_MAP.get(output_aspect_name)
-                        if output_aspect_type and builder.can_add_aspect(
+                        if output_aspect_type and builder._can_add_aspect(
                             mce, output_aspect_type
                         ):
-                            builder.set_aspect(
+                            builder._set_aspect(
                                 mce,
                                 aspect_type=output_aspect_type,
                                 aspect=output_aspect,

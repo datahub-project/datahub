@@ -92,6 +92,12 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     model_producer_ambiguous: written versions with no training job, no producer
         label and several task runs that could have produced them, so no producer
         is linked.
+    model_producer_stored_step_dropped: of those, versions whose stored source run
+        is one of those task runs, so it is no longer named as their source run.
+    pipeline_tasks_model_output_without_version: pipeline tasks, counted once per
+        project and region, with a model output that names a model but not a
+        version in the newest pipeline run where the task ended with a model
+        output. A "Model output names no version" info entry lists a sample.
     vertex_dataset_refs_linked: Vertex AI dataset references from the artifacts of a
         pipeline task or experiment execution that became links to a dataset written
         for the project and region being read.
@@ -158,6 +164,8 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     external_dataset_refs_not_written_this_run: int = 0
     model_producer_run_not_read: int = 0
     model_producer_ambiguous: int = 0
+    model_producer_stored_step_dropped: int = 0
+    pipeline_tasks_model_output_without_version: int = 0
     vertex_dataset_refs_linked: int = 0
     vertex_dataset_refs_not_written_this_run: int = 0
     artifact_refs_not_a_model: int = 0
@@ -281,6 +289,14 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     def report_model_producer_ambiguous(self) -> None:
         with _COUNTER_LOCK:
             self.model_producer_ambiguous += 1
+
+    def report_pipeline_tasks_model_output_without_version(self) -> None:
+        with _COUNTER_LOCK:
+            self.pipeline_tasks_model_output_without_version += 1
+
+    def report_model_producer_stored_step_dropped(self) -> None:
+        with _COUNTER_LOCK:
+            self.model_producer_stored_step_dropped += 1
 
     def report_vertex_dataset_refs_linked(self) -> None:
         with _COUNTER_LOCK:

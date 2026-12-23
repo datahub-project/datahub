@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.linkedin.application.Applications;
+import com.linkedin.common.Access;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Deprecation;
 import com.linkedin.common.Forms;
@@ -12,6 +13,8 @@ import com.linkedin.common.GlobalTags;
 import com.linkedin.common.GlossaryTerms;
 import com.linkedin.common.InstitutionalMemory;
 import com.linkedin.common.Ownership;
+import com.linkedin.common.RoleAssociation;
+import com.linkedin.common.RoleAssociationArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
@@ -194,6 +197,7 @@ public class DataProductMapperTest {
       assertNull(result.getGlossaryTerms());
       assertNull(result.getDomain());
       assertNull(result.getApplications());
+      assertNull(result.getAccess());
     }
   }
 
@@ -490,6 +494,35 @@ public class DataProductMapperTest {
 
       assertNotNull(result);
       assertNull(result.getDeprecation());
+    }
+  }
+
+  @Test
+  public void testMapDataProductWithAccessAspect() throws URISyntaxException {
+    EntityResponse entityResponse = createBasicEntityResponse();
+
+    Access access = new Access();
+    RoleAssociation roleAssociation = new RoleAssociation();
+    roleAssociation.setUrn(Urn.createFromString("urn:li:role:data-product-read-role"));
+    access.setRoles(new RoleAssociationArray(roleAssociation));
+    addAspectToResponse(entityResponse, ACCESS_ASPECT_NAME, access);
+
+    try (MockedStatic<AuthorizationUtils> authUtilsMock = mockStatic(AuthorizationUtils.class)) {
+      authUtilsMock
+          .when(() -> AuthorizationUtils.canView(any(), eq(dataProductUrn)))
+          .thenReturn(true);
+
+      DataProduct result = DataProductMapper.map(mockQueryContext, entityResponse);
+
+      assertNotNull(result);
+      assertNotNull(result.getAccess());
+      assertNotNull(result.getAccess().getRoles());
+      assertEquals(result.getAccess().getRoles().size(), 1);
+      assertEquals(
+          result.getAccess().getRoles().get(0).getRole().getUrn(),
+          "urn:li:role:data-product-read-role");
+      assertEquals(result.getAccess().getRoles().get(0).getRole().getType(), EntityType.ROLE);
+      assertEquals(result.getAccess().getRoles().get(0).getAssociatedUrn(), TEST_DATA_PRODUCT_URN);
     }
   }
 

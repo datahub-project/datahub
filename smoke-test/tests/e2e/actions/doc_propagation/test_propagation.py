@@ -16,10 +16,7 @@ import datahub.metadata.schema_classes as models
 from datahub.api.entities.dataset.dataset import Dataset
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
 from datahub.ingestion.graph.client import DatahubClientConfig, DataHubGraph
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.utilities.urns.urn import Urn
 from tests.e2e.utils import (
     delete_urns_from_file,
@@ -30,6 +27,7 @@ from tests.e2e.utils import (
 from utilities import env_vars
 from utilities.backends import Capability
 from utilities.domains import Domain
+from utilities.file_emitter import FileEmitter
 
 logger = logging.getLogger(__name__)
 
@@ -42,23 +40,6 @@ pytestmark = [
 ]
 
 DELETE_AFTER_TEST = env_vars.get_delete_after_test()
-
-
-class FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="create_test_data"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event):
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self):
-        self.sink.close()
 
 
 def sanitize_field(field: models.SchemaFieldClass) -> models.SchemaFieldClass:
@@ -147,7 +128,7 @@ def create_test_data(filename: str, template_path: Path, test_id: str) -> List[s
     for dataset in Dataset.from_yaml(file=str(temp_yaml_path)):
         mcps.extend([sanitize(event) for event in dataset.generate_mcp()])
 
-    file_emitter = FileEmitter(filename)
+    file_emitter = FileEmitter(filename, run_id="create_test_data")
     for mcp in mcps:
         all_urns.extend(get_urns_from_mcp(mcp))
         file_emitter.emit(mcp)
