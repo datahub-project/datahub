@@ -81,4 +81,10 @@ describe('useFocusElementByCommandK', () => {
         expect(document.activeElement).not.toBe(input);
         expect(event.defaultPrevented).toBe(false);
     });
+
+    it('leaves the shortcut to the browser while the element is not mounted', () => {
+        renderHook(() => useFocusElementByCommandK({ current: null }));
+        const event = pressK({ ctrlKey: true });
+        expect(event.defaultPrevented).toBe(false);
+    });
 });

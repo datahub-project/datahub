@@ -339,10 +339,10 @@ export const SearchBar = ({
     useEffect(() => {
         if (showCommandK) {
             const handleKeyDown = (event: KeyboardEvent) => {
-                if (isCommandKEvent(event)) {
+                if (isCommandKEvent(event) && searchInputRef.current) {
                     // Browsers on Linux and Windows bind Ctrl+K to their own search box, which steals focus back.
                     event.preventDefault();
-                    searchInputRef.current?.focus();
+                    searchInputRef.current.focus();
                 }
             };
             document.addEventListener('keydown', handleKeyDown);

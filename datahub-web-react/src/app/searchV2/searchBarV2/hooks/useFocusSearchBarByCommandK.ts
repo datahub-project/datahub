@@ -6,10 +6,11 @@ export default function useFocusElementByCommandK(ref: React.RefObject<HTMLEleme
     useEffect(() => {
         if (!disable) {
             const handleKeyDown = (event: KeyboardEvent) => {
-                if (isCommandKEvent(event)) {
+                // Without a mounted element (e.g. while the search bar shows a skeleton) leave the key to the browser.
+                if (isCommandKEvent(event) && ref.current) {
                     // Browsers on Linux and Windows bind Ctrl+K to their own search box, which steals focus back.
                     event.preventDefault();
-                    ref.current?.focus();
+                    ref.current.focus();
                 }
             };
             document.addEventListener('keydown', handleKeyDown);
