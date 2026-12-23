@@ -1,3 +1,4 @@
+import json
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ from typing import (
 from google.cloud.aiplatform import Endpoint, Experiment, ExperimentRun, Model
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform.models import VersionInfo
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, SkipValidation
 
 from datahub.emitter.mcp_builder import ProjectIdKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -33,6 +34,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_tree import TaskRun
 from datahub.metadata.schema_classes import (
+    DataProcessInstancePropertiesClass,
     EdgeClass,
     MLHyperParamClass,
     MLMetricClass,
@@ -111,6 +113,9 @@ class HeldTaskRun:
     input_dataset_urns: Tuple[str, ...]
     output_dataset_urns: Tuple[str, ...]
     refs: Tuple[TaskRunRef, ...]
+    # An experiment execution: it links to the versions it names but never
+    # produces one, so it is not a producer candidate.
+    execution: bool = False
 
 
 @dataclass(frozen=True)
@@ -145,6 +150,8 @@ _HELD_RUNS_PAGE = 1000
 
 
 def _output_model_ids(run: HeldTaskRun) -> Set[str]:
+    if run.execution:
+        return set()
     return {
         held.ref.model.model_id
         for held in run.refs
@@ -161,6 +168,9 @@ class _HeldRunTables:
     # (sequence, model id, run URN) for each model a run names as an output.
     outputs: FileBackedDict[Tuple[int, str, str]]
     counted: FileBackedDict[bool]
+    # The record phase 1 wrote for each held experiment execution; the join adds
+    # its version facts to a copy of it.
+    properties: FileBackedDict[DataProcessInstancePropertiesClass]
 
     @classmethod
     def open(cls) -> "_HeldRunTables":
@@ -172,7 +182,10 @@ class _HeldRunTables:
                 tablename="held_runs",
                 extra_columns={
                     "seq": lambda value: value[0],
-                    "pipeline_run_urn": lambda value: value[1].pipeline_run_urn,
+                    # An execution is never a candidate for its run's producer.
+                    "pipeline_run_urn": lambda value: (
+                        None if value[1].execution else value[1].pipeline_run_urn
+                    ),
                 },
             ),
             outputs=FileBackedDict(
@@ -185,6 +198,14 @@ class _HeldRunTables:
                 },
             ),
             counted=FileBackedDict(shared_connection=db, tablename="counted_runs"),
+            properties=FileBackedDict(
+                shared_connection=db,
+                tablename="execution_properties",
+                serializer=lambda value: json.dumps(value.to_obj()),
+                deserializer=lambda value: DataProcessInstancePropertiesClass.from_obj(
+                    json.loads(value)
+                ),
+            ),
         )
 
 
@@ -284,6 +305,20 @@ class HeldRuns:
                 return False
             counted[run_urn] = True
             return True
+
+    def put_properties(
+        self, run_urn: str, properties: DataProcessInstancePropertiesClass
+    ) -> None:
+        with self._lock:
+            self._open().properties[run_urn] = properties
+
+    def properties_of(
+        self, run_urn: str
+    ) -> Optional[DataProcessInstancePropertiesClass]:
+        with self._lock:
+            if self._tables is None:
+                return None
+            return self._tables.properties.get(run_urn)
 
     def close(self) -> None:
         with self._lock:
@@ -714,13 +749,8 @@ class StoredModelAspects:
 class ModelLineageRelationships(BaseModel):
     """Lineage relationships for a single model or model group."""
 
-    downstream_jobs: List[str] = Field(default_factory=list)
     training_jobs: List[str] = Field(default_factory=list)
     training_data_urns: List[str] = Field(default_factory=list)
-
-    def add_downstream_job(self, job_urn: str) -> None:
-        if job_urn not in self.downstream_jobs:
-            self.downstream_jobs.append(job_urn)
 
     def add_training_job(self, job_urn: str) -> None:
         if job_urn not in self.training_jobs:
@@ -759,6 +789,8 @@ class ModelUsageTracker(BaseModel):
     kept_jobs_by_version: Dict[str, Set[str]] = Field(default_factory=dict)
     # Without a started scope, held runs go to an empty one nobody joins.
     scope: ScopeLinks = Field(default_factory=ScopeLinks)
+    # Phase 1 holds pipeline task runs and experiment executions from two threads.
+    _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def start_scope(self, project_id: str, region: str) -> None:
         self.scope.held.close()
@@ -767,24 +799,36 @@ class ModelUsageTracker(BaseModel):
     def hold_task_run(self, run: HeldTaskRun) -> bool:
         """Holds the run; False when it replaced one held under the same URN. A paged
         listing can return a run twice, and two copies of one step would tie as producers."""
-        return self.scope.held.put(run)
+        with self._lock:
+            return self.scope.held.put(run)
+
+    def hold(self, run: HeldTaskRun, resource_name: str) -> bool:
+        """Holds a run read in phase 1. Its artifacts may name Vertex resources by the
+        project number, so the scope learns it from the run's own resource name even
+        when no model or dataset was read to learn it."""
+        self.learn_project_number(project_number_from_resource_name(resource_name))
+        return self.hold_task_run(run)
 
     def record_pipeline_run(self, record: PipelineRunRecord) -> None:
-        self.scope.pipeline_runs[record.billing_id] = record
+        with self._lock:
+            self.scope.pipeline_runs[record.billing_id] = record
 
     def learn_project_number(self, number: Optional[str]) -> None:
         if number is not None:
-            self.scope.project_number = number
+            with self._lock:
+                self.scope.project_number = number
 
     def record_written_version(self, version: WrittenVersion) -> None:
-        self.scope.written_versions[(version.model_id, version.version_id)] = version
-        self.scope.written_model_ids.add(version.model_id)
-        # A listing that wrote the model's versions settles a lost listing of it, in either order.
-        if version.model_id in self.scope.lost_model_ids:
-            self.scope.lost_model_ids.discard(version.model_id)
-            self.scope.kept_model_ids.discard(version.model_id)
-        for alias in version.aliases:
-            self.scope.versions_by_alias[(version.model_id, alias)] = version
+        with self._lock:
+            scope = self.scope
+            scope.written_versions[(version.model_id, version.version_id)] = version
+            scope.written_model_ids.add(version.model_id)
+            # A listing that wrote the model's versions settles a lost listing of it, in either order.
+            if version.model_id in scope.lost_model_ids:
+                scope.lost_model_ids.discard(version.model_id)
+                scope.kept_model_ids.discard(version.model_id)
+            for alias in version.aliases:
+                scope.versions_by_alias[(version.model_id, alias)] = version
 
     def in_scope(self, ref: Union[ModelRef, VertexDatasetRef]) -> bool:
         return ref.region == self.scope.region and ref.project in (
@@ -894,9 +938,6 @@ class ModelUsageTracker(BaseModel):
                 self.version_urns_by_model.setdefault(model_name, set()).add(urn)
         return self.relationships[urn]
 
-    def track_model_usage(self, model_urn: str, used_in_urn: str) -> None:
-        self._get_or_create_relationships(model_urn).add_downstream_job(used_in_urn)
-
     def track_model_group_training_job(
         self, model_group_urn: str, training_job_urn: str
     ) -> None:
@@ -919,13 +960,6 @@ class ModelUsageTracker(BaseModel):
     def get_model_training_data(self, model_urn: str) -> List[str]:
         return (
             self.relationships[model_urn].training_data_urns
-            if model_urn in self.relationships
-            else []
-        )
-
-    def get_model_usage(self, model_urn: str) -> List[str]:
-        return (
-            self.relationships[model_urn].downstream_jobs
             if model_urn in self.relationships
             else []
         )
@@ -967,8 +1001,7 @@ class ModelUsageTracker(BaseModel):
             if urn not in self.emitted_urns
             and urn not in self.skipped_lineage_urns
             and (
-                self.relationships[urn].downstream_jobs
-                or self.relationships[urn].training_jobs
+                self.relationships[urn].training_jobs
                 or self.relationships[urn].training_data_urns
             )
         ]

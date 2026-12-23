@@ -140,12 +140,11 @@ class _SourceRun:
 def _merged_job_links(
     stored: Optional[P],
     training_jobs: Sequence[str],
-    downstream_jobs: Sequence[str] = (),
     source_run: Optional[str] = None,
     dropped: AbstractSet[str] = frozenset(),
 ) -> Tuple[Optional[List[str]], Optional[List[str]]]:
-    """The stored job links with this run's added, each None when empty. A stored
-    pipeline task run is dropped: it stays only while a run still links it. Given a
+    """The stored job links with this run's training jobs added, each None when
+    empty. A stored pipeline task run is dropped from downstreamJobs. Given a
     version's source run (this run's pick, or the AutoML job that names it),
     stored pipeline producers leave trainingJobs; without one, they stay, except
     the `dropped` ones."""
@@ -166,7 +165,7 @@ def _merged_job_links(
                 for urn in stored_downstream
                 if _pipeline_run_kind(urn) != ResourceKinds.PIPELINE_TASK_RUN
             ],
-            downstream_jobs,
+            (),
         )
         or None,
     )
@@ -541,8 +540,8 @@ class VertexAIModelExtractor:
         Emit lineage-only updates for models/model groups that have tracked lineage
         but weren't emitted during normal processing (e.g., in incremental mode).
 
-        This ensures downstream lineage appears even for unchanged models when new
-        pipelines/jobs start referencing them.
+        This ensures lineage appears even for unchanged models when new training
+        jobs start referencing them.
         """
         pending_urns = self.model_usage_tracker.get_pending_lineage_urns()
 
@@ -583,7 +582,6 @@ class VertexAIModelExtractor:
         urn: str,
         kind: Type[P],
         training_jobs: Sequence[str],
-        downstream_jobs: Sequence[str] = (),
         source_run: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         stored = self._stored_properties(urn, kind)
@@ -592,7 +590,7 @@ class VertexAIModelExtractor:
             return
         merged = copy.deepcopy(stored)
         merged.trainingJobs, merged.downstreamJobs = _merged_job_links(
-            stored, training_jobs, downstream_jobs, source_run
+            stored, training_jobs, source_run
         )
         # As sets: a reorder or a stored duplicate is not a change worth a write.
         if _same_links(stored.trainingJobs, merged.trainingJobs) and _same_links(
@@ -603,15 +601,13 @@ class VertexAIModelExtractor:
 
     def _pending_model_lineage(self, urn: str) -> Iterable[MetadataWorkUnit]:
         training_job = self.model_usage_tracker.get_model_training_job(urn)
-        downstream_jobs = self.model_usage_tracker.get_model_usage(urn)
         training_data_urns = self.model_usage_tracker.get_model_training_data(urn)
 
-        if training_job or downstream_jobs:
+        if training_job:
             yield from self._lineage_only_properties(
                 urn,
                 MLModelPropertiesClass,
-                training_jobs=[training_job] if training_job else [],
-                downstream_jobs=downstream_jobs,
+                training_jobs=[training_job],
                 source_run=training_job,
             )
 
@@ -866,13 +862,11 @@ class VertexAIModelExtractor:
         model_urn: str,
         model_group_urn: str,
         source_run: _SourceRun,
-        downstream_job_urns: Optional[List[str]],
         endpoint_urns: List[str],
     ) -> MetadataWorkUnit:
         training_jobs, downstream_jobs = _merged_job_links(
             self._stored_properties(model_urn, MLModelPropertiesClass),
             [source_run.urn] if source_run.urn else [],
-            downstream_job_urns or [],
             source_run=source_run.urn,
             dropped=source_run.dropped,
         )
@@ -981,8 +975,6 @@ class VertexAIModelExtractor:
                 model_urn
             )
 
-        downstream_job_urns = self.model_usage_tracker.get_model_usage(model_urn)
-
         if training_job_urn:
             self.model_usage_tracker.track_model_training_job(
                 model_urn, training_job_urn
@@ -1005,7 +997,6 @@ class VertexAIModelExtractor:
             model_urn,
             model_group_urn,
             source_run,
-            downstream_job_urns,
             endpoint_urns,
         )
 

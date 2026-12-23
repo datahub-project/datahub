@@ -2,7 +2,7 @@ import contextlib
 import importlib
 import json
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import (
     Any,
@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, Mock, PropertyMock, patch
 import google.cloud.aiplatform as aiplatform
 import requests
 from google.api_core.exceptions import RetryError, ServiceUnavailable
+from google.auth.credentials import AnonymousCredentials
 from google.cloud.aiplatform import (
     AutoMLTabularTrainingJob,
     CustomJob,
@@ -80,6 +81,8 @@ MOCK_CREATE_TIME = datetime(2022, 3, 21, 16, 0, 0, tzinfo=timezone.utc)
 MOCK_UPDATE_TIME = datetime(2022, 3, 21, 16, 1, 40, tzinfo=timezone.utc)
 MOCK_TASK_START_TIME = datetime(2022, 3, 21, 16, 0, 0, tzinfo=timezone.utc)
 MOCK_TASK_END_TIME = datetime(2022, 3, 21, 16, 1, 40, tzinfo=timezone.utc)
+# Vertex AI logs an experiment run's execution a few seconds after the model version it records.
+MOCK_EXECUTION_CREATE_TIME = MOCK_CREATE_TIME + timedelta(seconds=14)
 
 
 def gen_mock_model(
@@ -817,6 +820,58 @@ def gen_mock_execution(name: str = "test-execution") -> Execution:
     mock_execution.metadata = {}
 
     return mock_execution
+
+
+def gen_mock_experiment_execution(
+    name: str,
+    inputs: Sequence[str] = (),
+    outputs: Sequence[str] = (),
+    created: Optional[datetime] = MOCK_EXECUTION_CREATE_TIME,
+) -> Execution:
+    """An experiment run's execution in model 4242's project and region, with
+    artifacts at these URIs."""
+    execution = MagicMock(spec=Execution)
+    execution.name = name
+    execution.resource_name = f"projects/123456789012/locations/us-central1/metadataStores/default/executions/{name}"
+    execution.state = MagicMock()
+    execution.state.name = "COMPLETE"
+    execution.create_time = created
+    execution.gca_resource.update_time = (
+        created + timedelta(minutes=1) if created else None
+    )
+    execution.labels = {}
+    execution.get_input_artifacts.return_value = [
+        gen_mock_metadata_artifact(f"input-{i}", uri) for i, uri in enumerate(inputs)
+    ]
+    execution.get_output_artifacts.return_value = [
+        gen_mock_metadata_artifact(f"output-{i}", uri) for i, uri in enumerate(outputs)
+    ]
+    return execution
+
+
+def gen_mock_metadata_artifact(
+    name: str,
+    uri: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    sdk: bool = True,
+) -> Union[SdkArtifact, Artifact]:
+    """An execution's artifact as the SDK lists return it, a wrapper over a proto with
+    no metadata struct unless one is given; with `sdk` off, the bare proto."""
+    proto = Artifact(
+        name=f"projects/123456789012/locations/us-central1/metadataStores/default/artifacts/{name}",
+        uri=uri,
+        **({"metadata": metadata} if metadata else {}),
+    )
+    if not sdk:
+        return proto
+    artifact = SdkArtifact._construct_sdk_resource_from_gapic(
+        proto,
+        project="my-project",
+        location="us-central1",
+        credentials=AnonymousCredentials(),
+    )
+    assert isinstance(artifact, SdkArtifact)
+    return artifact
 
 
 def gen_mock_artifact(uri: str, artifact_type: str = "input") -> Artifact:
