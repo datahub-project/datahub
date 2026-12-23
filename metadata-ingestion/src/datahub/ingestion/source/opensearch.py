@@ -1,9 +1,6 @@
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
-    SourceCapability,
     SupportStatus,
-    capability,
-    config_class,
     platform_name,
     support_status,
 )
@@ -14,9 +11,7 @@ from datahub.ingestion.source.elastic_search import (
 
 
 @platform_name("OpenSearch", id="opensearch")
-@config_class(ElasticsearchSourceConfig)
 @support_status(SupportStatus.ALPHA)
-@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class OpenSearchSource(ElasticsearchSource):
     """
     This plugin extracts the following from OpenSearch, including Amazon OpenSearch Service:

@@ -1,6 +1,6 @@
 ## Overview
 
-OpenSearch is a DataHub utility or metadata-focused integration.
+OpenSearch is an open-source search and analytics engine, also offered as Amazon OpenSearch Service.
 
 The DataHub integration for OpenSearch covers metadata entities and operational objects relevant to this connector. It also captures stateful deletion detection.
 
