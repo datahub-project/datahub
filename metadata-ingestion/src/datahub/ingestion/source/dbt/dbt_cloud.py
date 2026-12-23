@@ -1092,14 +1092,14 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
         """Semantic models from the chosen environment, or None if the fetch failed."""
         environment_id = self._semantic_model_environment_id(raw_nodes)
         if environment_id is None:
-            self.report.warning(
+            self.report.failure(
                 title="dbt Cloud semantic models were not fetched",
-                message="Semantic models are read from the environment "
+                message="Semantic models and metrics are read from the environment "
                 "definition, which needs an environment id. Set "
-                "environment_id, or ingest a job whose nodes include "
-                "environmentId.",
+                "environment_id, or set entities_enabled.semantic_models: NO "
+                "if the semantic layer isn't used.",
             )
-            return []
+            return None
 
         logger.info(
             f"Fetching dbt Cloud semantic models for environment {environment_id}"
@@ -1127,6 +1127,13 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
         """Read the metrics: block from environment.definition.metrics."""
         environment_id = self._semantic_model_environment_id(raw_nodes)
         if environment_id is None:
+            self.report.failure(
+                title="dbt Cloud metrics were not fetched",
+                message="Semantic models and metrics are read from the environment "
+                "definition, which needs an environment id. Set "
+                "environment_id, or set entities_enabled.semantic_models: NO "
+                "if the semantic layer isn't used.",
+            )
             return DBTMetricsParse()
 
         semantic_models = [
@@ -1714,10 +1721,8 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
                     else:
                         raw_nodes.extend(data["job"][node_type])
                 except Exception as e:
-                    # A GraphQL failure here silently drops an entire node
-                    # type - every semantic model, say - so it must be
-                    # operator-visible in the report, not just in the log.
-                    self.report.warning(
+                    # An unread node type is not evidence that its entities were deleted.
+                    self.report.failure(
                         title="Failed to fetch dbt Cloud nodes",
                         message="No metadata was ingested for this node type "
                         "from this job. Ingestion continued with the other "
