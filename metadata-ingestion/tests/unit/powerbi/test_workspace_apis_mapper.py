@@ -2,7 +2,7 @@
 
 import dataclasses
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -2030,10 +2030,13 @@ RENAMED_URN = "urn:li:chart:(powerbi,prod.visuals.r1.p1.v-renamed)"
 
 def _visual_charts(
     extract_report_visuals: bool = True,
+    emit_visual_page_report_lineage: bool = False,
+    extra_tables: Sequence[Table] = (),
 ) -> Tuple[Mapper, Report, Workspace, List[Any]]:
     config = _config(
         extract_report_field_usage=True,
         extract_report_visuals=extract_report_visuals,
+        emit_visual_page_report_lineage=emit_visual_page_report_lineage,
         platform_instance="prod",
     )
     mapper = _mapper(config)
@@ -2042,7 +2045,7 @@ def _visual_charts(
         name="Policies", full_name="Model.Policies", columns=[_column("State")]
     )
     claims = Table(name="Claims", full_name="Model.Claims", columns=[_column("Status")])
-    report = _report_with_visuals(_dataset([policies, claims]))
+    report = _report_with_visuals(_dataset([policies, claims, *extra_tables]))
     chart_mcps = mapper.pages_to_chart(
         report.pages,
         workspace=workspace,
@@ -2170,24 +2173,27 @@ def test_visual_chart_input_fields_and_counters() -> None:
     assert reporter.report_field_references_field_unresolved == 0
 
 
-def test_visual_charts_are_listed_on_the_dashboard_and_dropped_when_flag_off() -> None:
-    def dashboard_charts(extract_report_visuals: bool) -> List[str]:
-        mapper, report, workspace, chart_mcps = _visual_charts(extract_report_visuals)
-        dashboard_mcps = mapper.report_to_dashboard(
-            workspace=workspace,
-            report=report,
-            chart_mcps=chart_mcps,
-            user_mcps=[],
-            dataset_edges=[],
-        )
-        info = next(
-            mcp.aspect
-            for mcp in dashboard_mcps
-            if isinstance(mcp.aspect, DashboardInfoClass)
-        )
-        return info.charts
+def _dashboard_charts(
+    mapper: Mapper, report: Report, workspace: Workspace, chart_mcps: List[Any]
+) -> List[str]:
+    dashboard_mcps = mapper.report_to_dashboard(
+        workspace=workspace,
+        report=report,
+        chart_mcps=chart_mcps,
+        user_mcps=[],
+        dataset_edges=[],
+    )
+    info = next(
+        mcp.aspect
+        for mcp in dashboard_mcps
+        if isinstance(mcp.aspect, DashboardInfoClass)
+    )
+    return info.charts
 
-    assert dashboard_charts(True) == [
+
+def test_visual_charts_are_listed_on_the_dashboard_and_dropped_when_flag_off() -> None:
+    mapper, report, workspace, chart_mcps = _visual_charts()
+    assert _dashboard_charts(mapper, report, workspace, chart_mcps) == [
         PAGE_URN,
         BAR_URN,
         CARD_URN,
@@ -2195,8 +2201,87 @@ def test_visual_charts_are_listed_on_the_dashboard_and_dropped_when_flag_off() -
         CUSTOM_URN,
         RENAMED_URN,
     ]
+    # Without emit_visual_page_report_lineage the page reads its tables directly.
+    page_info = _aspects_of(chart_mcps, PAGE_URN)["ChartInfoClass"]
+    assert page_info.inputs
+    assert page_info.inputEdges is None
     # A later run with the flag off rewrites the (non-patched) chart list.
-    assert dashboard_charts(False) == [PAGE_URN]
+    assert _dashboard_charts(*_visual_charts(extract_report_visuals=False)) == [
+        PAGE_URN
+    ]
+
+
+def test_visual_to_page_lineage_chains_visuals_through_their_page() -> None:
+    mapper, report, workspace, chart_mcps = _visual_charts(
+        emit_visual_page_report_lineage=True
+    )
+    page_info = _aspects_of(chart_mcps, PAGE_URN)["ChartInfoClass"]
+    assert [edge.destinationUrn for edge in page_info.inputEdges] == [
+        BAR_URN,
+        CARD_URN,
+        TEXT_URN,
+        CUSTOM_URN,
+        RENAMED_URN,
+    ]
+    assert page_info.inputs == []
+    assert _aspects_of(chart_mcps, BAR_URN)["ChartInfoClass"].inputs
+    assert _dashboard_charts(mapper, report, workspace, chart_mcps) == [PAGE_URN]
+
+
+def test_visual_to_page_lineage_keeps_tables_no_visual_reads() -> None:
+    filter_only = Table(
+        name="Calendar", full_name="Model.Calendar", columns=[_column("Year")]
+    )
+    mapper, _, _, chart_mcps = _visual_charts(
+        emit_visual_page_report_lineage=True, extra_tables=[filter_only]
+    )
+    page_info = _aspects_of(chart_mcps, PAGE_URN)["ChartInfoClass"]
+    assert page_info.inputs == [_urn(mapper, filter_only)]
+
+
+def test_visual_to_page_lineage_chains_columns_through_visuals() -> None:
+    mapper = _mapper(
+        _config(
+            extract_report_field_usage=True,
+            extract_report_visuals=True,
+            emit_visual_page_report_lineage=True,
+            platform_instance="prod",
+        )
+    )
+    policies = Table(
+        name="Policies",
+        full_name="Model.Policies",
+        columns=[_column("State"), _column("Year")],
+    )
+    claims = Table(name="Claims", full_name="Model.Claims", columns=[_column("Status")])
+    report = _report_with_visuals(_dataset([policies, claims]))
+    page = report.pages[0]
+    state = PageFieldReference("Policies", "State", "column")
+    card = next(visual for visual in page.visuals if visual.name == "v-card")
+    card.field_references = [state]
+    # Only a page filter reads Year.
+    page.field_references = [
+        *page.field_references,
+        PageFieldReference("Policies", "Year", "column"),
+    ]
+    chart_mcps = mapper.pages_to_chart(
+        report.pages,
+        workspace=_workspace(),
+        ds_mcps=_model_mcps(mapper, report),
+        report=report,
+    )
+
+    page_fields = _aspects_of(chart_mcps, PAGE_URN)["InputFieldsClass"].fields
+    assert [(f.schemaFieldUrn, f.schemaField.fieldPath) for f in page_fields] == [
+        (f"urn:li:schemaField:({BAR_URN},State)", "State"),
+        (f"urn:li:schemaField:({BAR_URN},Status)", "Status"),
+        (f"urn:li:schemaField:({CARD_URN},State)", "State"),
+        (f"urn:li:schemaField:({_urn(mapper, policies)},Year)", "Year"),
+    ]
+    card_fields = _aspects_of(chart_mcps, CARD_URN)["InputFieldsClass"].fields
+    assert [f.schemaFieldUrn for f in card_fields] == [
+        f"urn:li:schemaField:({_urn(mapper, policies)},State)"
+    ]
 
 
 def test_visuals_are_not_emitted_when_flag_is_off() -> None:
