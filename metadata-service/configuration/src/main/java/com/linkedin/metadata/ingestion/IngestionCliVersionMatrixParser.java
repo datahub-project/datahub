@@ -1,6 +1,8 @@
 package com.linkedin.metadata.ingestion;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.Constants;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -39,7 +41,13 @@ public final class IngestionCliVersionMatrixParser {
   private static final String COHORTS_FIELD = "cohorts";
   private static final String VERSION_FIELD = "version";
   private static final String DEPLOYMENTS_FIELD = "deployments";
-  private static final String INGESTION_SOURCES_FIELD = "ingestionSources";
+
+  /**
+   * Top-level key holding individual overrides: {@code {"<deployment>": {"<ingestion source URN>":
+   * "<version>"}}}. It sits beside the server-version keys so that a GMS that predates it reads it
+   * as a server version that never matches, and ignores it.
+   */
+  public static final String INDIVIDUAL_OVERRIDES_FIELD = "individual-overrides";
 
   /**
    * Permissive cleanliness check for version strings — NOT a PEP 440 validator. The regex accepts
@@ -91,11 +99,16 @@ public final class IngestionCliVersionMatrixParser {
     }
 
     Map<String, ServerEntry> entries = new HashMap<>();
+    Map<String, Map<String, String>> individualOverrides = new HashMap<>();
     root.fields()
         .forEachRemaining(
             serverEntry -> {
               String serverVersion = serverEntry.getKey();
               JsonNode serverValue = serverEntry.getValue();
+              if (INDIVIDUAL_OVERRIDES_FIELD.equals(serverVersion)) {
+                individualOverrides.putAll(parseIndividualOverrides(serverValue));
+                return;
+              }
               if (!serverValue.isObject()) {
                 log.warn(
                     "Skipping malformed matrix entry: server='{}' value is not an object (got {})",
@@ -118,7 +131,84 @@ public final class IngestionCliVersionMatrixParser {
                       });
               entries.put(serverVersion, new ServerEntry(connectors));
             });
-    return new IngestionCliVersionMatrix(entries);
+    return new IngestionCliVersionMatrix(entries, individualOverrides);
+  }
+
+  /**
+   * Parses the {@value #INDIVIDUAL_OVERRIDES_FIELD} section. Each entry is checked on its own: an
+   * entry whose key is not a {@code dataHubIngestionSource} URN, or whose version is invalid, is
+   * skipped with a WARN naming it, and the rest are kept.
+   */
+  private static Map<String, Map<String, String>> parseIndividualOverrides(JsonNode node) {
+    Map<String, Map<String, String>> out = new HashMap<>();
+    if (!node.isObject()) {
+      log.warn(
+          "Ignoring '{}': value is not an object (got {})",
+          INDIVIDUAL_OVERRIDES_FIELD,
+          node.getNodeType().toString().toLowerCase());
+      return out;
+    }
+    node.fields()
+        .forEachRemaining(
+            deploymentEntry -> {
+              String deployment = deploymentEntry.getKey();
+              JsonNode sources = deploymentEntry.getValue();
+              if (!sources.isObject()) {
+                log.warn(
+                    "Ignoring '{}' for deployment='{}': value is not an object (got {})",
+                    INDIVIDUAL_OVERRIDES_FIELD,
+                    deployment,
+                    sources.getNodeType().toString().toLowerCase());
+                return;
+              }
+              Map<String, String> pins = new HashMap<>();
+              sources
+                  .fields()
+                  .forEachRemaining(
+                      sourceEntry -> {
+                        String urn = toIngestionSourceUrn(sourceEntry.getKey());
+                        JsonNode versionNode = sourceEntry.getValue();
+                        if (urn == null) {
+                          log.warn(
+                              "Ignoring individual override: deployment='{}' key='{}' is not a {} URN",
+                              deployment,
+                              sourceEntry.getKey(),
+                              Constants.INGESTION_SOURCE_ENTITY_NAME);
+                        } else if (!versionNode.isTextual()
+                            || !isValidVersion(versionNode.asText())) {
+                          log.warn(
+                              "Ignoring individual override: deployment='{}' source='{}' has an invalid version ({})",
+                              deployment,
+                              urn,
+                              versionNode.toString());
+                        } else {
+                          pins.put(urn, versionNode.asText());
+                        }
+                      });
+              if (!pins.isEmpty()) {
+                out.put(deployment, pins);
+              }
+            });
+    return out;
+  }
+
+  /**
+   * Canonical form of an ingestion source URN, or {@code null} if {@code value} is not a URN of
+   * that entity type.
+   */
+  @Nullable
+  static String toIngestionSourceUrn(@Nullable String value) {
+    if (value == null) {
+      return null;
+    }
+    try {
+      Urn urn = Urn.createFromString(value.trim());
+      return Constants.INGESTION_SOURCE_ENTITY_NAME.equals(urn.getEntityType())
+          ? urn.toString()
+          : null;
+    } catch (Exception e) {
+      return null;
+    }
   }
 
   /**
@@ -243,45 +333,7 @@ public final class IngestionCliVersionMatrixParser {
           cohortIndex,
           deploymentsNode.getNodeType().toString().toLowerCase());
     }
-
-    // Optional: narrows the cohort to specific ingestion sources (recipes). Entries may be full
-    // source URNs or bare ids; both are stored as ids.
-    Set<String> ingestionSourceIds = new HashSet<>();
-    JsonNode sourcesNode = cohortNode.path(INGESTION_SOURCES_FIELD);
-    if (sourcesNode.isArray()) {
-      for (JsonNode s : sourcesNode) {
-        String id = s.isTextual() ? Cohort.toIngestionSourceId(s.asText()) : null;
-        if (id != null) {
-          ingestionSourceIds.add(id);
-        } else {
-          log.warn(
-              "Ignoring invalid ingestion source entry: server='{}' connector='{}' cohort[{}] (got {})",
-              serverVersion,
-              connector,
-              cohortIndex,
-              s.toString());
-        }
-      }
-      if (ingestionSourceIds.isEmpty()) {
-        // An ingestionSources list with no usable entry must not widen the cohort to the whole
-        // deployment, so drop it instead of treating it as deployment-wide.
-        log.warn(
-            "Skipping cohort: server='{}' connector='{}' cohort[{}] lists 'ingestionSources' but none are valid",
-            serverVersion,
-            connector,
-            cohortIndex);
-        return null;
-      }
-    } else if (!sourcesNode.isMissingNode() && !sourcesNode.isNull()) {
-      log.warn(
-          "Skipping cohort: server='{}' connector='{}' cohort[{}] 'ingestionSources' is not an array (got {})",
-          serverVersion,
-          connector,
-          cohortIndex,
-          sourcesNode.getNodeType().toString().toLowerCase());
-      return null;
-    }
-    return new Cohort(version, deployments, ingestionSourceIds);
+    return new Cohort(version, deployments);
   }
 
   /**

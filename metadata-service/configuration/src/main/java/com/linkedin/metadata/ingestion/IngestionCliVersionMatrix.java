@@ -2,6 +2,7 @@ package com.linkedin.metadata.ingestion;
 
 import java.util.Collections;
 import java.util.Map;
+import javax.annotation.Nullable;
 
 /**
  * In-memory snapshot of the per-connector ingestion CLI version matrix.
@@ -9,6 +10,9 @@ import java.util.Map;
  * <p>The matrix is keyed by server release version → {@link ServerEntry}, which in turn maps
  * connector type to a {@link ConnectorEntry} carrying a {@code _default} version and an optional
  * ordered list of canary cohorts.
+ *
+ * <p>Separately, individual overrides pin one ingestion source on one deployment to a version,
+ * whatever the server version or connector.
  *
  * <p>A pure POJO: {@link IngestionCliVersionMatrixSource} implementations produce it and {@link
  * IngestionCliVersionMatrixService} consumes it. The storage layer (HTTP, GMS aspect, config
@@ -23,11 +27,36 @@ public final class IngestionCliVersionMatrix {
 
   private final Map<String, ServerEntry> entriesByServerVersion;
 
+  /** Deployment id → ingestion source URN → version. */
+  private final Map<String, Map<String, String>> individualOverrides;
+
   public IngestionCliVersionMatrix(Map<String, ServerEntry> entriesByServerVersion) {
+    this(entriesByServerVersion, null);
+  }
+
+  public IngestionCliVersionMatrix(
+      Map<String, ServerEntry> entriesByServerVersion,
+      @Nullable Map<String, Map<String, String>> individualOverrides) {
     this.entriesByServerVersion =
         entriesByServerVersion == null
             ? Collections.emptyMap()
             : Collections.unmodifiableMap(entriesByServerVersion);
+    this.individualOverrides =
+        individualOverrides == null
+            ? Collections.emptyMap()
+            : Collections.unmodifiableMap(individualOverrides);
+  }
+
+  /**
+   * The version pinned for one ingestion source on one deployment, or {@code null} if there is
+   * none.
+   *
+   * @param ingestionSourceUrn the source's URN in canonical string form
+   */
+  @Nullable
+  public String getIndividualOverride(String deploymentId, String ingestionSourceUrn) {
+    Map<String, String> forDeployment = individualOverrides.get(deploymentId);
+    return forDeployment == null ? null : forDeployment.get(ingestionSourceUrn);
   }
 
   /**

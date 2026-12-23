@@ -270,6 +270,12 @@ input CreateTestConnectionRequestInput {
   Advanced: The version of the ingestion framework to use
   """
   version: String
+
+  """
+  The urn of the saved ingestion source being tested, if any. Lets the test use the CLI version the
+  version matrix pins for that source, so it matches what a run of the source would use.
+  """
+  ingestionSourceUrn: String
 }
 
 """

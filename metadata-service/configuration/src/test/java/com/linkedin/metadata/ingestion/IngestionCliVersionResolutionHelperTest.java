@@ -49,7 +49,7 @@ public class IngestionCliVersionResolutionHelperTest {
 
   private static IngestionCliVersionMatrixService matrixServiceWithCohort(String version) {
     IngestionCliVersionMatrixService svc = matrixService();
-    Mockito.when(svc.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
+    Mockito.when(svc.resolveVersionWithSource("snowflake"))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -112,7 +112,7 @@ public class IngestionCliVersionResolutionHelperTest {
   @Test
   public void testMatrixConnectorDefaultWinsOverApplicationDefault() {
     IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(matrixService.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
+    Mockito.when(matrixService.resolveVersionWithSource("snowflake"))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -129,7 +129,7 @@ public class IngestionCliVersionResolutionHelperTest {
   @Test
   public void testMatrixCohortWinsOverConnectorDefault() {
     IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(matrixService.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
+    Mockito.when(matrixService.resolveVersionWithSource("snowflake"))
         .thenReturn(
             Optional.of(
                 new IngestionCliVersionMatrixService.MatrixResolution(
@@ -270,28 +270,65 @@ public class IngestionCliVersionResolutionHelperTest {
             ingestionConfiguration(true), systemSource));
   }
 
-  @Test
-  public void testIngestionSourceCohortIsStampedAsACohort() {
-    IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(
-            matrixService.resolveVersionWithSource(
-                "snowflake", "urn:li:dataHubIngestionSource:recipe-a"))
-        .thenReturn(
-            Optional.of(
-                new IngestionCliVersionMatrixService.MatrixResolution(
-                    "1.7.0.5",
-                    IngestionCliVersionMatrixService.MatrixSourceLevel.INGESTION_SOURCE)));
+  private static final String SOURCE_URN = "urn:li:dataHubIngestionSource:recipe-a";
 
+  private static IngestionCliVersionMatrixService matrixServiceWithOverride(String version) {
+    IngestionCliVersionMatrixService svc = matrixServiceWithCohort("1.8.0");
+    Mockito.when(svc.resolveIndividualOverride(SOURCE_URN)).thenReturn(Optional.of(version));
+    return svc;
+  }
+
+  @Test
+  public void testIndividualOverrideBeatsCohortAndIsStampedAsSuch() {
     IngestionCliVersionResolutionHelper.Result result =
         IngestionCliVersionResolutionHelper.resolve(
-            null,
+            null, "snowflake", SOURCE_URN, matrixServiceWithOverride("1.7.0.5"), DEFAULT_CLI, true);
+
+    assertEquals(result.getVersion(), "1.7.0.5");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.MATRIX_INDIVIDUAL_OVERRIDE);
+  }
+
+  @Test
+  public void testSourceVersionBeatsIndividualOverrideWhileHonored() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "0.13.5",
             "snowflake",
-            "urn:li:dataHubIngestionSource:recipe-a",
-            matrixService,
+            SOURCE_URN,
+            matrixServiceWithOverride("1.7.0.5"),
             DEFAULT_CLI,
             true);
 
+    assertEquals(result.getVersion(), "0.13.5");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.SOURCE_CONFIG_OVERRIDE);
+  }
+
+  @Test
+  public void testIndividualOverrideBeatsBundledWhenSourceVersionsAreIgnored() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "bundled",
+            "snowflake",
+            SOURCE_URN,
+            matrixServiceWithOverride("1.7.0.5"),
+            DEFAULT_CLI,
+            false);
+
     assertEquals(result.getVersion(), "1.7.0.5");
-    assertEquals(result.getStamp().getSource(), CliVersionSource.MATRIX_COHORT);
+    assertEquals(result.getStamp().getSource(), CliVersionSource.MATRIX_INDIVIDUAL_OVERRIDE);
+    assertEquals(result.getStamp().getIgnoredSourceVersion(), "bundled");
+  }
+
+  @Test
+  public void testBundledBeatsCohortWhenNoIndividualOverride() {
+    IngestionCliVersionMatrixService matrixService = matrixServiceWithCohort("1.8.0");
+    Mockito.when(matrixService.resolveIndividualOverride(SOURCE_URN)).thenReturn(Optional.empty());
+
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "bundled", "snowflake", SOURCE_URN, matrixService, DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), "bundled");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.SOURCE_CONFIG_OVERRIDE);
   }
 }

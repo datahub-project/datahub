@@ -23,10 +23,10 @@ import javax.annotation.Nullable;
  * <ol>
  *   <li>Connector-specific version stored in DataHubIngestionSourceConfig (per-source override) —
  *       handled by callers, not this service.
- *   <li>The first cohort under {@code matrix[serverVersion][connectorType].cohorts} that lists this
- *       deployment's id and the run's ingestion source in {@code ingestionSources}.
+ *   <li>An individual override for this deployment and the run's ingestion source ({@link
+ *       #resolveIndividualOverride}). Callers decide where it sits relative to step 1.
  *   <li>The first cohort under {@code matrix[serverVersion][connectorType].cohorts} whose {@code
- *       deployments} list contains this deployment's id and that has no {@code ingestionSources}.
+ *       deployments} list contains this deployment's id.
  *   <li>{@code matrix[serverVersion][connectorType]._default}.
  *   <li>{@link Optional#empty()} — callers fall back to {@code defaultCliVersion} from
  *       application.yaml.
@@ -63,6 +63,23 @@ public class IngestionCliVersionMatrixService {
   }
 
   /**
+   * The version pinned for the run's ingestion source on this deployment in the matrix's {@value
+   * IngestionCliVersionMatrixParser#INDIVIDUAL_OVERRIDES_FIELD} section. Independent of the server
+   * version and the connector. Empty when there is none, when the deployment id is unset, or when
+   * {@code ingestionSourceUrn} is {@code null} or not an ingestion source URN.
+   */
+  public Optional<String> resolveIndividualOverride(@Nullable String ingestionSourceUrn) {
+    if (deploymentId == null || deploymentId.isEmpty()) {
+      return Optional.empty();
+    }
+    final String urn = IngestionCliVersionMatrixParser.toIngestionSourceUrn(ingestionSourceUrn);
+    if (urn == null) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(source.getMatrix().getIndividualOverride(deploymentId, urn));
+  }
+
+  /**
    * Returns the CLI version to use for the given connector type, consulting the underlying matrix
    * source. Returns {@link Optional#empty()} when:
    *
@@ -91,19 +108,6 @@ public class IngestionCliVersionMatrixService {
    * resulting execution request (for post-hoc forensics).
    */
   public Optional<MatrixResolution> resolveVersionWithSource(String connectorType) {
-    return resolveVersionWithSource(connectorType, null);
-  }
-
-  /**
-   * Same as {@link #resolveVersionWithSource(String)}, for a run of a specific ingestion source.
-   * Cohorts narrowed to ingestion sources apply only when {@code ingestionSourceUrn} is one of them
-   * (on a listed deployment), and are checked before the deployment-wide cohorts.
-   *
-   * @param ingestionSourceUrn the source's URN or id, or {@code null} when the run has no source
-   *     (test connection)
-   */
-  public Optional<MatrixResolution> resolveVersionWithSource(
-      String connectorType, @Nullable String ingestionSourceUrn) {
     IngestionCliVersionMatrix matrix = source.getMatrix();
     ServerEntry serverEntry = matrix.getEntriesForServer(serverVersion);
     if (serverEntry == null) {
@@ -119,21 +123,8 @@ public class IngestionCliVersionMatrixService {
     // which is the intended "fall through to _default" behavior for deployments that haven't
     // wired the env var.
     if (deploymentId != null && !deploymentId.isEmpty()) {
-      // A cohort narrowed to this run's ingestion source beats a deployment-wide one, wherever it
-      // sits in the array: it is the more specific instruction.
-      final String ingestionSourceId = Cohort.toIngestionSourceId(ingestionSourceUrn);
-      if (ingestionSourceId != null) {
-        for (Cohort cohort : connectorEntry.getCohorts()) {
-          if (cohort.isIngestionSourceScoped()
-              && cohort.getDeployments().contains(deploymentId)
-              && cohort.getIngestionSourceIds().contains(ingestionSourceId)) {
-            return Optional.of(
-                new MatrixResolution(cohort.getVersion(), MatrixSourceLevel.INGESTION_SOURCE));
-          }
-        }
-      }
       for (Cohort cohort : connectorEntry.getCohorts()) {
-        if (!cohort.isIngestionSourceScoped() && cohort.getDeployments().contains(deploymentId)) {
+        if (cohort.getDeployments().contains(deploymentId)) {
           return Optional.of(new MatrixResolution(cohort.getVersion(), MatrixSourceLevel.COHORT));
         }
       }
@@ -148,8 +139,6 @@ public class IngestionCliVersionMatrixService {
 
   /** Which level of the matrix produced a resolution. */
   public enum MatrixSourceLevel {
-    /** Matched a cohort narrowed to the run's ingestion source on this deployment. */
-    INGESTION_SOURCE,
     /** Matched a cohort whose deployments list contained this deployment's id. */
     COHORT,
     /** Fell through to the connector's _default. */

@@ -148,7 +148,9 @@ function TestConnectionButton({
         const recipeJson = getRecipeJson(recipe);
         if (recipeJson) {
             setHasEmittedAnalytics(false);
-            createTestConnectionRequest({ variables: { input: { recipe: recipeJson, version } } })
+            createTestConnectionRequest({
+                variables: { input: { recipe: recipeJson, version, ingestionSourceUrn: selectedSource?.urn } },
+            })
                 .then((res) =>
                     getIngestionExecutionRequest({
                         variables: { urn: res.data?.createTestConnectionRequest as string },
