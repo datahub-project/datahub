@@ -7,6 +7,7 @@ from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
     EnvConfigMixin,
+    validate_env,
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
@@ -71,6 +72,11 @@ class PlatformDetail(ConfigModel):
             "For other platforms (MSSQL, Postgres, BigQuery, etc.), only dataset names are lowercased, not column names."
         ),
     )
+
+    @field_validator("env", mode="after")
+    @classmethod
+    def env_must_be_one_of(cls, v: Optional[str]) -> Optional[str]:
+        return validate_env(v) if v is not None else None
 
 
 class AirbyteClientConfig(ConfigModel):

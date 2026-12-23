@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 from pydantic import ConfigDict, Field, SecretStr, field_validator
 
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, Filters
-from datahub.configuration.source_common import DatasetSourceConfigMixin
+from datahub.configuration.source_common import DatasetSourceConfigMixin, validate_env
 from datahub.ingestion.source.common.subtypes import (
     DataJobSubTypes,
     DatasetSubTypes,
@@ -104,6 +104,11 @@ class PlatformDetail(ConfigModel):
         "match the platform connector's URNs. Defaults to true for Snowflake, whose "
         "connector lowercases URNs by default, and false otherwise.",
     )
+
+    @field_validator("env", mode="after")
+    @classmethod
+    def env_must_be_one_of(cls, v: Optional[str]) -> Optional[str]:
+        return validate_env(v) if v is not None else None
 
     @property
     def lowercase_urns(self) -> bool:

@@ -186,16 +186,6 @@ class LookerCommonConfig(EnvConfigMixin, PlatformInstanceConfigMixin):
         "ingests that project and are only referenced in lineage.",
     )
 
-    @field_validator("project_to_platform_instance", mode="after")
-    @classmethod
-    def project_env_must_be_one_of(
-        cls, v: Dict[str, PlatformDetail]
-    ) -> Dict[str, PlatformDetail]:
-        for detail in v.values():
-            if "env" in detail.model_fields_set:
-                detail.env = EnvConfigMixin.env_must_be_one_of(detail.env)
-        return v
-
     def view_platform_detail(self, project_name: str) -> PlatformDetail:
         # PlatformDetail.env defaults to PROD, so only fields set explicitly on
         # the entry override the recipe's own platform_instance and env.

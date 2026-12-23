@@ -9,7 +9,10 @@ from datahub.configuration.source_common import (
     is_env_name,
     validate_env,
 )
+from datahub.ingestion.source.airbyte.config import PlatformDetail as AirbyteDetail
 from datahub.ingestion.source.dlt.config import DestinationPlatformConfig
+from datahub.ingestion.source.fivetran.config import PlatformDetail as FivetranDetail
+from datahub.ingestion.source.hightouch.config import PlatformDetail as HightouchDetail
 from datahub.ingestion.source.kinesis.kinesis_config import DestinationPlatformDetail
 from datahub.ingestion.source.odcs.odcs_config import ServerMapping
 from datahub.ingestion.source.sap_datasphere.config import ConnectionPlatformConfig
@@ -19,7 +22,10 @@ from datahub.ingestion.source.unity.config import FederationConnectionDetail
 ENV_SITES: Dict[str, Callable[[str], BaseModel]] = {
     "EnvConfigMixin": lambda env: EnvConfigMixin(env=env),
     "PlatformDetail": lambda env: PlatformDetail(env=env),
+    "airbyte": lambda env: AirbyteDetail(env=env),
     "dlt": lambda env: DestinationPlatformConfig(env=env),
+    "fivetran": lambda env: FivetranDetail(env=env),
+    "hightouch": lambda env: HightouchDetail(env=env),
     "kinesis": lambda env: DestinationPlatformDetail(env=env),
     "odcs": lambda env: ServerMapping(server="s", env=env),
     "sap_datasphere": lambda env: ConnectionPlatformConfig(platform="p", env=env),
