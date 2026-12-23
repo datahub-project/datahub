@@ -54,10 +54,15 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRefKind,
     ExperimentMetadata,
     ExperimentRunMetadata,
+    HeldTaskRun,
     ModelUsageTracker,
+    PipelineTaskArtifacts,
+    RefRole,
     RunTimestamps,
+    TaskRunRef,
     YieldCommonAspectsProtocol,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
@@ -75,8 +80,10 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
+    artifact_uri,
     call_vertex,
     filter_by_update_time,
+    gen_edge_aspects,
     gen_resource_subfolder_container,
     get_actor_from_labels,
     log_checkpoint_time,
@@ -87,14 +94,11 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     ContainerClass,
-    DataProcessInstanceInputClass,
-    DataProcessInstanceOutputClass,
     DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     DataProcessInstanceRunEventClass,
     DataProcessInstanceRunResultClass,
     DataProcessRunStatusClass,
-    EdgeClass,
     MLHyperParamClass,
     MLMetricClass,
     MLTrainingRunPropertiesClass,
@@ -671,22 +675,27 @@ class VertexAIExperimentExtractor:
 
         return properties
 
-    def _extract_edges_from_artifacts(
-        self, artifacts: List[Artifact], execution_urn: str, is_input: bool
-    ) -> List[EdgeClass]:
-        """Extract dataset and model URNs from artifacts and convert to edges."""
-        edges: List[EdgeClass] = []
-        for artifact in artifacts:
-            for ds_urn in self.uri_parser.dataset_urns_from_artifact_uri(artifact.uri):
-                edges.append(EdgeClass(destinationUrn=ds_urn))
-
-            model_urn = self.uri_parser.model_urn_from_artifact_uri(artifact.uri)
-            if model_urn:
-                edges.append(EdgeClass(destinationUrn=model_urn))
-                if is_input:
-                    self.model_usage_tracker.track_model_usage(model_urn, execution_urn)
-
-        return edges
+    def _collect_execution_links(
+        self, artifacts: _ExecutionArtifacts
+    ) -> PipelineTaskArtifacts:
+        """The dataset URNs of an execution's artifacts, and the models and Vertex AI
+        datasets they name, which the join resolves to what this ingestion wrote."""
+        links = PipelineTaskArtifacts()
+        for role, entries, urns in (
+            (RefRole.INPUT, artifacts.inputs, links.input_dataset_urns),
+            (RefRole.OUTPUT, artifacts.outputs, links.output_dataset_urns),
+        ):
+            for artifact in entries:
+                uri = artifact_uri(artifact)
+                if not uri:
+                    continue
+                urns.extend(self.uri_parser.dataset_urns_from_artifact_uri(uri))
+                ref = self.uri_parser.parse_artifact_ref(uri)
+                if ref.kind in (ArtifactRefKind.MODEL, ArtifactRefKind.VERTEX_DATASET):
+                    links.refs.append(
+                        TaskRunRef(ref=ref, role=role, typed_model_output=False)
+                    )
+        return links
 
     def _gen_run_execution(
         self, execution: MetadataExecution, run: ExperimentRun, exp: Experiment
@@ -714,26 +723,20 @@ class VertexAIExperimentExtractor:
         if read_artifacts.keep_previous:
             return
         artifacts = read_artifacts.value or _ExecutionArtifacts(inputs=[], outputs=[])
+        links = self._collect_execution_links(artifacts)
 
-        input_edges = self._extract_edges_from_artifacts(
-            artifacts.inputs, execution_urn, is_input=True
-        )
-        output_edges = self._extract_edges_from_artifacts(
-            artifacts.outputs, execution_urn, is_input=False
-        )
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=execution_urn,
-            aspect=DataProcessInstancePropertiesClass(
-                name=execution.name,
-                created=AuditStampClass(
-                    time=datetime_to_ts_millis(create_time) if create_time else 0,
-                    actor=get_actor_from_labels(getattr(execution, "labels", None))
-                    or builder.UNKNOWN_USER,
-                ),
-                externalUrl=self.url_builder.make_artifact_url(experiment=exp, run=run),
-                customProperties=self._make_custom_properties_for_execution(artifacts),
+        properties = DataProcessInstancePropertiesClass(
+            name=execution.name,
+            created=AuditStampClass(
+                time=datetime_to_ts_millis(create_time) if create_time else 0,
+                actor=get_actor_from_labels(getattr(execution, "labels", None))
+                or builder.UNKNOWN_USER,
             ),
+            externalUrl=self.url_builder.make_artifact_url(experiment=exp, run=run),
+            customProperties=self._make_custom_properties_for_execution(artifacts),
+        )
+        yield MetadataChangeProposalWrapper(
+            entityUrn=execution_urn, aspect=properties
         ).as_workunit()
 
         yield from self._yield_common_aspects(
@@ -758,31 +761,64 @@ class VertexAIExperimentExtractor:
                 ),
             ).as_workunit()
 
+        experiment_run_urn = self.urn_builder.make_experiment_run_urn(exp, run)
         yield MetadataChangeProposalWrapper(
             entityUrn=execution_urn,
             aspect=DataProcessInstanceRelationshipsClass(
-                upstreamInstances=[self.urn_builder.make_experiment_run_urn(exp, run)],
-                parentInstance=self.urn_builder.make_experiment_run_urn(exp, run),
+                upstreamInstances=[experiment_run_urn],
+                parentInstance=experiment_run_urn,
             ),
         ).as_workunit()
 
-        if input_edges:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=execution_urn,
-                aspect=DataProcessInstanceInputClass(
-                    inputs=[],
-                    inputEdges=input_edges,
-                ),
-            ).as_workunit()
+        if links.refs:
+            self._hold_execution(
+                execution,
+                execution_urn,
+                experiment_run_urn,
+                datetime_to_ts_millis(create_time) if create_time else None,
+                links,
+                properties,
+            )
+            return
 
-        if output_edges:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=execution_urn,
-                aspect=DataProcessInstanceOutputClass(
-                    outputs=[],
-                    outputEdges=output_edges,
-                ),
-            ).as_workunit()
+        # A lost read keeps the stored edges.
+        if read_artifacts.value is None:
+            return
+        # Written even when empty, so a stored edge the artifacts no longer name goes.
+        yield from gen_edge_aspects(
+            execution_urn,
+            set(links.input_dataset_urns),
+            set(links.output_dataset_urns),
+            write_empty=True,
+        )
+
+    def _hold_execution(
+        self,
+        execution: MetadataExecution,
+        execution_urn: str,
+        experiment_run_urn: str,
+        start_millis: Optional[int],
+        links: PipelineTaskArtifacts,
+        properties: DataProcessInstancePropertiesClass,
+    ) -> None:
+        """Its edges name model versions or Vertex AI datasets, so the join writes them
+        once the model step has written those."""
+        tracker = self.model_usage_tracker
+        tracker.scope.held.put_properties(execution_urn, properties)
+        is_new = tracker.hold(
+            HeldTaskRun(
+                run_urn=execution_urn,
+                pipeline_run_urn=experiment_run_urn,
+                start_millis=start_millis,
+                end_millis=None,
+                input_dataset_urns=tuple(links.input_dataset_urns),
+                output_dataset_urns=tuple(links.output_dataset_urns),
+                refs=tuple(links.refs),
+                execution=True,
+            ),
+            execution.resource_name,
+        )
+        self.report.report_model_links_task_run_held(is_new, tracker.scope.held.count)
 
     def _read_run(
         self, experiment: Experiment, run: ExperimentRun

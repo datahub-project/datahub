@@ -43,6 +43,9 @@ class ServiceFeature(Enum):
     SEMANTIC_MODEL_ENTITIES = "semantic_model_entities"
     # Server's entity registry has the assertionNote aspect; older servers reject it.
     ASSERTION_NOTE_ASPECT = "assertion_note_aspect"
+    # Server version ships dataset aliases and their backfill; whether the backfill
+    # finished is not checked.
+    DATASET_ALIASES = "dataset_aliases"
     # Add more features as needed
 
 
@@ -58,6 +61,11 @@ _REQUIRED_VERSION_SEMANTIC_MODEL_ENTITIES = {
 _REQUIRED_VERSION_ASSERTION_NOTE_ASPECT = {
     "cloud": (1, 0, 0, 0),
     "core": (1, 7, 0, 1),
+}
+
+_REQUIRED_VERSION_DATASET_ALIASES = {
+    "cloud": (2, 2, 0, 0),
+    "core": (1, 8, 0, 0),
 }
 
 
@@ -316,6 +324,7 @@ class RestServiceConfig:
             ServiceFeature.API_TRACING: _REQUIRED_VERSION_OPENAPI_TRACING,
             ServiceFeature.SEMANTIC_MODEL_ENTITIES: _REQUIRED_VERSION_SEMANTIC_MODEL_ENTITIES,
             ServiceFeature.ASSERTION_NOTE_ASPECT: _REQUIRED_VERSION_ASSERTION_NOTE_ASPECT,
+            ServiceFeature.DATASET_ALIASES: _REQUIRED_VERSION_DATASET_ALIASES,
             # Additional features can be defined here
         }
 
