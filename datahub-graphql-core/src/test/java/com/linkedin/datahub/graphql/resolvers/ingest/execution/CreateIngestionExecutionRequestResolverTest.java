@@ -24,6 +24,7 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
 import com.linkedin.metadata.config.IngestionConfiguration;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrix;
+import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixParser;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixSource;
 import com.linkedin.metadata.ingestion.NoOpIngestionCliVersionMatrixSource;
@@ -51,6 +52,35 @@ public class CreateIngestionExecutionRequestResolverTest {
   private static IngestionCliVersionMatrixService disabledMatrixService() {
     return new IngestionCliVersionMatrixService(
         new NoOpIngestionCliVersionMatrixSource(), null, null);
+  }
+
+  /**
+   * A loaded matrix that pins {@code urn} on deployment {@code deployment-a} to {@code version} in
+   * its {@code individual-overrides} section, for a GMS running as that deployment.
+   */
+  static IngestionCliVersionMatrixService matrixServiceWithIndividualOverride(
+      String urn, String version) throws Exception {
+    IngestionCliVersionMatrix matrix =
+        IngestionCliVersionMatrixParser.parseMatrix(
+            new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(
+                    String.format(
+                        "{\"individual-overrides\":{\"deployment-a\":{\"%s\":\"%s\"}}}",
+                        urn, version)));
+    return new IngestionCliVersionMatrixService(
+        new IngestionCliVersionMatrixSource() {
+          @Override
+          public IngestionCliVersionMatrix getMatrix() {
+            return matrix;
+          }
+
+          @Override
+          public long getLastFetchedAtMillis() {
+            return 1L;
+          }
+        },
+        null,
+        "deployment-a");
   }
 
   /**
@@ -369,6 +399,26 @@ public class CreateIngestionExecutionRequestResolverTest {
             loadedEmptyMatrixService());
     assertEquals(execInput.getArgs().get("version"), DEFAULT_CLI_VERSION);
     assertEquals(execInput.getCliVersionAudit().getIgnoredSourceVersion(), "0.10.5");
+  }
+
+  @Test
+  public void testIndividualOverrideForTheSourceReachesTheExecutionRequest() throws Exception {
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
+
+    DataHubIngestionSourceInfo unpinned = buildSourceInfoWithVersion("unused");
+    unpinned.getConfig().removeVersion();
+
+    ExecutionRequestInput execInput =
+        executeAndCaptureInput(
+            unpinned,
+            ingestionConfiguration,
+            matrixServiceWithIndividualOverride(TEST_INGESTION_SOURCE_URN.toString(), "1.7.0.5"));
+
+    assertEquals(execInput.getArgs().get("version"), "1.7.0.5");
+    assertEquals(
+        execInput.getCliVersionAudit().getSource(),
+        com.linkedin.execution.CliVersionSource.MATRIX_INDIVIDUAL_OVERRIDE);
   }
 
   @Test

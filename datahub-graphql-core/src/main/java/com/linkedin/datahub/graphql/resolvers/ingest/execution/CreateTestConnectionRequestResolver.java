@@ -121,6 +121,7 @@ public class CreateTestConnectionRequestResolver implements DataFetcher<Completa
                 IngestionCliVersionResolutionHelper.resolve(
                     input.getVersion(),
                     connectorType,
+                    input.getIngestionSourceUrn(),
                     _versionMatrixService,
                     _ingestionConfiguration.getDefaultCliVersion(),
                     IngestionCliVersionResolutionHelper.honorsSourceVersion(

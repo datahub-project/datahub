@@ -18,25 +18,30 @@ namespace com.linkedin.execution
  *
  * The resolution chain is, in priority order:
  *   1. Per-source `config.version` explicit override (SOURCE_CONFIG_OVERRIDE). Skipped when
- *      `ingestion.cliVersionMatrix.ignoreSourceVersion` is on, except for `bundled`, system
- *      sources, and while no matrix has loaded; a skipped version is kept in ignoredSourceVersion.
- *   2. Cohort whose `deployments` list contains this deployment's id (MATRIX_COHORT)
- *   3. Connector's `_default` from the matrix (MATRIX_CONNECTOR_DEFAULT)
- *   4. `defaultCliVersion` from application.yaml (APPLICATION_DEFAULT)
+ *      `ingestion.cliVersionMatrix.ignoreSourceVersion` is on, except for system sources and while
+ *      no matrix has loaded; a skipped version is kept in ignoredSourceVersion.
+ *   2. Individual override for this deployment and ingestion source in the matrix's
+ *      `individual-overrides` section (MATRIX_INDIVIDUAL_OVERRIDE)
+ *   3. `bundled` on the source when step 1 was skipped (SOURCE_CONFIG_OVERRIDE)
+ *   4. Cohort whose `deployments` list contains this deployment's id (MATRIX_COHORT)
+ *   5. Connector's `_default` from the matrix (MATRIX_CONNECTOR_DEFAULT)
+ *   6. `defaultCliVersion` from application.yaml (APPLICATION_DEFAULT)
  */
 record CliVersionAudit {
   /**
    * Which level of the resolution priority hit.
    */
   source: enum CliVersionSource {
-    /** Step 1 — explicit cli_version on the ingestion source's recipe config. */
+    /** Steps 1 and 3 — the version set on the ingestion source. */
     SOURCE_CONFIG_OVERRIDE
-    /** Step 2 — matched a cohort whose deployments list contains this deployment's id. */
+    /** Step 4 — matched a cohort whose deployments list contains this deployment's id. */
     MATRIX_COHORT
-    /** Step 3 — fell through to the connector's _default in the matrix. */
+    /** Step 5 — fell through to the connector's _default in the matrix. */
     MATRIX_CONNECTOR_DEFAULT
-    /** Step 4 — fell through to defaultCliVersion from application.yaml. */
+    /** Step 6 — fell through to defaultCliVersion from application.yaml. */
     APPLICATION_DEFAULT
+    /** Step 2 — the matrix pins this ingestion source on this deployment to a version. */
+    MATRIX_INDIVIDUAL_OVERRIDE
   }
 
   /**

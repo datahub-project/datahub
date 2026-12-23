@@ -30,14 +30,21 @@ import javax.annotation.Nullable;
  * <p>Resolution priority (top wins):
  *
  * <ol>
- *   <li>Source-config explicit override on {@code DataHubIngestionSourceConfig.version}, unless the
- *       caller passes {@code honorSourceVersion = false} (see {@link #honorsSourceVersion}). Even
- *       then, {@link #BUNDLED_VERSION} is kept, and so is any version while no matrix has loaded.
+ *   <li>Source-config explicit override on {@code DataHubIngestionSourceConfig.version}
+ *       (SOURCE_CONFIG_OVERRIDE), unless the caller passes {@code honorSourceVersion = false} (see
+ *       {@link #honorsSourceVersion}). Any version is still kept while no matrix has loaded.
+ *   <li>Individual override for this deployment and ingestion source in the matrix
+ *       (MATRIX_INDIVIDUAL_OVERRIDE)
+ *   <li>{@link #BUNDLED_VERSION} on the source, when step 1 was skipped (SOURCE_CONFIG_OVERRIDE)
  *   <li>Matrix cohort match — first cohort whose {@code deployments} list contains this
- *       deployment's id
+ *       deployment's id (MATRIX_COHORT)
  *   <li>Matrix connector default — the connector's {@code _default} entry
- *   <li>Application default — {@code defaultCliVersion} from application.yaml
+ *       (MATRIX_CONNECTOR_DEFAULT)
+ *   <li>Application default — {@code defaultCliVersion} from application.yaml (APPLICATION_DEFAULT)
  * </ol>
+ *
+ * <p>So with source versions honored a version set on the source beats an individual override, and
+ * with them ignored the individual override comes first.
  */
 public final class IngestionCliVersionResolutionHelper {
 
@@ -83,7 +90,8 @@ public final class IngestionCliVersionResolutionHelper {
    * <p>Two cases still keep the explicit version when {@code honorSourceVersion} is false:
    *
    * <ul>
-   *   <li>It is {@link #BUNDLED_VERSION}, a choice of runtime rather than a version pin.
+   *   <li>It is {@link #BUNDLED_VERSION}, a choice of runtime rather than a version pin. Only an
+   *       individual override beats it.
    *   <li>No matrix has loaded yet (none configured, or the first read has not succeeded). Without
    *       a matrix every pinned source would fall through to {@code defaultCliVersion}.
    * </ul>
@@ -91,6 +99,24 @@ public final class IngestionCliVersionResolutionHelper {
   public static Result resolve(
       @Nullable String explicitVersion,
       @Nullable String connectorType,
+      @Nonnull IngestionCliVersionMatrixService matrixService,
+      @Nullable String defaultCliVersion,
+      boolean honorSourceVersion) {
+    return resolve(
+        explicitVersion, connectorType, null, matrixService, defaultCliVersion, honorSourceVersion);
+  }
+
+  /**
+   * Same as {@link #resolve(String, String, IngestionCliVersionMatrixService, String, boolean)},
+   * for a run of a specific ingestion source, so an individual override for it can apply.
+   *
+   * @param ingestionSourceUrn the source's URN, or {@code null} when the run has no source (test
+   *     connection)
+   */
+  public static Result resolve(
+      @Nullable String explicitVersion,
+      @Nullable String connectorType,
+      @Nullable String ingestionSourceUrn,
       @Nonnull IngestionCliVersionMatrixService matrixService,
       @Nullable String defaultCliVersion,
       boolean honorSourceVersion) {
@@ -110,16 +136,29 @@ public final class IngestionCliVersionResolutionHelper {
             ? explicitVersion.trim()
             : null;
 
-    final boolean honorExplicit =
-        honorSourceVersion
-            || BUNDLED_VERSION.equals(normalizedExplicit)
-            || !matrixService.hasLoadedMatrix();
+    final boolean honorExplicit = honorSourceVersion || !matrixService.hasLoadedMatrix();
     if (normalizedExplicit != null && honorExplicit) {
       return new Result(
           normalizedExplicit,
           stampWithSource(CliVersionSource.SOURCE_CONFIG_OVERRIDE, serverVersion, null));
     }
-    final String ignoredSourceVersion = honorExplicit ? null : normalizedExplicit;
+
+    final Optional<String> individualOverride =
+        matrixService.resolveIndividualOverride(ingestionSourceUrn);
+    if (individualOverride.isPresent()) {
+      return new Result(
+          individualOverride.get(),
+          stampWithSource(
+              CliVersionSource.MATRIX_INDIVIDUAL_OVERRIDE, serverVersion, normalizedExplicit),
+          normalizedExplicit);
+    }
+
+    if (BUNDLED_VERSION.equals(normalizedExplicit)) {
+      return new Result(
+          normalizedExplicit,
+          stampWithSource(CliVersionSource.SOURCE_CONFIG_OVERRIDE, serverVersion, null));
+    }
+    final String ignoredSourceVersion = normalizedExplicit;
 
     if (connectorType != null && !connectorType.isEmpty()) {
       Optional<IngestionCliVersionMatrixService.MatrixResolution> matrixResult =

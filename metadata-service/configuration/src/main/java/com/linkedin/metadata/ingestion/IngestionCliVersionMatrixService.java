@@ -1,6 +1,7 @@
 package com.linkedin.metadata.ingestion;
 
 import java.util.Optional;
+import javax.annotation.Nullable;
 
 /**
  * Resolves a CLI version for a given connector type, walking an {@link IngestionCliVersionMatrix}
@@ -22,6 +23,8 @@ import java.util.Optional;
  * <ol>
  *   <li>Connector-specific version stored in DataHubIngestionSourceConfig (per-source override) —
  *       handled by callers, not this service.
+ *   <li>An individual override for this deployment and the run's ingestion source ({@link
+ *       #resolveIndividualOverride}). Callers decide where it sits relative to step 1.
  *   <li>The first cohort under {@code matrix[serverVersion][connectorType].cohorts} whose {@code
  *       deployments} list contains this deployment's id.
  *   <li>{@code matrix[serverVersion][connectorType]._default}.
@@ -57,6 +60,23 @@ public class IngestionCliVersionMatrixService {
   /** Server version key this resolver matches against. */
   public String getServerVersion() {
     return serverVersion;
+  }
+
+  /**
+   * The version pinned for the run's ingestion source on this deployment in the matrix's {@value
+   * IngestionCliVersionMatrixParser#INDIVIDUAL_OVERRIDES_FIELD} section. Independent of the server
+   * version and the connector. Empty when there is none, when the deployment id is unset, or when
+   * {@code ingestionSourceUrn} is {@code null} or not an ingestion source URN.
+   */
+  public Optional<String> resolveIndividualOverride(@Nullable String ingestionSourceUrn) {
+    if (deploymentId == null || deploymentId.isEmpty()) {
+      return Optional.empty();
+    }
+    final String urn = IngestionCliVersionMatrixParser.toIngestionSourceUrn(ingestionSourceUrn);
+    if (urn == null) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(source.getMatrix().getIndividualOverride(deploymentId, urn));
   }
 
   /**

@@ -3,6 +3,7 @@ package com.datahub.metadata.ingestion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.*;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.UrnArray;
@@ -20,6 +21,7 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
 import com.linkedin.metadata.config.IngestionConfiguration;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrix;
+import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixParser;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixSource;
 import com.linkedin.metadata.query.ListResult;
@@ -379,5 +381,61 @@ public class IngestionSchedulerTest {
             ExecutionRequestInput.class);
     assertEquals(input.getArgs().get("version"), "default");
     assertEquals(input.getCliVersionAudit().getIgnoredSourceVersion(), "0.10.5");
+  }
+
+  @Test
+  public void testScheduledRunUsesTheIndividualOverrideForItsSource() throws Exception {
+    final Urn urn = Urn.createFromString("urn:li:dataHubIngestionSource:pinned");
+    final DataHubIngestionSourceInfo info = new DataHubIngestionSourceInfo();
+    info.setType("mysql");
+    info.setName("Overridden source");
+    info.setConfig(
+        new DataHubIngestionSourceConfig()
+            .setRecipe("{\"source\":{\"type\":\"mysql\",\"config\":{}}}"));
+
+    final IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion("default");
+    final IngestionCliVersionMatrix matrix =
+        IngestionCliVersionMatrixParser.parseMatrix(
+            new ObjectMapper()
+                .readTree(
+                    "{\"individual-overrides\":{\"deployment-a\":{\"" + urn + "\":\"1.7.0.5\"}}}"));
+    final IngestionCliVersionMatrixService matrixService =
+        new IngestionCliVersionMatrixService(
+            new IngestionCliVersionMatrixSource() {
+              @Override
+              public IngestionCliVersionMatrix getMatrix() {
+                return matrix;
+              }
+
+              @Override
+              public long getLastFetchedAtMillis() {
+                return 1L;
+              }
+            },
+            "test",
+            "deployment-a");
+
+    final EntityClient client = Mockito.mock(EntityClient.class);
+    new IngestionScheduler.ExecutionRequestRunnable(
+            Mockito.mock(OperationContext.class),
+            client,
+            ingestionConfiguration,
+            matrixService,
+            urn,
+            info,
+            () -> {},
+            (u, i) -> {})
+        .run();
+
+    final ArgumentCaptor<MetadataChangeProposal> captor =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    Mockito.verify(client).ingestProposal(any(), captor.capture(), Mockito.eq(true));
+    final ExecutionRequestInput input =
+        GenericRecordUtils.deserializeAspect(
+            captor.getValue().getAspect().getValue(),
+            captor.getValue().getAspect().getContentType(),
+            ExecutionRequestInput.class);
+    assertEquals(input.getArgs().get("version"), "1.7.0.5");
   }
 }

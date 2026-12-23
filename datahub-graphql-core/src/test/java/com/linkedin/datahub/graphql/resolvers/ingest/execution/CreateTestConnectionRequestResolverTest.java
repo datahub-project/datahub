@@ -34,9 +34,9 @@ public class CreateTestConnectionRequestResolverTest {
       "{\"source\":{\"config\":{\"account_id\":\"abc123\"}}}";
 
   private static final CreateTestConnectionRequestInput TEST_INPUT_WITH_VERSION =
-      new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, EXPLICIT_VERSION);
+      new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, EXPLICIT_VERSION, null);
   private static final CreateTestConnectionRequestInput TEST_INPUT_NO_VERSION =
-      new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, null);
+      new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, null, null);
 
   /**
    * A matrix service backed by a {@link NoOpIngestionCliVersionMatrixSource} — what production
@@ -102,8 +102,31 @@ public class CreateTestConnectionRequestResolverTest {
     runAndVerifyVersion(
         new CreateTestConnectionRequestResolver(bundledClient, ingestionConfiguration, matrix),
         bundledClient,
-        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, "bundled"),
+        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, "bundled", null),
         "bundled");
+  }
+
+  @Test
+  public void testIndividualOverrideAppliesWhenTestingASavedSource() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
+    String sourceUrn = "urn:li:dataHubIngestionSource:recipe-a";
+    CreateTestConnectionRequestResolver resolver =
+        new CreateTestConnectionRequestResolver(
+            mockClient,
+            ingestionConfiguration,
+            CreateIngestionExecutionRequestResolverTest.matrixServiceWithIndividualOverride(
+                sourceUrn, "1.7.0.5"));
+
+    CreateTestConnectionRequestInput input =
+        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, null, sourceUrn);
+    ExecutionRequestInput captured = runAndCaptureResolution(resolver, mockClient, input);
+
+    assertEquals(captured.getArgs().get("version"), "1.7.0.5");
+    assertEquals(
+        captured.getCliVersionAudit().getSource(),
+        com.linkedin.execution.CliVersionSource.MATRIX_INDIVIDUAL_OVERRIDE);
   }
 
   @Test
@@ -158,7 +181,7 @@ public class CreateTestConnectionRequestResolverTest {
     runAndVerifyVersion(
         resolver,
         mockClient,
-        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, ""),
+        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, "", null),
         DEFAULT_VERSION);
   }
 
@@ -176,7 +199,7 @@ public class CreateTestConnectionRequestResolverTest {
     runAndVerifyVersion(
         resolver,
         mockClient,
-        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, "   "),
+        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, "   ", null),
         DEFAULT_VERSION);
   }
 
@@ -210,7 +233,7 @@ public class CreateTestConnectionRequestResolverTest {
         new CreateTestConnectionRequestResolver(mockClient, ingestionConfiguration, matrix);
 
     CreateTestConnectionRequestInput input =
-        new CreateTestConnectionRequestInput(RECIPE_WITHOUT_TYPE, null);
+        new CreateTestConnectionRequestInput(RECIPE_WITHOUT_TYPE, null, null);
     runAndVerifyVersion(resolver, mockClient, input, DEFAULT_VERSION);
 
     // We never attempt a matrix lookup because we cannot identify the connector type.
