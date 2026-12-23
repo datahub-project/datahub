@@ -74,11 +74,12 @@ function DocumentationDiff({ changeEvent, inheritedPreviousDescription }: Props)
     const prevText = stripCodeFences(getParameter(changeEvent.parameters, PARAM_PREVIOUS_DESCRIPTION));
 
     const op = changeEvent.operation;
-    const isModify = op === ChangeOperationType.Modify && prevText !== '';
-    // Aspects with a required description (e.g. glossary terms) start out with an empty string, so the
-    // backend reports their first real description as a MODIFY.
-    const isAdd = op === ChangeOperationType.Add || (op === ChangeOperationType.Modify && prevText === '');
-    const isRemove = op === ChangeOperationType.Remove;
+    const isModifyOp = op === ChangeOperationType.Modify;
+    // Descriptions are often stored as an empty string instead of being unset (e.g. on glossary terms, where
+    // the field is required), so the backend reports the first description, or clearing one, as a MODIFY.
+    const isAdd = op === ChangeOperationType.Add || (isModifyOp && !prevText && !!newText);
+    const isRemove = op === ChangeOperationType.Remove || (isModifyOp && !!prevText && !newText);
+    const isModify = isModifyOp && !!prevText && !!newText;
 
     // For ADD and REMOVE without a previous value, fall back to old text-based display.
     const hasDiff = isModify || isAdd || isRemove;
