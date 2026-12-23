@@ -1,5 +1,4 @@
 import contextlib
-import json
 import logging
 import pathlib
 from dataclasses import dataclass
@@ -14,10 +13,10 @@ from typing import (
     Tuple,
 )
 
-from requests.models import HTTPError
 from typing_extensions import TypedDict
 
 from datahub.configuration.common import GraphError
+from datahub.configuration.env_vars import LookupVersion
 from datahub.emitter.mce_builder import (
     DEFAULT_ENV,
     make_dataset_urn_with_platform_instance,
@@ -38,6 +37,12 @@ logger = logging.getLogger(__name__)
 
 # A lightweight table schema: column -> type mapping.
 SchemaInfo = Dict[str, str]
+
+
+# Errors a GMS lookup can raise that a resolver records as a failed lookup
+# instead of failing the run.
+# OSError covers timeouts, connection and HTTP errors; ValueError covers JSON errors.
+GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 
 
 @dataclass
@@ -86,7 +91,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         _cache_filename: Optional[pathlib.Path] = None,
         report: Optional[SchemaResolverReport] = None,
         keep_platform_instance_case: bool = False,
+        lookup_version: LookupVersion = "v1",
     ):
+        """Build through `make_schema_resolver`, which decides `lookup_version` for the run."""
         # Also supports platform with an urn prefix.
         self._platform = DataPlatformUrn(platform).platform_name
         self.platform_instance = platform_instance
@@ -113,9 +120,15 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
             shared_connection=self._conn, tablename="original_field_paths"
         )
 
+        self._lookup_version = lookup_version
+
     @property
     def platform(self) -> str:
         return self._platform
+
+    @property
+    def lookup_version(self) -> LookupVersion:
+        return self._lookup_version
 
     def includes_temp_tables(self) -> bool:
         return False
@@ -247,17 +260,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
                         self.add_schema_metadata_from_fetch(fetch_urn, schema_metadata)
 
-                except (
-                    TimeoutError,
-                    ConnectionError,
-                    OSError,
-                    HTTPError,
-                    json.JSONDecodeError,
-                    ValueError,
-                    KeyError,
-                    GraphError,
-                    AssertionError,
-                ) as e:
+                except GMS_LOOKUP_ERRORS as e:
                     logger.warning(
                         f"Batch schema fetch failed ({type(e).__name__}): {e}. "
                         f"Caching {len(urns_to_fetch)} URN(s) as None to avoid repeated lookups.",
