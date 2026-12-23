@@ -10,9 +10,6 @@ record IncidentStatus {
   * The top-level state of the incident, whether it's active or resolved.
   */
   @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    },
     "addToFilters": true,
     "filterNameOverride": "Status"
   }
