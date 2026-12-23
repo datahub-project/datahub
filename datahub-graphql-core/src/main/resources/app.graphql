@@ -293,6 +293,12 @@ type SearchFlagsConfig {
   Default value for skipHighlighting search flag. Currently used in Search Page and Search Bar
   """
   defaultSkipHighlighting: Boolean!
+
+  """
+  Whether Search V3 templates serve searches: the templates switch is on and keyword reads use the
+  V3 index. The View form shows its search template field only when this is true.
+  """
+  searchTemplatesEnabled: Boolean!
 }
 
 """
@@ -827,6 +833,12 @@ type FeatureFlagsConfig {
   If turned on, exposes the versioning feature by allowing users to link entities in the UI.
   """
   entityVersioningEnabled: Boolean!
+
+  """
+  If turned on (with entityVersioningEnabled), exposes version snapshots: create
+  them, resolve an entity at a version and list entities with their latest version.
+  """
+  entitySnapshottingEnabled: Boolean!
 
   """
   If turned on, show the "has siblings" filter in search

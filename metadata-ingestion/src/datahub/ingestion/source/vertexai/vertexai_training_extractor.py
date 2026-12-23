@@ -34,12 +34,12 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     DatasetCustomProperties,
     LineageMetadata,
     MLMetrics,
-    ModelMetadata,
     ModelUsageTracker,
     TrainingJobCustomProperties,
     TrainingJobMetadata,
     TrainingJobURNsAndEdges,
     YieldCommonAspectsProtocol,
+    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_result_type_utils import (
@@ -63,8 +63,8 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     build_listed,
     call_vertex,
     get_actor_from_labels,
+    list_labelled_model_versions,
     list_messages,
-    list_model_versions,
     log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
@@ -123,7 +123,6 @@ class VertexAITrainingExtractor:
         uri_parser: VertexAIURIParser,
         get_project_id_fn: Callable[[], str],
         yield_common_aspects_fn: YieldCommonAspectsProtocol,
-        gen_ml_model_mcps_fn: Callable[[ModelMetadata], Iterable[MetadataWorkUnit]],
         get_job_lineage_from_ml_metadata_fn: Callable[
             [VertexAiResourceNoun], Optional[DetailResult[Optional[LineageMetadata]]]
         ],
@@ -144,7 +143,6 @@ class VertexAITrainingExtractor:
         self.uri_parser = uri_parser
         self._get_project_id = get_project_id_fn
         self._yield_common_aspects = yield_common_aspects_fn
-        self._gen_ml_model_mcps = gen_ml_model_mcps_fn
         self._get_job_lineage_from_ml_metadata = get_job_lineage_from_ml_metadata_fn
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -359,6 +357,7 @@ class VertexAITrainingExtractor:
         )
         if dataset_id:
             self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
+            self.model_usage_tracker.scope.kept_dataset_ids.add(dataset_id)
         self._track_listed_output_model(job, job_config, dataset_id)
 
     def _track_listed_output_model(
@@ -391,6 +390,11 @@ class VertexAITrainingExtractor:
                 model_urn, self.urn_builder.make_dataset_urn(dataset.name)
             )
         self.model_usage_tracker.skip_pending_lineage([model_urn])
+        # Skipped lineage never reaches the model step's keep of linked models.
+        self._carry.keep_urn(model_urn)
+        self._carry.keep_model_group(
+            self.urn_builder.make_ml_model_group_urn_for_id(model_id)
+        )
 
     def _gen_output_model_mcps(
         self, job_meta: TrainingJobMetadata
@@ -685,6 +689,11 @@ class VertexAITrainingExtractor:
 
         if ds:
             dataset_urn = self.urn_builder.make_dataset_urn(ds.name)
+            # A task artifact may name the project by its number, which the model
+            # step learns only when it lists a model.
+            self.model_usage_tracker.learn_project_number(
+                project_number_from_resource_name(ds.resource_name)
+            )
 
             dataset_props = DatasetPropertiesClass(
                 name=ds.display_name,
@@ -706,6 +715,9 @@ class VertexAITrainingExtractor:
                 entityUrn=dataset_urn,
                 aspect=dataset_props,
             ).as_workunit()
+            # Marked once its properties are built, so a task run links only to a
+            # dataset this run writes.
+            self.model_usage_tracker.scope.written_dataset_ids.add(ds.name)
 
             yield from self._yield_common_aspects(
                 entity_urn=dataset_urn,
@@ -716,14 +728,11 @@ class VertexAITrainingExtractor:
     def _search_model_version(
         self, model: Model, model_version_str: str
     ) -> Optional[VersionInfo]:
-        versions = list_model_versions(
-            model,
-            self._caller,
-            kind=DetailCalls.AUTOML_OUTPUT_MODEL,
-        )
-        for version in versions:
-            if version.version_id == model_version_str:
-                return version
+        for listed in list_labelled_model_versions(
+            model, self._caller, kind=DetailCalls.AUTOML_OUTPUT_MODEL
+        ):
+            if listed.version.version_id == model_version_str:
+                return listed.version
         return None
 
     def _is_automl_job(self, job: VertexAiResourceNoun) -> bool:
@@ -741,7 +750,7 @@ class VertexAITrainingExtractor:
             scope = self._get_scope()
             self.report.warning(
                 title="AutoML job config could not be parsed",
-                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them.",
+                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them. The Vertex AI datasets still listed in the job's region are kept for this run.",
                 context=scope_context(replace(scope, item=job.name), e),
                 exc=e,
             )
@@ -750,6 +759,11 @@ class VertexAITrainingExtractor:
                 ErrorKind.ITEM_LASTING,
                 e,
             )
+            # Which dataset the job names is unknown, but it is in the job's region,
+            # so none that the region still lists may be removed as stale.
+            self._ensure_datasets_cached()
+            for dataset_id in self.datasets or {}:
+                self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
             return None
 
     def _look_up_output_model(

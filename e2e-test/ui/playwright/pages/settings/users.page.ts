@@ -11,7 +11,7 @@ export class UsersPage extends BaseSettingsPage {
     super(page, options);
     this.manageContainer = page.getByTestId('manage-users-groups-v2');
     this.inviteUsersButton = page.getByTestId('invite-users-button');
-    this.inviteLinkText = page.getByText(/signup\?invite_token=\w{32}/);
+    this.inviteLinkText = page.getByText(/signup#invite_token=\w{32}/);
   }
 
   async navigate(): Promise<void> {

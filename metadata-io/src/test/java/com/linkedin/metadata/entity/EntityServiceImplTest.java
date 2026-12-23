@@ -118,6 +118,7 @@ import io.opentelemetry.api.trace.Tracer;
 import jakarta.persistence.EntityNotFoundException;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -1977,15 +1978,16 @@ public class EntityServiceImplTest {
 
     // Verify results
     assertNotNull(results);
-    // We should get exactly 2 results - one for each successful batch
-    assertEquals(2, results.size());
+    // One result per batch: processing continues past the failing batch, which is reported as
+    // failed instead of being dropped so callers can tell it from end-of-data
+    assertEquals(3, results.size());
 
-    // We expect to see rowsMigrated = 1 in each successful result
+    assertFalse(results.get(0).failed);
     assertEquals(1, results.get(0).rowsMigrated);
-    assertEquals(1, results.get(1).rowsMigrated);
-
-    // The failing aspect should not generate a result at all, as the implementation
-    // filters out null results (batches that throw exceptions)
+    assertTrue(results.get(1).failed);
+    assertEquals(0, results.get(1).rowsMigrated);
+    assertFalse(results.get(2).failed);
+    assertEquals(1, results.get(2).rowsMigrated);
 
     // Verify total calls to produceMetadataChangeLog (one for each successful aspect)
     verify(mockEventProducer, times(2))
@@ -2197,6 +2199,163 @@ public class EntityServiceImplTest {
     assertNotNull(results);
     assertEquals(1, results.size());
     assertEquals(1, results.get(0).rowsMigrated);
+  }
+
+  @Test
+  public void testRestoreIndicesPopulatesLastCreatedOnWhenTrailingRowSkipped() {
+    AspectDao mockAspectDao = mock(AspectDao.class);
+    PartitionedStream<EbeanAspectV2> mockStream = mock(PartitionedStream.class);
+
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02.500Z"));
+
+    List<EbeanAspectV2> batch = new ArrayList<>();
+    batch.add(
+        new EbeanAspectV2(
+            "urn:li:dataset:(urn:li:dataPlatform:hdfs,test,PROD)",
+            DATASET_KEY_ASPECT_NAME,
+            0L,
+            "{\"platform\":\"urn:li:dataPlatform:hdfs\",\"name\":\"test\",\"origin\":\"PROD\"}",
+            t1,
+            "urn:li:corpuser:tester",
+            null,
+            null));
+    // Trailing row with an entity type absent from the registry, which
+    // EntityUtils.toSystemAspectFromEbeanAspects filters out.
+    batch.add(
+        new EbeanAspectV2(
+            "urn:li:unknownFutureEntity:1",
+            "unknownFutureAspect",
+            0L,
+            "{}",
+            t2,
+            "urn:li:corpuser:tester",
+            null,
+            null));
+
+    when(mockStream.partition(anyInt())).thenReturn(Stream.of(batch.stream()));
+    when(mockAspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                        inv.getArgument(2))
+                    .apply(mockStream));
+
+    EventProducer mockEventProducer = mock(EventProducer.class);
+    when(mockEventProducer.produceMetadataChangeLog(
+            any(OperationContext.class), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    EntityServiceImpl entityServiceSpy =
+        spy(
+            new EntityServiceImpl(
+                mockAspectDao,
+                mockEventProducer,
+                mock(PreProcessHooks.class),
+                testConfig(false, false),
+                metricUtils));
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs()
+            .start(0)
+            .limit(100)
+            .batchSize(50)
+            .batchDelayMs(0L)
+            .orderByCreatedOn(true);
+
+    List<RestoreIndicesResult> results =
+        entityServiceSpy.restoreIndices(opContext, args, message -> {});
+
+    assertEquals(results.size(), 1);
+    RestoreIndicesResult res = results.get(0);
+    assertEquals(res.rowsMigrated, 1);
+    assertEquals(res.ignored, 1);
+    assertEquals(res.lastCreatedOn, t2);
+    assertEquals(res.lastUrn, "urn:li:unknownFutureEntity:1");
+    assertEquals(res.lastAspect, "unknownFutureAspect");
+  }
+
+  private List<RestoreIndicesResult> restoreIndicesFromBatches(
+      RestoreIndicesArgs args, Stream<EbeanAspectV2> batch) {
+    AspectDao mockAspectDao = mock(AspectDao.class);
+    PartitionedStream<EbeanAspectV2> mockStream = mock(PartitionedStream.class);
+    when(mockStream.partition(anyInt())).thenReturn(Stream.of(batch));
+    when(mockAspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                        inv.getArgument(2))
+                    .apply(mockStream));
+
+    EventProducer mockEventProducer = mock(EventProducer.class);
+    when(mockEventProducer.produceMetadataChangeLog(
+            any(OperationContext.class), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    EntityServiceImpl service =
+        new EntityServiceImpl(
+            mockAspectDao,
+            mockEventProducer,
+            mock(PreProcessHooks.class),
+            testConfig(false, false),
+            metricUtils);
+    return service.restoreIndices(opContext, args, message -> {});
+  }
+
+  @Test
+  public void testRestoreIndicesFullySkippedBatchStillAdvancesUrnCursor() {
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02Z"));
+    Stream<EbeanAspectV2> batch =
+        Stream.of(
+            new EbeanAspectV2(
+                "urn:li:unknownFutureEntity:1",
+                "unknownFutureAspect",
+                0L,
+                "{}",
+                t1,
+                "urn:li:corpuser:tester",
+                null,
+                null),
+            new EbeanAspectV2(
+                "urn:li:unknownFutureEntity:2",
+                "unknownFutureAspect",
+                0L,
+                "{}",
+                t2,
+                "urn:li:corpuser:tester",
+                null,
+                null));
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs().limit(100).batchSize(50).batchDelayMs(0L).urnBasedPagination(true);
+
+    List<RestoreIndicesResult> results = restoreIndicesFromBatches(args, batch);
+
+    assertEquals(results.size(), 1);
+    RestoreIndicesResult res = results.get(0);
+    assertFalse(res.failed);
+    assertEquals(res.rowsMigrated, 0);
+    assertEquals(res.ignored, 2, "skipped rows must count as processed so paging continues");
+    assertEquals(res.lastUrn, "urn:li:unknownFutureEntity:2");
+    assertEquals(res.lastAspect, "unknownFutureAspect");
+  }
+
+  @Test
+  public void testRestoreIndicesBatchFailureIsMarkedFailedNotDropped() {
+    Stream<EbeanAspectV2> failingBatch =
+        Stream.generate(
+            () -> {
+              throw new RuntimeException("simulated batch failure");
+            });
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs().limit(100).batchSize(50).batchDelayMs(0L).orderByCreatedOn(true);
+
+    List<RestoreIndicesResult> results = restoreIndicesFromBatches(args, failingBatch);
+
+    assertEquals(results.size(), 1, "a failed batch must stay visible instead of being dropped");
+    assertTrue(results.get(0).failed);
   }
 
   @Test

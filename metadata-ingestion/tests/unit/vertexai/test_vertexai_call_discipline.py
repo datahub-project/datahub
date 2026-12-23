@@ -1547,8 +1547,6 @@ def test_model_update_time_read_from_listed_message(gapic_spy: MagicMock) -> Non
     with (
         patch.object(extractor, "_list_models", return_value=[model]),
         patch.object(extractor, "_versions_to_write", return_value=[]),
-        patch.object(extractor.state_handler, "get_last_update_time", return_value=1),
-        patch.object(extractor.state_handler, "update_resource_timestamp"),
     ):
         groups = [
             wu.metadata.aspect
@@ -1580,8 +1578,11 @@ def test_model_versions_keep_aliases_and_description_from_the_list_reply() -> No
     model.versioning_registry.model_resource_name = model.resource_name
     model.versioning_registry.client.list_model_versions = recorder
 
-    first, version = utils.list_model_versions(
-        model, _caller(CountingLimiter()), kind=KEY.kind
+    first, version = (
+        listed.version
+        for listed in utils.list_labelled_model_versions(
+            model, _caller(CountingLimiter()), kind=KEY.kind
+        )
     )
 
     assert list(first.version_aliases or []) == ["baseline"]
