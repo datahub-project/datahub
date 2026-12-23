@@ -4,7 +4,7 @@ from typing import Iterable
 from datahub.emitter.mce_builder import _set_aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_ownership_helper import (
-    convert_ownership_to_patch,
+    convert_ownership_to_patch_mcp,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
@@ -46,8 +46,12 @@ class AutoIncrementalOwnershipProcessor(
                         yield wu
 
                     if ownership_aspect and ownership_aspect.owners:
-                        yield convert_ownership_to_patch(
-                            urn, ownership_aspect, wu.metadata.systemMetadata
+                        yield wu.as_workunit(
+                            convert_ownership_to_patch_mcp(
+                                urn,
+                                ownership_aspect,
+                                wu.metadata.systemMetadata,
+                            )
                         )
                 else:
                     yield wu
@@ -58,8 +62,12 @@ class AutoIncrementalOwnershipProcessor(
             ):
                 ownership_aspect = wu.metadata.aspect
                 if ownership_aspect.owners:
-                    yield convert_ownership_to_patch(
-                        urn, ownership_aspect, wu.metadata.systemMetadata
+                    yield wu.as_workunit(
+                        convert_ownership_to_patch_mcp(
+                            urn,
+                            ownership_aspect,
+                            wu.metadata.systemMetadata,
+                        )
                     )
             else:
                 yield wu

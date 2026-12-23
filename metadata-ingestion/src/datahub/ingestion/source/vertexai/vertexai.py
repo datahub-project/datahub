@@ -1186,3 +1186,8 @@ class VertexAISource(StatefulIngestionSourceBase):
         if not self._ml_metadata_helper:
             return None
         return self._ml_metadata_helper.get_job_lineage_metadata(job)
+
+    def close(self) -> None:
+        # A run stopped part-way, such as a preview, never reaches the end of its region.
+        self.model_usage_tracker.end_scope()
+        super().close()
