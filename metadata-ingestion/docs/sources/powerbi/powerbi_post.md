@@ -156,6 +156,8 @@ Consider `SALES_REPORT` PowerBI Dataset has a table `SALES_ANALYSIS` which is ba
 
 You can control table lineage ingestion using `extract_lineage` configuration parameter, by default it is set to `true`.
 
+Column-level lineage keeps the warehouse column's original casing. Set `convert_column_urns_to_lowercase: true` when the upstream source was ingested with `convert_column_urns_to_lowercase`, so the upstream `schemaField` path is lowercased and the edge resolves. PowerBI's own fields stay in their original casing.
+
 With `emit_report_dataset_edges: false`, the next ingestion run removes all direct report-to-table edges on non-paginated reports, including edges added manually or by other sources. This option defaults to `true`. Page lineage is unchanged, and paginated reports keep their direct edges because they have no pages.
 
 PowerBI Source extracts the lineage information by parsing PowerBI M-Query expressions and from dataset data returned by the PowerBI API.

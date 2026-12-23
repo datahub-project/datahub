@@ -1,0 +1,641 @@
+{
+ "createTime": "2026-12-01T10:00:00Z",
+ "displayName": "links-pipe",
+ "endTime": "2026-12-01T10:09:00Z",
+ "jobDetail": {
+  "taskDetails": [
+   {
+    "createTime": "2026-12-01T10:00:00Z",
+    "endTime": "2026-12-01T10:09:00Z",
+    "execution": {
+     "state": 3
+    },
+    "parentTaskId": "0",
+    "startTime": "2026-12-01T10:00:00Z",
+    "state": 3,
+    "taskId": "-1000000000000000101",
+    "taskName": "links-pipe-20261201100000"
+   },
+   {
+    "createTime": "2026-12-01T10:00:05Z",
+    "endTime": "2026-12-01T10:01:00Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "data": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Dataset",
+        "uri": "gs://my-bucket/data/train.csv"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:00:05Z",
+    "state": 3,
+    "taskId": "1000000000000000102",
+    "taskName": "preprocess"
+   },
+   {
+    "createTime": "2026-12-01T10:01:05Z",
+    "endTime": "2026-12-01T10:04:00Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "dataset": {
+      "artifacts": [
+       {
+        "schemaTitle": "google.VertexDataset",
+        "uri": "projects/123456789012/locations/us-central1/datasets/5150"
+       }
+      ]
+     },
+     "prepared": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Dataset",
+        "uri": "gs://my-bucket/data/prepared"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:01:05Z",
+    "state": 3,
+    "taskId": "1000000000000000103",
+    "taskName": "train"
+   },
+   {
+    "createTime": "2026-12-01T10:04:05Z",
+    "endTime": "2026-12-01T10:06:00Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "artifacts": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Model",
+        "uri": "gs://my-bucket/model/v2"
+       }
+      ]
+     }
+    },
+    "outputs": {
+     "model": {
+      "artifacts": [
+       {
+        "metadata": {
+         "resourceName": "projects/123456789012/locations/us-central1/models/4242@2"
+        },
+        "schemaTitle": "google.VertexModel",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242@2"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:04:05Z",
+    "state": 3,
+    "taskId": "1000000000000000104",
+    "taskName": "model-upload"
+   },
+   {
+    "createTime": "2026-12-01T10:00:05Z",
+    "endTime": "2026-12-01T10:00:06Z",
+    "execution": {
+     "schemaTitle": "system.ImporterExecution",
+     "state": 3
+    },
+    "outputs": {
+     "artifact": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/models/4242@champion"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:00:05Z",
+    "state": 3,
+    "taskId": "-1000000000000000105",
+    "taskName": "importer"
+   },
+   {
+    "createTime": "2026-12-01T10:06:05Z",
+    "endTime": "2026-12-01T10:08:00Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/models/4242@champion"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:05Z",
+    "state": 3,
+    "taskId": "1000000000000000106",
+    "taskName": "use-model"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/models/4242@champion"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000110",
+    "taskName": "form-1"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242@2"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000111",
+    "taskName": "form-2"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/123456789012/locations/us-central1/models/4242"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000112",
+    "taskName": "form-3"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/my-project/locations/us-central1/models/4242"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000113",
+    "taskName": "form-4"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://console.cloud.google.com/vertex-ai/models/locations/us-central1/models/4242?project=my-project"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000114",
+    "taskName": "form-5"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/models/4242"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000115",
+    "taskName": "form-6"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/models/4242@2"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000116",
+    "taskName": "form-7"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000117",
+    "taskName": "form-8"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242@champion"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000118",
+    "taskName": "form-9"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/my-project/locations/us-central1/models/4242@2"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000119",
+    "taskName": "form-10"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/my-project/locations/us-central1/models/4242@champion"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000120",
+    "taskName": "form-11"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/123456789012/locations/us-central1/models/4242@2"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000121",
+    "taskName": "form-12"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/123456789012/locations/us-central1/models/4242@champion"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000122",
+    "taskName": "form-13"
+   },
+   {
+    "createTime": "2026-12-01T10:06:10Z",
+    "endTime": "2026-12-01T10:08:30Z",
+    "execution": {
+     "state": 3
+    },
+    "inputs": {
+     "model": {
+      "artifacts": [
+       {
+        "schemaTitle": "system.Artifact",
+        "uri": "projects/123456789012/locations/us-central1/models/4242@default"
+       }
+      ]
+     }
+    },
+    "parentTaskId": "-1000000000000000101",
+    "startTime": "2026-12-01T10:06:10Z",
+    "state": 3,
+    "taskId": "1000000000000000123",
+    "taskName": "form-14"
+   }
+  ]
+ },
+ "labels": {
+  "vertex-ai-pipelines-run-billing-id": "1000000000000000100"
+ },
+ "name": "projects/123456789012/locations/us-central1/pipelineJobs/links-pipe-20261201100000",
+ "pipelineSpec": {
+  "components": {},
+  "pipelineInfo": {
+   "name": "links-pipe"
+  },
+  "root": {
+   "dag": {
+    "tasks": {
+     "form-1": {
+      "componentRef": {
+       "name": "comp-form-1"
+      },
+      "taskInfo": {
+       "name": "form-1"
+      }
+     },
+     "form-10": {
+      "componentRef": {
+       "name": "comp-form-10"
+      },
+      "taskInfo": {
+       "name": "form-10"
+      }
+     },
+     "form-11": {
+      "componentRef": {
+       "name": "comp-form-11"
+      },
+      "taskInfo": {
+       "name": "form-11"
+      }
+     },
+     "form-12": {
+      "componentRef": {
+       "name": "comp-form-12"
+      },
+      "taskInfo": {
+       "name": "form-12"
+      }
+     },
+     "form-13": {
+      "componentRef": {
+       "name": "comp-form-13"
+      },
+      "taskInfo": {
+       "name": "form-13"
+      }
+     },
+     "form-14": {
+      "componentRef": {
+       "name": "comp-form-14"
+      },
+      "taskInfo": {
+       "name": "form-14"
+      }
+     },
+     "form-2": {
+      "componentRef": {
+       "name": "comp-form-2"
+      },
+      "taskInfo": {
+       "name": "form-2"
+      }
+     },
+     "form-3": {
+      "componentRef": {
+       "name": "comp-form-3"
+      },
+      "taskInfo": {
+       "name": "form-3"
+      }
+     },
+     "form-4": {
+      "componentRef": {
+       "name": "comp-form-4"
+      },
+      "taskInfo": {
+       "name": "form-4"
+      }
+     },
+     "form-5": {
+      "componentRef": {
+       "name": "comp-form-5"
+      },
+      "taskInfo": {
+       "name": "form-5"
+      }
+     },
+     "form-6": {
+      "componentRef": {
+       "name": "comp-form-6"
+      },
+      "taskInfo": {
+       "name": "form-6"
+      }
+     },
+     "form-7": {
+      "componentRef": {
+       "name": "comp-form-7"
+      },
+      "taskInfo": {
+       "name": "form-7"
+      }
+     },
+     "form-8": {
+      "componentRef": {
+       "name": "comp-form-8"
+      },
+      "taskInfo": {
+       "name": "form-8"
+      }
+     },
+     "form-9": {
+      "componentRef": {
+       "name": "comp-form-9"
+      },
+      "taskInfo": {
+       "name": "form-9"
+      }
+     },
+     "importer": {
+      "componentRef": {
+       "name": "comp-importer"
+      },
+      "taskInfo": {
+       "name": "importer"
+      }
+     },
+     "model-upload": {
+      "componentRef": {
+       "name": "comp-model-upload"
+      },
+      "dependentTasks": [
+       "train"
+      ],
+      "taskInfo": {
+       "name": "model-upload"
+      }
+     },
+     "preprocess": {
+      "componentRef": {
+       "name": "comp-preprocess"
+      },
+      "taskInfo": {
+       "name": "preprocess"
+      }
+     },
+     "train": {
+      "componentRef": {
+       "name": "comp-train"
+      },
+      "dependentTasks": [
+       "preprocess"
+      ],
+      "taskInfo": {
+       "name": "train"
+      }
+     },
+     "use-model": {
+      "componentRef": {
+       "name": "comp-use-model"
+      },
+      "dependentTasks": [
+       "importer"
+      ],
+      "taskInfo": {
+       "name": "use-model"
+      }
+     }
+    }
+   }
+  }
+ },
+ "startTime": "2026-12-01T10:00:00Z",
+ "state": 4,
+ "updateTime": "2026-12-01T10:09:00Z"
+}

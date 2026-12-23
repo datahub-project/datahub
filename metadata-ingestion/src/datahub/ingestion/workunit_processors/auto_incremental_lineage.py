@@ -4,7 +4,7 @@ from typing import Iterable
 from datahub.emitter.mce_builder import _set_aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_upstream_lineage_to_patch,
+    convert_upstream_lineage_to_patch_mcp,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
@@ -45,16 +45,24 @@ class AutoIncrementalLineageProcessor(
                     yield wu
 
                 if lineage_aspect and lineage_aspect.upstreams:
-                    yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
+                    yield wu.as_workunit(
+                        convert_upstream_lineage_to_patch_mcp(
+                            urn,
+                            lineage_aspect,
+                            wu.metadata.systemMetadata,
+                        )
                     )
             elif isinstance(wu.metadata, MetadataChangeProposalWrapper) and isinstance(
                 wu.metadata.aspect, UpstreamLineageClass
             ):
                 lineage_aspect = wu.metadata.aspect
                 if lineage_aspect.upstreams:
-                    yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
+                    yield wu.as_workunit(
+                        convert_upstream_lineage_to_patch_mcp(
+                            urn,
+                            lineage_aspect,
+                            wu.metadata.systemMetadata,
+                        )
                     )
             else:
                 yield wu

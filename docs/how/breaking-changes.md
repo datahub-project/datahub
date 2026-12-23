@@ -15,6 +15,31 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
+
+- **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.
+- **Now:** these runs fail, and nothing is soft-deleted in them:
+  - a failed dbt Cloud node-type query;
+  - a missing catalog when `only_include_if_in_catalog` is set. A single-project recipe without `catalog_path` is now also rejected when the config is parsed;
+  - dbt Cloud semantic models or metrics that can't be read because no environment could be resolved. Set `environment_id`, or `entities_enabled.semantic_models: NO` if you don't use the semantic layer.
+- **Unchanged:** failures to parse or emit a single node or metric stay warnings.
+
+### Snowflake: no more synthetic stored-procedure lineage ([#22127](https://github.com/datahub-project/datahub/pull/22127))
+
+**Affected:** Snowflake ingestion with lineage, queries, usage statistics or operations enabled, for accounts that run stored procedures.
+
+**Before:** for each table a procedure wrote, the source emitted a `CALL <procedure>` Query entity listing every table the whole procedure read as an upstream. That invented edges between tables the procedure never connected, and made a table its own upstream when a procedure both wrote and read it.
+
+**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs. The same goes when a procedure reads rows in one statement and writes them in another, passing them through variables, a cursor, its own code, `RESULT_SCAN` or a stage, because no statement links the two tables. Tables written with pandas from a Snowpark procedure still get the tables read before them as upstreams, on a best-effort basis (see the [Snowflake source limitations](https://docs.datahub.com/docs/generated/ingestion/sources/snowflake#limitations)). The `CALL` text also no longer appears in usage statistics' top queries, no extra operation is recorded on each output at the time of the `CALL`, and the `stored_proc_lineage` section of the ingestion report is replaced by two counters, `num_stored_proc_calls` and `num_stored_proc_pandas_writes_linked`.
+
+Separately, writes that name their tables through `IDENTIFIER(...)`, inside or outside procedures, now get one Query entity per combination of tables. They used to share one, so a table could show the upstreams of a different write.
+
+**What to do:**
+
+- The invented edges are replaced the next time a run emits lineage for the table, that is, when a statement that reads from another table writes to it within the ingestion window. A table written only without a source table, for example by `INSERT ... VALUES`, gets no new lineage, so its old edges stay until you remove them yourself. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay on every table until you remove them.
+- `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
+- If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms
@@ -276,7 +301,7 @@ When a request meets a server error, a timeout, a dropped connection or a failed
 
 **Before:** each run replaced the `trainingJobs` and `downstreamJobs` of a model and a model group, and the datasets of a model's training data, with the links it found in that run. A lineage-only update could write a bare model or model group that the run had not written.
 
-**Now:** the run reads the links DataHub stores and only adds to them, so a link to a job or dataset that was removed in Vertex AI stays, as does a link the connector no longer produces. The one exception is a pipeline task run in `downstreamJobs`: a stored one is dropped when the run writes or updates that model or model group, unless the run links it again. A lineage-only update is written only over what DataHub already stores for it: the properties of a model or model group, or a model's training data. When that is not stored, the update is not written, and the report counts it in `lineage_only_writes_skipped`. A model version or model group that a training job read in the same run outputs is not soft-deleted by stale-entity removal, even when the run writes nothing for it: one the recipe excludes, or one another recipe ingests. As before, a model that only a pipeline task or an experiment uses is soft-deleted when the run does not write it, and so is a model deleted in Vertex AI. One case is new: when a temporary error keeps a run from reading a training job in full, the model version and model group that the job names are kept, even if they were deleted in Vertex AI, because a run must not soft-delete what it could not read. Before, they were soft-deleted. The next run that reads that job in full soft-deletes them. A model that DataHub does not store, such as one `model_name_pattern` denied before it was ever ingested, gets no lineage-only update, so its training job's output can point at a model that is not in DataHub. If DataHub refuses the read (401, 403 or 404), a listed project fails the run with "DataHub could not be read"; a 404 can also mean that the server address does not point at DataHub GMS. The Vertex AI source page says how every other failure to read DataHub is handled. With no DataHub connection, each model and model group the run writes carries only its own links, which replace the stored ones, and no lineage-only update is written. A warning says so, except for sinks that do not write to DataHub (`file`, `console`, `blackhole` and `datahub-lite`), which get an info; loading the output of a `file` or `console` sink into DataHub later replaces the stored links.
+**Now:** the run reads the links DataHub stores and only adds to them, so a link to a job or dataset that was removed in Vertex AI stays, as does a link the connector no longer produces. One exception is a pipeline task run in `downstreamJobs`: a stored one is dropped when the run writes or updates that model or model group. The other is that a version's pipeline source run is replaced as described in "Vertex AI pipeline task runs link to the model versions they make and use". A lineage-only update is written only over what DataHub already stores for it: the properties of a model or model group, or a model's training data. When that is not stored, the update is not written, and the report counts it in `lineage_only_writes_skipped`. A model version or model group that a training job read in the same run outputs is not soft-deleted by stale-entity removal, even when the run writes nothing for it: one the recipe excludes, or one another recipe ingests. As before, a model that only a pipeline task or an experiment uses is soft-deleted when the run does not write it, and so is a model deleted in Vertex AI. One case is new: when a temporary error keeps a run from reading a training job in full, the model version and model group that the job names are kept, even if they were deleted in Vertex AI, because a run must not soft-delete what it could not read. Before, they were soft-deleted. The next run that reads that job in full soft-deletes them. A model that DataHub does not store, such as one `model_name_pattern` denied before it was ever ingested, gets no lineage-only update, so its training job's output can point at a model that is not in DataHub. If DataHub refuses the read (401, 403 or 404), a listed project fails the run with "DataHub could not be read"; a 404 can also mean that the server address does not point at DataHub GMS. The Vertex AI source page says how every other failure to read DataHub is handled. With no DataHub connection, each model and model group the run writes carries only its own links, which replace the stored ones, and no lineage-only update is written. A warning says so, except for sinks that do not write to DataHub (`file`, `console`, `blackhole` and `datahub-lite`), which get an info; loading the output of a `file` or `console` sink into DataHub later replaces the stored links.
 
 **Action:** none for most users. The token that the recipe uses for DataHub (`datahub_api`, or the `datahub-rest` sink) needs read access to DataHub. A recipe with a `datahub-kafka` sink needs `rest_fallback` or `datahub_api` so the stored links can be read.
 
@@ -1050,6 +1075,27 @@ This applies only when `include_pipelines` is on (the default).
 - With `include_pipelines: false`, nothing changes for pipeline-backed jobs.
 
 **Action:** none.
+
+### Vertex AI pipeline task runs link to the model versions they make and use ([#22182](https://github.com/datahub-project/datahub/pull/22182))
+
+This applies only when `include_pipelines` is on (the default). The model links also need the models of the project to be ingested.
+
+- A pipeline task run now links to the model versions it produced and the model versions it used. A version shows the task run that produced it as its source run, unless an AutoML training job read in the same run names it as its output: that job stays its source run, and the producing step still lists the version as an output. A pipeline source run that an earlier run stored is replaced when a later run picks another producer or an AutoML training job names the version, and kept when a run picks none, unless that run finds it tied with another step that also ran while the version was created: the version then names no source run. A reference by alias, `default` or no version counts as a use only when the version it resolves to was created before the step started. A task run links to a Vertex AI dataset only when an AutoML training job read in the same ingestion, project and region used it. A model or dataset in another project or region is not linked.
+
+Two changes apply whatever `include_pipelines` says:
+
+- When an AutoML job config cannot be parsed, the Vertex AI datasets still listed in the job's region are kept for that run.
+- The model-side "used by" links (`downstreamJobs`) that earlier versions wrote from pipelines are removed. They named task runs that were never written, and a producer was listed as a user. A model version or model group loses them the next time the ingestion writes it.
+
+**Action:** none. Expect new links on pipeline task runs and model versions. Read the model links of a task run from its lineage, not from the "used by" list of a model version or model group.
+
+### Vertex AI experiment runs link to model versions ([#22383](https://github.com/datahub-project/datahub/pull/22383))
+
+This applies only when `include_experiments` is on (the default). The model links also need the models of the project to be ingested.
+
+- The executions of an experiment run now link to the model versions and Vertex AI datasets they name. Inputs and datasets follow the same rules as pipeline task runs (see the entry above); an output links only to a model version it names exactly, by version number. An execution is never shown as a version's source run. Earlier versions wrote a separate model entity named after each model an execution named as an input; those are no longer written.
+
+**Action:** if the ingestion already ran with stateful ingestion, none: its first run without failures soft-deletes the old experiment model entities, unless the removal trips the fail-safe threshold; see the upgrade note. Otherwise, soft-delete them by hand. The upgrade note on the Vertex AI connector page shows how to find them, and when stateful ingestion removes them later or not at all. Expect new links on experiment runs.
 
 ### Hard delete also removes the assertions that check a deleted dataset
 
