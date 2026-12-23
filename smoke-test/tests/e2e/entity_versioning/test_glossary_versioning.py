@@ -37,7 +37,7 @@ from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
 
-pytestmark = pytest.mark.domain(Domain.CATALOG)
+pytestmark = [pytest.mark.domain(Domain.CATALOG), pytest.mark.classic_versioning]
 
 # URNs for the KPI versioning scenario
 GLOSSARY_TERM_ENTITY_TYPE = "glossaryTerm"
