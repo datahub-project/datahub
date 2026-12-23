@@ -1,7 +1,7 @@
 """Unit tests for Fabric OneLake source key hierarchy."""
 
 import pathlib
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,10 +26,10 @@ from datahub.ingestion.source.fabric.onelake.source import (
     WarehouseKey,
     WarehouseSchemaKey,
 )
-from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalHandler,
 )
+from tests.unit.fabric_onelake.conftest import checkpoint_handler
 
 
 def test_lakehouse_parent_workspace_uses_fabric_platform() -> None:
@@ -203,37 +203,6 @@ def test_failed_table_listing_warns_without_failing_the_run() -> None:
     )
 
 
-def _checkpoint_handler(
-    urns: List[str],
-) -> Tuple[StaleEntityRemovalHandler, GenericCheckpointState]:
-    state_provider = MagicMock()
-    state_provider.is_stateful_ingestion_configured.return_value = True
-    config = MagicMock()
-    config.stateful_ingestion.remove_stale_metadata = True
-    config.stateful_ingestion.ignore_new_state = False
-    config.stateful_ingestion.ignore_old_state = False
-
-    current_state = GenericCheckpointState()
-    current_checkpoint = MagicMock()
-    current_checkpoint.state = current_state
-    state_provider.get_current_checkpoint.return_value = current_checkpoint
-
-    last_checkpoint = MagicMock()
-    last_checkpoint.state = GenericCheckpointState(urns=urns)
-    state_provider.get_last_checkpoint.return_value = last_checkpoint
-
-    handler = StaleEntityRemovalHandler(
-        state_provider=state_provider,
-        report=MagicMock(),
-        config=config,
-        state_type_class=GenericCheckpointState,
-        pipeline_name="fabric-onelake",
-        run_id="run",
-        platform=PLATFORM,
-    )
-    return handler, current_state
-
-
 def test_failed_listing_keeps_only_that_items_previous_urns() -> None:
     kept = (
         "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,ws-1.lh-1.dbo.orders,PROD)"
@@ -244,7 +213,7 @@ def test_failed_listing_keeps_only_that_items_previous_urns() -> None:
     other_platform = (
         "urn:li:dataset:(urn:li:dataPlatform:snowflake,ws-1.lh-1.dbo.orders,PROD)"
     )
-    handler, current_state = _checkpoint_handler(
+    handler, current_state = checkpoint_handler(
         [kept, other_item, other_platform, "urn:li:container:already-there"]
     )
 
@@ -269,6 +238,42 @@ def test_failed_listing_keeps_only_that_items_previous_urns() -> None:
         workspace_id="ws-1",
         lakehouse_id="lh-1",
         schema_name="dbo",
+    ).as_urn()
+    assert current_state.urns == [kept, schema_urn]
+
+
+def test_refused_schema_keeps_only_that_schemas_previous_urns() -> None:
+    def urn(name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
+
+    kept = urn("ws-1.lh-1.shortcut.events")
+    same_item_other_schema = urn("ws-1.lh-1.dbo.orders")
+    prefix_lookalike = urn("ws-1.lh-1.shortcutx.events")
+    handler, current_state = checkpoint_handler(
+        [kept, same_item_other_schema, prefix_lookalike]
+    )
+
+    src = MagicMock()
+    src._stale_handler = handler
+    src.config.platform_instance = None
+    src.config.extract_schemas = True
+    src.config.env = "PROD"
+    src._make_schema_key = lambda workspace_id, item_id, item_type, schema_name: (
+        FabricOneLakeSource._make_schema_key(
+            src, workspace_id, item_id, item_type, schema_name
+        )
+    )
+
+    FabricOneLakeSource._preserve_item_urns_from_last_checkpoint(
+        src, "ws-1", "lh-1", "Lakehouse", schema_name="shortcut"
+    )
+
+    schema_urn = LakehouseSchemaKey(
+        platform=PLATFORM,
+        env="PROD",
+        workspace_id="ws-1",
+        lakehouse_id="lh-1",
+        schema_name="shortcut",
     ).as_urn()
     assert current_state.urns == [kept, schema_urn]
 

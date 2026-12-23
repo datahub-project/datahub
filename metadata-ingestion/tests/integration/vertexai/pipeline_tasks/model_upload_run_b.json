@@ -1,0 +1,170 @@
+{
+  "createTime": "2026-12-11T22:32:20Z",
+  "displayName": "upload-pipe",
+  "endTime": "2026-12-11T22:36:00Z",
+  "jobDetail": {
+    "taskDetails": [
+      {
+        "createTime": "2026-12-11T22:32:20Z",
+        "endTime": "2026-12-11T22:36:00Z",
+        "execution": {
+          "state": 3
+        },
+        "parentTaskId": "0",
+        "startTime": "2026-12-11T22:32:20Z",
+        "state": 3,
+        "taskId": "3000000000000000002",
+        "taskName": "upload-pipe-20261211223200"
+      },
+      {
+        "createTime": "2026-12-11T22:32:27.809119Z",
+        "endTime": "2026-12-11T22:32:28.400000Z",
+        "execution": {
+          "schemaTitle": "system.ImporterExecution",
+          "state": 3
+        },
+        "outputs": {
+          "artifact": {
+            "artifacts": [
+              {
+                "metadata": {
+                  "resourceName": "projects/123456789012/locations/us-central1/models/4242"
+                },
+                "schemaTitle": "google.VertexModel",
+                "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242"
+              }
+            ]
+          }
+        },
+        "parentTaskId": "3000000000000000002",
+        "startTime": "2026-12-11T22:32:27.809119Z",
+        "state": 3,
+        "taskId": "3000000000000000111",
+        "taskName": "importer"
+      },
+      {
+        "createTime": "2026-12-11T22:32:27.809119Z",
+        "endTime": "2026-12-11T22:32:28.100000Z",
+        "execution": {
+          "schemaTitle": "system.ImporterExecution",
+          "state": 3
+        },
+        "outputs": {
+          "artifact": {
+            "artifacts": [
+              {
+                "schemaTitle": "google.UnmanagedContainerModel",
+                "uri": "gs://my-bucket/model/b/"
+              }
+            ]
+          }
+        },
+        "parentTaskId": "3000000000000000002",
+        "startTime": "2026-12-11T22:32:27.809119Z",
+        "state": 3,
+        "taskId": "3000000000000000112",
+        "taskName": "importer-2"
+      },
+      {
+        "createTime": "2026-12-11T22:32:27.809119Z",
+        "endTime": "2026-12-11T22:35:54.739278Z",
+        "execution": {
+          "schemaTitle": "system.ContainerExecution",
+          "state": 3
+        },
+        "executorDetail": {
+          "containerDetail": {
+            "failedMainJobs": [],
+            "mainJob": "projects/123456789012/locations/us-central1/customJobs/2000000000000000014"
+          }
+        },
+        "inputs": {
+          "parent_model": {
+            "artifacts": [
+              {
+                "metadata": {
+                  "resourceName": "projects/123456789012/locations/us-central1/models/4242"
+                },
+                "schemaTitle": "google.VertexModel",
+                "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242"
+              }
+            ]
+          },
+          "unmanaged_container_model": {
+            "artifacts": [
+              {
+                "schemaTitle": "google.UnmanagedContainerModel",
+                "uri": "gs://my-bucket/model/b/"
+              }
+            ]
+          }
+        },
+        "outputs": {
+          "model": {
+            "artifacts": [
+              {
+                "metadata": {
+                  "resourceName": "projects/123456789012/locations/us-central1/models/4242@3"
+                },
+                "schemaTitle": "google.VertexModel",
+                "uri": "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models/4242@3"
+              }
+            ]
+          }
+        },
+        "parentTaskId": "3000000000000000002",
+        "startTime": "2026-12-11T22:32:29.041968Z",
+        "state": 3,
+        "taskId": "2000000000000000122",
+        "taskName": "model-upload"
+      }
+    ]
+  },
+  "labels": {
+    "vertex-ai-pipelines-run-billing-id": "1000000000000000300"
+  },
+  "name": "projects/123456789012/locations/us-central1/pipelineJobs/upload-pipe-20261211223200",
+  "pipelineSpec": {
+    "components": {},
+    "pipelineInfo": {
+      "name": "upload-pipe"
+    },
+    "root": {
+      "dag": {
+        "tasks": {
+          "importer": {
+            "componentRef": {
+              "name": "comp-importer"
+            },
+            "taskInfo": {
+              "name": "importer"
+            }
+          },
+          "importer-2": {
+            "componentRef": {
+              "name": "comp-importer-2"
+            },
+            "taskInfo": {
+              "name": "importer-2"
+            }
+          },
+          "model-upload": {
+            "componentRef": {
+              "name": "comp-model-upload"
+            },
+            "dependentTasks": [
+              "importer",
+              "importer-2"
+            ],
+            "taskInfo": {
+              "name": "model-upload"
+            }
+          }
+        }
+      }
+    }
+  },
+  "startTime": "2026-12-11T22:32:20Z",
+  "state": 4,
+  "updateTime": "2026-12-11T22:36:00Z"
+}

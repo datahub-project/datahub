@@ -45,6 +45,12 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     # them, so their columns are unknown.
     shortcut_upstreams_not_ingested: LossyList[str] = field(default_factory=LossyList)
     notebooks_scanned: int = 0
+    # Notebooks whose source was cut at NOTEBOOK_CONTENT_MAX_CHARS.
+    notebooks_content_truncated: LossyList[str] = field(default_factory=LossyList)
+    # Notebooks emitted without properties because getDefinition failed or was
+    # skipped after a timeout; their properties from the last run are kept.
+    notebooks_definition_skipped: LossyList[str] = field(default_factory=LossyList)
+    notebook_definition_fetch_sec: float = 0.0
 
     # Filtered entities
     filtered_workspaces: LossyList[str] = field(default_factory=LossyList)

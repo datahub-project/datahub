@@ -222,7 +222,7 @@ def test_evaluation_reuses_models_cache_within_region(
             side_effect=gapic_side_effect,
         ) as mock_list,
         patch(
-            "datahub.ingestion.source.vertexai.vertexai_model_extractor.list_model_versions",
+            "datahub.ingestion.source.vertexai.vertexai_model_extractor.list_labelled_model_versions",
             return_value=[],
         ),
         patch.object(

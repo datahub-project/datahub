@@ -56,6 +56,12 @@ public class AspectMigrationMutatorChain extends MutationHook {
 
   private final AtomicBoolean enabled = new AtomicBoolean(true);
 
+  // Opts in: stored snapshot rows must be migrated to the current aspect schema like any other row.
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
+
   /**
    * Create a chain from the supplied mutators.
    *

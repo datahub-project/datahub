@@ -11,15 +11,20 @@ from datahub.ingestion.source.fabric.common.models import FabricWorkspace
 from datahub.ingestion.source.fabric.onelake import client as client_module
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.notebooks import (
+    NOTEBOOK_CONTENT_MAX_CHARS,
+    NOTEBOOK_CONTENT_TRUNCATION_MARKER,
     FabricNotebook,
     decode_notebook_definition,
     notebook_path,
 )
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
-from datahub.metadata.schema_classes import SubTypesClass
+from datahub.metadata.schema_classes import DatasetPropertiesClass, SubTypesClass
 from datahub.sdk.dataset import Dataset
-from tests.unit.fabric_onelake.conftest import OneLakeSourceFactory
+from tests.unit.fabric_onelake.conftest import (
+    OneLakeSourceFactory,
+    checkpoint_handler,
+)
 
 
 def _definition(path: str, source: str) -> dict:
@@ -94,7 +99,9 @@ def test_get_notebook_definition_waits_at_least_a_second_between_polls(
     sleep.assert_called_once_with(1)
 
 
-def test_get_notebook_definition_polls_long_running_operation() -> None:
+def test_get_notebook_definition_polls_long_running_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = OneLakeClient(auth_helper=MagicMock(), timeout=1)
     accepted = MagicMock()
     accepted.status_code = 202
@@ -110,19 +117,15 @@ def test_get_notebook_definition_polls_long_running_operation() -> None:
 
     client.post = MagicMock(return_value=accepted)  # type: ignore[method-assign]
     client.get = MagicMock(side_effect=[running, succeeded, result])  # type: ignore[method-assign]
-    client_module_sleep = MagicMock()
+    sleep = MagicMock()
+    monkeypatch.setattr(client_module.time, "sleep", sleep)
 
-    original_sleep = client_module.time.sleep
-    client_module.time.sleep = client_module_sleep
-    try:
-        definition = client.get_notebook_definition("ws", "nb")
-    finally:
-        client_module.time.sleep = original_sleep
+    definition = client.get_notebook_definition("ws", "nb")
 
     content, language = decode_notebook_definition(definition)
     assert content == "print(1)\n"
     assert language == "python"
-    client_module_sleep.assert_called_once()
+    sleep.assert_called_once()
     client.post.assert_called_once_with(
         "workspaces/ws/notebooks/nb/getDefinition",
         params={"format": "fabricGitSource"},
@@ -155,11 +158,12 @@ def _notebook_source(
     source.config.platform_instance = None
     source.config.env = "PROD"
     source.report = FabricOneLakeSourceReport()
-    source._create_notebook_dataset = (
-        FabricOneLakeSource._create_notebook_dataset.__get__(
-            source, FabricOneLakeSource
+    for method in ("_create_notebook_dataset", "_create_notebook_stub"):
+        setattr(
+            source,
+            method,
+            getattr(FabricOneLakeSource, method).__get__(source, FabricOneLakeSource),
         )
-    )
     workspace = FabricWorkspace(id="ws-1", name="analytics")
     notebook = FabricNotebook(
         id="nb-1",
@@ -210,16 +214,72 @@ def test_notebook_pattern_filters_before_definition_fetch() -> None:
     source.client.get_notebook_definition.assert_not_called()
 
 
-def test_definition_failure_still_emits_notebook() -> None:
+def test_definition_failure_emits_notebook_without_properties() -> None:
     source, workspace, _notebook = _notebook_source(AllowDenyPattern.allow_all())
     source.client.get_notebook_definition.side_effect = RuntimeError("denied")
     datasets = list(FabricOneLakeSource._process_notebooks(source, workspace))
 
+    # Properties stored by an earlier run (content included) must not be
+    # overwritten by a properties aspect that lacks them.
     assert len(datasets) == 1
+    assert datasets[0]._get_aspect(DatasetPropertiesClass) is None
+    assert "ws-1.nb-1" in str(datasets[0].urn)
+    assert list(source.report.notebooks_definition_skipped) == ["/Shared/analysis"]
+    assert [w.title for w in source.report.warnings] == [
+        "Failed to Get Notebook Definition"
+    ]
+
+
+def test_long_notebook_content_is_truncated() -> None:
+    source, workspace, _notebook = _notebook_source(AllowDenyPattern.allow_all())
+    source.client.get_notebook_definition.return_value = _definition(
+        "notebook-content.py", "x" * (NOTEBOOK_CONTENT_MAX_CHARS + 10)
+    )
+    datasets = list(FabricOneLakeSource._process_notebooks(source, workspace))
+
     dataset = datasets[0]
     assert isinstance(dataset, Dataset)
-    assert dataset.custom_properties == {"path": "/Shared/analysis"}
-    assert source.report.notebooks_scanned == 1
+    content = dataset.custom_properties["content"]
+    assert (
+        content == "x" * NOTEBOOK_CONTENT_MAX_CHARS + NOTEBOOK_CONTENT_TRUNCATION_MARKER
+    )
+    assert list(source.report.notebooks_content_truncated) == ["/Shared/analysis"]
+
+
+def test_definition_timeout_skips_the_remaining_fetches() -> None:
+    source, workspace, notebook = _notebook_source(AllowDenyPattern.allow_all())
+    second = FabricNotebook(
+        id="nb-2", display_name="report", workspace_id="ws-1", folder_id=None
+    )
+    source.client.list_notebooks.return_value = iter([notebook, second])
+    source.client.get_notebook_definition.side_effect = TimeoutError("stuck")
+    datasets = list(FabricOneLakeSource._process_notebooks(source, workspace))
+
+    assert len(datasets) == 2
+    assert source.client.get_notebook_definition.call_count == 1
+    assert list(source.report.notebooks_definition_skipped) == [
+        "/Shared/analysis",
+        "/report",
+    ]
+
+
+def test_failed_folder_listing_does_not_apply_pattern_to_bare_names() -> None:
+    source, workspace, _notebook = _notebook_source(
+        AllowDenyPattern(deny=["^/Shared/.*"])
+    )
+    source.client.list_folders.side_effect = RuntimeError("throttled")
+    datasets = list(FabricOneLakeSource._process_notebooks(source, workspace))
+
+    # With folders unknown the path would be /analysis and slip past the deny.
+    assert datasets == []
+    source.client.get_notebook_definition.assert_not_called()
+    assert [w.title for w in source.report.warnings] == [
+        "Failed to List Notebook Folders"
+    ]
+
+
+def _urn(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
 
 
 @pytest.mark.parametrize("failing_call", ["list_notebooks", "list_folders"])
@@ -227,6 +287,11 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
     make_onelake_source: OneLakeSourceFactory, failing_call: str
 ) -> None:
     source = make_onelake_source(include_notebooks=True)
+    notebook = _urn("ws-1.nb-1")
+    handler, current_state = checkpoint_handler(
+        [notebook, _urn("ws-1.lh-1.dbo.orders"), _urn("ws-2.nb-1")]
+    )
+    source._stale_handler = handler
     client = cast(MagicMock, source.client)
     client.list_folders.return_value = {}
     client.list_notebooks.return_value = iter([])
@@ -234,13 +299,8 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
 
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
-    def urn(name: str) -> str:
-        return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
-
-    assert source.report.is_kept_from_stale_removal(urn("ws-1.nb-1"))
     # Tables and other workspaces' notebooks keep normal stale-entity removal.
-    assert not source.report.is_kept_from_stale_removal(urn("ws-1.lh-1.dbo.orders"))
-    assert not source.report.is_kept_from_stale_removal(urn("ws-2.nb-1"))
+    assert current_state.urns == [notebook]
 
 
 def test_failed_notebook_listing_keeps_lowercased_instance_urns(
@@ -251,11 +311,12 @@ def test_failed_notebook_listing_keeps_lowercased_instance_urns(
         platform_instance="My_Instance",
         convert_urns_to_lowercase=True,
     )
+    notebook = _urn("my_instance.ws-1.nb-1")
+    handler, current_state = checkpoint_handler([notebook, _urn("other.ws-1.nb-1")])
+    source._stale_handler = handler
     client = cast(MagicMock, source.client)
     client.list_notebooks.side_effect = RuntimeError("throttled")
 
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
-    assert source.report.is_kept_from_stale_removal(
-        "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,my_instance.ws-1.nb-1,PROD)"
-    )
+    assert current_state.urns == [notebook]

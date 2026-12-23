@@ -639,7 +639,11 @@ public class SearchTestUtils {
         builders.add(
             new DocumentIdSchemeStampingMappingsBuilder(
                 new MultiEntityMappingsBuilder(
-                    entityIndexConfiguration, searchClient, ESUtils.KEYWORD_MAXLENGTH, List.of()),
+                    entityIndexConfiguration,
+                    searchClient,
+                    ESUtils.KEYWORD_MAXLENGTH,
+                    List.of(),
+                    false),
                 new V3DocumentIdScheme(new Sha256UrnEntityDocumentIdHasher())));
       } catch (IOException e) {
         throw new RuntimeException("Failed to initialize MultiEntityMappingsBuilder", e);

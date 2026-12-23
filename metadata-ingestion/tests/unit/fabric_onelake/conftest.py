@@ -6,8 +6,8 @@ the real client over a specced auth helper, for tests that stub its HTTP
 session. `make_onelake_source` builds sources and closes them at teardown.
 """
 
-from typing import Any, Callable, Dict, Iterator, List, Optional, cast
-from unittest.mock import NonCallableMagicMock, create_autospec
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
+from unittest.mock import MagicMock, NonCallableMagicMock, create_autospec
 
 import pytest
 import requests
@@ -20,7 +20,11 @@ from datahub.ingestion.source.fabric.onelake.models import (
     FabricTable,
     FabricWarehouse,
 )
-from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
+from datahub.ingestion.source.fabric.onelake.source import PLATFORM, FabricOneLakeSource
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
+)
 from tests.unit.fabric_common.conftest import fabric_response, specced_auth_helper
 
 WS = FabricWorkspace(id="00000000-0000-0000-0000-00000000000a", name="sales-ws")
@@ -69,6 +73,7 @@ class FakeOneLakeClient:
         self.auth_helper = specced_auth_helper()
         self.lakehouse_tables: List[FabricTable] = tables()
         self.degrade_message: str = ""
+        self.refused_schema: Optional[Tuple[str, int]] = None
         self.workspaces_error: Optional[Exception] = None
         self.lakehouses_error: Optional[Exception] = None
         # The item GET the SQL endpoint lookup makes: a response body (here,
@@ -115,6 +120,8 @@ class FakeOneLakeClient:
         if self.degrade_message and on_degraded is not None:
             on_degraded(self.degrade_message)
             return iter([])
+        if self.refused_schema is not None and on_schema_refused is not None:
+            on_schema_refused(*self.refused_schema)
         return iter(self.lakehouse_tables)
 
     def list_warehouse_tables(
@@ -198,3 +205,34 @@ def make_onelake_source() -> Iterator[OneLakeSourceFactory]:
     yield make
     for source in sources:
         source.close()
+
+
+def checkpoint_handler(
+    urns: List[str],
+) -> Tuple[StaleEntityRemovalHandler, GenericCheckpointState]:
+    state_provider = MagicMock()
+    state_provider.is_stateful_ingestion_configured.return_value = True
+    config = MagicMock()
+    config.stateful_ingestion.remove_stale_metadata = True
+    config.stateful_ingestion.ignore_new_state = False
+    config.stateful_ingestion.ignore_old_state = False
+
+    current_state = GenericCheckpointState()
+    current_checkpoint = MagicMock()
+    current_checkpoint.state = current_state
+    state_provider.get_current_checkpoint.return_value = current_checkpoint
+
+    last_checkpoint = MagicMock()
+    last_checkpoint.state = GenericCheckpointState(urns=urns)
+    state_provider.get_last_checkpoint.return_value = last_checkpoint
+
+    handler = StaleEntityRemovalHandler(
+        state_provider=state_provider,
+        report=MagicMock(),
+        config=config,
+        state_type_class=GenericCheckpointState,
+        pipeline_name="fabric-onelake",
+        run_id="run",
+        platform=PLATFORM,
+    )
+    return handler, current_state

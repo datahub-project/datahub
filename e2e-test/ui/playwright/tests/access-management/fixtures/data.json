@@ -1,0 +1,162 @@
+[
+  {
+    "entityType": "role",
+    "entityUrn": "urn:li:role:pw_access_role",
+    "changeType": "UPSERT",
+    "aspectName": "roleProperties",
+    "aspect": {
+      "json": {
+        "name": "PW Access Role",
+        "description": "Read access requested through Playwright",
+        "type": "READ",
+        "requestUrl": "https://access.example.com/request/pw_access_role"
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,pw_access_dataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_access_dataset",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,pw_access_dataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "access",
+    "aspect": {
+      "json": {
+        "roles": [
+          {
+            "urn": "urn:li:role:pw_access_role"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(looker,pw_access_dashboard)",
+    "changeType": "UPSERT",
+    "aspectName": "dashboardInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "title": "PW Access Dashboard",
+        "description": "",
+        "charts": [],
+        "datasets": [],
+        "dashboards": [],
+        "lastModified": {
+          "created": {
+            "time": 1700000000000,
+            "actor": "urn:li:corpuser:datahub"
+          },
+          "lastModified": {
+            "time": 1700000000000,
+            "actor": "urn:li:corpuser:datahub"
+          }
+        }
+      }
+    }
+  },
+  {
+    "entityType": "dashboard",
+    "entityUrn": "urn:li:dashboard:(looker,pw_access_dashboard)",
+    "changeType": "UPSERT",
+    "aspectName": "access",
+    "aspect": {
+      "json": {
+        "roles": [
+          {
+            "urn": "urn:li:role:pw_access_role"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:pw_access_container",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PW Access Container"
+      }
+    }
+  },
+  {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:pw_access_container",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+      "json": {
+        "platform": "urn:li:dataPlatform:hive"
+      }
+    }
+  },
+  {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:pw_access_container",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+      "json": {
+        "typeNames": ["Database"]
+      }
+    }
+  },
+  {
+    "entityType": "container",
+    "entityUrn": "urn:li:container:pw_access_container",
+    "changeType": "UPSERT",
+    "aspectName": "access",
+    "aspect": {
+      "json": {
+        "roles": [
+          {
+            "urn": "urn:li:role:pw_access_role"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataProduct",
+    "entityUrn": "urn:li:dataProduct:pw_access_data_product",
+    "changeType": "UPSERT",
+    "aspectName": "dataProductProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PW Access Data Product",
+        "assets": []
+      }
+    }
+  },
+  {
+    "entityType": "dataProduct",
+    "entityUrn": "urn:li:dataProduct:pw_access_data_product",
+    "changeType": "UPSERT",
+    "aspectName": "access",
+    "aspect": {
+      "json": {
+        "roles": [
+          {
+            "urn": "urn:li:role:pw_access_role"
+          }
+        ]
+      }
+    }
+  }
+]

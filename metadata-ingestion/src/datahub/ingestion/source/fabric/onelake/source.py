@@ -15,7 +15,6 @@ from collections import defaultdict
 from http import HTTPStatus
 from typing import (
     TYPE_CHECKING,
-    Callable,
     Dict,
     Iterable,
     List,
@@ -90,6 +89,7 @@ from datahub.ingestion.source.fabric.onelake.notebooks import (
     FabricNotebook,
     decode_notebook_definition,
     notebook_path,
+    truncate_notebook_content,
 )
 from datahub.ingestion.source.fabric.onelake.profiling import (
     FabricProfileTarget,
@@ -134,7 +134,7 @@ from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
-from datahub.utilities.urns.urn import guess_entity_type
+from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
 
@@ -564,23 +564,25 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         if not self.config.include_notebooks:
             return
 
-        folders: dict[str, tuple[str, Optional[str]]] = {}
         try:
             folders = self.client.list_folders(workspace.id)
         except Exception as e:
+            # Without folders every path would be /<name>: a folder-based
+            # notebook_pattern deny rule would stop matching and excluded
+            # notebooks would be ingested, and kept ones would get a wrong path.
             self.report.warning(
                 title="Failed to List Notebook Folders",
                 message=(
-                    "Unable to resolve notebook folder paths. "
-                    "notebook_pattern will be applied to /<display name>."
+                    "Unable to resolve notebook folder paths, so notebooks in this "
+                    "workspace were not ingested. Notebooks from the last run are "
+                    "kept from stale-entity removal."
                 ),
                 context=f"workspace={workspace.name}",
                 exc=e,
                 log=False,
             )
-            # Paths fall back to /<name>, so a folder-based notebook_pattern can
-            # drop notebooks that still exist.
             self._keep_workspace_notebooks(workspace.id)
+            return
 
         try:
             notebooks = list(self.client.list_notebooks(workspace.id))
@@ -598,43 +600,84 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             self._keep_workspace_notebooks(workspace.id)
             return
 
+        # One timed-out definition means the service is slow or stuck; the rest
+        # of the workspace skips the fetch instead of waiting out each deadline.
+        fetch_definitions = True
         for notebook in notebooks:
             path = notebook_path(notebook.display_name, notebook.folder_id, folders)
             if not self.config.notebook_pattern.allowed(path):
                 self.report.report_notebook_filtered(path)
                 continue
 
-            content: Optional[str] = None
-            language: Optional[str] = None
+            self.report.report_notebook_scanned()
+            logger.info(f"Processing notebook: {path} ({notebook.id})")
+
+            if not fetch_definitions:
+                self.report.notebooks_definition_skipped.append(path)
+                yield self._create_notebook_stub(workspace, notebook)
+                continue
+
             try:
-                definition = self.client.get_notebook_definition(
-                    workspace.id, notebook.id
-                )
+                with PerfTimer() as timer:
+                    definition = self.client.get_notebook_definition(
+                        workspace.id, notebook.id
+                    )
+                self.report.notebook_definition_fetch_sec += timer.elapsed_seconds()
                 content, language = decode_notebook_definition(definition)
             except Exception as e:
+                if isinstance(e, TimeoutError):
+                    fetch_definitions = False
                 self.report.warning(
                     title="Failed to Get Notebook Definition",
-                    message="Notebook metadata will be ingested without contents.",
+                    message=(
+                        "Notebook properties from the last run are kept; this run "
+                        "emits the notebook without properties."
+                    ),
                     context=f"workspace={workspace.name}, notebook={path}",
                     exc=e,
                     log=False,
                 )
+                self.report.notebooks_definition_skipped.append(path)
+                # A full datasetProperties upsert without content would erase
+                # the content a previous run stored.
+                yield self._create_notebook_stub(workspace, notebook)
+                continue
 
-            self.report.report_notebook_scanned()
-            logger.info(f"Processing notebook: {path} ({notebook.id})")
+            if content:
+                content, truncated = truncate_notebook_content(content)
+                if truncated:
+                    self.report.notebooks_content_truncated.append(path)
             dataset = self._create_notebook_dataset(
-                workspace, notebook, path, content, language
+                workspace, notebook, path, content=content, language=language
             )
             yield from self._attach_sensitivity(dataset, notebook.sensitivity_label_id)
             yield dataset
+
+    def _create_notebook_stub(
+        self, workspace: FabricWorkspace, notebook: FabricNotebook
+    ) -> Dataset:
+        """A notebook dataset with no datasetProperties, so the stored ones stay
+        and the URN still reaches the stale-entity state."""
+        return Dataset(
+            platform=PLATFORM,
+            name=make_notebook_name(workspace.id, notebook.id),
+            platform_instance=self.config.platform_instance,
+            env=self.config.env,
+            parent_container=WorkspaceKey(
+                instance=self.config.platform_instance,
+                env=self.config.env,
+                workspace_id=workspace.id,
+            ),
+            subtype=DatasetSubTypes.NOTEBOOK,
+        )
 
     def _create_notebook_dataset(
         self,
         workspace: FabricWorkspace,
         notebook: FabricNotebook,
         path: str,
-        content: Optional[str],
-        language: Optional[str],
+        content: Optional[str] = None,
+        language: Optional[str] = None,
     ) -> Dataset:
         """Create a notebook dataset, including decoded fabricGitSource contents."""
         custom_properties = {"path": path}
@@ -643,26 +686,19 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         if content:
             custom_properties["content"] = content
 
-        return Dataset(
-            platform=PLATFORM,
-            name=make_notebook_name(workspace.id, notebook.id),
-            platform_instance=self.config.platform_instance,
-            env=self.config.env,
-            display_name=notebook.display_name,
-            description=notebook.description,
-            parent_container=WorkspaceKey(
-                instance=self.config.platform_instance,
-                env=self.config.env,
-                workspace_id=workspace.id,
-            ),
-            subtype=DatasetSubTypes.NOTEBOOK,
-            external_url=(
-                f"{FABRIC_APP_BASE_URL}/groups/{workspace.id}"
-                f"/synapsenotebooks/{notebook.id}"
-            ),
-            custom_properties=custom_properties,
-            owners=self._owners(notebook.owner_user_principal_name),
+        dataset = self._create_notebook_stub(workspace, notebook)
+        dataset.set_display_name(notebook.display_name)
+        if notebook.description:
+            dataset.set_description(notebook.description)
+        dataset.set_external_url(
+            f"{FABRIC_APP_BASE_URL}/groups/{workspace.id}"
+            f"/synapsenotebooks/{notebook.id}"
         )
+        dataset.set_custom_properties(custom_properties)
+        owners = self._owners(notebook.owner_user_principal_name)
+        if owners:
+            dataset.set_owners(owners)
+        return dataset
 
     def _process_lakehouse(
         self, workspace: FabricWorkspace, lakehouse: FabricLakehouse
@@ -1058,10 +1094,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         workspace_id: str,
         item_id: str,
         item_type: Literal["Lakehouse", "Warehouse"],
+        schema_name: Optional[str] = None,
     ) -> None:
-        """Copy this item's datasets and schema containers from the last run.
+        """Copy this item's datasets and schema containers from the last run,
+        or only those of `schema_name` when given.
 
-        Stale entity removal then still soft-deletes other items. A source
+        Stale entity removal then still soft-deletes everything else. A source
         failure would have skipped removal for the whole run.
         """
         handler = self._stale_handler
@@ -1076,7 +1114,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         prefix = f"{workspace_id}.{item_id}."
         if self.config.platform_instance:
             prefix = f"{self.config.platform_instance}.{prefix}"
-        prefix_key = prefix.casefold()
+        scope_prefix = f"{prefix}{schema_name}." if schema_name else prefix
+        prefix_key = scope_prefix.casefold()
         platform_urn = make_data_platform_urn(PLATFORM)
 
         schemas: set[str] = set()
@@ -1091,26 +1130,31 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 continue
             handler.add_entity_to_state("dataset", urn)
             preserved += 1
-            schema_name, separator, _table_name = dataset_urn.name[
+            urn_schema, separator, _table_name = dataset_urn.name[
                 len(prefix) :
             ].partition(".")
-            if separator and schema_name:
-                schemas.add(schema_name)
+            if separator and urn_schema:
+                schemas.add(urn_schema)
 
         if self.config.extract_schemas:
-            for schema_name in schemas:
+            for urn_schema in schemas:
                 handler.add_entity_to_state(
                     "container",
                     self._make_schema_key(
-                        workspace_id, item_id, item_type, schema_name
+                        workspace_id, item_id, item_type, urn_schema
                     ).as_urn(),
                 )
                 preserved += 1
 
         if preserved:
+            scope = (
+                f"schema {schema_name} of {item_type} {item_id}"
+                if schema_name
+                else f"{item_type} {item_id}"
+            )
             logger.info(
                 f"Kept {preserved} previously ingested entity URN(s) for "
-                f"{item_type} {item_id} because its table listing did not finish."
+                f"{scope} because its table listing did not finish."
             )
 
     def _skip_refused_schema(
@@ -1120,23 +1164,26 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         schema_name: str,
         status_code: int,
     ) -> None:
-        # Its tables from earlier runs must stay eligible for stale-entity removal.
+        # A denied schema's tables are filtered out anyway: nothing to keep.
         if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
             return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
         context = f"schema={scope}, status={status_code}"
-        # Kept on 404 too: OneLake may answer 404 for a target the identity
-        # cannot see, so a 404 does not prove the tables are gone.
+        # warning(), not failure(), as for a whole item that fails to list: a
+        # source failure would stop stale-entity removal for every workspace.
+        # This schema's URNs from the last run are carried forward instead, so
+        # only its tables are left unchanged. A 404 is kept too: OneLake may
+        # answer 404 for a target the identity cannot see.
         if status_code == HTTPStatus.NOT_FOUND:
             self.report.schemas_not_found.append(scope)
             self.report.warning(
                 title="Lakehouse Schema Not Found",
                 message=(
                     "Listing the tables of this schema returned HTTP 404, so they "
-                    "were skipped and kept from stale-entity removal. A schema "
-                    "shortcut whose target was deleted, or is not visible to the "
-                    "ingestion identity, causes this: fix or remove the shortcut, "
-                    "or deny the schema with schema_pattern."
+                    "were skipped; tables ingested for it by earlier runs are left "
+                    "in place. A schema shortcut whose target was deleted, or is "
+                    "not visible to the ingestion identity, causes this: fix or "
+                    "remove the shortcut, or deny the schema with schema_pattern."
                 ),
                 context=context,
                 log=False,
@@ -1147,72 +1194,59 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 title="Lakehouse Schema Not Accessible",
                 message=(
                     "Listing the tables of this schema was refused, so they were "
-                    "skipped and kept from stale-entity removal. A schema shortcut "
-                    "to a workspace the ingestion identity is not a member of "
-                    "causes this: add the identity to that workspace, or deny the "
-                    "schema with schema_pattern."
+                    "skipped; tables ingested for it by earlier runs are left in "
+                    "place. A schema shortcut to a workspace the ingestion "
+                    "identity is not a member of causes this: add the identity to "
+                    "that workspace, or deny the schema with schema_pattern. If "
+                    "every schema of the lakehouse is refused, the identity needs "
+                    "Lakehouse.Read.All (or ReadWrite.All)."
                 ),
                 context=context,
                 log=False,
             )
-        self.report.keep_from_stale_removal(
-            scope,
-            self._schema_scope_matcher(
-                scope,
-                self._make_schema_key(
-                    workspace_id, lakehouse_id, "Lakehouse", self._norm(schema_name)
-                ).as_urn(),
-            ),
+        self._preserve_item_urns_from_last_checkpoint(
+            workspace_id, lakehouse_id, "Lakehouse", schema_name=schema_name
         )
 
     def _keep_workspace_notebooks(self, workspace_id: str) -> None:
-        self.report.keep_from_stale_removal(
-            f"notebooks:{workspace_id}",
-            self._workspace_notebooks_matcher(workspace_id),
+        """Copy this workspace's notebook datasets from the last run, so a failed
+        notebook listing does not soft-delete them. A source failure would have
+        skipped stale-entity removal for the whole run."""
+        handler = self._stale_handler
+        if handler is None or not handler.is_checkpointing_enabled():
+            return
+        last_checkpoint = handler.state_provider.get_last_checkpoint(
+            handler.job_id, handler.state_type_class
         )
+        if last_checkpoint is None or not last_checkpoint.state:
+            return
 
-    def _workspace_notebooks_matcher(self, workspace_id: str) -> Callable[[str], bool]:
         instance_prefix = (
             f"{self.config.platform_instance}." if self.config.platform_instance else ""
         )
         # convert_urns_to_lowercase lowercases the instance in emitted URNs.
-        notebook_prefix = f"{instance_prefix}{workspace_id}.".lower()
+        notebook_prefix = f"{instance_prefix}{workspace_id}.".casefold()
         platform_urn = make_data_platform_urn(PLATFORM)
-
-        def matches(urn: str) -> bool:
-            if guess_entity_type(urn) != "dataset":
-                return False
+        preserved = 0
+        for urn in last_checkpoint.state.urns:
+            if not urn.startswith("urn:li:dataset:"):
+                continue
             dataset_urn = DatasetUrn.from_string(urn)
-            if dataset_urn.platform != platform_urn:
-                return False
-            name = dataset_urn.name.lower()
+            if str(dataset_urn.platform) != platform_urn:
+                continue
+            name = dataset_urn.name.casefold()
             # A notebook is <workspace>.<notebook>; tables have more parts.
-            return (
+            if (
                 name.startswith(notebook_prefix)
                 and "." not in name[len(notebook_prefix) :]
+            ):
+                handler.add_entity_to_state("dataset", urn)
+                preserved += 1
+        if preserved:
+            logger.info(
+                f"Kept {preserved} previously ingested notebook URN(s) for "
+                f"workspace {workspace_id} because its notebook listing did not finish."
             )
-
-        return matches
-
-    def _schema_scope_matcher(
-        self, schema_qualified_name: str, schema_container_urn: str
-    ) -> Callable[[str], bool]:
-        instance_prefix = (
-            f"{self.config.platform_instance}." if self.config.platform_instance else ""
-        )
-        table_prefix = f"{instance_prefix}{schema_qualified_name}."
-
-        def matches(urn: str) -> bool:
-            if urn == schema_container_urn:
-                return True
-            if guess_entity_type(urn) != "dataset":
-                return False
-            dataset_urn = DatasetUrn.from_string(urn)
-            return dataset_urn.platform == make_data_platform_urn(
-                PLATFORM
-            ) and dataset_urn.name.startswith(table_prefix)
-
-        return matches
 
     def _get_columns(
         self,

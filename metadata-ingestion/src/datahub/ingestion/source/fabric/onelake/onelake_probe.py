@@ -256,9 +256,18 @@ class FabricOneLakeMetadataProbe(ProbeProviderBase):
             # A refused lakehouse table listing is this command's answer gone
             # missing, not an empty lakehouse: a failure, so the command exits
             # 3 with what was listed before it.
+            # A refused schema (a shortcut to an unreadable or deleted target) is
+            # skipped as ingestion skips it, so the other schemas still answer.
             return list(
                 self._client.list_lakehouse_tables(
-                    ws.id, item.id, on_degraded=self.failures.append
+                    ws.id,
+                    item.id,
+                    on_degraded=self.failures.append,
+                    on_schema_refused=lambda schema_name, status_code: self._warn(
+                        f"listing the tables of schema '{schema_name}' of "
+                        f"lakehouse '{item.name}' returned HTTP {status_code}, so "
+                        f"they are missing here; ingestion skips this schema too"
+                    ),
                 )
             )
         # A warehouse 404 does mean ingestion sees no tables there: a warning.

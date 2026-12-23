@@ -10,6 +10,7 @@ from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.hex.model import HexConnection, SqlCell
 from datahub.metadata.urns import SchemaFieldUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver, SchemaResolverReport
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 from datahub.sql_parsing.sqlglot_lineage import (
     _table_name_from_sqlglot_table,
@@ -475,7 +476,7 @@ class HexLineageBuilder:
         """Return the cached SchemaResolver for this (platform, instance)."""
         key = (platform, platform_instance)
         if key not in self._schema_resolvers:
-            self._schema_resolvers[key] = SchemaResolver(
+            self._schema_resolvers[key] = make_schema_resolver(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=self._env,
