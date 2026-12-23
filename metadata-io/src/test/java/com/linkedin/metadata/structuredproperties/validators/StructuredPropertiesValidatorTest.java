@@ -13,6 +13,7 @@ import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataMap;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
@@ -719,6 +720,36 @@ public class StructuredPropertiesValidatorTest {
                 .collect(Collectors.toList()),
             new MockAspectRetriever(data))
         .count();
+  }
+
+  @Test
+  public void testUnchangedUnknownTypeAssignmentWithZeroTimeStampPasses() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+
+    long errors =
+        validateNextToUnknownType(
+            properties(
+                storedWithZeroTimeStamp(assignment(NEW_TYPE_PROPERTY_URN, "true")),
+                assignment(PLAIN_PROPERTY_URN, "a")),
+            properties(
+                writtenWithZeroTimeStamp(assignment(NEW_TYPE_PROPERTY_URN, "true")),
+                assignment(PLAIN_PROPERTY_URN, "b")));
+
+    assertEquals(errors, 0);
+  }
+
+  /** A stamp read from storage: JSON parsing leaves {@code time=0} an Integer. */
+  private static StructuredPropertyValueAssignment storedWithZeroTimeStamp(
+      StructuredPropertyValueAssignment assignment) {
+    assignment.data().put("created", new DataMap(Map.of("time", 0, "actor", "urn:li:corpuser:a")));
+    return assignment;
+  }
+
+  /** The same stamp on a write, where {@code time} is a Long. */
+  private static StructuredPropertyValueAssignment writtenWithZeroTimeStamp(
+      StructuredPropertyValueAssignment assignment) {
+    return assignment.setCreated(
+        new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:a")));
   }
 
   private static StructuredPropertyValueAssignment assignment(Urn propertyUrn, String value) {

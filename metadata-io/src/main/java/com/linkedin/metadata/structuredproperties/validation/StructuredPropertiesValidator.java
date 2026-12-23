@@ -34,6 +34,7 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.models.LogicalValueType;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.search.utils.ESUtils;
@@ -783,7 +784,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
                 stored.getProperties().stream()
                     .filter(a -> a.getPropertyUrn().equals(propertyUrn))
                     .findFirst())
-        .map(storedAssignment -> storedAssignment.equals(newAssignment))
+        .map(
+            storedAssignment -> ValidationApiUtils.normalizedEqual(storedAssignment, newAssignment))
         .orElse(false);
   }
 
