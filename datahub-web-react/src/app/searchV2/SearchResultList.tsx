@@ -160,6 +160,10 @@ type Props = {
     highlightedIndex: number | null;
     setHighlightedIndex: (val: number | null) => void;
     pageNumber: number;
+    /** Backend offset of the first hit on this page, from the rendered response. */
+    pageStart?: number;
+    searchId?: string;
+    sort?: string;
     setAreAllEntitiesSelected?: (areAllSelected: boolean) => void;
 };
 
@@ -175,6 +179,9 @@ export const SearchResultList = ({
     highlightedIndex,
     setHighlightedIndex,
     pageNumber,
+    pageStart = 0,
+    searchId,
+    sort,
     setAreAllEntitiesSelected,
 }: Props) => {
     const isShowNavBarRedesign = useShowNavBarRedesign();
@@ -219,6 +226,9 @@ export const SearchResultList = ({
             entityUrn: result.entity.urn,
             entityType: result.entity.type,
             index,
+            rank: pageStart + index,
+            searchId,
+            sort,
             total: totalResultCount,
             pageNumber,
         });

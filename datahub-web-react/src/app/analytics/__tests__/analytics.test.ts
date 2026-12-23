@@ -1,4 +1,11 @@
-import { THIRD_PARTY_LOGGING_KEY, buildEventContext, getMergedTrackingOptions } from '@app/analytics/analytics';
+import Analytics from 'analytics';
+
+import {
+    THIRD_PARTY_LOGGING_KEY,
+    buildEventContext,
+    getMergedTrackingOptions,
+    trackEvent,
+} from '@app/analytics/analytics';
 import { getWrappedGAPlugin } from '@app/analytics/plugin/googleAnalytics';
 
 describe('buildEventContext', () => {
@@ -95,5 +102,47 @@ describe('getMergedTrackingOptions', () => {
         // analytics matches the plugins option by plugin name, so a key that differs from it gates nothing.
         const gaPluginName = getWrappedGAPlugin(['G-TEST']).name;
         expect(Object.keys(getMergedTrackingOptions().plugins)).toContain(gaPluginName);
+    });
+});
+
+describe('trackEvent', () => {
+    function instanceWithDestinations() {
+        const datahub = vi.fn();
+        const mixpanel = vi.fn();
+        const instance = Analytics({
+            app: 'test',
+            plugins: [
+                { name: 'datahub', track: ({ payload }) => datahub(payload.properties) },
+                { name: 'mixpanel', track: ({ payload }) => mixpanel(payload.properties) },
+            ],
+        });
+        return { instance, datahub, mixpanel };
+    }
+
+    const thirdPartyOn = { plugins: { mixpanel: true } };
+
+    it('keeps shown result urns in DataHub and sends third parties the rest of the view', async () => {
+        const { instance, datahub, mixpanel } = instanceWithDestinations();
+        const view = { type: 'SearchResultsViewEvent', query: 'orders', searchId: 'id-1', resultUrns: ['urn:li:a'] };
+
+        await trackEvent(instance, view.type, view, thirdPartyOn);
+
+        expect(datahub).toHaveBeenCalledTimes(1);
+        expect(datahub).toHaveBeenCalledWith(expect.objectContaining(view));
+        expect(mixpanel).toHaveBeenCalledTimes(1);
+        expect(mixpanel.mock.calls[0][0]).toMatchObject({ query: 'orders', searchId: 'id-1' });
+        expect(mixpanel.mock.calls[0][0]).not.toHaveProperty('resultUrns');
+    });
+
+    it('keeps the typed text and shown suggestions of an autocomplete pick in DataHub', async () => {
+        const { instance, datahub, mixpanel } = instanceWithDestinations();
+        const pick = { type: 'SelectAutoCompleteOption', query: 'ord', suggestionUrns: ['urn:li:a'], optionType: 'x' };
+
+        await trackEvent(instance, pick.type, pick, thirdPartyOn);
+
+        expect(datahub).toHaveBeenCalledWith(expect.objectContaining(pick));
+        expect(mixpanel.mock.calls[0][0]).toMatchObject({ optionType: 'x' });
+        expect(mixpanel.mock.calls[0][0]).not.toHaveProperty('query');
+        expect(mixpanel.mock.calls[0][0]).not.toHaveProperty('suggestionUrns');
     });
 });

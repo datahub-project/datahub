@@ -126,6 +126,10 @@ interface Props {
     loading: boolean;
     query: string;
     page: number;
+    /** Impression id of the rendered list, logged with clicks so they join the view event. */
+    searchId?: string;
+    /** Sort logged on the list's view event, logged again with its clicks. */
+    sort?: string;
     searchResponse?: {
         start: number;
         count: number;
@@ -156,6 +160,8 @@ export const SearchResults = ({
     loading,
     query,
     page,
+    searchId,
+    sort,
     searchResponse,
     selectedFilters,
     error,
@@ -299,6 +305,9 @@ export const SearchResults = ({
                                                     setSelectedEntities={setSelectedEntities}
                                                     suggestions={suggestions}
                                                     pageNumber={page}
+                                                    pageStart={pageStart}
+                                                    searchId={searchId}
+                                                    sort={sort}
                                                     setAreAllEntitiesSelected={setAreAllEntitiesSelected}
                                                 />
                                                 {totalResults > 0 && (

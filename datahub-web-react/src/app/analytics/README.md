@@ -126,6 +126,8 @@ export type Event =
     | MyNewEvent
 ```
 
+4. If a field must not leave DataHub, such as text a user typed or a list of assets they did not open, add it to `internalOnlyFields` in `src/app/analytics/analytics.ts`. DataHub's own plugin still receives the full event. Third-party providers receive it without that field.
+
 ### Emitting an event
 
 Emitting a tracking DataHub analytics event is a 2-step process:

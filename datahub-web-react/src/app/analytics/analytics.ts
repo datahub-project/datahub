@@ -57,6 +57,46 @@ export function getMergedTrackingOptions(options?: any) {
     };
 }
 
+/**
+ * Fields that stay in DataHub's own usage pipeline. Third-party plugins (Mixpanel, Amplitude,
+ * Google Analytics) send from the browser, so they get the event without these: lists of assets
+ * the user did not click, and the text typed before an autocomplete pick.
+ */
+function internalOnlyFields(eventTypeName: string): string[] {
+    const fields = ['resultUrns', 'suggestionUrns'];
+    return eventTypeName === EventType[EventType.SelectAutoCompleteOption] ? [...fields, 'query'] : fields;
+}
+
+/**
+ * Track an event. If it carries internal-only fields, only the DataHub plugin gets the full event
+ * and every other enabled plugin gets a copy without those fields.
+ */
+export function trackEvent(
+    analyticsInstance: any,
+    eventTypeName: string,
+    event: Record<string, unknown>,
+    trackingOptions: any,
+    callback?: (...params: any[]) => any,
+): Promise<any> {
+    const hidden = internalOnlyFields(eventTypeName).filter((field) => event[field] !== undefined);
+    if (!hidden.length) {
+        return analyticsInstance.track(eventTypeName, event, trackingOptions, callback);
+    }
+    const externalEvent = Object.fromEntries(Object.entries(event).filter(([field]) => !hidden.includes(field)));
+    return Promise.all([
+        analyticsInstance.track(
+            eventTypeName,
+            event,
+            { ...trackingOptions, plugins: { all: false, datahub: true } },
+            callback,
+        ),
+        analyticsInstance.track(eventTypeName, externalEvent, {
+            ...trackingOptions,
+            plugins: { ...trackingOptions.plugins, datahub: false },
+        }),
+    ]);
+}
+
 export default {
     page: (data?: PageData, options?: any, callback?: (...params: any[]) => any) => {
         const context = buildEventContext();
@@ -82,7 +122,7 @@ export default {
             return Promise.resolve();
         }
         const trackingOptions = getMergedTrackingOptions(options);
-        return analytics.track(eventTypeName, modifiedEvent, trackingOptions, callback);
+        return trackEvent(analytics, eventTypeName, modifiedEvent, trackingOptions, callback);
     },
     identify: (userId: string, traits?: any, options?: any, callback?: ((...params: any[]) => any) | undefined) => {
         const trackingOptions = getMergedTrackingOptions(options);

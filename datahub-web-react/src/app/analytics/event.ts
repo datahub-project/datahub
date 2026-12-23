@@ -303,13 +303,20 @@ export interface HomePageSearchEvent extends BaseEvent {
 }
 
 /**
- * Logged on user search result click.
+ * Logged when a page of search results is shown.
  */
 export interface SearchResultsViewEvent extends BaseEvent {
     type: EventType.SearchResultsViewEvent;
     query: string;
     entityTypeFilter?: EntityType;
     page?: number;
+    pageSize?: number;
+    /** The sort the search applied: `relevance`, or the built-in option the user chose. */
+    sort?: string;
+    /** One id per impression: a result list as shown on screen. Clicks on it carry the same id. */
+    searchId?: string;
+    /** URNs of the result cards on this page after sibling folding, in the order they are shown. */
+    resultUrns?: string[];
     total: number;
     entityTypes: string[];
     filterFields: string[];
@@ -327,7 +334,18 @@ export interface SearchResultClickEvent extends BaseEvent {
     entityUrn: string;
     entityType: EntityType;
     entityTypeFilter?: EntityType;
+    /** Position of the card on the page, matching its place in the view event's resultUrns. */
     index: number;
+    /**
+     * Backend offset of the page's first hit plus index. Siblings fold into one card, so a page can
+     * show fewer cards than it has hits; on later pages this is an offset in hits, not a count of
+     * the cards shown before.
+     */
+    rank?: number;
+    /** Id of the view event for the list that was clicked. */
+    searchId?: string;
+    /** The sort logged on that list's view event: `relevance`, or the option the search applied. */
+    sort?: string;
     total: number;
     pageNumber: number;
 }
@@ -859,6 +877,16 @@ export interface SelectAutoCompleteOption extends BaseEvent {
     optionType: string;
     entityType?: EntityType;
     entityUrn?: string;
+    /** Text in the search box when the suggestion was picked. */
+    query?: string;
+    /** Shared by picks from one render of the suggestion dropdown. */
+    searchId?: string;
+    /**
+     * Entity suggestion URNs in the order shown in that dropdown. They can answer slightly older text
+     * than the query: the list updates only after a debounce and a request. Empty when the dropdown
+     * showed recently viewed entities instead, so a pick of one is not a pick from search.
+     */
+    suggestionUrns?: string[];
     showSearchBarAutocompleteRedesign?: boolean;
     apiVariant?: SearchBarApi;
 }
