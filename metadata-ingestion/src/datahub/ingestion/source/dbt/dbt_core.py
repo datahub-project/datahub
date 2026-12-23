@@ -250,6 +250,18 @@ class DBTCoreConfig(DBTCommonConfig):
             )
         return self
 
+    @model_validator(mode="after")
+    def catalog_must_be_set_when_required(self) -> "DBTCoreConfig":
+        if (
+            not is_glob_pattern(self.manifest_path)
+            and self.only_include_if_in_catalog
+            and self.catalog_path is None
+        ):
+            raise ValueError(
+                "catalog_path must be set when only_include_if_in_catalog is enabled"
+            )
+        return self
+
 
 def _artifact_directory(path: str) -> str:
     """Directory key used to pair run_results files with a manifest.
@@ -1317,6 +1329,12 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                         context=f"{redact_url_credentials(paths.manifest)}: {generated_at_str}",
                         exc=e,
                     )
+        elif paths.catalog is None and self.config.only_include_if_in_catalog:
+            self.report.failure(
+                title="No catalog file configured",
+                message="Set catalog_path when only_include_if_in_catalog is enabled. "
+                "Nodes that require a catalog entry will not be ingested.",
+            )
         elif paths.catalog is None:
             self.report.warning(
                 title="No catalog file configured",

@@ -133,9 +133,12 @@ class RedshiftUsageExtractor:
         dataset_urn_builder: Callable[[str], str],
         redundant_run_skip_handler: Optional[RedundantUsageRunSkipHandler] = None,
         context: Optional[PipelineContext] = None,
+        *,
+        data_dictionary: RedshiftDataDictionary,
     ):
         self.config = config
         self.report = report
+        self.data_dictionary = data_dictionary
         self.connection = connection
         self.dataset_urn_builder = dataset_urn_builder
         # Only needed when include_column_usage_stats is enabled, so the aggregator can
@@ -321,7 +324,7 @@ class RedshiftUsageExtractor:
         connection: redshift_connector.Connection,
         all_tables: Dict[str, Dict[str, List[Union[RedshiftView, RedshiftTable]]]],
     ) -> Iterable[RedshiftAccessEvent]:
-        cursor = RedshiftDataDictionary.get_query_result(conn=connection, query=query)
+        cursor = self.data_dictionary.get_query_result(conn=connection, query=query)
         results = cursor.fetchmany()
         field_names = [i[0] for i in cursor.description]
         while results:

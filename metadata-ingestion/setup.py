@@ -299,6 +299,7 @@ redshift_common = {
     "sqlalchemy-redshift>=1.0.0,<2.0.0",
     "GeoAlchemy2<0.19.0",
     "redshift-connector>=2.1.14,<3.0.0",
+    "tenacity>=8.0.1,<9.0.0",
     *path_spec_common,
 }
 
@@ -1451,6 +1452,7 @@ entry_points = {
         "domain_mapping_based_on_tags = datahub.ingestion.transformer.dataset_domain_based_on_tags:DatasetTagDomainMapper",
         "tags_to_term = datahub.ingestion.transformer.tags_to_terms:TagsToTermMapper",
         "tags_to_structured_properties = datahub.ingestion.transformer.tags_to_structured_properties:TagsToStructuredPropertiesTransformer",
+        "rewrite_upstream_urns = datahub.ingestion.transformer.rewrite_upstream_urns:RewriteUpstreamUrns",
     ],
     "datahub.ingestion.sink.plugins": [
         "file = datahub.ingestion.sink.file:FileSink",

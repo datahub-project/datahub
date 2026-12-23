@@ -919,6 +919,17 @@ class PowerBiDashboardSourceConfig(
         default=True,
         description="Whether to convert the urns of ingested lineage dataset to lowercase",
     )
+    convert_column_urns_to_lowercase: bool = pydantic.Field(
+        default=False,
+        description=(
+            "Lowercase the column name in upstream column-level lineage schemaField "
+            "URNs. Off by default, so the column casing matches a warehouse that keeps "
+            "its original column names. Turn this on when that warehouse was ingested "
+            "with convert_column_urns_to_lowercase, so the column-level edge resolves "
+            "against its lowercased schema fields. PowerBI's own dataset fields keep "
+            "their original casing."
+        ),
+    )
     # Configuration for stateful ingestion
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = pydantic.Field(
         default=None, description="PowerBI Stateful Ingestion Config."
@@ -1157,6 +1168,18 @@ class PowerBiDashboardSourceConfig(
         "the report dashboard even though its chart is soft-deleted; run once with "
         "`patch_metadata: false` to rewrite the list.",
     )
+    emit_visual_page_report_lineage: bool = pydantic.Field(
+        default=False,
+        description="Chain visual charts into their page: table -> visual -> page -> "
+        "report. The page takes its visuals as inputs and keeps a direct edge only to "
+        "tables none of its visuals read (for example a table used only by a page "
+        "filter) or whose column only a filter reads, and the report lists its "
+        "pages but not their visuals. Column "
+        "lineage follows the same path. When false, "
+        "pages and visuals both read the tables directly and are both listed on the "
+        "report. Set `emit_report_dataset_edges: false` as well to remove the direct "
+        "table -> report edges. Requires `extract_report_visuals`.",
+    )
     name_untitled_tiles: bool = pydantic.Field(
         default=False,
         description="Name a dashboard tile that has no title `Tile <n>`, after its "
@@ -1355,6 +1378,7 @@ class PowerBiDashboardSourceConfig(
                 ("extract_dataset_schema", "extract_reports"),
             ),
             ("extract_report_visuals", ("extract_report_field_usage",)),
+            ("emit_visual_page_report_lineage", ("extract_report_visuals",)),
             ("extract_dax_reference_lineage", ("extract_column_level_lineage",)),
             ("extract_model_properties", ("extract_dataset_schema",)),
             ("extract_composite_model_lineage", ("extract_lineage",)),

@@ -154,6 +154,14 @@ def test_workspace_apis_rejects_admin_only_features(
             "extract_report_field_usage",
             id="visuals_need_field_usage",
         ),
+        pytest.param(
+            {
+                "metadata_api_mode": "workspace_apis",
+                "emit_visual_page_report_lineage": True,
+            },
+            "extract_report_visuals",
+            id="visual_to_page_lineage_needs_visuals",
+        ),
     ],
 )
 def test_definition_enrichment_flag_dependencies(

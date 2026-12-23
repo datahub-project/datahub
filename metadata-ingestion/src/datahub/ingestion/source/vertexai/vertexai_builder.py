@@ -1,6 +1,7 @@
 import logging
 import re
 from typing import Callable, Dict, List, Optional, Pattern
+from urllib.parse import parse_qs
 
 from google.cloud.aiplatform import Experiment, ExperimentRun, Model
 from google.cloud.aiplatform.base import VertexAiResourceNoun
@@ -12,13 +13,24 @@ from datahub.ingestion.source.azure.abs_utils import strip_abs_prefix
 from datahub.ingestion.source.gcs.gcs_utils import strip_gcs_prefix
 from datahub.ingestion.source.vertexai.vertexai_config import PlatformDetail
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    MODEL_CONSOLE_LINK,
+    MODEL_RESOURCE_NAME,
+    MODEL_REST_URL,
     PLATFORM,
+    VERTEX_DATASET_RESOURCE,
+    VERTEX_RESOURCE_NAME,
     ExternalPlatforms,
     ExternalURLs,
     ResourceKinds,
     URIPatterns,
 )
-from datahub.ingestion.source.vertexai.vertexai_models import ArtifactURNs
+from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRef,
+    ArtifactRefKind,
+    ArtifactURNs,
+    ModelRef,
+    VertexDatasetRef,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -451,53 +463,55 @@ class VertexAIURIParser:
             )
         return urns
 
-    def _is_model_uri(self, uri: str) -> bool:
-        """Check if a URI represents a Vertex AI model resource."""
-        return (
-            URIPatterns.PROJECTS_PREFIX in uri and URIPatterns.MODEL_PATH_PATTERN in uri
-        )
+    def parse_artifact_ref(self, uri: str) -> ArtifactRef:
+        """Type an artifact URI: Vertex model, Vertex dataset, external dataset or neither."""
+        if uri.startswith(URIPatterns.EXTERNAL_PREFIXES) or (
+            URIPatterns.PROJECTS_PREFIX in uri
+            and URIPatterns.DATASET_PATH_PATTERN in uri
+            and URIPatterns.TABLE_PATH_PATTERN in uri
+        ):
+            return ArtifactRef(kind=ArtifactRefKind.EXTERNAL)
 
-    def _extract_model_id_from_uri(self, uri: str) -> Optional[str]:
-        """Extract model ID from Vertex AI model resource URI."""
-        if not self._is_model_uri(uri):
-            return None
+        path, _, query = uri.strip().partition("?")
+        path = path.partition("#")[0].rstrip("/")
 
-        parts = uri.split("/")
-        try:
-            model_idx = parts.index(URIPatterns.MODELS_COMPONENT)
-            if model_idx + 1 < len(parts):
-                return parts[model_idx + 1]
-        except (ValueError, IndexError):
-            return None
-        return None
-
-    def model_urn_from_artifact_uri(self, uri: Optional[str]) -> Optional[str]:
-        """Extract model URN from ML Metadata artifact URI."""
-        if not uri:
-            return None
-
-        model_id = self._extract_model_id_from_uri(uri)
-        if model_id:
-            return builder.make_ml_model_urn(
-                platform=self.platform,
-                model_name=model_id,
-                env=self.env,
+        model_match = MODEL_RESOURCE_NAME.match(path) or MODEL_REST_URL.match(path)
+        project: Optional[str] = None
+        if model_match:
+            project = model_match.group("project")
+        else:
+            model_match = MODEL_CONSOLE_LINK.match(path)
+            if model_match:
+                projects = parse_qs(query).get("project")
+                project = projects[0] if projects else None
+        if model_match and project:
+            suffix = model_match.group("suffix")
+            is_version = suffix is not None and suffix.isascii() and suffix.isdigit()
+            return ArtifactRef(
+                kind=ArtifactRefKind.MODEL,
+                model=ModelRef(
+                    project=project,
+                    region=model_match.group("region"),
+                    model_id=model_match.group("model_id"),
+                    version_id=suffix if is_version else None,
+                    alias=suffix if suffix and not is_version else None,
+                ),
             )
-        return None
 
-    def model_group_urn_from_artifact_uri(self, uri: Optional[str]) -> Optional[str]:
-        """Extract model group URN from ML Metadata artifact URI."""
-        if not uri:
-            return None
-
-        model_id = self._extract_model_id_from_uri(uri)
-        if model_id:
-            return builder.make_ml_model_group_urn(
-                platform=self.platform,
-                group_name=model_id,
-                env=self.env,
+        dataset_match = VERTEX_DATASET_RESOURCE.match(path)
+        if dataset_match:
+            return ArtifactRef(
+                kind=ArtifactRefKind.VERTEX_DATASET,
+                dataset=VertexDatasetRef(
+                    project=dataset_match.group("project"),
+                    region=dataset_match.group("region"),
+                    dataset_id=dataset_match.group("dataset_id"),
+                ),
             )
-        return None
+
+        if VERTEX_RESOURCE_NAME.match(path):
+            return ArtifactRef(kind=ArtifactRefKind.NOT_A_MODEL)
+        return ArtifactRef(kind=ArtifactRefKind.UNPARSEABLE)
 
     def _classify_uri_by_key_path(self, uri: str, key_path: List[str]) -> str:
         """

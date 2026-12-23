@@ -968,6 +968,7 @@ redshift = [
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
+    "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -980,6 +981,7 @@ redshift-slim = [
     "sqlalchemy-redshift>=1.0.0,<2.0.0",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
+    "tenacity>=8.0.1,<9.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -2048,6 +2050,7 @@ pattern_cleanup_dataset_usage_user = "datahub.ingestion.transformer.pattern_clea
 domain_mapping_based_on_tags = "datahub.ingestion.transformer.dataset_domain_based_on_tags:DatasetTagDomainMapper"
 tags_to_term = "datahub.ingestion.transformer.tags_to_terms:TagsToTermMapper"
 tags_to_structured_properties = "datahub.ingestion.transformer.tags_to_structured_properties:TagsToStructuredPropertiesTransformer"
+rewrite_upstream_urns = "datahub.ingestion.transformer.rewrite_upstream_urns:RewriteUpstreamUrns"
 
 [project.entry-points."datahub.ingestion.sink.plugins"]
 file = "datahub.ingestion.sink.file:FileSink"

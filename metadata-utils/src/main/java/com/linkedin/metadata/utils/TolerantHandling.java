@@ -207,6 +207,12 @@ public final class TolerantHandling implements UnknownDataHandling {
         : UnknownReferenceMerger.MergeResult.NONE;
   }
 
+  @Override
+  public int mergeStoredFields(
+      @Nonnull final RecordTemplate request, @Nonnull final Supplier<RecordTemplate> stored) {
+    return unknownEnumTolerance ? UnknownFieldMerger.merge(request, stored.get()) : 0;
+  }
+
   @Nonnull
   @Override
   public UnknownEntityUrnStripper.StripResult stripReporting(
