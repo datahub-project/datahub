@@ -29,6 +29,7 @@ import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.aspect.plugins.validation.WriteRejectedException;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
@@ -756,6 +757,30 @@ public class DeleteEntityService {
   }
 
   /**
+   * True when {@code urn} is a version snapshot or a snapshot's column copy. Reference cleanup
+   * leaves those alone: they are read-only and keep naming what was deleted. An unreadable key row
+   * counts as a snapshot, because rewriting one is worse than leaving a reference to a deleted
+   * entity in a live one.
+   */
+  private boolean isVersionSnapshot(@Nonnull OperationContext opContext, @Nonnull final Urn urn) {
+    if (!VersionSnapshotMarker.mightBeSnapshot(opContext.getEntityRegistry(), urn)) {
+      return false;
+    }
+    try {
+      final EnvelopedAspect key =
+          _entityService.getLatestEnvelopedAspect(
+              opContext.withReadPreference(ReadPreference.PRIMARY),
+              urn.getEntityType(),
+              urn,
+              opContext.getKeyAspectName(urn));
+      return key != null && VersionSnapshotMarker.isSnapshotWrite(urn, key.getSystemMetadata());
+    } catch (Exception e) {
+      log.warn("Can't tell whether {} is a version snapshot; leaving its references", urn, e);
+      return true;
+    }
+  }
+
+  /**
    * Processes an aspect of a given {@link RelatedEntity} instance that references a given {@link
    * Urn}, removes said urn from the aspects and submits an MCP with the updated aspects. A referrer
    * that depends on {@code urn} is left untouched instead: the hard delete deletes it with {@code
@@ -773,6 +798,9 @@ public class DeleteEntityService {
       final CascadeOperationContext cascade,
       @Nonnull final Map<String, Integer> unknownReferencesLeft) {
     final Urn relatedUrn = UrnUtils.getUrn(relatedEntity.getUrn());
+    if (isVersionSnapshot(opContext, relatedUrn)) {
+      return;
+    }
     final String relationshipType = relatedEntity.getRelationshipType();
     final List<EnrichedAspect> aspects =
         getAspects(opContext, urn, relatedUrn, relationshipType, cascade, unknownReferencesLeft)
@@ -1304,6 +1332,9 @@ public class DeleteEntityService {
       if (!dryRun) {
         assetsReferencingUrn.forEach(
             assetUrn -> {
+              if (isVersionSnapshot(opContext, assetUrn)) {
+                return;
+              }
               List<MetadataChangeProposal> mcps =
                   deleteSearchReferencesForAsset(opContext, assetUrn, deletedUrn, cascade);
               mcps.forEach(
