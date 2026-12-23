@@ -17,15 +17,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ### Snowflake: no more synthetic stored-procedure lineage ([#22127](https://github.com/datahub-project/datahub/pull/22127))
 
-**Affected:** Snowflake ingestion with lineage or queries enabled, for accounts that run stored procedures.
+**Affected:** Snowflake ingestion with lineage, queries, usage statistics or operations enabled, for accounts that run stored procedures.
 
 **Before:** for each table a procedure wrote, the source emitted a `CALL <procedure>` Query entity listing every table the whole procedure read as an upstream. That invented edges between tables the procedure never connected, and made a table its own upstream when a procedure both wrote and read it.
 
-**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs. The `CALL` text also no longer appears in usage statistics' top queries, no extra operation is recorded on each output at the time of the `CALL`, and the `stored_proc_lineage` section of the ingestion report is replaced by a single `num_stored_proc_calls` counter.
+**Now:** these `CALL` Query entities and the procedure-wide lineage they carried are no longer emitted. Table lineage from the statements a procedure runs is unchanged: each statement is still ingested as its own query, with its own upstreams. Tables a procedure only reads without writing them anywhere (such as a control table queried for a watermark) are no longer shown as upstreams of the procedure's outputs. The same goes for tables a procedure reads into variables, a cursor or its own code and writes back in a separate statement, because no statement links the two; tables written with pandas from a Snowpark procedure keep the tables read before them as upstreams. The `CALL` text also no longer appears in usage statistics' top queries, no extra operation is recorded on each output at the time of the `CALL`, and the `stored_proc_lineage` section of the ingestion report is replaced by a single `num_stored_proc_calls` counter.
 
 **What to do:**
 
-- The invented edges are replaced the next time a run restates lineage for the table, that is, when a statement writes to it within the ingestion window. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay until you remove them yourself.
+- The invented edges are replaced the next time a run emits lineage for the table, that is, when a statement that reads from another table writes to it within the ingestion window. A table written only without a source table, for example by `INSERT ... VALUES`, gets no new lineage, so its old edges stay until you remove them yourself. With `incremental_lineage: true`, lineage is only ever added, so the old edges stay on every table until you remove them.
 - `CALL` Query entities that were already ingested are not deleted: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 

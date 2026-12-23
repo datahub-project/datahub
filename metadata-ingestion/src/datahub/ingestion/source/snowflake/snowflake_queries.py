@@ -83,9 +83,11 @@ from datahub.sql_parsing.sqlglot_lineage import (
 from datahub.sql_parsing.sqlglot_utils import get_query_fingerprint
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    FileBackedDict,
     FileBackedList,
 )
 from datahub.utilities.lossy_collections import LossyList
+from datahub.utilities.ordered_set import OrderedSet
 from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,10 @@ _SYS_VIEW_PLACEHOLDER_PREFIX = "$SYS_VIEW_"
 # (`alter dynamic table /* NAME */ identifier(<id>) refresh at <ts>`), as tagged in QUERY_HISTORY.
 REFRESH_DYNAMIC_TABLE_QUERY_TYPE = "REFRESH_DYNAMIC_TABLE_AT_REFRESH_VERSION"
 CREATE_TABLE_AS_SELECT_QUERY_TYPE = "CREATE_TABLE_AS_SELECT"
+
+# Comment the Snowflake Python connector puts in the COPY that write_pandas() runs.
+# Snowpark's create_dataframe(<pandas DataFrame>) goes through it too.
+_WRITE_PANDAS_MARKER = "snowflake.connector.pandas_tools.write_pandas()"
 
 
 @dataclass(frozen=True)
@@ -231,6 +237,7 @@ class SnowflakeQueriesExtractorReport(Report):
     # Counts CALL rows as they are fetched; a run that replays a cached audit log
     # fetches nothing, so it reports 0.
     num_stored_proc_calls: int = 0
+    num_stored_proc_pandas_writes_linked: int = 0
     num_dynamic_table_refresh_stmts_filtered: int = 0
     num_dynamic_table_write_stmts_filtered: int = 0
     num_stream_queries_observed: int = 0
@@ -477,18 +484,62 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     for entry in self.fetch_query_log(users):
                         queries.append(entry)
 
+        # root_query_id -> tables that procedure execution has read into its own code.
+        procedure_reads: FileBackedDict[OrderedSet[UrnStr]] = (
+            self._exit_stack.enter_context(FileBackedDict())
+        )
+
         with self.report.audit_log_load_timer:
             for i, query in enumerate(queries):
                 if i % 1000 == 0:
                     logger.info(f"Added {i} query log entries to SQL aggregator")
 
                 self.aggregator.add(query)
+                if isinstance(query, PreparsedQuery):
+                    self._link_procedure_pandas_write(query, procedure_reads)
 
         with self.report.aggregator_generate_timer:
             yield from auto_workunit(self.aggregator.gen_metadata())
 
         # Update the stateful ingestion state after successful extraction
         self._update_state()
+
+    def _link_procedure_pandas_write(
+        self,
+        query: PreparsedQuery,
+        procedure_reads: FileBackedDict[OrderedSet[UrnStr]],
+    ) -> None:
+        """Give a pandas write inside a procedure the tables that execution read.
+
+        A stopgap until procedure lineage lives on the DataJob (see
+        generate_procedure_lineage). A procedure that calls to_pandas() and writes the
+        result back leaves no statement linking the two tables, only SELECTs and a COPY
+        from a stage. The write_pandas() marker shows the data came from the procedure's
+        code, so the tables read so far are its likely sources. Other round trips
+        through code, such as INSERT ... VALUES, look the same as writes unrelated to
+        what was read, so they get no upstreams.
+        """
+        root_query_id = (query.extra_info or {}).get("snowflake_root_query_id")
+        if not root_query_id:
+            return
+
+        if query.downstream is None:
+            if query.upstreams:
+                procedure_reads.for_mutation(root_query_id, OrderedSet()).update(
+                    query.upstreams
+                )
+        elif not query.upstreams and _WRITE_PANDAS_MARKER in query.query_text:
+            read_tables = procedure_reads.get(root_query_id)
+            if read_tables:
+                # Restates the COPY already added, now with upstreams. Without a
+                # timestamp the aggregator records no usage for it: the SELECTs were
+                # already counted as the reads of these tables.
+                self.aggregator.add(
+                    dataclasses.replace(
+                        query, upstreams=list(read_tables), timestamp=None
+                    )
+                )
+                self.report.num_stored_proc_pandas_writes_linked += 1
 
     def fetch_users(self) -> UsersMapping:
         users: UsersMapping = dict()
@@ -860,12 +911,13 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
             # nested, carry no table lineage of their own.
             # TODO: Attach procedure-to-table lineage, including tables the procedure
             # only reads (e.g. control tables), to a per-execution DataProcessInstance
-            # of the procedure's DataJob, grouping statements by root_query_id. That
-            # needs a CALL to resolve to the DataJob URN, whose job id hashes the
-            # argument signature to tell overloads apart. Anything written to the
-            # DataJob's dataJobInputOutput must be merged with, not overwrite, the
-            # lineage include_procedures already parses from the procedure definition
-            # (sql/stored_procedures/lineage.py).
+            # of the procedure's DataJob, grouping statements by root_query_id. Why
+            # there, and why not in this connector alone: generate_procedure_lineage
+            # (sql/stored_procedures/base.py). It needs a CALL to resolve to the
+            # DataJob URN, whose job id hashes the argument signature to tell overloads
+            # apart. Anything written to the DataJob's dataJobInputOutput must be
+            # merged with, not overwrite, the lineage include_procedures already parses
+            # from the procedure definition (sql/stored_procedures/lineage.py).
             self.report.num_stored_proc_calls += 1
             return
 

@@ -151,6 +151,22 @@ class _QueryLog:
             ROOT_QUERY_ID=call_id,
         )
 
+    def copy(
+        self, call_id: Optional[str], target: str, write_pandas: bool = True
+    ) -> None:
+        """A COPY from a stage, as write_pandas() or as a plain file load."""
+        comment = (
+            " /* Python:snowflake.connector.pandas_tools.write_pandas() */"
+            if write_pandas
+            else ""
+        )
+        self._add(
+            "COPY",
+            f"copy into db.s.{target}{comment} from @db.s.some_stage",
+            OBJECTS_MODIFIED=_objects(target),
+            ROOT_QUERY_ID=call_id,
+        )
+
 
 def _run(
     query_log: _QueryLog,
@@ -297,6 +313,43 @@ def test_table_only_read_by_a_procedure_is_not_an_upstream_of_its_outputs() -> N
     assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
 
 
+def test_pandas_write_gets_the_tables_its_execution_read_before_it() -> None:
+    log = _QueryLog()
+    other_call = log.call()
+    log.select(other_call, "day_1")
+    call_id = log.call()
+    log.select(call_id, "raw_a")
+    log.copy(call_id, "final_b")
+    log.select(call_id, "control_tbl")
+
+    extractor, workunits = _run(log, [*_TABLES, "day_1"])
+
+    # Not day_1 (another execution) nor control_tbl (read after the write).
+    assert _upstream_tables(workunits) == {"final_b": {"raw_a"}}
+    assert extractor.report.num_stored_proc_pandas_writes_linked == 1
+
+
+def test_file_load_inside_a_procedure_does_not_get_the_tables_it_read() -> None:
+    log = _QueryLog()
+    call_id = log.call()
+    log.select(call_id, "control_tbl")
+    log.copy(call_id, "final_b", write_pandas=False)
+
+    _, workunits = _run(log)
+
+    assert _upstream_tables(workunits) == {}
+
+
+def test_pandas_write_outside_a_procedure_gets_no_upstreams() -> None:
+    log = _QueryLog()
+    log.select(None, "raw_a")
+    log.copy(None, "final_b")
+
+    _, workunits = _run(log)
+
+    assert _upstream_tables(workunits) == {}
+
+
 # --- Golden files ---------------------------------------------------------------
 # Each scenario builds only the rows it needs and has its own golden file, so a
 # new case is a new entry plus its golden, without touching the others.
@@ -336,7 +389,18 @@ def _repeated_executions() -> _QueryLog:
     return log
 
 
+def _pandas_round_trip() -> _QueryLog:
+    """Snowpark to_pandas(), then create_dataframe(pandas_df).write.save_as_table()."""
+    log = _QueryLog()
+    call_id = log.call()
+    log.select(call_id, "raw_a")
+    log.copy(call_id, "snowpark_temp_table_abc")
+    log.insert(call_id, "snowpark_temp_table_abc", "final_b")
+    return log
+
+
 _SCENARIOS: Dict[str, Callable[[], _QueryLog]] = {
+    "pandas_round_trip": _pandas_round_trip,
     "temp_table_and_control_table": _temp_table_and_control_table,
     "nested_call": _nested_call,
     "repeated_executions": _repeated_executions,
