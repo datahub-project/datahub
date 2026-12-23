@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Columns with dots in their names get new field paths ([#22321](https://github.com/datahub-project/datahub/pull/22321))
+
+**Affected:** columns whose name contains a dot, in any source that builds column field paths from Hive/Spark-style types (such as ``struct<`a.b`:int>``), SQLAlchemy types, Iceberg schemas or Avro schemas. This includes Unity Catalog, Hive, Glue, Athena, Trino, Iceberg and Delta Lake. For Hive/Spark-style and SQLAlchemy types, it affects struct members and complex (struct, array, map) columns. For Iceberg and Avro schemas, it also affects top-level columns of any type.
+
+Ingestion used to drop everything up to the last dot in those names, so `a.b` was stored as `b`. Two fields such as `a.b` and `x.b` at the same level became one field, and their column comments were lost. The full name is now kept.
+
+On the next ingestion run these columns get a new field path. Descriptions, tags, glossary terms and column lineage added in DataHub to the old, shortened column stay on the old path: add them again on the new one. Columns without a dot in their name are unchanged.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms
