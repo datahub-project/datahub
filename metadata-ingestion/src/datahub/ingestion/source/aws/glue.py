@@ -175,6 +175,7 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
     _Aspect,
 )
+from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlAggregatorReport,
     SqlParsingAggregator,
@@ -213,6 +214,13 @@ SHARED_COPY_ORIGIN_ACCOUNT_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}account"
 SHARED_COPY_ORIGIN_DATABASE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}database"
 SHARED_COPY_ORIGIN_TABLE_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}table"
 SHARED_COPY_ORIGIN_REGION_PROP = f"{SHARED_COPY_ORIGIN_PROP_PREFIX}region"
+SHARED_COPY_ORIGIN_PROPS = (
+    SHARED_COPY_ORIGIN_URN_PROP,
+    SHARED_COPY_ORIGIN_ACCOUNT_PROP,
+    SHARED_COPY_ORIGIN_DATABASE_PROP,
+    SHARED_COPY_ORIGIN_TABLE_PROP,
+    SHARED_COPY_ORIGIN_REGION_PROP,
+)
 
 
 def _resource_link_target(table: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
@@ -3088,7 +3096,7 @@ class GlueSource(StatefulIngestionSourceBase):
 
         dataset_properties = self._get_dataset_properties(table)
         # Keep this order: drop Glue's reserved keys first, then add ingestion's own.
-        self._drop_reserved_custom_properties(
+        dropped_reserved_keys = self._drop_reserved_custom_properties(
             dataset_properties.customProperties, dataset_urn
         )
         dataset_properties.customProperties.update(
@@ -3212,6 +3220,10 @@ class GlueSource(StatefulIngestionSourceBase):
                 entityUrn=dataset_urn, aspect=aspect
             ).as_workunit()
 
+        yield from self._remove_stale_shared_copy_properties(
+            dataset_urn, table, dataset_properties, dropped_reserved_keys
+        )
+
         if self.source_config.extract_column_parameters:
             yield from self._get_column_param_workunits(table, dataset_urn)
 
@@ -3238,15 +3250,18 @@ class GlueSource(StatefulIngestionSourceBase):
 
     def _drop_reserved_custom_properties(
         self, custom_properties: Dict[str, str], dataset_urn: str
-    ) -> None:
-        """Remove Glue table parameters that use the shared copy keys only ingestion may write."""
+    ) -> List[str]:
+        """Remove Glue table parameters that use the shared copy keys only ingestion may write.
+
+        Returns the keys removed.
+        """
         reserved = sorted(
             key
             for key in custom_properties
             if key.startswith(SHARED_COPY_ORIGIN_PROP_PREFIX)
         )
         if not reserved:
-            return
+            return reserved
         for key in reserved:
             del custom_properties[key]
         self.report.num_tables_with_reserved_parameters += 1
@@ -3257,6 +3272,38 @@ class GlueSource(StatefulIngestionSourceBase):
             "The parameter was not ingested as a custom property. Rename it in Glue to keep it.",
             context=f"{dataset_urn}: {', '.join(reserved)}",
         )
+        return reserved
+
+    def _remove_stale_shared_copy_properties(
+        self,
+        dataset_urn: str,
+        table: Mapping[str, Any],
+        dataset_properties: DatasetPropertiesClass,
+        dropped_reserved_keys: List[str],
+    ) -> Iterable[MetadataWorkUnit]:
+        """With incremental_properties, remove shared copy keys this run did not write.
+
+        Incremental properties are add-only patches, so without this a shared copy keeps an origin
+        URN an earlier run wrote (e.g. before the owner resolved to the link's own URN), and a table
+        keeps reserved Glue parameters ingested before they were dropped. Full writes replace the
+        aspect and need nothing. A table that is no longer a link keeps its old keys, but the UI
+        only reads them on a dataset with the Shared Copy subtype.
+        """
+        if not self.source_config.incremental_properties:
+            return
+        candidates = set(dropped_reserved_keys)
+        if is_resource_link(table):
+            candidates.update(SHARED_COPY_ORIGIN_PROPS)
+        stale = sorted(candidates - dataset_properties.customProperties.keys())
+        if not stale:
+            return
+        patch = DatasetPatchBuilder(dataset_urn)
+        for key in stale:
+            patch.remove_custom_property(key)
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=f"{dataset_urn}-shared-copy-origin-cleanup", mcp_raw=mcp
+            )
 
     def _get_dataset_properties(self, table: Dict) -> DatasetPropertiesClass:
         """Extract dataset properties from Glue table."""

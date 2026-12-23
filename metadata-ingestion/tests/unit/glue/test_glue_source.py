@@ -1936,6 +1936,7 @@ def _ingest_database_resource_link(
     owner_get_table_response: Optional[Dict[str, Any]] = None,
     include_column_lineage: bool = True,
     resolve_resource_link_schema: bool = True,
+    incremental_properties: bool = False,
 ) -> Tuple[GlueSource, List[Dict[str, Any]], List[MetadataWorkUnit]]:
     # resource-link-test-database (catalog 123412341234) is a database-level link to
     # test-database in 432143214321; Glue returns its tables with the owner's CatalogId and
@@ -1956,6 +1957,7 @@ def _ingest_database_resource_link(
             catalog_to_platform_instance=catalog_to_platform_instance,
             include_column_lineage=include_column_lineage,
             resolve_resource_link_schema=resolve_resource_link_schema,
+            incremental_properties=incremental_properties,
         ),
     )
     source.ctx.graph = graph
@@ -2178,6 +2180,62 @@ def test_glue_parameters_cannot_set_shared_copy_properties() -> None:
         )
         == 1
     )
+
+
+def _custom_property_patch_ops(
+    wus: List[MetadataWorkUnit], urn: str
+) -> List[Dict[str, Any]]:
+    ops: List[Dict[str, Any]] = []
+    for wu in wus:
+        mcp = wu.metadata
+        if (
+            isinstance(mcp, models.MetadataChangeProposalClass)
+            and mcp.entityUrn == urn
+            and mcp.aspectName == "datasetProperties"
+            and mcp.changeType == "PATCH"
+        ):
+            assert mcp.aspect is not None
+            ops.extend(json.loads(mcp.aspect.value))
+    return ops
+
+
+def test_incremental_properties_removes_stale_shared_copy_keys() -> None:
+    # Incremental properties only add keys. The link database has the owner's name and the owner is
+    # unmapped, so the owner resolves to the link's own URN and this run writes no origin URN. The
+    # URN an earlier run wrote, and reserved Glue parameters ingested before they were dropped, must
+    # be removed rather than left in place.
+    databases_response = copy.deepcopy(get_databases_response_with_resource_link)
+    databases_response["DatabaseList"][0]["Name"] = "test-database"
+    tables_response = copy.deepcopy(get_tables_response_for_target_database)
+    tables_response["TableList"][0]["Parameters"] = {
+        "shared_copy_origin_note": "set in Glue",
+        "classification": "parquet",
+    }
+    _, _, wus = _ingest_database_resource_link(
+        {}, tables_response, databases_response, incremental_properties=True
+    )
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_inst.test-database.transactions,PROD)"
+    )
+    prefix = "/customProperties/"
+    removed = {
+        op["path"][len(prefix) :]
+        for op in _custom_property_patch_ops(wus, link_urn)
+        if op["op"] == "remove"
+    }
+    written = _custom_properties(wus, link_urn)
+    assert {"shared_copy_origin_urn", "shared_copy_origin_note"} <= removed
+    assert "shared_copy_origin_account" in written
+    assert not removed & written.keys()
+
+
+def test_full_properties_emit_no_shared_copy_removal() -> None:
+    # A full write replaces the aspect, so stale keys go without a removal patch.
+    _, _, wus = _ingest_database_resource_link({})
+
+    assert _custom_property_patch_ops(wus, DB_LINK_URN) == []
 
 
 def test_plain_table_parameters_cannot_mark_it_a_shared_copy() -> None:
