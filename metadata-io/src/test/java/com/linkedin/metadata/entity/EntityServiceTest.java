@@ -30,6 +30,7 @@ import com.linkedin.common.TagAssociationArray;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.VersionedUrn;
 import com.linkedin.common.urn.CorpuserUrn;
+import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.TupleKey;
 import com.linkedin.common.urn.Urn;
@@ -64,12 +65,15 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
 import com.linkedin.metadata.key.CorpUserKey;
@@ -85,6 +89,7 @@ import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.EntityApiUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
@@ -97,6 +102,12 @@ import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.retention.DataHubRetentionConfig;
 import com.linkedin.retention.Retention;
 import com.linkedin.retention.VersionBasedRetention;
+import com.linkedin.schema.OtherSchema;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaFieldDataType;
+import com.linkedin.schema.SchemaMetadata;
+import com.linkedin.schema.StringType;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -3884,6 +3895,130 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
             new Pair<String, RecordTemplate>(AspectGenerationUtils.getAspectName(aspect), aspect)),
         TEST_AUDIT_STAMP,
         AspectGenerationUtils.createSystemMetadata());
+  }
+
+  private SchemaMetadata schemaMetadataWithFields(String... fieldPaths) {
+    SchemaFieldArray fields = new SchemaFieldArray();
+    for (String path : fieldPaths) {
+      fields.add(
+          new SchemaField()
+              .setFieldPath(path)
+              .setNativeDataType("string")
+              .setType(
+                  new SchemaFieldDataType()
+                      .setType(SchemaFieldDataType.Type.create(new StringType()))));
+    }
+    return new SchemaMetadata()
+        .setSchemaName("test")
+        .setPlatform(new DataPlatformUrn("hive"))
+        .setVersion(0)
+        .setHash("")
+        .setPlatformSchema(SchemaMetadata.PlatformSchema.create(new OtherSchema().setRawSchema("")))
+        .setFields(fields);
+  }
+
+  private Urn ingestDatasetWithSchemaFieldEntities(String name, String... fieldPaths)
+      throws Exception {
+    Urn datasetUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+    ingestOne(datasetUrn, schemaMetadataWithFields(fieldPaths), SchemaMetadata.class);
+    for (String path : fieldPaths) {
+      ingestOne(
+          SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, path),
+          new Status().setRemoved(false),
+          Status.class);
+    }
+    return datasetUrn;
+  }
+
+  @Test
+  public void testHardDeleteOfDatasetRemovesItsSchemaFieldEntities() throws Exception {
+    Urn datasetUrn = ingestDatasetWithSchemaFieldEntities("schemaFieldCleanup", "col_a", "col_b");
+    Urn otherDataset = ingestDatasetWithSchemaFieldEntities("schemaFieldKept", "col_a");
+    Urn colA = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "col_a");
+    Urn colB = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "col_b");
+    Urn otherColA = SchemaFieldUtils.generateSchemaFieldUrn(otherDataset, "col_a");
+    assertTrue(_entityServiceImpl.exists(opContext, colA, true));
+
+    _entityServiceImpl.deleteUrn(opContext, datasetUrn);
+
+    assertFalse(_entityServiceImpl.exists(opContext, datasetUrn, true));
+    assertFalse(_entityServiceImpl.exists(opContext, colA, true));
+    assertFalse(_entityServiceImpl.exists(opContext, colB, true));
+    assertTrue(_entityServiceImpl.exists(opContext, otherColA, true));
+  }
+
+  @Test
+  public void testHardDeleteOfDatasetRemovesColumnsStoredUnderTheirV1Path() throws Exception {
+    String v2Path = "[version=2.0].[type=struct].[type=string].address";
+    Urn datasetUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,schemaFieldV1Alias,PROD)");
+    Urn v2Column = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, v2Path);
+    Urn v1Column = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "address");
+    ingestOne(datasetUrn, schemaMetadataWithFields(v2Path), SchemaMetadata.class);
+    ingestOne(v2Column, new Status().setRemoved(false), Status.class);
+    ingestOne(v1Column, new Status().setRemoved(true), Status.class);
+
+    _entityServiceImpl.deleteUrn(opContext, datasetUrn);
+
+    assertEquals(
+        _entityServiceImpl.exists(opContext, List.of(datasetUrn, v2Column, v1Column), true),
+        Set.of());
+  }
+
+  @Test
+  public void testDatasetHardDeleteSurvivesAColumnThatCannotBeDeleted() throws Exception {
+    Urn datasetUrn = ingestDatasetWithSchemaFieldEntities("schemaFieldFailure", "col_a", "col_b");
+    Urn colA = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "col_a");
+    Urn colB = SchemaFieldUtils.generateSchemaFieldUrn(datasetUrn, "col_b");
+    EntityServiceImpl failing = spy(_entityServiceImpl);
+    doThrow(new IllegalStateException("storage down")).when(failing).deleteUrn(any(), eq(colA));
+
+    failing.deleteUrn(opContext, datasetUrn);
+
+    assertEquals(
+        _entityServiceImpl.exists(opContext, List.of(datasetUrn, colA, colB), true), Set.of(colA));
+  }
+
+  @Test
+  public void testHardDeleteOfADatasetSnapshotRemovesItsColumnCopiesAndForgetsItsMarker()
+      throws Exception {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,schemaFieldSnapshot~1,PROD)");
+    Urn columnCopy = SchemaFieldUtils.generateSchemaFieldUrn(snapshotUrn, "col_a");
+    ingestSnapshotAspect(
+        snapshotUrn, SCHEMA_METADATA_ASPECT_NAME, schemaMetadataWithFields("col_a"));
+    ingestSnapshotAspect(columnCopy, STATUS_ASPECT_NAME, new Status().setRemoved(false));
+    assertTrue(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
+    EntityServiceImpl entityService = spy(_entityServiceImpl);
+
+    entityService.deleteUrn(opContext, snapshotUrn);
+
+    assertEquals(
+        _entityServiceImpl.exists(opContext, List.of(snapshotUrn, columnCopy), true), Set.of());
+    assertFalse(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
+    ArgumentCaptor<OperationContext> columnDelete = ArgumentCaptor.forClass(OperationContext.class);
+    verify(entityService).deleteUrn(columnDelete.capture(), eq(columnCopy));
+    assertTrue(VersionSnapshotWriters.isExempt(columnDelete.getValue()));
+  }
+
+  private void ingestSnapshotAspect(Urn urn, String aspectName, RecordTemplate aspect) {
+    SystemMetadata marked = AspectGenerationUtils.createSystemMetadata();
+    VersionSnapshotMarker.mark(marked, urn);
+    _entityServiceImpl.ingestAspects(
+        opContext, urn, List.of(Pair.of(aspectName, aspect)), TEST_AUDIT_STAMP, marked);
+  }
+
+  @Test
+  public void testHardDeleteOfDatasetWithoutSchemaMetadataSucceeds() throws Exception {
+    Urn datasetUrn =
+        UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,hardDeleteNoSchemaMetadata,PROD)");
+    ingestOne(
+        datasetUrn, new DatasetProperties().setDescription("no schema"), DatasetProperties.class);
+
+    _entityServiceImpl.deleteUrn(opContext, datasetUrn);
+
+    assertFalse(_entityServiceImpl.exists(opContext, datasetUrn, true));
   }
 
   private static Map<String, String> upToVersion(long version) {

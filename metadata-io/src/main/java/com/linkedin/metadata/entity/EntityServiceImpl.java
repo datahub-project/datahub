@@ -4728,6 +4728,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     final boolean guardStructuredPropertyDelete =
         guardsStructuredPropertyDelete(
             opContext, entityUrn, aspectName, entityWideHardDelete, deletePurpose);
+    // Read now: the delete removes the schemaMetadata that names them.
+    final Set<Urn> columnsBeforeHardDelete =
+        entityWideHardDelete
+            ? DatasetColumns.existingBeforeDelete(this, opContext, entityUrn)
+            : Set.of();
 
     // Gate the shared DB-delete primitive at the (urn, aspect) conflict unit, off the DB
     // connection,
@@ -5166,6 +5171,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               && conditions.get("runId") != null;
       processPostCommitMCLSideEffects(
           opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
+      if (entityWideHardDelete && result.getChangeType() == ChangeType.DELETE) {
+        VersionSnapshotMarkers.forget(entityUrn);
+        DatasetColumns.deleteWithDataset(
+            this, opContext, entityUrn, result.getOldSystemMetadata(), columnsBeforeHardDelete);
+      }
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):

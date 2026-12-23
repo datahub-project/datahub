@@ -35,6 +35,9 @@ public final class VersionSnapshotWriters {
   /** The writer name of the snapshot create service. */
   public static final String CREATE_SNAPSHOT_WRITER = "createVersionSnapshot";
 
+  /** The writer name of the delete of a snapshot's column copies, which follows the snapshot's. */
+  public static final String DELETE_SNAPSHOT_COLUMNS_WRITER = "deleteSnapshotColumns";
+
   private VersionSnapshotWriters() {}
 
   /**
