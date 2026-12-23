@@ -1395,6 +1395,78 @@ def test_table_resource_link_unmapped_owner_links_origin_like_lineage() -> None:
     assert custom_properties["shared_copy_origin_account"] == "432143214321"
 
 
+@pytest.mark.parametrize(
+    "mapping_region",
+    [
+        pytest.param("us-west-2", id="keyed_on_owner_region"),
+        pytest.param("us-east-1", id="keyed_on_source_region"),
+    ],
+)
+def test_cross_region_resource_link_resolves_owner_mapping(
+    mapping_region: str,
+) -> None:
+    # The owner lives in us-west-2 while this source ingests us-east-1. The mapping keyed on the
+    # owner's region (what shared_copy_origin_region shows) must match; one keyed on this source's
+    # aws_region keeps matching, as it did before the owner's region was considered.
+    cross_region_link = {
+        **resource_link_table_in_mixed_database,
+        "TargetTable": {
+            "CatalogId": "432143214321",
+            "DatabaseName": "test-database",
+            "Name": "transactions",
+            "Region": "us-west-2",
+        },
+    }
+    source = GlueSource(
+        ctx=PipelineContext(run_id="glue-source-test"),
+        config=GlueSourceConfig(
+            aws_region="us-east-1",
+            platform_instance="consumer_domain",
+            catalog_to_platform_instance={
+                f"arn:aws:glue:{mapping_region}:432143214321": {
+                    "platform_instance": "owner_domain"
+                }
+            },
+            extract_transforms=False,
+            use_s3_bucket_tags=False,
+            use_s3_object_tags=False,
+        ),
+    )
+
+    with Stubber(source.glue_client) as glue_stubber:
+        glue_stubber.add_response(
+            "get_databases", get_databases_response_with_mixed_database, {}
+        )
+        glue_stubber.add_response(
+            "get_tables",
+            {"TableList": [normal_table_in_mixed_database, cross_region_link]},
+            {"DatabaseName": "mixed-database"},
+        )
+        glue_stubber.add_response(
+            "get_table",
+            {"Table": {"Name": "transactions", "DatabaseName": "test-database"}},
+            {
+                "CatalogId": "432143214321",
+                "DatabaseName": "test-database",
+                "Name": "transactions",
+            },
+        )
+        wus = list(source.get_workunits())
+
+    link_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "consumer_domain.mixed-database.shared-transactions,PROD)"
+    )
+    owner_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:glue,"
+        "owner_domain.test-database.transactions,PROD)"
+    )
+    assert _upstream_urns(wus, link_urn) == [owner_urn]
+    custom_properties = _custom_properties(wus, link_urn)
+    assert custom_properties["shared_copy_origin_urn"] == owner_urn
+    assert custom_properties["shared_copy_origin_region"] == "us-west-2"
+
+
 def test_extract_urns_from_query_applies_target_platform_instance():
     source = GlueSource(
         ctx=PipelineContext(run_id="glue-source-test"),

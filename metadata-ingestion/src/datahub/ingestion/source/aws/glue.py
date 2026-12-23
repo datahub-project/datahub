@@ -1157,7 +1157,9 @@ class GlueSource(StatefulIngestionSourceBase):
             return f"{prefix}:table/{database}/{table}"
         return f"{prefix}:database/{database}"
 
-    def _resolve_platform_instance(self, catalog_id: Optional[str]) -> ResolvedTarget:
+    def _resolve_platform_instance(
+        self, catalog_id: Optional[str], region: Optional[str] = None
+    ) -> ResolvedTarget:
         """Resolve the platform_instance/env to stamp on a table owned by ``catalog_id``.
 
         Cross-account tables (a different ``catalog_id``, or Lake Formation shared tables) must be
@@ -1165,14 +1167,25 @@ class GlueSource(StatefulIngestionSourceBase):
         Glue ingestion emits — not the ingestion account's instance. The owning catalog is keyed by
         its ARN authority ``arn:{partition}:glue:{region}:{account}`` (account + region; account
         alone is not unique across regions), the same key the Spark/OpenLineage ``connections`` map
-        uses. Falls back to the source's own ``platform_instance``/``env`` when there is no mapping.
+        uses. ``region`` is the owning catalog's region when known (a resource link's
+        ``TargetTable.Region``); its key is tried first, then the source's ``aws_region`` key, so
+        mappings keyed on the source's region keep matching. Falls back to the source's own
+        ``platform_instance``/``env`` when there is no mapping.
         """
         instance = self.source_config.platform_instance
         env = self.env
-        if catalog_id and self.source_config.catalog_to_platform_instance:
-            region = self.source_config.aws_region or ""
-            arn = f"arn:{_aws_partition_for_region(region)}:glue:{region}:{catalog_id}"
-            detail = self.source_config.catalog_to_platform_instance.get(arn)
+        mapping = self.source_config.catalog_to_platform_instance
+        if catalog_id and mapping:
+            detail = None
+            for candidate in dict.fromkeys(
+                (region or "", self.source_config.aws_region or "")
+            ):
+                if not candidate:
+                    continue
+                arn = f"arn:{_aws_partition_for_region(candidate)}:glue:{candidate}:{catalog_id}"
+                detail = mapping.get(arn)
+                if detail is not None:
+                    break
             if detail is not None:
                 if detail.platform_instance is not None:
                     instance = detail.platform_instance
@@ -1189,7 +1202,7 @@ class GlueSource(StatefulIngestionSourceBase):
         # fall back to our own) and a cross-account glue:GetTable would fail parameter validation.
         if not catalog_id or not database_name or not name:
             return None
-        owner = self._resolve_platform_instance(catalog_id)
+        owner = self._resolve_platform_instance(catalog_id, target.get("Region"))
         return make_dataset_urn_with_platform_instance(
             platform=self.platform,
             name=f"{database_name}.{name}",
@@ -1235,7 +1248,7 @@ class GlueSource(StatefulIngestionSourceBase):
                 "upstream edge to the owner or owner schema is emitted for it. A link to a view "
                 "instead gets lineage parsed from the view's SQL under this source's "
                 "platform_instance, which can name datasets that do not exist. Map the owning "
-                "account (arn:<partition>:glue:<region>:<account_id>) in "
+                "account (arn:<partition>:glue:<owner_region>:<account_id>) in "
                 "catalog_to_platform_instance to the platform_instance/env its own Glue ingestion "
                 "uses; for a link to a view, this also replaces the parsed lineage with an edge to "
                 "the owner view. If both ingestions use the same instance and env, give one of "
