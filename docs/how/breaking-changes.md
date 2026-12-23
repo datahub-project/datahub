@@ -38,6 +38,22 @@ the command then ends with an error code.
 **Action:** if a recipe fails after upgrading, correct the value, or remove the setting to use its
 default. If you see the warning, correct the value or register the environment.
 
+### Ingestion: five more connectors check the environment of their mappings
+
+**Affected config:** the `env` in Airbyte `sources_to_platform_instance` and
+`destinations_to_platform_instance`, BigID `datasource_platform_mapping`, Matillion
+`namespace_to_platform_instance`, and MicroStrategy `datasource_platform_mapping` and
+`cube_platform_mapping`; Cube `warehouse_env`.
+
+**Before:** these values were not checked when the recipe loaded. A value that can't be an
+environment name went into the dataset URNs, and an empty one was ignored except in Cube.
+
+**Now:** an empty value, or one that can't be an environment name, such as `my-env`, stops the recipe
+with an error. Valid values work as before, in upper or lower case.
+
+**Action:** if a recipe fails after upgrading, correct the value, or remove the setting to use its
+default.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms
