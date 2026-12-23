@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
+
+- **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.
+- **Now:** these runs fail, and nothing is soft-deleted in them:
+  - a failed dbt Cloud node-type query;
+  - a missing catalog when `only_include_if_in_catalog` is set. A single-project recipe without `catalog_path` is now also rejected when the config is parsed;
+  - dbt Cloud semantic models or metrics that can't be read because no environment could be resolved. Set `environment_id`, or `entities_enabled.semantic_models: NO` if you don't use the semantic layer.
+- **Unchanged:** failures to parse or emit a single node or metric stay warnings.
+
 ### Snowflake: no more synthetic stored-procedure lineage ([#22127](https://github.com/datahub-project/datahub/pull/22127))
 
 **Affected:** Snowflake ingestion with lineage, queries, usage statistics or operations enabled, for accounts that run stored procedures.
