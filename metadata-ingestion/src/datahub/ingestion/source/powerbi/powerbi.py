@@ -774,6 +774,77 @@ class Mapper:
 
         return fine_grained_lineages
 
+    def _find_fabric_artifact(
+        self, artifact_id: str, workspace: powerbi_data_classes.Workspace
+    ) -> Optional[powerbi_data_classes.FabricArtifact]:
+        # The id can come from TMDL text, whose GUID casing need not match the
+        # Fabric API's, so the lookup is case-insensitive. The model's own
+        # workspace is checked first, then every workspace scanned this run: a
+        # model can read a Lakehouse or Warehouse in another workspace.
+        found = workspace.fabric_artifacts.get(artifact_id) or next(
+            (
+                candidate
+                for key, candidate in workspace.fabric_artifacts.items()
+                if key.casefold() == artifact_id.casefold()
+            ),
+            None,
+        )
+        if found is None and self.__powerbi_client is not None:
+            found = self.__powerbi_client.find_fabric_artifact(artifact_id)
+        return found
+
+    def _make_directlake_fine_grained_lineage(
+        self,
+        table: powerbi_data_classes.Table,
+        ds_urn: str,
+        upstream_urns: List[str],
+    ) -> List[FineGrainedLineage]:
+        """Each DirectLake data column reads the OneLake column its TMDL
+        sourceColumn names. The admin scan carries no sourceColumn (unless
+        enrich_from_item_definitions overlays it), and the display name can
+        differ from the OneLake name, so such columns get no edge rather than
+        a guessed one; they are counted and reported. Calculated columns have
+        no source and are skipped. convert_column_urns_to_lowercase applies to
+        the upstream name, which is what a lowercased OneLake schema needs.
+        """
+        fine_grained_lineages: List[FineGrainedLineage] = []
+        without_source: List[str] = []
+        for column in table.columns or []:
+            if (
+                column.expression
+                or column.columnType == Constant.COLUMN_TYPE_CALCULATED
+            ):
+                continue
+            source_column = column.source_column
+            if not source_column:
+                without_source.append(column.name)
+                continue
+            fine_grained_lineages.append(
+                FineGrainedLineage(
+                    downstreamType=FineGrainedLineageDownstreamType.FIELD,
+                    downstreams=[builder.make_schema_field_urn(ds_urn, column.name)],
+                    upstreamType=FineGrainedLineageUpstreamType.FIELD_SET,
+                    upstreams=[
+                        builder.make_schema_field_urn(
+                            upstream_urn,
+                            self.lineage_column_to_lowercase(source_column),
+                        )
+                        for upstream_urn in upstream_urns
+                    ],
+                )
+            )
+        if without_source:
+            self.__reporter.directlake_columns_without_source_column += len(
+                without_source
+            )
+            self.__reporter.info(
+                title=Constant.DIRECTLAKE_COLUMN_SOURCE_UNKNOWN,
+                message="DirectLake columns without a sourceColumn get no column-level lineage. Enable enrich_from_item_definitions (admin_scan) or use metadata_api_mode: workspace_apis to read it from the model definition.",
+                context=f"table={table.full_name}, columns={without_source}",
+                log=False,
+            )
+        return fine_grained_lineages
+
     def extract_directlake_lineage(
         self,
         table: powerbi_data_classes.Table,
@@ -812,23 +883,15 @@ class Mapper:
                 return mcps
             workspace = owner_workspace
 
-        # Look up the Fabric artifact (Lakehouse/Warehouse) this dataset depends on.
-        # The id can come from TMDL text, whose GUID casing need not match the
-        # Fabric API's, so fall back to a case-insensitive match.
         artifact_id = dataset.dependent_on_artifact_id
-        artifact = workspace.fabric_artifacts.get(artifact_id) or next(
-            (
-                candidate
-                for key, candidate in workspace.fabric_artifacts.items()
-                if key.casefold() == artifact_id.casefold()
-            ),
-            None,
-        )
+        artifact = self._find_fabric_artifact(artifact_id, workspace)
         if not artifact:
+            # Reported by the caller as DirectLake Lineage Not Resolved.
             logger.debug(
-                f"Fabric artifact {dataset.dependent_on_artifact_id} not found "
-                f"for DirectLake table {table.full_name}. Available artifacts: "
-                f"{list(workspace.fabric_artifacts.keys())}"
+                "Fabric artifact %s not found in any ingested workspace for "
+                "DirectLake table %s",
+                artifact_id,
+                table.full_name,
             )
             return mcps
 
@@ -836,7 +899,8 @@ class Mapper:
             logger.debug(f"No source expression for DirectLake table {table.full_name}")
             return mcps
 
-        platform_detail = self._onelake_platform_detail(workspace.id)
+        # The artifact's workspace, which may differ from the model's.
+        platform_detail = self._onelake_platform_detail(artifact.workspace_id)
 
         # Resolve item ids for lineage URN. For SQLAnalyticsEndpoint we use physical_item_ids
         # (from relations.dependentOnArtifactId) so lineage URNs match the OneLake connector;
@@ -856,9 +920,10 @@ class Mapper:
             item_ids = [artifact.id]
 
         upstreams: List[UpstreamClass] = []
+        upstream_urns: List[str] = []
         for item_id in item_ids:
             upstream_urn = make_onelake_urn(
-                workspace_id=workspace.id,
+                workspace_id=artifact.workspace_id,
                 item_id=item_id,
                 table_name=table.source_expression,
                 schema_name=table.source_schema,  # Can be None for schemas-disabled lakehouses
@@ -866,6 +931,7 @@ class Mapper:
                 platform_instance=platform_detail.platform_instance,  # None if not mapped
             )
             upstream_urn = self.lineage_urn_to_lowercase(upstream_urn)
+            upstream_urns.append(upstream_urn)
             upstreams.append(
                 UpstreamClass(
                     dataset=upstream_urn,
@@ -873,7 +939,16 @@ class Mapper:
                 )
             )
 
-        upstream_lineage = UpstreamLineageClass(upstreams=upstreams)
+        fine_grained_lineages: List[FineGrainedLineage] = []
+        if self.__config.extract_column_level_lineage:
+            fine_grained_lineages = self._make_directlake_fine_grained_lineage(
+                table, ds_urn, upstream_urns
+            )
+
+        upstream_lineage = UpstreamLineageClass(
+            upstreams=upstreams,
+            fineGrainedLineages=fine_grained_lineages or None,
+        )
         logger.info(
             "DirectLake lineage: %s -> %s upstream(s) (artifact: %s, type: %s)",
             table.full_name,
@@ -1660,7 +1735,10 @@ class Mapper:
         cll_lineage: List[FineGrainedLineage] = []
         self._add_model_internal_lineage(table, ds_urn, upstreams, cll_lineage)
         if existing is not None:
-            existing.fineGrainedLineages = cll_lineage or None
+            existing.fineGrainedLineages = [
+                *(existing.fineGrainedLineages or []),
+                *cll_lineage,
+            ] or None
             return mcps
         # A DirectLake table always reads a Fabric item, so a missing OneLake
         # edge means a lookup failed this run (partition source, model
@@ -1668,8 +1746,11 @@ class Mapper:
         self.__reporter.directlake_lineage_unresolved += 1
         self.__reporter.warning(
             title="DirectLake Lineage Not Resolved",
-            message="The OneLake source of a DirectLake table could not be resolved; lineage stored by earlier runs is left unchanged.",
-            context=f"table={table.full_name}",
+            message="The OneLake source of a DirectLake table could not be resolved; lineage stored by earlier runs is left unchanged. If its Lakehouse or Warehouse lives in another workspace, include that workspace in workspace_id_pattern.",
+            context=(
+                f"table={table.full_name}, artifact_id="
+                f"{table.dataset.dependent_on_artifact_id if table.dataset else None}"
+            ),
         )
         if upstreams or cll_lineage:
             # An aspect with only the model-internal edges would replace the
