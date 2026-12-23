@@ -10,7 +10,7 @@ import botocore
 import click
 
 import datahub.metadata.schema_classes
-from datahub.cli.cli_utils import post_entity
+from datahub.cli.cli_utils import graphql_error_message, post_entity
 from datahub.configuration.common import GraphError
 from datahub.ingestion.graph.client import DataHubGraph, get_default_graph
 from datahub.ingestion.graph.config import ClientMode
@@ -563,18 +563,16 @@ def create_iceberg_secrets(
         "clientSecret": client_secret,
     }
     try:
-        response = client.execute_graphql(
-            graphql_query, variables=variables, format_exception=False
-        )
+        response = client.execute_graphql(graphql_query, variables=variables)
     except GraphError as graph_error:
-        try:
-            error = json.loads(str(graph_error).replace('"', '\\"').replace("'", '"'))
+        message = graphql_error_message(graph_error)
+        if message is not None:
             click.secho(
-                f"Failed to save Iceberg warehouse credentials :{error[0]['message']}",
+                f"Failed to save Iceberg warehouse credentials :{message}",
                 fg="red",
                 err=True,
             )
-        except Exception:
+        else:
             click.secho(
                 f"Failed to save Iceberg warehouse credentials :\n{graph_error}",
                 fg="red",
@@ -615,18 +613,16 @@ def update_iceberg_secrets(
         "clientSecret": client_secret,
     }
     try:
-        response = client.execute_graphql(
-            graphql_query, variables=variables, format_exception=False
-        )
+        response = client.execute_graphql(graphql_query, variables=variables)
     except GraphError as graph_error:
-        try:
-            error = json.loads(str(graph_error).replace('"', '\\"').replace("'", '"'))
+        message = graphql_error_message(graph_error)
+        if message is not None:
             click.secho(
-                f"Failed to save Iceberg warehouse credentials :{error[0]['message']}",
+                f"Failed to save Iceberg warehouse credentials :{message}",
                 fg="red",
                 err=True,
             )
-        except Exception:
+        else:
             click.secho(
                 f"Failed to save Iceberg warehouse credentials :\n{graph_error}",
                 fg="red",

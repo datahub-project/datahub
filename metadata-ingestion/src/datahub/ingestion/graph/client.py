@@ -37,7 +37,13 @@ from typing_extensions import deprecated
 
 from datahub.cli import config_utils
 from datahub.cli.cli_utils import guess_frontend_url_from_gms_url
-from datahub.configuration.common import ConfigModel, GraphError, OperationalError
+from datahub.configuration.common import (
+    ConfigModel,
+    GraphError,
+    GraphQLErrorDetail,
+    GraphQLQueryError,
+    OperationalError,
+)
 from datahub.emitter.aspect import TIMESERIES_ASPECT_MAP
 from datahub.emitter.emit_mode import EmitMode
 from datahub.emitter.mce_builder import DEFAULT_ENV, Aspect, make_ts_millis
@@ -226,6 +232,26 @@ class _NumericResultField(NamedTuple):
     name: str
     gql_type: str
     value: Optional[Union[float, int]]
+
+
+def _parse_graphql_errors(value: object) -> Tuple[GraphQLErrorDetail, ...]:
+    """Turn the response's ``errors`` into ``GraphQLErrorDetail`` entries.
+
+    Entries that are not in the standard GraphQL form are left out: an entry needs a
+    text ``message``, and its ``extensions``, if any, must be a dict. Returns an
+    empty tuple if the value is not a list.
+    """
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        GraphQLErrorDetail(
+            message=entry["message"], extensions=dict(entry.get("extensions", {}))
+        )
+        for entry in value
+        if isinstance(entry, dict)
+        and isinstance(entry.get("message"), str)
+        and isinstance(entry.get("extensions", {}), dict)
+    )
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -1587,7 +1613,10 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             query: The GraphQL query string.
             variables: Optional variables for the query.
             operation_name: Optional GraphQL operation name.
-            format_exception: If True, format GraphQL errors into a readable message.
+            format_exception: If True (the default), the error message is readable
+                text. If False, the error message is the raw ``errors`` list from the
+                response. Either way, the raised :class:`GraphQLQueryError` has the
+                errors in its ``errors`` attribute.
             strip_unsupported_fields: Controls schema-compatibility projection.
                 When True, fields and types not present in the server's schema are
                 automatically removed so the query succeeds. Callers should treat
@@ -1669,10 +1698,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         )
         result = self._post_generic(url, body)
         if result.get("errors"):
+            errors = _parse_graphql_errors(result["errors"])
             if format_exception:
-                raise GraphError(f"Error executing graphql query: {result['errors']}")
+                raise GraphQLQueryError(
+                    f"Error executing graphql query: {result['errors']}", errors
+                )
             else:
-                raise GraphError(result["errors"])
+                raise GraphQLQueryError(result["errors"], errors)
 
         return result["data"]
 
