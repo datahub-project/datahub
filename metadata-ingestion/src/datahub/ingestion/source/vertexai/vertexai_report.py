@@ -39,7 +39,7 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         project-wide error or to an error that is not Google's, or because the run
         references a model that step kept as it was after such an error, or one that
         a listing wrote and a later listing of it could not read, or a Vertex AI
-        dataset that the training read kept and did not write: one a kept training
+        dataset that the training read did not write: one a kept training
         job used, or any dataset of a region whose dataset list or training job list
         was lost to a temporary error or to an error that is not Google's, or where
         an AutoML job's config could not be parsed.
