@@ -2,6 +2,16 @@
 
 Use the **Important Capabilities** table above as the source of truth for supported features and whether additional configuration is required.
 
+#### Sensitivity labels
+
+Power BI stores a sensitivity label on datasets, reports, and dashboards. The workspace scan returns the label id (`sensitivityLabel.labelId`). When `extract_sensitivity_label.enabled` is true, ingestion resolves that id through Microsoft Graph and stores the label name and description.
+
+`output: tag` (the default) creates a DataHub tag named after the label. `output: glossary_term` creates a glossary term whose id is the label GUID, whose display name is the label name, and whose description is the label description.
+
+A dataset's label is applied to each of its tables, and to the dataset container when `extract_datasets_to_containers` is enabled. Reports and dashboards use their own labels. The app registration needs the Microsoft Graph application permission `SensitivityLabels.Read.All`, in addition to the Power BI API permission.
+
+Endorsements and a sensitivity tag are written as one set of tags, so enabling both does not drop either.
+
 #### User and Ownership Handling
 
 PowerBI Source supports two modes for handling user ownership:
@@ -99,6 +109,7 @@ These options are off by default. Unless noted, they need `metadata_api_mode: wo
 | `extract_report_field_usage`      | On each report page chart, `inputFields` for the columns and measures its visuals and filters read, plus `visualCount` and `visualTypes`. Charts and tiles list only the tables they read as inputs.                  |
 | `extract_report_filters`          | Report- and page-level filters as `filters` / `filterCount` properties (a truncated summary). Requires `extract_report_field_usage`.                                                                                  |
 | `extract_report_visuals`          | Each visual on a report page as its own chart (subtype `PowerBI Visual`) with its own `inputFields`. Requires `extract_report_field_usage`.                                                                           |
+| `emit_visual_page_report_lineage` | Visuals as inputs of their page, giving table → visual → page → report. Requires `extract_report_visuals`.                                                                                                            |
 | `extract_dax_reference_lineage`   | Lineage from DAX references: into calculated columns, and between measures. Requires `extract_column_level_lineage`.                                                                                                  |
 | `extract_model_properties`        | Column and measure properties (key, nullable, hidden, format, display folder) and table properties (storage mode, partitions, incremental refresh, RLS roles, dataset parameters). Requires `extract_dataset_schema`. |
 | `extract_composite_model_lineage` | Lineage from a composite model's remote tables to the source semantic model's tables, when that model is ingested in the same run. Requires `extract_lineage`.                                                        |
@@ -115,6 +126,7 @@ Without any of these options, `workspace_apis` mode (or enrichment) still follow
 Things to know before enabling them:
 
 - **`extract_report_visuals` adds one chart per visual**, keyed by the visual's name in the report definition. With `patch_metadata: true` a removed visual stays listed on its report; run once with `patch_metadata: false` to rewrite the list.
+- **`emit_visual_page_report_lineage` takes visuals off the report's chart list**, because they reach the report through their page. A page keeps a direct edge only to tables none of its visuals read. Column lineage follows the same path: a page column comes from each visual that reads it, or from the table when only a filter does. Set `emit_report_dataset_edges: false` too to remove the direct table-to-report edges.
 - **`extract_dax_reference_lineage` writes `upstreamLineage` on tables that had none** (for example a measures-only table), replacing upstreams authored for them in the UI.
 - **`extract_dataflows` lineage is table-level only.** Dataflow datasets have no schema. Mashup parameters are not resolved, so a source that takes its server or database from a parameter gets no upstream edge, or one that skips `server_to_platform_instance`.
 - **Lineage is withheld, not wiped, on partial failures.** When a table's M source or composite-model source does not resolve in a run, or its upstream dataflow failed for a reason other than a 401/403, the connector writes no `upstreamLineage` for it, so the lineage stored by earlier runs is kept. With `enrich_from_item_definitions`, the same applies when a model's definition fetch fails for a reason other than a 401/403; a 401/403 there keeps emitting the scan's lineage.
@@ -130,7 +142,7 @@ These work in both metadata modes:
 
 ##### Fabric Lakehouse and Warehouse lineage
 
-A semantic-model table that reads a Fabric Lakehouse or Warehouse in DirectLake mode always gets lineage to the OneLake table. With `extract_fabric_endpoint_lineage: true`, a table that reads one through its SQL analytics endpoint (`Sql.Database`, `Value.NativeQuery` or ODBC against a `*.datawarehouse.fabric.microsoft.com` host) also gets lineage to the OneLake table (`fabric-onelake` platform) instead of a generic `mssql` one. Map the workspace id in `server_to_platform_instance` to set the OneLake `platform_instance` and `env`.
+A semantic-model table that reads a Fabric Lakehouse or Warehouse in DirectLake mode always gets lineage to the OneLake table. The Lakehouse or Warehouse can live in another workspace, as long as that workspace is ingested in the same run; its workspace id is the one to map in `server_to_platform_instance`. With `extract_column_level_lineage`, each DirectLake data column also gets column lineage to the OneLake column its `sourceColumn` names. The Admin Scanner API does not return `sourceColumn`, so in `admin_scan` mode enable `enrich_from_item_definitions` (or use `workspace_apis`) to get these column edges. With `extract_fabric_endpoint_lineage: true`, a table that reads one through its SQL analytics endpoint (`Sql.Database`, `Value.NativeQuery` or ODBC against a `*.datawarehouse.fabric.microsoft.com` host) also gets lineage to the OneLake table (`fabric-onelake` platform) instead of a generic `mssql` one. Map the workspace id in `server_to_platform_instance` to set the OneLake `platform_instance` and `env`.
 
 Power BI lowercases lineage URNs while the OneLake connector keeps the source casing, so mixed-case names only join once the casing is reconciled. Set the pipeline-level `flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` in this recipe (see [Lineage URN casing](https://docs.datahub.com/docs/metadata-ingestion/docs/dev_guides/lineage_urn_casing), which also covers the lowercasing alternatives and their trade-offs).
 

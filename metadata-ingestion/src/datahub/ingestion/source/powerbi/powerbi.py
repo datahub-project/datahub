@@ -19,6 +19,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -108,6 +109,10 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerB
 from datahub.ingestion.source.powerbi.rest_api_wrapper.tmdl_parser import (
     dax_table_references,
 )
+from datahub.ingestion.source.powerbi.sensitivity import (
+    SENSITIVITY_LABEL_CAPABILITY,
+    SensitivityLabelEmitter,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalHandler,
     auto_stale_entity_removal,
@@ -142,7 +147,6 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     EdgeClass,
     ForeignKeyConstraintClass,
-    GlobalTagsClass,
     InputFieldClass,
     InputFieldsClass,
     OperationClass,
@@ -156,7 +160,6 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     StatusClass,
     SubTypesClass,
-    TagAssociationClass,
     UpstreamClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
@@ -531,6 +534,7 @@ class Mapper:
         config: PowerBiDashboardSourceConfig,
         reporter: PowerBiDashboardSourceReport,
         dataplatform_instance_resolver: AbstractDataPlatformInstanceResolver,
+        labels: Optional[SensitivityLabelEmitter] = None,
         remote_model_lookup: Optional[powerbi_data_classes.RemoteModelLookup] = None,
         powerbi_client: Optional[PowerBiAPI] = None,
     ):
@@ -538,6 +542,7 @@ class Mapper:
         self.__config = config
         self.__reporter = reporter
         self.__dataplatform_instance_resolver = dataplatform_instance_resolver
+        self._labels = labels or SensitivityLabelEmitter.disabled()
         # Resolves a composite model's source model against the datasets
         # ingested this run (PowerBiAPI.find_remote_model); None resolves
         # nothing, so no edge is ever emitted without it.
@@ -770,6 +775,77 @@ class Mapper:
 
         return fine_grained_lineages
 
+    def _find_fabric_artifact(
+        self, artifact_id: str, workspace: powerbi_data_classes.Workspace
+    ) -> Optional[powerbi_data_classes.FabricArtifact]:
+        # The id can come from TMDL text, whose GUID casing need not match the
+        # Fabric API's, so the lookup is case-insensitive. The model's own
+        # workspace is checked first, then every workspace scanned this run: a
+        # model can read a Lakehouse or Warehouse in another workspace.
+        found = workspace.fabric_artifacts.get(artifact_id) or next(
+            (
+                candidate
+                for key, candidate in workspace.fabric_artifacts.items()
+                if key.casefold() == artifact_id.casefold()
+            ),
+            None,
+        )
+        if found is None and self.__powerbi_client is not None:
+            found = self.__powerbi_client.find_fabric_artifact(artifact_id)
+        return found
+
+    def _make_directlake_fine_grained_lineage(
+        self,
+        table: powerbi_data_classes.Table,
+        ds_urn: str,
+        upstream_urns: List[str],
+    ) -> List[FineGrainedLineage]:
+        """Each DirectLake data column reads the OneLake column its TMDL
+        sourceColumn names. The admin scan carries no sourceColumn (unless
+        enrich_from_item_definitions overlays it), and the display name can
+        differ from the OneLake name, so such columns get no edge rather than
+        a guessed one; they are counted and reported. Calculated columns have
+        no source and are skipped. convert_column_urns_to_lowercase applies to
+        the upstream name, which is what a lowercased OneLake schema needs.
+        """
+        fine_grained_lineages: List[FineGrainedLineage] = []
+        without_source: List[str] = []
+        for column in table.columns or []:
+            if (
+                column.expression
+                or column.columnType == Constant.COLUMN_TYPE_CALCULATED
+            ):
+                continue
+            source_column = column.source_column
+            if not source_column:
+                without_source.append(column.name)
+                continue
+            fine_grained_lineages.append(
+                FineGrainedLineage(
+                    downstreamType=FineGrainedLineageDownstreamType.FIELD,
+                    downstreams=[builder.make_schema_field_urn(ds_urn, column.name)],
+                    upstreamType=FineGrainedLineageUpstreamType.FIELD_SET,
+                    upstreams=[
+                        builder.make_schema_field_urn(
+                            upstream_urn,
+                            self.lineage_column_to_lowercase(source_column),
+                        )
+                        for upstream_urn in upstream_urns
+                    ],
+                )
+            )
+        if without_source:
+            self.__reporter.directlake_columns_without_source_column += len(
+                without_source
+            )
+            self.__reporter.info(
+                title=Constant.DIRECTLAKE_COLUMN_SOURCE_UNKNOWN,
+                message="DirectLake columns without a sourceColumn get no column-level lineage. Enable enrich_from_item_definitions (admin_scan) or use metadata_api_mode: workspace_apis to read it from the model definition.",
+                context=f"table={table.full_name}, columns={without_source}",
+                log=False,
+            )
+        return fine_grained_lineages
+
     def extract_directlake_lineage(
         self,
         table: powerbi_data_classes.Table,
@@ -808,23 +884,15 @@ class Mapper:
                 return mcps
             workspace = owner_workspace
 
-        # Look up the Fabric artifact (Lakehouse/Warehouse) this dataset depends on.
-        # The id can come from TMDL text, whose GUID casing need not match the
-        # Fabric API's, so fall back to a case-insensitive match.
         artifact_id = dataset.dependent_on_artifact_id
-        artifact = workspace.fabric_artifacts.get(artifact_id) or next(
-            (
-                candidate
-                for key, candidate in workspace.fabric_artifacts.items()
-                if key.casefold() == artifact_id.casefold()
-            ),
-            None,
-        )
+        artifact = self._find_fabric_artifact(artifact_id, workspace)
         if not artifact:
+            # Reported by the caller as DirectLake Lineage Not Resolved.
             logger.debug(
-                f"Fabric artifact {dataset.dependent_on_artifact_id} not found "
-                f"for DirectLake table {table.full_name}. Available artifacts: "
-                f"{list(workspace.fabric_artifacts.keys())}"
+                "Fabric artifact %s not found in any ingested workspace for "
+                "DirectLake table %s",
+                artifact_id,
+                table.full_name,
             )
             return mcps
 
@@ -832,7 +900,8 @@ class Mapper:
             logger.debug(f"No source expression for DirectLake table {table.full_name}")
             return mcps
 
-        platform_detail = self._onelake_platform_detail(workspace.id)
+        # The artifact's workspace, which may differ from the model's.
+        platform_detail = self._onelake_platform_detail(artifact.workspace_id)
 
         # Resolve item ids for lineage URN. For SQLAnalyticsEndpoint we use physical_item_ids
         # (from relations.dependentOnArtifactId) so lineage URNs match the OneLake connector;
@@ -852,9 +921,10 @@ class Mapper:
             item_ids = [artifact.id]
 
         upstreams: List[UpstreamClass] = []
+        upstream_urns: List[str] = []
         for item_id in item_ids:
             upstream_urn = make_onelake_urn(
-                workspace_id=workspace.id,
+                workspace_id=artifact.workspace_id,
                 item_id=item_id,
                 table_name=table.source_expression,
                 schema_name=table.source_schema,  # Can be None for schemas-disabled lakehouses
@@ -862,6 +932,7 @@ class Mapper:
                 platform_instance=platform_detail.platform_instance,  # None if not mapped
             )
             upstream_urn = self.lineage_urn_to_lowercase(upstream_urn)
+            upstream_urns.append(upstream_urn)
             upstreams.append(
                 UpstreamClass(
                     dataset=upstream_urn,
@@ -869,7 +940,16 @@ class Mapper:
                 )
             )
 
-        upstream_lineage = UpstreamLineageClass(upstreams=upstreams)
+        fine_grained_lineages: List[FineGrainedLineage] = []
+        if self.__config.extract_column_level_lineage:
+            fine_grained_lineages = self._make_directlake_fine_grained_lineage(
+                table, ds_urn, upstream_urns
+            )
+
+        upstream_lineage = UpstreamLineageClass(
+            upstreams=upstreams,
+            fineGrainedLineages=fine_grained_lineages or None,
+        )
         logger.info(
             "DirectLake lineage: %s -> %s upstream(s) (artifact: %s, type: %s)",
             table.full_name,
@@ -1656,7 +1736,10 @@ class Mapper:
         cll_lineage: List[FineGrainedLineage] = []
         self._add_model_internal_lineage(table, ds_urn, upstreams, cll_lineage)
         if existing is not None:
-            existing.fineGrainedLineages = cll_lineage or None
+            existing.fineGrainedLineages = [
+                *(existing.fineGrainedLineages or []),
+                *cll_lineage,
+            ] or None
             return mcps
         # A DirectLake table always reads a Fabric item, so a missing OneLake
         # edge means a lookup failed this run (partition source, model
@@ -1664,8 +1747,11 @@ class Mapper:
         self.__reporter.directlake_lineage_unresolved += 1
         self.__reporter.warning(
             title="DirectLake Lineage Not Resolved",
-            message="The OneLake source of a DirectLake table could not be resolved; lineage stored by earlier runs is left unchanged.",
-            context=f"table={table.full_name}",
+            message="The OneLake source of a DirectLake table could not be resolved; lineage stored by earlier runs is left unchanged. If its Lakehouse or Warehouse lives in another workspace, include that workspace in workspace_id_pattern.",
+            context=(
+                f"table={table.full_name}, artifact_id="
+                f"{table.dataset.dependent_on_artifact_id if table.dataset else None}"
+            ),
         )
         if upstreams or cll_lineage:
             # An aspect with only the model-internal edges would replace the
@@ -2275,6 +2361,13 @@ class Mapper:
                     workspace_key=workspace_container_key,
                 )
             )
+            self.append_tag_mcp(
+                dataset_mcps,
+                dataset_key.as_urn(),
+                Constant.DATASET,
+                [],
+                sensitivity_label_id=dataset.sensitivity_label_id,
+            )
 
         for table in dataset.tables:
             # Create a URN for dataset
@@ -2353,6 +2446,7 @@ class Mapper:
                 ds_urn,
                 Constant.DATASET,
                 dataset.tags,
+                sensitivity_label_id=dataset.sensitivity_label_id,
             )
             self.extract_profile(dataset_mcps, dataset, table, ds_urn)
 
@@ -2478,15 +2572,6 @@ class Mapper:
             aspect=profile,
         )
         dataset_mcps.append(mcp)
-
-    @staticmethod
-    def transform_tags(tags: List[str]) -> GlobalTagsClass:
-        return GlobalTagsClass(
-            tags=[
-                TagAssociationClass(builder.make_tag_urn(tag_to_add))
-                for tag_to_add in tags
-            ]
-        )
 
     def _tile_inputs(
         self, tile: powerbi_data_classes.Tile, ds_input: List[str]
@@ -2776,6 +2861,7 @@ class Mapper:
             dashboard_urn,
             Constant.DASHBOARD,
             dashboard.tags,
+            sensitivity_label_id=dashboard.sensitivity_label_id,
         )
 
         return list_of_mcps
@@ -2856,13 +2942,16 @@ class Mapper:
         entity_urn: str,
         entity_type: str,
         tags: List[str],
+        sensitivity_label_id: Optional[str] = None,
     ) -> None:
-        if self.__config.extract_endorsements_to_tags and tags:
-            tags_mcp = MetadataChangeProposalWrapper(
-                entityUrn=entity_urn,
-                aspect=self.transform_tags(tags),
-            )
-            list_of_mcps.append(tags_mcp)
+        # Endorsements and a sensitivity tag share one GlobalTags aspect.
+        # Emitting them separately would let the later aspect replace the earlier.
+        endorsements = (
+            tags if self.__config.extract_endorsements_to_tags and tags else []
+        )
+        list_of_mcps.extend(
+            self._labels.contributions(entity_urn, sensitivity_label_id, endorsements)
+        )
 
     def _make_user_urn(self, user: powerbi_data_classes.User) -> str:
         """
@@ -3332,6 +3421,13 @@ class Mapper:
             name=page.get_urn_part(),
         )
 
+    def make_chart_urn_for_visual(self, visual: powerbi_data_classes.Visual) -> str:
+        return builder.make_chart_urn(
+            platform=self.__config.platform_name,
+            platform_instance=self.__config.platform_instance,
+            name=visual.get_urn_part(),
+        )
+
     def _visual_properties(
         self, visual: powerbi_data_classes.Visual, page: powerbi_data_classes.Page
     ) -> Dict[str, str]:
@@ -3360,11 +3456,7 @@ class Mapper:
         model, so a text box never claims lineage from every table. An empty
         `ds_input` means the page's model was not emitted, and then the
         visual gets no inputs either."""
-        chart_urn = builder.make_chart_urn(
-            platform=self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
-            name=visual.get_urn_part(),
-        )
+        chart_urn = self.make_chart_urn_for_visual(visual)
         title = visual.title or Constant.VISUAL_TITLE_FALLBACK.format(
             visual_type=visual.visual_type or Constant.VISUAL,
             page=page.displayName or page.name,
@@ -3420,6 +3512,39 @@ class Mapper:
             ),
         ]
 
+    @staticmethod
+    def _page_fields_through_visuals(
+        page_fields: Sequence[InputFieldClass],
+        visual_mcps: Sequence[MetadataChangeProposalWrapper],
+    ) -> List[InputFieldClass]:
+        """The page's inputFields with every field a visual reads sourced from
+        that visual's own field, once per visual. Fields no visual reads (only
+        a page or report filter does) keep pointing at the table."""
+        chained: Dict[str, InputFieldClass] = {}
+        read_by_visuals: Set[str] = set()
+        for mcp in visual_mcps:
+            if not isinstance(mcp.aspect, InputFieldsClass) or mcp.entityUrn is None:
+                continue
+            for visual_field in mcp.aspect.fields:
+                if visual_field.schemaField is None:
+                    continue
+                read_by_visuals.add(visual_field.schemaFieldUrn)
+                visual_field_urn = builder.make_schema_field_urn(
+                    mcp.entityUrn, visual_field.schemaField.fieldPath
+                )
+                # Same-named fields of two tables are one field on the visual.
+                chained.setdefault(
+                    visual_field_urn,
+                    InputFieldClass(
+                        schemaFieldUrn=visual_field_urn,
+                        schemaField=visual_field.schemaField,
+                    ),
+                )
+        return [
+            *chained.values(),
+            *(f for f in page_fields if f.schemaFieldUrn not in read_by_visuals),
+        ]
+
     def pages_to_chart(
         self,
         pages: List[powerbi_data_classes.Page],
@@ -3468,6 +3593,33 @@ class Mapper:
             if ds_input and page.field_usage_complete and resolved.dataset_urns:
                 ds_input = list(resolved.dataset_urns)
 
+            visual_mcps: List[MetadataChangeProposalWrapper] = []
+            if self.__config.extract_report_visuals:
+                for visual in page.visuals:
+                    visual_mcps.extend(
+                        self.visual_to_chart_mcps(
+                            visual, page, report, workspace, ds_input
+                        )
+                    )
+
+            page_inputs = ds_input
+            visual_edges: Optional[List[EdgeClass]] = None
+            if self.__config.emit_visual_page_report_lineage and visual_mcps:
+                visual_edges = [
+                    EdgeClass(destinationUrn=urn)
+                    for urn in self.to_urn_set(visual_mcps)
+                ]
+                # Tables no visual reads (only a page or report filter does, or
+                # the page's field usage is partial) keep their direct edge, so
+                # chaining through the visuals never drops a table.
+                visual_tables = {
+                    table_urn
+                    for mcp in visual_mcps
+                    if isinstance(mcp.aspect, ChartInfoClass)
+                    for table_urn in mcp.aspect.inputs or []
+                }
+                page_inputs = [urn for urn in ds_input if urn not in visual_tables]
+
             chart_info_instance = ChartInfoClass(
                 title=page.displayName or "",
                 description=page.displayName or "",
@@ -3475,7 +3627,8 @@ class Mapper:
                 chartUrl=self._page_url(report, page)
                 if self.__config.extract_report_page_urls
                 else None,
-                inputs=ds_input,
+                inputs=page_inputs,
+                inputEdges=visual_edges,
                 customProperties=custom_properties,
             )
 
@@ -3487,6 +3640,21 @@ class Mapper:
             # No field edges into a model that was not emitted: they would
             # disagree with the page's (empty) table inputs.
             input_fields_mcp = resolved.mcp if ds_input else None
+            if self.__config.emit_visual_page_report_lineage and ds_input:
+                page_fields = (
+                    resolved.mcp.aspect.fields
+                    if resolved.mcp is not None
+                    and isinstance(resolved.mcp.aspect, InputFieldsClass)
+                    else []
+                )
+                chained_fields = self._page_fields_through_visuals(
+                    page_fields, visual_mcps
+                )
+                if chained_fields:
+                    input_fields_mcp = MetadataChangeProposalWrapper(
+                        entityUrn=chart_urn,
+                        aspect=InputFieldsClass(fields=chained_fields),
+                    )
             if (
                 not ds_input
                 and self.__config.extract_report_field_usage
@@ -3517,15 +3685,8 @@ class Mapper:
                     report,
                     input_fields_mcp,
                 ),
+                *visual_mcps,
             ]
-
-            if self.__config.extract_report_visuals:
-                for visual in page.visuals:
-                    list_of_mcps.extend(
-                        self.visual_to_chart_mcps(
-                            visual, page, report, workspace, ds_input
-                        )
-                    )
 
             return list_of_mcps
 
@@ -3552,6 +3713,15 @@ class Mapper:
 
         dashboard_urn = self.make_dashboard_urn_for_report(report)
         chart_urn_list: List[str] = self.to_urn_set(chart_mcps)
+        if self.__config.emit_visual_page_report_lineage:
+            # Visuals reach the report through their page.
+            visual_urns = {
+                mcp.entityUrn
+                for mcp in chart_mcps
+                if isinstance(mcp.aspect, SubTypesClass)
+                and BIAssetSubTypes.POWERBI_VISUAL in mcp.aspect.typeNames
+            }
+            chart_urn_list = [urn for urn in chart_urn_list if urn not in visual_urns]
         user_urn_list: List[str] = self._get_user_urns_for_ownership(
             report.users, user_mcps
         )
@@ -3655,6 +3825,7 @@ class Mapper:
             dashboard_urn,
             Constant.DASHBOARD,
             report.tags,
+            sensitivity_label_id=report.sensitivity_label_id,
         )
 
         return list_of_mcps
@@ -3802,7 +3973,11 @@ class Mapper:
 @capability(SourceCapability.DESCRIPTIONS, "Enabled by default")
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
-@capability(SourceCapability.TAGS, "Enabled by default")
+@capability(
+    SourceCapability.TAGS,
+    "Endorsements via `extract_endorsements_to_tags`. " + SENSITIVITY_LABEL_CAPABILITY,
+)
+@capability(SourceCapability.GLOSSARY_TERMS, SENSITIVITY_LABEL_CAPABILITY)
 @capability(
     SourceCapability.OWNERSHIP,
     "Disabled by default, configured using `extract_ownership`. In "
@@ -3872,11 +4047,19 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             )  # Exit pipeline as we are not able to connect to PowerBI API Service. This exit will avoid raising
             # unwanted stacktrace on console
 
+        labels = SensitivityLabelEmitter.disabled()
+        if config.extract_sensitivity_label.enabled:
+            labels = SensitivityLabelEmitter(
+                enabled=True,
+                output=config.extract_sensitivity_label.output,
+                resolver=self.powerbi_client.make_sensitivity_resolver(),
+            )
         self.mapper = Mapper(
             ctx,
             config,
             self.reporter,
             self.dataplatform_instance_resolver,
+            labels=labels,
             remote_model_lookup=self.powerbi_client.find_remote_model,
             powerbi_client=self.powerbi_client,
         )
@@ -4205,6 +4388,15 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             report_filter_keys: Optional[Literal["replace", "keep"]] = None
             if self.source_config.extract_report_filters:
                 report_filter_keys = "replace" if report.filters_read else "keep"
+            # The patch only adds charts, so visuals an earlier run listed on
+            # the report would otherwise keep their direct edge to it.
+            unlisted_charts: List[str] = []
+            if self.source_config.emit_visual_page_report_lineage:
+                unlisted_charts = [
+                    self.mapper.make_chart_urn_for_visual(visual)
+                    for page in report.pages
+                    for visual in page.visuals
+                ]
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
@@ -4212,6 +4404,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     work_unit,
                     report_filter_keys=report_filter_keys,
                     clear_dataset_edges=clear_dataset_edges,
+                    unlisted_charts=unlisted_charts,
                 )
                 if wu is not None:
                     yield wu
@@ -4224,6 +4417,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         *,
         report_filter_keys: Optional[Literal["replace", "keep"]] = None,
         clear_dataset_edges: bool = False,
+        unlisted_charts: Sequence[str] = (),
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
             work_unit.get_aspect_of_type(DashboardInfoClass)
@@ -4244,6 +4438,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         )
         if clear_dataset_edges:
             patch.set_dataset_edges([])
+        patch.remove_charts(unlisted_charts)
         # Only reports carry filter properties; a tile dashboard never gets
         # them from this connector, so a value under one of those keys there
         # is not ours to remove. The patch only adds custom properties, so

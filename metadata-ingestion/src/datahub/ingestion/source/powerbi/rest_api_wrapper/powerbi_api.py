@@ -114,6 +114,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.tmdl_parser import (
     is_role_part,
     parse_semantic_model,
 )
+from datahub.ingestion.source.powerbi.sensitivity import SensitivityLabelResolver
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
     FileBackedDict,
@@ -417,6 +418,10 @@ class PowerBiAPI:
         # semantic model mapped from another workspace's report or tile
         # resolves SQL endpoint lineage against its own workspace.
         self.fabric_workspace_items: Dict[str, FabricWorkspaceItems] = {}
+        # Case-folded artifact id -> artifact, across every registered
+        # workspace: a DirectLake model can read a Lakehouse or Warehouse in
+        # another workspace, and TMDL GUID casing need not match the API's.
+        self.fabric_artifacts_by_id: Dict[str, FabricArtifact] = {}
 
     def _new_fabric_resolver(
         self,
@@ -453,6 +458,15 @@ class PowerBiAPI:
 
     def close(self) -> None:
         self._file_backed_conn.close()
+
+    def make_sensitivity_resolver(self) -> SensitivityLabelResolver:
+        """Graph client for resolving scan-result sensitivity label ids."""
+        admin = self.__admin_api_resolver
+        return SensitivityLabelResolver(
+            session=admin.request_session,
+            authorization_header=admin.get_graph_authorization_header,
+            labels_url=admin.graph_sensitivity_labels_url,
+        )
 
     def _index_datasets_by_name(self, workspace: Workspace) -> None:
         for dataset in workspace.datasets.values():
@@ -2564,6 +2578,11 @@ class PowerBiAPI:
         self.fabric_workspace_items[workspace.id.lower()] = (
             FabricWorkspaceItems.from_workspace(workspace)
         )
+        for artifact in workspace.fabric_artifacts.values():
+            self.fabric_artifacts_by_id[artifact.id.casefold()] = artifact
+
+    def find_fabric_artifact(self, artifact_id: str) -> Optional[FabricArtifact]:
+        return self.fabric_artifacts_by_id.get(artifact_id.casefold())
 
     def get_fabric_workspace_items(
         self, workspace_id: str
