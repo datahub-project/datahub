@@ -6,12 +6,11 @@ The DataHub integration for Elasticsearch covers metadata entities and operation
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept                | DataHub Concept                                                            | Notes                                                                  |
+| ----------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `"elasticsearch"`             | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)     | Also used for OpenSearch clusters.                                     |
+| Index                         | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Index`)          | Aliases, shard and replica counts as properties.                       |
+| Data stream                   | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Datastream`)     | Backing indices are collapsed into one dataset with a partition count. |
+| Index template                | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Index Template`) | When `ingest_index_templates` is enabled.                              |
+| Mapping field                 | [Schema Field](../../metamodel/entities/schemaField.md) (subtype: —)       | Nested `properties` become record fields with child fields.            |
+| Index document count and size | Dataset profile                                                            | When `profiling.enabled` is set.                                       |

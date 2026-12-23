@@ -271,7 +271,7 @@ class TestUnityCatalogSource:
         )
         source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
         source.dq_tables["table-uuid"] = TableReference(
-            metastore=None, catalog="my_catalog", schema="my_schema", table="my_table"
+            catalog="my_catalog", schema="my_schema", table="my_table"
         )
         return source
 
@@ -347,7 +347,8 @@ class TestUnityCatalogSource:
                 "_start_warehouse_or_report_failure",
                 side_effect=[False, True],
             ),
-            patch.object(source, "process_metastores", return_value=[]),
+            patch.object(source, "process_catalogs", return_value=[]),
+            patch.object(source, "process_genie_spaces", return_value=[]),
             patch.object(source, "_gen_deferred_lineage", return_value=[]),
             patch.object(source, "get_view_lineage", return_value=[]),
         ):
@@ -643,7 +644,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelVersion,
             Schema,
@@ -662,20 +662,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -753,7 +742,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelRunDetails,
             ModelSignature,
@@ -774,20 +762,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -869,7 +846,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelVersion,
             Schema,
@@ -888,20 +864,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -963,7 +928,6 @@ class TestUnityCatalogSource:
         from datahub.ingestion.api.common import PipelineContext
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelRunDetails,
             ModelVersion,
@@ -983,20 +947,9 @@ class TestUnityCatalogSource:
         source = UnityCatalogSource.create(config, ctx)
 
         # Create test schema
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="test_catalog",
             name="test_catalog",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1092,25 +1045,13 @@ class TestUnityCatalogMetricViews:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1248,25 +1189,13 @@ class TestUnityCatalogMetricViews:
         from datahub.ingestion.source.unity import proxy_types
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1308,25 +1237,13 @@ class TestUnityCatalogMetricViews:
         from datahub.ingestion.source.unity import proxy_types
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -1392,7 +1309,6 @@ class TestUnityCatalogMetricViews:
         ref = _parse_metric_view_source(
             raw,
             default_catalog=table.ref.catalog,
-            default_metastore=table.ref.metastore,
         )
         if expected_none:
             assert ref is None
@@ -1410,7 +1326,6 @@ class TestUnityCatalogMetricViews:
         ref = _parse_metric_view_source(
             "sch.tab",
             default_catalog=table.ref.catalog,
-            default_metastore=table.ref.metastore,
         )
         assert ref is not None
         assert ref.catalog == "c"
@@ -1425,7 +1340,6 @@ class TestUnityCatalogMetricViews:
         ref = _parse_metric_view_source(
             "`db.with.dots`.schema.table",
             default_catalog=table.ref.catalog,
-            default_metastore=table.ref.metastore,
         )
         assert ref is not None
         assert ref.catalog == "db.with.dots"
@@ -1518,26 +1432,14 @@ class TestUnityCatalogMetricViews:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Schema,
             Table,
         )
 
         source = self._build_source(include_metric_views=True)
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3114,25 +3016,13 @@ class TestUnityCatalogMlModelControls:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             Schema,
         )
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3223,27 +3113,15 @@ class TestUnityCatalogMlModelControls:
 
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
             Model,
             ModelVersion,
             Schema,
         )
 
         source = self._build_source(env="DEV")
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3304,23 +3182,11 @@ class TestUnityCatalogViewFiltering:
     def _build_table(name: str, table_type: TableType) -> tuple:
         from datahub.ingestion.source.unity.proxy_types import (
             Catalog,
-            Metastore,
         )
 
-        metastore = Metastore(
-            id="metastore",
-            name="metastore",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
         catalog = Catalog(
             id="c",
             name="c",
-            metastore=metastore,
             comment=None,
             owner=None,
             type=None,
@@ -3452,21 +3318,9 @@ class TestUnityCatalogVolumes:
 
     @staticmethod
     def _schema() -> Schema:
-        from datahub.ingestion.source.unity.proxy_types import Catalog, Metastore
+        from datahub.ingestion.source.unity.proxy_types import Catalog
 
-        metastore = Metastore(
-            id="m",
-            name="m",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        )
-        catalog = Catalog(
-            id="c", name="c", metastore=metastore, comment=None, owner=None, type=None
-        )
+        catalog = Catalog(id="c", name="c", comment=None, owner=None, type=None)
         return Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
 
     @staticmethod

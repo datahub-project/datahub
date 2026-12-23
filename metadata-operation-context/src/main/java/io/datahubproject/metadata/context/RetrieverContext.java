@@ -25,7 +25,7 @@ public class RetrieverContext
   private final EntityGraphCache entityGraphCache = EntityGraphCache.NO_OP;
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     return Optional.empty();
   }
 

@@ -170,6 +170,22 @@ def generate_filter(
     return or_filters
 
 
+def dataset_key_filters(lowercased_urn: str) -> RawSearchFilter:
+    """Match every stored casing of a dataset by its key from `lowercased_urn()`, not `urn.lower()`.
+
+    Also matches `urn`: GMS stores no alias for a dataset already in lowercased form."""
+    return [
+        {
+            "and": [
+                SearchFilterRule(
+                    field=field, condition="EQUAL", values=[lowercased_urn]
+                ).to_raw()
+            ]
+        }
+        for field in ("lowercasedUrn", "urn")
+    ]
+
+
 def _get_env_filters(env: str) -> List[RawSearchFilterRule]:
     # The env filter is a bit more tricky since it's not always stored
     # in the same place in ElasticSearch.

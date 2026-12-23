@@ -388,9 +388,13 @@ def test_odcs_v32(
         f"urn:li:schemaField:({readings},location.col_old_zone)",
     }
     ai_context = _aspects(mces, "aiContext")
-    assert ai_context == {
-        f"urn:li:schemaField:({readings},col_status)": {"synonyms": ["state", "health"]}
-    }
+    status = f"urn:li:schemaField:({readings},col_status)"
+    assert set(ai_context) == {status}
+    assert ai_context[status]["synonyms"] == ["state", "health"]
+    # Attributed to the contract that states them.
+    assert ai_context[status]["attribution"]["source"].startswith(
+        "urn:li:dataContract:"
+    )
     schema = _aspects(mces, "schemaMetadata")[readings]
     types = {f["fieldPath"]: f["type"]["type"] for f in schema["fields"]}
     assert "com.linkedin.schema.ArrayType" in types["col_embedding"]

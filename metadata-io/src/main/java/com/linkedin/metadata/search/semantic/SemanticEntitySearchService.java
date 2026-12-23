@@ -57,6 +57,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.opensearch.index.query.BoolQueryBuilder;
 
 /**
  * Semantic search service that issues approximate nearest-neighbour (kNN) queries against semantic
@@ -370,17 +371,18 @@ public class SemanticEntitySearchService implements SemanticEntitySearch {
     }
 
     // 6) Build filters using ESUtils with proper field types
+    // Built even with no filter, so the latest-version/snapshot clause still applies. A query with
+    // no clauses is left out, so an unfiltered kNN search stays unfiltered.
+    final BoolQueryBuilder filterQuery =
+        ESUtils.buildFilterQuery(
+            transformedFilters,
+            false, // not timeseries
+            searchableFieldTypes,
+            opContext,
+            queryFilterRewriteChain,
+            readV3 && !entitySpecs.isEmpty() ? new SearchFieldResolver(entitySpecs) : null);
     Map<String, Object> finalFilterMap =
-        transformedFilters != null
-            ? ESUtils.buildFilterMap(
-                // Use the new method that delegates to buildFilterQuery
-                transformedFilters, // Use transformed filters instead of raw postFilters
-                false, // not timeseries
-                searchableFieldTypes,
-                opContext,
-                queryFilterRewriteChain,
-                readV3 && !entitySpecs.isEmpty() ? new SearchFieldResolver(entitySpecs) : null)
-            : null;
+        filterQuery.hasClauses() ? ESUtils.filterMap(filterQuery) : null;
     // A shared V3 index holds every entity in its search group. The index name does not identify
     // the type, so restrict hits to the types this call asked for. An entity-named index already
     // identifies the type.

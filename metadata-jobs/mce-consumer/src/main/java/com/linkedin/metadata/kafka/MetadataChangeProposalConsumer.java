@@ -9,6 +9,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.config.MetadataChangeProposalProcessorCondition;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
@@ -90,6 +91,8 @@ public class MetadataChangeProposalConsumer {
     final MetadataChangeProposal event;
     try {
       event = EventUtils.avroToPegasusMCP(record);
+      // Only GMS may set snapshot markers, so drop any that arrive on the MCP topic.
+      VersionSnapshotMarker.strip(event.getSystemMetadata());
 
       eventContext.withQueueSpan(
           "consume",

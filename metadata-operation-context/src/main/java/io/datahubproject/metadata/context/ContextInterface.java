@@ -7,15 +7,13 @@ public interface ContextInterface {
    * Caching layers must take into account the operation's context to avoid returning incorrect or
    * restricted results.
    *
-   * <p>A consistent hash must be produced in a distributed cache so that multiple jvms produce the
-   * same keys for the same objects within the same context. This generally rules out hashCode()
-   * since those are not guaranteed properties.
+   * <p>A distributed cache needs the same key for the same context on every JVM, so the token is
+   * built from values whose string form is stable across JVMs and executions, never from an
+   * identity {@code hashCode()} (an enum's or a class's, for example).
    *
-   * <p>We are however leveraging the special case of hashCode() for String which should be
-   * consistent across jvms and executions.
-   *
-   * <p>The overall context must produce a unique id to be included with cache keys. Each component
-   * of the OperationContext must produce a unique identifier to be used for this purpose.
+   * <p>{@link OperationContext} joins the tokens of its components in a fixed order and hashes the
+   * result with a cryptographic digest, so two different contexts cannot share a key by a sum or
+   * hash of their parts colliding. Empty means the component does not change results.
    */
-  Optional<Integer> getCacheKeyComponent();
+  Optional<String> getCacheKeyComponent();
 }

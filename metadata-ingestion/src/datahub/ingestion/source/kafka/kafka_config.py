@@ -32,6 +32,7 @@ from datahub.ingestion.source.kafka.kafka_constants import (
     SCHEMA_REGISTRY_BASIC_AUTH_KEY,
     OffsetResetStrategy,
     SamplingStrategy,
+    WriteSemantics,
 )
 from datahub.ingestion.source.profiling.config import ProfilingConfig
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -339,7 +340,19 @@ class KafkaSourceConfig(
     )
     schema_tags_field: str = Field(
         default="tags",
-        description="The field name in the schema metadata that contains the tags to be added to the dataset.",
+        description="The field name in the schema metadata that contains the tags to be added to the dataset. "
+        "Read from Avro props, JSON Schema keywords and Protobuf custom options, at topic and field level. "
+        "A dotted path reaches into nested annotations, e.g. `acme.event.tags`.",
+    )
+    write_semantics: WriteSemantics = Field(
+        default=WriteSemantics.OVERRIDE,
+        description="How topic-level tags, glossary terms, owners and structured properties from the schema "
+        "meet the ones already in DataHub. `OVERRIDE` (the default, and how earlier releases behave) replaces "
+        "them with the schema's. `PATCH` merges with what is already there and replaces only what it treats "
+        "as this source's: owners with the `SERVICE` source type (including ones another service-type source "
+        "added) and, when `tag_prefix` is set, tags carrying it. `PATCH` reads the current values from "
+        "DataHub, so it needs a DataHub connection (the `datahub-rest` sink or `datahub_api`); without one the run "
+        "fails rather than replace values silently.",
     )
     enable_meta_mapping: bool = Field(
         default=True,

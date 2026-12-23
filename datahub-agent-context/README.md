@@ -9,7 +9,7 @@
 - **Search** datasets, dashboards, pipelines, and other data assets by name or description
 - **Retrieve entity details** — schema, lineage, ownership, tags, glossary terms, and more
 - **Trace lineage** upstream and downstream across your data assets
-- **Mutate metadata** — update descriptions, tags, owners, domains, and glossary terms
+- **Mutate metadata** — update descriptions, tags, owners, domains, data products, and glossary terms
 - **Build LangChain or Google ADK agents** with pre-built tool bindings
 - **Set up Snowflake AI agents** with one CLI command
 
@@ -63,7 +63,7 @@ datahub agent create snowflake \
 
 **Incidents** — `list_incidents()`
 
-**Mutations** — `add_tags()`, `remove_tags()`, `update_description()`, `set_domains()`, `add_owners()`, `add_glossary_terms()`, `add_structured_properties()`, `save_document()`, `raise_incident()`, `resolve_incident()`
+**Mutations** — `add_tags()`, `remove_tags()`, `update_description()`, `set_domains()`, `remove_domains()`, `create_domain()`, `move_domain()`, `create_data_product()`, `add_assets_to_data_product()`, `remove_assets_from_data_product()`, `add_owners()`, `add_glossary_terms()`, `add_structured_properties()`, `save_document()`, `raise_incident()`, `resolve_incident()`
 
 **Cloud-only** — `ask_datahub_chat()` (DataHub Cloud AI assistant)
 

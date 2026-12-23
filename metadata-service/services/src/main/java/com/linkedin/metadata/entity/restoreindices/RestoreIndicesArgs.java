@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.restoreindices;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
@@ -31,6 +32,8 @@ public class RestoreIndicesArgs implements Cloneable {
   public Boolean urnBasedPagination = false;
   public String lastUrn = "";
   public String lastAspect = "";
+  public boolean orderByCreatedOn = false;
+  @Nullable public Timestamp lastCreatedOn;
 
   @Override
   public RestoreIndicesArgs clone() {

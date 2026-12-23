@@ -491,7 +491,8 @@ final class SearchV3MigrationHarness implements AutoCloseable {
             new IncrementalReindexWriteTargets.StateSource(
                 opContext,
                 upgradeResultStore(),
-                upgradeUrn(IncrementalReindexState.UPGRADE_ID_PREFIX, upgradeVersion)),
+                upgradeUrn(IncrementalReindexState.UPGRADE_ID_PREFIX, upgradeVersion),
+                config.getEntityIndex()),
             null,
             true);
     producer.deliverTo(updateIndices(enabledStrategies(v3Strategy(writeTargets))));
