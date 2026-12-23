@@ -33,29 +33,33 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 
 ### Hard-deleting a dataset also deletes its columns' own metadata ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
 
-**Affected:** anyone who hard-deletes datasets with the CLI or through the APIs.
+**Affected:** anyone who hard-deletes datasets with the CLI or through the APIs, and every
+deployment that runs the built-in `datahub-gc` cleanup. That cleanup is on by default. It runs daily
+and hard-deletes datasets that have been soft-deleted for more than 10 days.
 
 **Before:** tags, descriptions and other metadata stored on a dataset's columns as separate
 `schemaField` entities stayed in DataHub after the dataset was hard-deleted.
 
-**Now:** they are permanently deleted with the dataset. If you create the dataset again, that column
-metadata does not come back. Soft deletes and ingestion rollbacks still keep it. A dataset with more
-than 100 such columns keeps them all, as before; `DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT`
-changes that number.
+**Now:** the column entities named in the dataset's current schema are permanently deleted with it.
+If the dataset comes back later, for example because ingestion finds the table again after the
+cleanup removed it, that column metadata is lost. Columns that were already gone from the schema
+keep their entities. Ingestion rollbacks don't delete column metadata.
 
-**Action:** if you hard-delete datasets and create them again, soft-delete them instead, or export
-the column metadata first. To keep the old behavior, set
+**Action:** soft-deleting a dataset protects its column metadata only until the cleanup removes the
+dataset. To keep it for longer, raise `soft_deleted_entities_cleanup.retention_days` in the
+`datahub-gc` source. To never delete column metadata with a dataset, set
 `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` on `datahub-gms`. That also keeps the other
 entities that a hard delete removes because they depend on the deleted one.
 
 ### A version set with version snapshots can't be hard-deleted directly ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
 
-**Affected:** API and CLI users who hard-delete `versionSet` entities. Version sets without
-snapshots are not affected.
+**Affected:** API and CLI users who hard-delete `versionSet` entities. Version sets that never had
+a version snapshot are not affected.
 
 **Before:** hard-deleting the version set left its snapshots behind, belonging to no version set.
 
-**Now:** the delete is refused if the version set has a live entity (its HEAD).
+**Now:** the delete is refused if the version set records a live entity (its HEAD). It does so from
+its first snapshot on, even after all its snapshots have been deleted.
 
 **Action:** use the `deleteVersionSet` GraphQL mutation or
 `DELETE /openapi/v3/entity/versioning/versionSet/{urn}`. It permanently deletes the version set with
