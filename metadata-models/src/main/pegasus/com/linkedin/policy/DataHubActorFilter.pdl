@@ -66,10 +66,7 @@ record DataHubActorFilter {
   }
   @Searchable = {
     "/*": {
-      "v3": {
-        "queryByDefault": true
-      },
-      "fieldType": "URN",
+      "fieldType": "URN"
     }
   }
   roles: optional array[Urn]
