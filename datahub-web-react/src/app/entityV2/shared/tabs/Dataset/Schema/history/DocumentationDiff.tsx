@@ -75,7 +75,9 @@ function DocumentationDiff({ changeEvent, inheritedPreviousDescription }: Props)
 
     const op = changeEvent.operation;
     const isModify = op === ChangeOperationType.Modify && prevText !== '';
-    const isAdd = op === ChangeOperationType.Add;
+    // Aspects with a required description (e.g. glossary terms) start out with an empty string, so the
+    // backend reports their first real description as a MODIFY.
+    const isAdd = op === ChangeOperationType.Add || (op === ChangeOperationType.Modify && prevText === '');
     const isRemove = op === ChangeOperationType.Remove;
 
     // For ADD and REMOVE without a previous value, fall back to old text-based display.

@@ -138,10 +138,15 @@ describe('DocumentationDiff', () => {
         expect(viewer.getAttribute('data-new')).toBe('New text');
     });
 
-    it('returns null when hasDiff is false', () => {
-        // Modify with no prevText — should not render
-        const event = makeChangeEvent(ChangeOperationType.Modify, 'New text');
-        const { container } = render(<DocumentationDiff changeEvent={event} />, { wrapper: Wrapper });
-        expect(container.firstChild).toBeNull();
+    it('renders a MODIFY from an empty description as an added description', async () => {
+        const event = makeChangeEvent(ChangeOperationType.Modify, 'New text', '');
+        render(<DocumentationDiff changeEvent={event} />, { wrapper: Wrapper });
+
+        expect(screen.getByText('documentationAdded')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByText('showDiff'));
+        const viewer = await screen.findByTestId('mock-diff-viewer');
+        expect(viewer.getAttribute('data-old')).toBe('');
+        expect(viewer.getAttribute('data-new')).toBe('New text');
     });
 });
