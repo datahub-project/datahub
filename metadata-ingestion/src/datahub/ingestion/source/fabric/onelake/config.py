@@ -11,6 +11,9 @@ from datahub.configuration.source_common import (
     LowerCaseDatasetUrnConfigMixin,
 )
 from datahub.ingestion.agent.verdicts import ClassifyContext, parent_required
+from datahub.ingestion.api.incremental_lineage_helper import (
+    IncrementalLineageConfigMixin,
+)
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
@@ -164,6 +167,7 @@ class FabricOneLakeSourceConfig(
     StatefulIngestionConfigBase,
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    IncrementalLineageConfigMixin,
     FabricOwnershipConfigMixin,
     FabricSensitivityLabelConfigMixin,
 ):
@@ -315,6 +319,35 @@ class FabricOneLakeSourceConfig(
         ),
     )
 
+    include_notebook_execution: bool = Field(
+        default=False,
+        description=(
+            "Model each notebook as a pipeline (a DataFlow with one Spark-job "
+            "DataJob per table it writes) built from its run history over "
+            "`notebook_execution_history_days`. This emits both: (1) table-level "
+            "lineage derived from each run's Spark physical plans, read via the "
+            "Spark monitoring API (`livySessions` + the Spark History Server SQL "
+            "API) - grouped per write so each output table gets its own precise "
+            "upstreams, accumulated across runs (which may each execute "
+            "different cells), including edges to tables this run did not "
+            "ingest; and (2) run history as DataProcessInstances of each "
+            "DataJob, or of the DataFlow when no table write was found, from the "
+            "Job Scheduler API "
+            "(`GET /workspaces/{id}/items/{id}/jobs/instances`). Adds API calls "
+            "per notebook run. Requires `include_notebooks=True`."
+        ),
+    )
+
+    notebook_execution_history_days: int = Field(
+        default=7,
+        description=(
+            "How many days of notebook run history to scan for "
+            "`include_notebook_execution` (Spark-plan lineage and run instances)."
+        ),
+        ge=1,
+        le=90,
+    )
+
     extract_schemas: bool = Field(
         default=True,
         description="Whether to extract schema containers. "
@@ -416,6 +449,15 @@ class FabricOneLakeSourceConfig(
         if parent_required(ctx):
             return None
         return qualified_filter_name(ctx.parent_path[-1], ctx.name)
+
+    @model_validator(mode="after")
+    def validate_notebook_feature_dependencies(self):
+        """Notebook execution (lineage + run history) requires notebook ingestion."""
+        if self.include_notebook_execution and not self.include_notebooks:
+            raise ValueError(
+                "include_notebook_execution=True requires include_notebooks=True."
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_sql_endpoint_dependencies(self):

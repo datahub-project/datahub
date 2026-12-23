@@ -7,6 +7,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from datahub.configuration.common import AllowDenyPattern
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
 from datahub.ingestion.source.fabric.onelake import client as client_module
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
@@ -17,7 +19,11 @@ from datahub.ingestion.source.fabric.onelake.notebooks import (
 )
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
-from datahub.metadata.schema_classes import SubTypesClass
+from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
+    DataJobInputOutputClass,
+    SubTypesClass,
+)
 from datahub.sdk.dataset import Dataset
 from tests.unit.fabric_onelake.conftest import OneLakeSourceFactory
 
@@ -238,9 +244,21 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
         return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
 
     assert source.report.is_kept_from_stale_removal(urn("ws-1.nb-1"))
+    # The notebook's pipeline and jobs from include_notebook_execution too.
+    flow = "urn:li:dataFlow:(fabric-onelake,ws-1.nb-1,PROD)"
+    assert source.report.is_kept_from_stale_removal(flow)
+    assert source.report.is_kept_from_stale_removal(
+        f"urn:li:dataJob:({flow},lh-1.dbo.orders)"
+    )
     # Tables and other workspaces' notebooks keep normal stale-entity removal.
     assert not source.report.is_kept_from_stale_removal(urn("ws-1.lh-1.dbo.orders"))
     assert not source.report.is_kept_from_stale_removal(urn("ws-2.nb-1"))
+    assert not source.report.is_kept_from_stale_removal(
+        "urn:li:dataFlow:(fabric-onelake,ws-2.nb-1,PROD)"
+    )
+    assert not source.report.is_kept_from_stale_removal(
+        "urn:li:dataFlow:(fabric-data-factory,ws-1.nb-1,PROD)"
+    )
 
 
 def test_failed_notebook_listing_keeps_lowercased_instance_urns(
@@ -259,3 +277,44 @@ def test_failed_notebook_listing_keeps_lowercased_instance_urns(
     assert source.report.is_kept_from_stale_removal(
         "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,my_instance.ws-1.nb-1,PROD)"
     )
+
+
+def test_incremental_lineage_converts_datajob_io_to_patch() -> None:
+    source = MagicMock()
+    source.report = FabricOneLakeSourceReport()
+    convert = FabricOneLakeSource._convert_notebook_lineage_to_patch.__get__(
+        source, FabricOneLakeSource
+    )
+    job_urn = "urn:li:dataJob:(urn:li:dataFlow:(fabric-onelake,ws.nb,PROD),nb)"
+    ds = "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,ws.lh.s.t,PROD)"
+    wu = MetadataWorkUnit(
+        id="io",
+        mcp=MetadataChangeProposalWrapper(
+            entityUrn=job_urn,
+            aspect=DataJobInputOutputClass(inputDatasets=[ds], outputDatasets=[]),
+        ),
+    )
+    out = list(convert([wu]))
+
+    assert len(out) == 1
+    patched = out[0].metadata
+    assert patched.entityUrn == job_urn
+    assert patched.changeType == ChangeTypeClass.PATCH
+
+
+def test_incremental_lineage_drops_empty_io_aspect() -> None:
+    # An empty upsert would wipe manually added edges, so it must be dropped
+    # rather than passed through (which an upsert would do).
+    source = MagicMock()
+    source.report = FabricOneLakeSourceReport()
+    convert = FabricOneLakeSource._convert_notebook_lineage_to_patch.__get__(
+        source, FabricOneLakeSource
+    )
+    wu = MetadataWorkUnit(
+        id="empty",
+        mcp=MetadataChangeProposalWrapper(
+            entityUrn="urn:li:dataJob:(urn:li:dataFlow:(fabric-onelake,ws.nb,PROD),nb)",
+            aspect=DataJobInputOutputClass(inputDatasets=[], outputDatasets=[]),
+        ),
+    )
+    assert list(convert([wu])) == []

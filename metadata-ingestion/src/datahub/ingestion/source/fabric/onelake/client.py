@@ -3,7 +3,8 @@
 import logging
 import math
 import time
-from typing import Callable, Dict, Iterator, Optional, Set, Tuple, TypeVar
+from datetime import datetime
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, TypeVar
 
 import requests
 
@@ -13,10 +14,14 @@ from datahub.ingestion.source.fabric.common.auth import (
 )
 from datahub.ingestion.source.fabric.common.base_client import BaseFabricClient
 from datahub.ingestion.source.fabric.common.models import (
+    FabricJobInstance,
+    FabricSparkSession,
     FabricWorkspace,
+    SparkSqlPlans,
     item_owner_user_principal_name,
     sensitivity_label_id,
 )
+from datahub.ingestion.source.fabric.common.utils import parse_iso_datetime
 from datahub.ingestion.source.fabric.onelake.constants import FABRIC_SYSTEM_SCHEMAS
 from datahub.ingestion.source.fabric.onelake.models import (
     FabricLakehouse,
@@ -63,6 +68,13 @@ _LRO_MIN_DEADLINE_SEC = 120
 # Fabric spells the cancelled state "Cancelled" in docs and "Canceled" in some
 # responses; both are terminal, so polling them only waits out the deadline.
 _LRO_TERMINAL_FAILURE_STATES = frozenset({"Failed", "Canceled", "Cancelled"})
+
+# The Spark History Server SQL endpoint returns a bare array and defaults to 20
+# executions; page through it explicitly so late write executions aren't lost.
+_SPARK_SQL_PAGE_SIZE = 100
+# A session with more SQL executions than this is cut short rather than paged
+# forever if the proxy keeps returning pages.
+_SPARK_SQL_MAX_PAGES = 50
 
 
 class OneLakeClient(BaseFabricClient):
@@ -343,6 +355,151 @@ class OneLakeClient(BaseFabricClient):
             if not math.isfinite(delay) or delay < 1:
                 delay = 1
             time.sleep(min(delay, _LRO_POLL_SLEEP_CAP_SEC))
+
+    def get_notebook_runs(
+        self,
+        workspace_id: str,
+        notebook_id: str,
+        lookback_window_start: datetime,
+    ) -> List[FabricJobInstance]:
+        """Fetch notebook job instances within the lookback window.
+
+        Uses the generic Job Scheduler list_item_job_instances(), which returns
+        runs newest-first. Stops as soon as a run's startTimeUtc falls before
+        the window, avoiding unnecessary pages.
+
+        Args:
+            workspace_id: Workspace GUID
+            notebook_id: Notebook item GUID
+            lookback_window_start: Cutoff datetime (UTC); older runs are excluded.
+
+        Returns:
+            List of FabricJobInstance within the lookback window.
+        """
+        runs: List[FabricJobInstance] = []
+        for job_instance in self.list_item_job_instances(workspace_id, notebook_id):
+            if job_instance.start_time_utc:
+                try:
+                    run_start = parse_iso_datetime(job_instance.start_time_utc)
+                except (AttributeError, TypeError, ValueError):
+                    # Keep the run so later runs of the notebook are not lost;
+                    # the caller skips it and reports the bad timestamp.
+                    runs.append(job_instance)
+                    continue
+                if run_start < lookback_window_start:
+                    break
+            runs.append(job_instance)
+        return runs
+
+    def list_notebook_spark_sessions(
+        self,
+        workspace_id: str,
+        notebook_id: str,
+        lookback_window_start: datetime,
+    ) -> List[FabricSparkSession]:
+        """List Spark (Livy) sessions for a notebook within the lookback window.
+
+        Unlike the Job Scheduler ``jobs/instances`` endpoint, this reports every
+        Spark application that ran the notebook - including pipeline-triggered
+        runs - and exposes each run's Spark History Server application id.
+
+        Reference: https://learn.microsoft.com/en-us/rest/api/fabric/spark/livy-sessions
+        """
+        endpoint = f"workspaces/{workspace_id}/notebooks/{notebook_id}/livySessions"
+        sessions: List[FabricSparkSession] = []
+        for data in self._paginate(endpoint):
+            application_id = data.get("sparkApplicationId")
+            livy_id = data.get("livyId")
+            if not application_id or not livy_id:
+                continue
+            start = data.get("startDateTime")
+            try:
+                if start and parse_iso_datetime(start) < lookback_window_start:
+                    continue
+            except (TypeError, ValueError):
+                # Keep a session whose start time cannot be read rather than
+                # fail the notebook's whole run history over one bad value.
+                start = None
+            item = data.get("item")
+            item_id = item.get("itemId") if isinstance(item, dict) else None
+            sessions.append(
+                FabricSparkSession(
+                    livy_id=livy_id,
+                    application_id=application_id,
+                    item_id=item_id if isinstance(item_id, str) else notebook_id,
+                    state=data.get("state"),
+                    start_time_utc=start,
+                    end_time_utc=data.get("endDateTime"),
+                )
+            )
+        return sessions
+
+    def get_spark_sql_plans(
+        self,
+        workspace_id: str,
+        notebook_id: str,
+        livy_id: str,
+        application_id: str,
+    ) -> SparkSqlPlans:
+        """Return the physical plan text of each SQL execution in a Spark run.
+
+        Proxies the Spark History Server SQL API, whose executions carry a
+        ``planDescription`` listing the resolved ``abfss://`` paths read and
+        written. The endpoint returns a bare JSON array, not a paged envelope,
+        and defaults to only the first 20 executions - so it must be paged
+        explicitly via ``offset``/``length``. Table writes typically run late
+        in a notebook, so a truncated fetch sees the reads but misses the
+        writes (hence lineage with inputs but no outputs).
+
+        Plans are returned in chronological execution order (ascending SQL
+        execution ``id``). Lineage attribution is order-aware - a write is
+        credited with the tables read earlier in the same run - so the API's
+        own ordering (newest-first, and sliced across pages) must be normalized
+        here before the plans are consumed.
+        """
+        endpoint = (
+            f"workspaces/{workspace_id}/notebooks/{notebook_id}"
+            f"/livySessions/{livy_id}/applications/{application_id}/sql"
+        )
+        executions: List[Tuple[int, str]] = []
+        seen_ids: Set[int] = set()
+        offset = 0
+        truncated = False
+        for page in range(_SPARK_SQL_MAX_PAGES):
+            data = self.get(
+                endpoint,
+                params={
+                    "offset": str(offset),
+                    "length": str(_SPARK_SQL_PAGE_SIZE),
+                },
+            ).json()
+            if not isinstance(data, list) or not data:
+                break
+            new_ids = 0
+            for execution in data:
+                if isinstance(execution, dict) and isinstance(execution.get("id"), int):
+                    if execution["id"] in seen_ids:
+                        continue
+                    seen_ids.add(execution["id"])
+                new_ids += 1
+                if not isinstance(execution, dict) or not execution.get(
+                    "planDescription"
+                ):
+                    continue
+                # `id` is the monotonic SQL execution id; fall back to append
+                # order when absent so a plan is never silently dropped.
+                exec_id = execution.get("id")
+                order = exec_id if isinstance(exec_id, int) else len(executions)
+                executions.append((order, execution["planDescription"]))
+            # A proxy that ignores `offset` returns the same page again.
+            if len(data) < _SPARK_SQL_PAGE_SIZE or not new_ids:
+                break
+            truncated = page == _SPARK_SQL_MAX_PAGES - 1
+            offset += _SPARK_SQL_PAGE_SIZE
+        executions.sort(key=lambda item: item[0])
+        return SparkSqlPlans(
+            plans=[plan for _, plan in executions], truncated=truncated
+        )
 
     def _is_lakehouse_schemas_enabled(
         self, workspace_id: str, lakehouse_id: str

@@ -38,6 +38,7 @@ from datahub.emitter.mce_builder import (
     make_dataset_urn_with_platform_instance,
     make_tag_urn,
 )
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -47,6 +48,10 @@ from datahub.ingestion.api.decorators import (
     config_class,
     platform_name,
     support_status,
+)
+from datahub.ingestion.api.incremental_lineage_helper import (
+    convert_datajob_input_output_to_patch,
+    datajob_lineage_is_empty,
 )
 from datahub.ingestion.api.source import MetadataWorkUnitProcessor
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -85,6 +90,10 @@ from datahub.ingestion.source.fabric.onelake.models import (
     FabricTable,
     FabricView,
     FabricWarehouse,
+)
+from datahub.ingestion.source.fabric.onelake.notebook_jobs import (
+    NotebookProcessEmitter,
+    PendingNotebook,
 )
 from datahub.ingestion.source.fabric.onelake.notebooks import (
     FabricNotebook,
@@ -125,11 +134,18 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import (
+    DataJobInputOutputClass,
     DatasetLineageTypeClass,
+    MetadataChangeProposalClass,
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import CorpUserUrn, DatasetUrn
+from datahub.metadata.urns import (
+    CorpUserUrn,
+    DataFlowUrn,
+    DataJobUrn,
+    DatasetUrn,
+)
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
@@ -222,7 +238,11 @@ class WarehouseSchemaKey(WarehouseKey):
 @capability(
     SourceCapability.LINEAGE_COARSE,
     "Optionally enabled via `shortcuts.include_lineage`. A OneLake table shortcut "
-    "target is emitted as an upstream of the shortcut table.",
+    "target is emitted as an upstream of the shortcut table. When "
+    "`include_notebook_execution` is enabled, each notebook is modelled as a "
+    "pipeline (DataFlow) with one Spark-job DataJob per table it writes, whose "
+    "input tables are recovered from each run's Spark physical plans, whether or "
+    "not this run ingested them.",
 )
 @capability(
     SourceCapability.LINEAGE_FINE,
@@ -316,6 +336,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # per workspace/item and reused across all shortcuts in the run.
         self._workspace_display_names: Dict[str, Optional[str]] = {}
         self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
+        # Notebooks are deferred until every workspace is scanned, so their
+        # process view is emitted after the tables it links to.
+        self._pending_notebooks: list[PendingNotebook] = []
         self.report.sql_aggregator = self.aggregator.report
 
         # Stateful skip-handler for the usage time window. None when stateful
@@ -379,6 +402,64 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
     def get_report(self) -> FabricOneLakeSourceReport:
         """Return the ingestion report."""
         return self.report
+
+    def _convert_notebook_lineage_to_patch(
+        self, stream: Iterable[MetadataWorkUnit]
+    ) -> Iterable[MetadataWorkUnit]:
+        """Re-emit dataJobInputOutput as a patch when `incremental_lineage` is on.
+
+        A notebook's lineage is accumulated only over the runs within
+        `notebook_execution_history_days`. A full upsert would drop any edge from a
+        run that has since aged out of that window (and any manually added edge). A
+        patch only adds the parsed edges, so lineage accumulates across ingestions.
+
+        Only registered when the flag is on, so reaching here means it is.
+        """
+        for workunit in stream:
+            aspect = workunit.get_aspect_of_type(DataJobInputOutputClass)
+            urn = workunit.get_urn()
+            if not (
+                aspect
+                and urn
+                # Both MCP forms hold a single aspect and convert safely; anything
+                # else (e.g. an MCE carrying other aspects) is passed through so it
+                # is not silently dropped.
+                and isinstance(
+                    workunit.metadata,
+                    (MetadataChangeProposalWrapper, MetadataChangeProposalClass),
+                )
+            ):
+                yield workunit
+                continue
+
+            if datajob_lineage_is_empty(aspect):
+                # An empty upsert would wipe manually added edges, so drop it.
+                logger.debug("Skipping empty lineage aspect for %s", urn)
+                continue
+
+            try:
+                patch = convert_datajob_input_output_to_patch(
+                    urn, aspect, workunit.metadata.systemMetadata
+                )
+            except Exception as e:
+                self.report.failure(
+                    title="Failed to convert dataJob lineage to a patch",
+                    message="The lineage aspect was dropped for this dataJob.",
+                    context=urn,
+                    exc=e,
+                )
+                continue
+
+            yield from patch.workunits
+            if patch.skipped:
+                self.report.warning(
+                    title="Dropped part of a dataJob's lineage",
+                    message=(
+                        "Some edges could not be expressed as a patch and were "
+                        "omitted. The rest of the aspect was emitted."
+                    ),
+                    context=f"{urn}: {', '.join(patch.skipped)}",
+                )
 
     def close(self) -> None:
         self.client.close()
@@ -458,6 +539,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # ingested later in the run can contribute column lineage.
         yield from self._emit_deferred_shortcut_datasets()
         report_owner_lookup_gaps(self.report, self.client_report)
+
+        yield from self._emit_notebook_processes()
 
         # Drain the aggregator. Emits view lineage and (when usage is enabled)
         # datasetUsageStatistics / operation aspects. Deferred to the end so
@@ -628,6 +711,21 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             yield from self._attach_sensitivity(dataset, notebook.sensitivity_label_id)
             yield dataset
 
+            # The notebook source is not kept: the process view reads only
+            # Spark plans and run history, and sources can be large.
+            if self.config.include_notebook_execution:
+                self._pending_notebooks.append(
+                    PendingNotebook(
+                        workspace_id=workspace.id,
+                        workspace_name=workspace.name,
+                        notebook_id=notebook.id,
+                        display_name=notebook.display_name,
+                        description=notebook.description,
+                        owner_user_principal_name=notebook.owner_user_principal_name,
+                        language=language,
+                    )
+                )
+
     def _create_notebook_dataset(
         self,
         workspace: FabricWorkspace,
@@ -724,6 +822,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 lakehouse.id,
                 "Lakehouse",
                 lakehouse_key,
+                item_display_name=lakehouse.name,
                 schema_client=schema_client,
                 schema_map=schema_map,
                 emitted_schemas=emitted_schemas,
@@ -795,6 +894,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 warehouse.id,
                 "Warehouse",
                 warehouse_key,
+                item_display_name=warehouse.name,
                 schema_client=schema_client,
                 schema_map=schema_map,
                 emitted_schemas=emitted_schemas,
@@ -1051,7 +1151,14 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             owner = getattr(process, "__self__", None)
             if isinstance(owner, AutoStaleEntityRemovalProcessor):
                 self._stale_handler = owner.handler
-        return processors
+        # The base converts dataset UpstreamLineage to a patch, not a notebook
+        # DataJob's dataJobInputOutput. Appended last so it sees the final aspect.
+        return [
+            *processors,
+            self._convert_notebook_lineage_to_patch
+            if self.config.incremental_lineage
+            else None,
+        ]
 
     def _preserve_item_urns_from_last_checkpoint(
         self,
@@ -1180,7 +1287,20 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         platform_urn = make_data_platform_urn(PLATFORM)
 
         def matches(urn: str) -> bool:
-            if guess_entity_type(urn) != "dataset":
+            entity_type = guess_entity_type(urn)
+            if entity_type == "dataJob":
+                urn = str(DataJobUrn.from_string(urn).get_data_flow_urn())
+                entity_type = "dataFlow"
+            if entity_type == "dataFlow":
+                # The notebook's pipeline and its jobs, from include_notebook_execution.
+                flow_urn = DataFlowUrn.from_string(urn)
+                flow_id = flow_urn.flow_id.lower()
+                return (
+                    flow_urn.orchestrator == PLATFORM
+                    and flow_id.startswith(notebook_prefix)
+                    and "." not in flow_id[len(notebook_prefix) :]
+                )
+            if entity_type != "dataset":
                 return False
             dataset_urn = DatasetUrn.from_string(urn)
             if dataset_urn.platform != platform_urn:
@@ -1453,6 +1573,24 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             fineGrainedLineages=fine_grained,
         )
 
+    def _emit_notebook_processes(
+        self,
+    ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
+        """Emit the per-notebook process view (DataFlow/DataJob + lineage/runs)."""
+        if not self._pending_notebooks:
+            return
+        emitter = NotebookProcessEmitter(
+            platform_instance=self.config.platform_instance,
+            env=self.config.env,
+            execution_history_days=self.config.notebook_execution_history_days,
+            report=self.report,
+            client=self.client,
+            normalize_name=self._norm,
+            owners_fn=self._owners,
+            keep_earlier_jobs=self.config.incremental_lineage,
+        )
+        yield from emitter.emit(self._pending_notebooks)
+
     def _emit_deferred_shortcut_datasets(self) -> Iterable[Dataset]:
         """Yield shortcut datasets once their origin table may have been ingested.
 
@@ -1621,6 +1759,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         item_id: str,
         item_type: Literal["Lakehouse", "Warehouse"],
         item_container_key: ContainerKey,
+        item_display_name: str,
         schema_client: "SchemaExtractionClient",
         schema_map: dict[tuple[str, str], list[FabricColumn]],
         emitted_schemas: set[str],

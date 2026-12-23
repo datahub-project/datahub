@@ -66,6 +66,7 @@ def _process_views(
             LH_ID,
             "Lakehouse",
             _KEY,
+            item_display_name="main",
             schema_client=schema_client,
             schema_map=schema_map or {},
             emitted_schemas=emitted_schemas if emitted_schemas is not None else set(),
