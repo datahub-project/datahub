@@ -27,7 +27,9 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.file.BucketStorageLocation;
 import com.linkedin.file.DataHubFileInfo;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
@@ -38,7 +40,6 @@ import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.GraphService;
-import com.linkedin.metadata.key.DatasetKey;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.run.DeleteReferencesResponse;
@@ -283,22 +284,22 @@ public class DeleteEntityServiceTest {
     final Urn snapshot = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,t~1,DEV)");
     // Named like a snapshot, but not marked as one.
     final Urn lookalike = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,t~2,DEV)");
+    final AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Mockito.when(aspectRetriever.getEntityRegistry()).thenReturn(opContext.getEntityRegistry());
+    final OperationContext withStoredKeys = Mockito.spy(opContext);
+    Mockito.doReturn(withStoredKeys).when(withStoredKeys).withReadPreference(any());
+    Mockito.doReturn(aspectRetriever).when(withStoredKeys).getAspectRetriever();
     for (Urn referrer : List.of(snapshot, lookalike)) {
       final SystemMetadata keyMetadata = new SystemMetadata();
       if (referrer.equals(snapshot)) {
         VersionSnapshotMarker.mark(keyMetadata, snapshot);
       }
+      final SystemAspect key = Mockito.mock(SystemAspect.class);
+      Mockito.when(key.getSystemMetadata()).thenReturn(keyMetadata);
       Mockito.when(
-              entityService.getLatestEnvelopedAspect(
-                  any(OperationContext.class),
-                  eq(Constants.DATASET_ENTITY_NAME),
-                  eq(referrer),
-                  eq(Constants.DATASET_KEY_ASPECT_NAME)))
-          .thenReturn(
-              new EnvelopedAspect()
-                  .setName(Constants.DATASET_KEY_ASPECT_NAME)
-                  .setValue(new com.linkedin.entity.Aspect(new DatasetKey().data()))
-                  .setSystemMetadata(keyMetadata));
+              aspectRetriever.getLatestSystemAspect(
+                  any(), eq(referrer), eq(Constants.DATASET_KEY_ASPECT_NAME)))
+          .thenReturn(key);
       Mockito.when(
               entityService.getEntityV2(
                   any(OperationContext.class),
@@ -341,7 +342,7 @@ public class DeleteEntityServiceTest {
                     incomingRelation("IsPartOf", snapshot.toString(), container.toString()),
                     incomingRelation("IsPartOf", lookalike.toString(), container.toString()))));
 
-    service.deleteReferencesTo(opContext, container, false);
+    service.deleteReferencesTo(withStoredKeys, container, false);
 
     Mockito.verify(entityService)
         .deleteAspect(

@@ -763,17 +763,11 @@ public class DeleteEntityService {
    * entity in a live one.
    */
   private boolean isVersionSnapshot(@Nonnull OperationContext opContext, @Nonnull final Urn urn) {
-    if (!VersionSnapshotMarker.mightBeSnapshot(opContext.getEntityRegistry(), urn)) {
-      return false;
-    }
     try {
-      final EnvelopedAspect key =
-          _entityService.getLatestEnvelopedAspect(
-              opContext.withReadPreference(ReadPreference.PRIMARY),
-              urn.getEntityType(),
-              urn,
-              opContext.getKeyAspectName(urn));
-      return key != null && VersionSnapshotMarker.isSnapshotWrite(urn, key.getSystemMetadata());
+      return VersionSnapshotMarker.isSnapshot(
+          opContext.withReadPreference(ReadPreference.PRIMARY),
+          opContext.getAspectRetriever(),
+          urn);
     } catch (Exception e) {
       log.warn("Can't tell whether {} is a version snapshot; leaving its references", urn, e);
       return true;
