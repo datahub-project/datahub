@@ -532,6 +532,30 @@ def test_unreadable_row_raises_deserialization_error(
     assert isinstance(excinfo.value.__cause__, cause)
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda cache: cache["a"],
+        lambda cache: list(cache.items_snapshot()),
+    ],
+    ids=["getitem", "items-snapshot"],
+)
+def test_memory_error_is_not_reported_as_unreadable_row(
+    read: Callable[[FileBackedDict[int]], object],
+) -> None:
+    error = MemoryError("out of memory")
+
+    def deserialize(raw: object) -> int:
+        raise error
+
+    with FileBackedDict[int](deserializer=deserialize, cache_max_size=0) as cache:
+        cache["a"] = 1
+        with pytest.raises(MemoryError) as excinfo:
+            read(cache)
+
+    assert excinfo.value is error
+
+
 def test_closed_dict_is_not_reported_as_unreadable_row() -> None:
     cache = FileBackedDict[int](cache_max_size=0)
     cache["a"] = 1

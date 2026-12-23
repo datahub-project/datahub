@@ -159,7 +159,8 @@ class DeserializationError(Exception):
 
     Raised only from the deserializer, e.g. when a pickled row refers to a class
     that has since moved or been removed, or the row isn't valid for this format.
-    Errors from SQLite or a closed collection are never wrapped in this.
+    Errors from SQLite or a closed collection, and MemoryError, are never wrapped
+    in this.
     """
 
     def __init__(self, filename: pathlib.Path, tablename: str) -> None:
@@ -379,6 +380,9 @@ class FileBackedDict(MutableMapping[str, _VT], Closeable, Generic[_VT]):
         # SQLite or connection errors.
         try:
             return self.deserializer(raw)
+        except MemoryError:
+            # Says nothing about the row, and callers re-raise it to stop the run.
+            raise
         except Exception as e:
             raise DeserializationError(self._conn.filename, self.tablename) from e
 

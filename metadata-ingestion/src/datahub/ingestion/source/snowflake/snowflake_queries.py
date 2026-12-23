@@ -528,7 +528,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     raise
                 raise ConfigurationError(
                     f"Failed to load the cached Snowflake audit log at {audit_log_file}. "
-                    "It was probably written by a different version of DataHub. "
+                    "It was probably written by a different version of DataHub, or is corrupted. "
                     "Delete this file, or set local_temp_path to an empty directory, "
                     "and re-run ingestion."
                 ) from e
