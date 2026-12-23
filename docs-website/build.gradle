@@ -189,7 +189,7 @@ task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   // A closure, so that Gradle reads genDocs after yarnGenerate has written it.
   inputs.files({
     project.fileTree('genDocs') { include '**/*.md', '**/*.mdx' }.files.collectMany { page ->
-      (page.getText('UTF-8') =~ /\](?:\(|:)\s*((?:\.\.\/)+\S+?\.(?:png|svg|gif|pdf))(?=[)\s]|$)/)
+      (page.getText('UTF-8') =~ /\](?:\(|:)\s*((?:\.\.\/)+\S+?\.(?:png|svg|gif|pdf))(?=[)\s#]|$)/)
           .collect { new File(page.parentFile, it[1]).canonicalFile }
     }
   }).withPathSensitivity(PathSensitivity.RELATIVE)
