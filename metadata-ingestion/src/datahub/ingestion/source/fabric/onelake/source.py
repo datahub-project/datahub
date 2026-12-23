@@ -14,7 +14,6 @@ from collections import defaultdict
 from http import HTTPStatus
 from typing import (
     TYPE_CHECKING,
-    Callable,
     Dict,
     Iterable,
     List,
@@ -118,7 +117,6 @@ from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
-from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
@@ -934,70 +932,44 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         schema_name: str,
         status_code: int,
     ) -> None:
-        # Its tables from earlier runs must stay eligible for stale-entity removal.
+        # A denied schema's tables are filtered out anyway, so its refusal is not
+        # a partial read and must not hold back stale-entity removal.
         if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
             return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
         context = f"schema={scope}, status={status_code}"
-        # Kept on 404 too: OneLake may answer 404 for a target the identity
-        # cannot see, so a 404 does not prove the tables are gone.
+        # failure(), not warning(): the listing is partial, and only a source
+        # failure stops stale-entity removal from soft-deleting this schema's
+        # tables. A 404 counts too: OneLake may answer 404 for a target the
+        # identity cannot see, so it does not prove the tables are gone.
         if status_code == HTTPStatus.NOT_FOUND:
             self.report.schemas_not_found.append(scope)
-            self.report.warning(
+            self.report.failure(
                 title="Lakehouse Schema Not Found",
                 message=(
                     "Listing the tables of this schema returned HTTP 404, so they "
-                    "were skipped and kept from stale-entity removal. A schema "
-                    "shortcut whose target was deleted, or is not visible to the "
-                    "ingestion identity, causes this: fix or remove the shortcut, "
-                    "or deny the schema with schema_pattern."
+                    "were skipped and stale-entity removal does not run this time. "
+                    "A schema shortcut whose target was deleted, or is not visible "
+                    "to the ingestion identity, causes this: fix or remove the "
+                    "shortcut, or deny the schema with schema_pattern."
                 ),
                 context=context,
                 log=False,
             )
         else:
             self.report.schemas_not_accessible.append(scope)
-            self.report.warning(
+            self.report.failure(
                 title="Lakehouse Schema Not Accessible",
                 message=(
                     "Listing the tables of this schema was refused, so they were "
-                    "skipped and kept from stale-entity removal. A schema shortcut "
-                    "to a workspace the ingestion identity is not a member of "
-                    "causes this: add the identity to that workspace, or deny the "
-                    "schema with schema_pattern."
+                    "skipped and stale-entity removal does not run this time. A "
+                    "schema shortcut to a workspace the ingestion identity is not "
+                    "a member of causes this: add the identity to that workspace, "
+                    "or deny the schema with schema_pattern."
                 ),
                 context=context,
                 log=False,
             )
-        self.report.keep_from_stale_removal(
-            scope,
-            self._schema_scope_matcher(
-                scope,
-                self._make_schema_key(
-                    workspace_id, lakehouse_id, "Lakehouse", self._norm(schema_name)
-                ).as_urn(),
-            ),
-        )
-
-    def _schema_scope_matcher(
-        self, schema_qualified_name: str, schema_container_urn: str
-    ) -> Callable[[str], bool]:
-        instance_prefix = (
-            f"{self.config.platform_instance}." if self.config.platform_instance else ""
-        )
-        table_prefix = f"{instance_prefix}{schema_qualified_name}."
-
-        def matches(urn: str) -> bool:
-            if urn == schema_container_urn:
-                return True
-            if guess_entity_type(urn) != "dataset":
-                return False
-            dataset_urn = DatasetUrn.from_string(urn)
-            return dataset_urn.platform == make_data_platform_urn(
-                PLATFORM
-            ) and dataset_urn.name.startswith(table_prefix)
-
-        return matches
 
     def _get_columns(
         self,
