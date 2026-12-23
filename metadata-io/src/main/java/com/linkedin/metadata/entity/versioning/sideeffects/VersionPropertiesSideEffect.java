@@ -441,6 +441,11 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       final Member current = decision.get().current();
       final Member winner = decision.get().winner();
       final Urn target = decision.get().target();
+      if (current != null) {
+        for (Pending snapshot : newSnapshots) {
+          checkSortsAboveLatest(snapshot, current);
+        }
+      }
       if (winner == null) {
         // A HEAD set whose last snapshot left in this batch keeps its pointer, as before.
         return List.of();

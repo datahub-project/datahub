@@ -121,9 +121,11 @@ def two_snapshots(auth_session: TestSessionWrapper, orders: str) -> dict:
 
 
 def _set_latest(auth_session: TestSessionWrapper, version_set: str) -> str:
-    return sh.aspect_value(
+    latest = sh.aspect_value(
         sh.get_entity(auth_session, "versionSet", version_set), "versionSetProperties"
     ).get("latest")
+    assert latest is not None
+    return latest
 
 
 def _is_latest(auth_session: TestSessionWrapper, snapshot: str):
