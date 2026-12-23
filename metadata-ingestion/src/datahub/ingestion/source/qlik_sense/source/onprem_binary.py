@@ -3,7 +3,7 @@ from typing import Iterable, List, Optional, Set
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_upstream_lineage_to_patch,
+    upstream_lineage_patch_builder,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.qlik_sense.constants import (
@@ -278,7 +278,9 @@ class OnPremBinaryMixin(TableLineageMixin):
         lineage = self._binary_upstream_lineage(link, source_urn, fine_grained)
         if not lineage.upstreams and not lineage.fineGrainedLineages:
             return
-        yield convert_upstream_lineage_to_patch(link.dataset_urn, lineage, None)
+        yield from upstream_lineage_patch_builder(
+            link.dataset_urn, lineage, None
+        ).as_workunits()
 
     def _gen_binary_lineage(self) -> Iterable[MetadataWorkUnit]:
         """Lineage of the tables an app BINARY loads from another app, written

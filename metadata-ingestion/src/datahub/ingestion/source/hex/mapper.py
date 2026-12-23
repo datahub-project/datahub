@@ -15,7 +15,7 @@ from datahub.emitter.mce_builder import (
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_dashboard_info_to_patch,
+    convert_dashboard_info_to_patch_mcp,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
@@ -506,10 +506,7 @@ class Mapper:
         dashboard_urn = self.get_dashboard_urn(project.id)
         patch_builder = DashboardPatchBuilder(dashboard_urn.urn())
         patch_builder.set_last_refreshed(last_refreshed_ms)
-        for mcp in patch_builder.build():
-            yield MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
-            )
+        yield from patch_builder.as_workunits()
 
     def _maybe_patch_wu(self, wu: MetadataWorkUnit) -> Optional[MetadataWorkUnit]:
         # So far we only have support for DashboardInfo aspect
@@ -519,10 +516,11 @@ class Mapper:
         )
 
         if dashboard_info_aspect and self._patch_metadata:
-            return convert_dashboard_info_to_patch(
+            mcp = convert_dashboard_info_to_patch_mcp(
                 wu.get_urn(),
                 dashboard_info_aspect,
                 wu.metadata.systemMetadata,
             )
+            return wu.as_workunit(mcp) if mcp is not None else None
         else:
             return wu
