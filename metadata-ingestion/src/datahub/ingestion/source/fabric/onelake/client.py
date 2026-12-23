@@ -76,7 +76,7 @@ class OneLakeClient(BaseFabricClient):
         auth_helper: FabricAuthHelper,
         timeout: int = 30,
         report: Optional[FabricOneLakeClientReport] = None,
-        include_owners: bool = True,
+        include_owners: bool = False,
         include_sensitivity_labels: bool = False,
     ):
         """Initialize OneLake client.
@@ -152,7 +152,7 @@ class OneLakeClient(BaseFabricClient):
                     f"Processing {item_type}: {item_data.get('displayName', 'Unknown')}"
                 )
                 item_id = item_data.get("id", "")
-                include_labels = getattr(self, "include_sensitivity_labels", False)
+                include_labels = self.include_sensitivity_labels
                 owner = (
                     item_owner_user_principal_name(item_data)
                     if self.include_owners

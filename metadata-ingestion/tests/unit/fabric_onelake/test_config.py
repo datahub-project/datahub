@@ -250,7 +250,9 @@ class TestSqlEndpointDependencyValidator:
             credential=AzureCredentialConfig(),
             extract_owners={"ownership_type": "technical_owner"},
         )
-        assert technical.extract_owners.enabled is True
+        # Off by default: each item costs extra API calls, and the full
+        # ownership aspect replaces owners added in the UI.
+        assert technical.extract_owners.enabled is False
         assert technical.extract_owners.ownership_type == "TECHNICAL_OWNER"
         assert technical.extract_owners.cascade_ownership is True
 

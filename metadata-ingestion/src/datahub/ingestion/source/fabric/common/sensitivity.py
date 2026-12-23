@@ -9,6 +9,7 @@ from pydantic import Field
 
 from datahub.configuration.common import ConfigModel
 from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.fabric.common.auth import (
     GRAPH_API_SCOPE,
     FabricAuthHelper,
@@ -220,3 +221,21 @@ class SensitivityLabelEmitter:
             return []
         self._emitted.add(label.id)
         return [created]
+
+    def attach_workunits(
+        self, entity: Entity, label_id: Optional[str]
+    ) -> List[MetadataWorkUnit]:
+        """``attach``, returning the tag or term as non-primary work units.
+
+        A label tag or term is shared with other recipes and with people who
+        apply it by hand. Marking it non-primary keeps it out of the
+        stale-entity state, so a run that does not see the label (a failed
+        Graph lookup, revoked access, or no item carrying it) cannot
+        soft-delete it.
+        """
+        workunits: List[MetadataWorkUnit] = []
+        for created in self.attach(entity, label_id):
+            for wu in created.as_workunits():
+                wu.is_primary_source = False
+                workunits.append(wu)
+        return workunits

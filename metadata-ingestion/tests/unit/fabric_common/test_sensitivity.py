@@ -7,6 +7,7 @@ import requests
 from pydantic import ValidationError
 
 from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.fabric.common.auth import GRAPH_API_SCOPE
 from datahub.ingestion.source.fabric.common.models import (
@@ -27,6 +28,7 @@ from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.config import FabricOneLakeSourceConfig
 from datahub.ingestion.source.fabric.onelake.models import FabricLakehouse
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
+from datahub.metadata.schema_classes import GlossaryTermInfoClass
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.glossary_term import GlossaryTerm
@@ -338,11 +340,19 @@ def test_lakehouse_glossary_term_description_comes_from_the_label() -> None:
         )
     )
 
-    term = emitted[0]
-    container = emitted[1]
-    assert isinstance(term, GlossaryTerm)
-    assert term.definition == "Secret data"
-    assert term.display_name == "Confidential"
-    assert isinstance(container, Container)
+    term_workunits = [e for e in emitted if isinstance(e, MetadataWorkUnit)]
+    [container] = [e for e in emitted if isinstance(e, Container)]
+    assert {wu.get_urn() for wu in term_workunits} == {"urn:li:glossaryTerm:label-guid"}
+    # Non-primary keeps the shared term out of the stale-entity state, so a
+    # run that misses the label cannot soft-delete it.
+    assert all(not wu.is_primary_source for wu in term_workunits)
+    [info] = [
+        wu.get_aspect_of_type(GlossaryTermInfoClass)
+        for wu in term_workunits
+        if wu.get_aspect_of_type(GlossaryTermInfoClass)
+    ]
+    assert info is not None
+    assert info.definition == "Secret data"
+    assert info.name == "Confidential"
     assert container.terms is not None
-    assert container.terms[0].urn == str(term.urn)
+    assert container.terms[0].urn == "urn:li:glossaryTerm:label-guid"

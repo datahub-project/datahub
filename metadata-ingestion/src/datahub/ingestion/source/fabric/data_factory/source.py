@@ -165,7 +165,7 @@ def _parse_iso_to_millis(iso_str: str) -> int:
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(
     SourceCapability.OWNERSHIP,
-    "Enabled by default; disable with `extract_owners.enabled: false`. Item "
+    "Optionally enabled via `extract_owners.enabled`. Item "
     "default identity "
     "userPrincipalName, when the identity is a user. An item with no "
     "default identity uses creatorPrincipal from the admin item API, which needs Fabric administrator rights. "
@@ -408,11 +408,8 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
 
     def _attach_sensitivity(
         self, entity: Entity, label_id: Optional[str]
-    ) -> Iterable[Entity]:
-        labels = getattr(self, "_labels", None)
-        if labels is None:
-            return []
-        return labels.attach(entity, label_id)
+    ) -> Iterable[MetadataWorkUnit]:
+        return self._labels.attach_workunits(entity, label_id)
 
     def _emit_pipelines(
         self,

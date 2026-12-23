@@ -55,7 +55,7 @@ class BaseFabricClient(ABC):
         auth_helper: FabricAuthHelper,
         timeout: int = 30,
         report: Optional[FabricClientReport] = None,
-        include_owners: bool = True,
+        include_owners: bool = False,
         include_sensitivity_labels: bool = False,
     ):
         """Initialize the base client.
@@ -328,7 +328,7 @@ class BaseFabricClient(ABC):
         ``creatorPrincipal`` on the admin item API. A missing value or a
         failed lookup does not fail item listing.
         """
-        include_labels = getattr(self, "include_sensitivity_labels", False)
+        include_labels = self.include_sensitivity_labels
         annotations = FabricItemAnnotations()
 
         def consume(payload: object) -> None:
@@ -354,11 +354,13 @@ class BaseFabricClient(ABC):
         def need_label() -> bool:
             return include_labels and not annotations.sensitivity_label_id
 
+        lookup_failed = False
         if resource_path and need_owner():
             try:
                 response = self.get(resource_path)
                 consume(response.json())
             except Exception as e:
+                # The items GET below is the fallback, so this is not a gap yet.
                 logger.debug(f"Owner lookup failed for {resource_path}: {e}")
 
         if need_owner() or need_label():
@@ -374,6 +376,7 @@ class BaseFabricClient(ABC):
                 )
                 consume(response.json())
             except Exception as e:
+                lookup_failed = True
                 logger.warning(
                     f"Failed to read item {item_id} in workspace {workspace_id}: {e}"
                 )
@@ -393,15 +396,21 @@ class BaseFabricClient(ABC):
                 ):
                     self.report.admin_owner_lookup_denied = True
                 else:
+                    lookup_failed = True
                     logger.warning(
                         f"Failed to read owner for item {item_id} in workspace "
                         f"{workspace_id} from the admin item API: {e}"
                     )
             except Exception as e:
+                lookup_failed = True
                 logger.warning(
                     f"Failed to read owner for item {item_id} in workspace "
                     f"{workspace_id} from the admin item API: {e}"
                 )
+        if lookup_failed and (need_owner() or need_label()):
+            self.report.report_item_lookup_failure(
+                f"workspace={workspace_id}, item={item_id}"
+            )
         return annotations
 
     def get_item_owner_user_principal_name(

@@ -222,8 +222,10 @@ def test_definition_failure_emits_notebook_without_properties() -> None:
     # Properties stored by an earlier run (content included) must not be
     # overwritten by a properties aspect that lacks them.
     assert len(datasets) == 1
-    assert datasets[0]._get_aspect(DatasetPropertiesClass) is None
-    assert "ws-1.nb-1" in str(datasets[0].urn)
+    stub = datasets[0]
+    assert isinstance(stub, Dataset)
+    assert stub._get_aspect(DatasetPropertiesClass) is None
+    assert "ws-1.nb-1" in str(stub.urn)
     assert list(source.report.notebooks_definition_skipped) == ["/Shared/analysis"]
     assert [w.title for w in source.report.warnings] == [
         "Failed to Get Notebook Definition"

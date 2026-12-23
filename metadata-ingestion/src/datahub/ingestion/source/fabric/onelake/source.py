@@ -204,7 +204,7 @@ class WarehouseSchemaKey(WarehouseKey):
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
 @capability(
     SourceCapability.OWNERSHIP,
-    "Enabled by default; disable with `extract_owners.enabled: false`. Item "
+    "Optionally enabled via `extract_owners.enabled`. Item "
     "default identity "
     "userPrincipalName, when the identity is a user. A warehouse or notebook "
     "with no default identity uses creatorPrincipal from the admin item API, which needs Fabric administrator rights. "
@@ -493,11 +493,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _attach_sensitivity(
         self, entity: Entity, label_id: Optional[str]
-    ) -> Iterable[Entity]:
-        labels = getattr(self, "_labels", None)
-        if labels is None:
-            return []
-        return labels.attach(entity, label_id)
+    ) -> Iterable[MetadataWorkUnit]:
+        return self._labels.attach_workunits(entity, label_id)
 
     def _process_workspace_items(
         self, workspace: FabricWorkspace
@@ -559,7 +556,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _process_notebooks(
         self, workspace: FabricWorkspace
-    ) -> Iterable[Union[Dataset, Entity]]:
+    ) -> Iterable[Union[Dataset, Entity, MetadataWorkUnit]]:
         """Ingest workspace notebooks as datasets with subtype Notebook."""
         if not self.config.include_notebooks:
             return

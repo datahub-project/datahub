@@ -27,6 +27,8 @@ source:
     # TECHNICAL_OWNER, BUSINESS_OWNER, DATA_STEWARD, NONE, or
     # urn:li:ownershipType:<id>. cascade_ownership copies the owner onto
     # activities that have none of their own.
+    # Off by default: it costs extra API calls per item and replaces owners
+    # added in the DataHub UI.
     # extract_owners:
     #   enabled: true
     #   ownership_type: TECHNICAL_OWNER
