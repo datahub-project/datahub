@@ -369,7 +369,9 @@ Notebook ingestion is off by default. Set `include_notebooks: true` to ingest ea
 
 `notebook_pattern` filters on the notebook path. The path is `/<folder>/.../<name>`, built from the workspace folder listing and the notebook display name. A notebook in the workspace root is `/<name>`. Example: `^/Shared/.*`.
 
-For each notebook that passes the pattern, the connector calls `POST /workspaces/{workspaceId}/notebooks/{notebookId}/getDefinition?format=fabricGitSource`. The decoded source is stored in the `content` custom property, and the language (`python`, `sql`, `scala`, or `r`) is stored in `language` when the content file suffix identifies it. `path` is always set. If the definition request fails, the notebook is still ingested without contents.
+Each notebook that passes the pattern gets the `path` custom property. If the folder listing fails, the paths cannot be built, so that workspace's notebooks are not ingested in this run and the ones from the last run are kept from stale-entity removal.
+
+`include_notebook_content` (off by default) also stores each notebook's source. Notebook code can contain credentials, and anyone who can see the dataset in DataHub can read it, so turn this on only when that is acceptable. For each notebook the connector then calls `POST /workspaces/{workspaceId}/notebooks/{notebookId}/getDefinition?format=fabricGitSource`. The decoded source is stored in the `content` custom property, cut at 100,000 characters (cut notebooks are listed under `notebooks_content_truncated` in the report), and the language (`python`, `sql`, `scala`, or `r`) is stored in `language` when the content file suffix identifies it. If the definition request fails, the notebook is emitted without properties, so the properties from the last run stay. After a definition request times out, the rest of that workspace's notebooks skip the request. Both cases are listed under `notebooks_definition_skipped`.
 
 The caller needs `Workspace.Read.All` or `Workspace.ReadWrite.All`.
 

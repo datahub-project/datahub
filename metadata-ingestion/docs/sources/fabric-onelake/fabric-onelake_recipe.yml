@@ -66,9 +66,10 @@ source:
     #   include_lineage: false
 
     # Notebooks are ingested as datasets with subtype Notebook. The pattern
-    # matches the folder path (`/<folder>/.../<name>`). Contents come from
-    # POST .../notebooks/{notebookId}/getDefinition?format=fabricGitSource.
+    # matches the folder path (`/<folder>/.../<name>`). Source code is only
+    # stored with include_notebook_content (it can contain credentials).
     # include_notebooks: true
+    # include_notebook_content: false
     # notebook_pattern:
     #   allow:
     #     - "^/Shared/.*"
