@@ -57,6 +57,11 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.auth import FabricAuthHelper
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace, WorkspaceKey
+from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
+from datahub.ingestion.source.fabric.common.sensitivity import (
+    SENSITIVITY_LABEL_CAPABILITY,
+    SensitivityLabelEmitter,
+)
 from datahub.ingestion.source.fabric.common.urn_generator import (
     make_lakehouse_name,
     make_notebook_name,
@@ -64,7 +69,10 @@ from datahub.ingestion.source.fabric.common.urn_generator import (
     make_table_name,
     make_warehouse_name,
 )
-from datahub.ingestion.source.fabric.common.utils import build_workspace_container
+from datahub.ingestion.source.fabric.common.utils import (
+    build_workspace_container,
+    owners_from_user_principal_name,
+)
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.config import FabricOneLakeSourceConfig
 from datahub.ingestion.source.fabric.onelake.filter_names import (
@@ -121,7 +129,7 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import DatasetUrn
+from datahub.metadata.urns import CorpUserUrn, DatasetUrn
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
@@ -195,6 +203,17 @@ class WarehouseSchemaKey(WarehouseKey):
 @capability(SourceCapability.CONTAINERS, "Enabled by default")
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
 @capability(
+    SourceCapability.OWNERSHIP,
+    "Enabled by default; disable with `extract_owners.enabled: false`. Item "
+    "default identity "
+    "userPrincipalName, when the identity is a user. A warehouse or notebook "
+    "with no default identity uses creatorPrincipal from the admin item API, which needs Fabric administrator rights. "
+    "`extract_owners.ownership_type` sets the DataHub ownership type. "
+    "Children inherit it when `extract_owners.cascade_ownership` is true.",
+)
+@capability(SourceCapability.TAGS, SENSITIVITY_LABEL_CAPABILITY)
+@capability(SourceCapability.GLOSSARY_TERMS, SENSITIVITY_LABEL_CAPABILITY)
+@capability(
     SourceCapability.DATA_PROFILING,
     "Optionally enabled via `profiling`. Uses the SQL Analytics Endpoint and the "
     "Microsoft ODBC Driver for SQL Server, the same profiler as `mssql-odbc`.",
@@ -247,6 +266,15 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             auth_helper,
             timeout=config.api_timeout,
             report=self.client_report,
+            include_owners=config.extract_owners.enabled,
+            include_sensitivity_labels=config.extract_sensitivity_label.enabled,
+        )
+        self._labels = SensitivityLabelEmitter(
+            enabled=config.extract_sensitivity_label.enabled,
+            output=config.extract_sensitivity_label.output,
+            auth_helper=auth_helper,
+            timeout=config.api_timeout,
+            report=self.report,
         )
         # Link client report to source report for reporting
         self.report.client_report = self.client_report
@@ -325,6 +353,22 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _is_usage_table_allowed(self, name: str) -> bool:
         return name.lower() in self._ingested_dataset_names
+
+    def _owners(
+        self,
+        user_principal_name: Optional[str],
+        *,
+        parent_user_principal_name: Optional[str] = None,
+    ) -> Optional[list[tuple[CorpUserUrn, str]]]:
+        """Owners for this entity, falling back to the parent when cascading."""
+        if not self.config.extract_owners.enabled:
+            return None
+        return owners_from_user_principal_name(
+            user_principal_name,
+            parent_user_principal_name=parent_user_principal_name,
+            ownership_type=self.config.extract_owners.ownership_type,
+            cascade=self.config.extract_owners.cascade_ownership,
+        )
 
     def _norm(self, name: str) -> str:
         # Lowercase identifiers used in URNs and schema field paths so they match
@@ -413,6 +457,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # Shortcut datasets wait until every table has been seen, so an origin
         # ingested later in the run can contribute column lineage.
         yield from self._emit_deferred_shortcut_datasets()
+        report_owner_lookup_gaps(self.report, self.client_report)
 
         # Drain the aggregator. Emits view lineage and (when usage is enabled)
         # datasetUsageStatistics / operation aspects. Deferred to the end so
@@ -446,9 +491,17 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         ):
             self.usage_extractor.update_state_on_success()
 
+    def _attach_sensitivity(
+        self, entity: Entity, label_id: Optional[str]
+    ) -> Iterable[Entity]:
+        labels = getattr(self, "_labels", None)
+        if labels is None:
+            return []
+        return labels.attach(entity, label_id)
+
     def _process_workspace_items(
         self, workspace: FabricWorkspace
-    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
+    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit, Entity]]:
         """Process lakehouses and warehouses within a workspace."""
         # Process lakehouses
         if self.config.extract_lakehouses:
@@ -504,7 +557,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
         yield from self._process_notebooks(workspace)
 
-    def _process_notebooks(self, workspace: FabricWorkspace) -> Iterable[Dataset]:
+    def _process_notebooks(
+        self, workspace: FabricWorkspace
+    ) -> Iterable[Union[Dataset, Entity]]:
         """Ingest workspace notebooks as datasets with subtype Notebook."""
         if not self.config.include_notebooks:
             return
@@ -567,9 +622,11 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
             self.report.report_notebook_scanned()
             logger.info(f"Processing notebook: {path} ({notebook.id})")
-            yield self._create_notebook_dataset(
+            dataset = self._create_notebook_dataset(
                 workspace, notebook, path, content, language
             )
+            yield from self._attach_sensitivity(dataset, notebook.sensitivity_label_id)
+            yield dataset
 
     def _create_notebook_dataset(
         self,
@@ -604,11 +661,12 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 f"/synapsenotebooks/{notebook.id}"
             ),
             custom_properties=custom_properties,
+            owners=self._owners(notebook.owner_user_principal_name),
         )
 
     def _process_lakehouse(
         self, workspace: FabricWorkspace, lakehouse: FabricLakehouse
-    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
+    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit, Entity]]:
         """Process a lakehouse and its tables and views."""
         # Create lakehouse container
         lakehouse_key = LakehouseKey(
@@ -626,8 +684,11 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             subtype=DatasetContainerSubTypes.FABRIC_LAKEHOUSE,
             parent_container=lakehouse_key.parent_key(),
             qualified_name=make_lakehouse_name(workspace.id, lakehouse.id),
+            owners=self._owners(lakehouse.owner_user_principal_name),
         )
-
+        yield from self._attach_sensitivity(
+            lakehouse_container, lakehouse.sensitivity_label_id
+        )
         yield lakehouse_container
 
         schema_client = self._create_schema_client(
@@ -653,6 +714,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             emitted_schemas=emitted_schemas,
             profile_targets=profile_targets,
             shortcuts=shortcuts,
+            owner_user_principal_name=lakehouse.owner_user_principal_name,
         )
 
         # Process views (requires SQL endpoint)
@@ -665,6 +727,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 schema_client=schema_client,
                 schema_map=schema_map,
                 emitted_schemas=emitted_schemas,
+                owner_user_principal_name=lakehouse.owner_user_principal_name,
             )
 
         self._extract_item_usage(
@@ -676,7 +739,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _process_warehouse(
         self, workspace: FabricWorkspace, warehouse: FabricWarehouse
-    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit]]:
+    ) -> Iterable[Union[Container, Dataset, MetadataWorkUnit, Entity]]:
         """Process a warehouse and its tables and views."""
         # Create warehouse container
         warehouse_key = WarehouseKey(
@@ -694,8 +757,11 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             subtype=DatasetContainerSubTypes.FABRIC_WAREHOUSE,
             parent_container=warehouse_key.parent_key(),
             qualified_name=make_warehouse_name(workspace.id, warehouse.id),
+            owners=self._owners(warehouse.owner_user_principal_name),
         )
-
+        yield from self._attach_sensitivity(
+            warehouse_container, warehouse.sensitivity_label_id
+        )
         yield warehouse_container
 
         schema_client = self._create_schema_client(
@@ -719,6 +785,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             schema_map=schema_map,
             emitted_schemas=emitted_schemas,
             profile_targets=profile_targets,
+            owner_user_principal_name=warehouse.owner_user_principal_name,
         )
 
         # Process views (requires SQL endpoint)
@@ -731,6 +798,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 schema_client=schema_client,
                 schema_map=schema_map,
                 emitted_schemas=emitted_schemas,
+                owner_user_principal_name=warehouse.owner_user_principal_name,
             )
 
         self._extract_item_usage(
@@ -825,6 +893,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         emitted_schemas: set[str],
         profile_targets: List[FabricProfileTarget],
         shortcuts: Optional[LakehouseShortcuts] = None,
+        owner_user_principal_name: Optional[str] = None,
     ) -> Iterable[Union[Container, Dataset]]:
         """Process tables in a lakehouse or warehouse."""
         try:
@@ -907,6 +976,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                             qualified_name=make_schema_name(
                                 workspace.id, item_id, schema_urn_name
                             ),
+                            owners=self._owners(
+                                None,
+                                parent_user_principal_name=owner_user_principal_name,
+                            ),
                         )
                         emitted_schemas.add(schema_urn_name)
                         self.report.report_schema_scanned()
@@ -949,6 +1022,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         parent_container_key,
                         columns,
                         shortcut=shortcut,
+                        owner_user_principal_name=owner_user_principal_name,
                     )
 
         except Exception as e:
@@ -1182,6 +1256,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         parent_container_key: ContainerKey,
         columns: list[FabricColumn],
         shortcut: Optional[LakehouseTableShortcut] = None,
+        owner_user_principal_name: Optional[str] = None,
     ) -> Iterable[Dataset]:
         """Create a table dataset with schema metadata."""
         table_name = make_table_name(
@@ -1231,6 +1306,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             subtype=DatasetSubTypes.TABLE,
             tags=tags,
             custom_properties=custom_properties,
+            owners=self._owners(
+                None,
+                parent_user_principal_name=owner_user_principal_name,
+            ),
         )
 
         upstream_name = (
@@ -1545,6 +1624,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         schema_client: "SchemaExtractionClient",
         schema_map: dict[tuple[str, str], list[FabricColumn]],
         emitted_schemas: set[str],
+        owner_user_principal_name: Optional[str] = None,
     ) -> Iterable[Union[Container, Dataset]]:
         """Process views in a lakehouse or warehouse.
 
@@ -1611,6 +1691,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         qualified_name=make_schema_name(
                             workspace.id, item_id, schema_urn_name
                         ),
+                        owners=self._owners(
+                            None,
+                            parent_user_principal_name=owner_user_principal_name,
+                        ),
                     )
                     emitted_schemas.add(schema_urn_name)
                     self.report.report_schema_scanned()
@@ -1627,6 +1711,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     view,
                     parent_container_key,
                     columns,
+                    owner_user_principal_name=owner_user_principal_name,
                 )
 
     def _create_view_dataset(
@@ -1637,6 +1722,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         view: FabricView,
         parent_container_key: ContainerKey,
         columns: list[FabricColumn],
+        owner_user_principal_name: Optional[str] = None,
     ) -> Iterable[Dataset]:
         """Create a view dataset with schema metadata and view definition."""
         # Views use the same URN pattern as tables
@@ -1667,6 +1753,10 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             subtype=DatasetSubTypes.VIEW,
             view_definition=view.view_definition,
             parse_view_lineage=False,
+            owners=self._owners(
+                None,
+                parent_user_principal_name=owner_user_principal_name,
+            ),
         )
 
         yield dataset
