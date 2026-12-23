@@ -3,8 +3,10 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
+    Iterable,
     List,
     Literal,
     Optional,
@@ -31,6 +33,9 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import Urn
 from datahub.utilities.urns.urn import guess_entity_type
+
+if TYPE_CHECKING:
+    from datahub.ingestion.api.workunit import MetadataWorkUnit
 
 # Unit Separator character (U+241F) used in arrayPrimaryKeys for nested paths
 UNIT_SEPARATOR = "\u241f"
@@ -154,6 +159,24 @@ class MetadataPatchProposal:
                     )
                 )
         return mcps
+
+    def as_workunits(
+        self,
+        *,
+        is_primary_source: bool = True,
+        treat_errors_as_warnings: bool = False,
+    ) -> Iterable["MetadataWorkUnit"]:
+        """The built MCPs as workunits, matching
+        ``MetadataChangeProposalWrapper.as_workunit``."""
+        from datahub.ingestion.api.workunit import MetadataWorkUnit
+
+        for mcp in self.build():
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                treat_errors_as_warnings=treat_errors_as_warnings,
+                is_primary_source=is_primary_source,
+            )
 
     @classmethod
     def _mint_auditstamp(cls, message: Optional[str] = None) -> AuditStampClass:
