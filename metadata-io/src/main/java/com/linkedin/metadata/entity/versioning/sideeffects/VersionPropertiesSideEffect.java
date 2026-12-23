@@ -24,7 +24,9 @@ import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollec
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport.Member;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.mxe.SystemMetadata;
@@ -327,6 +329,11 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       final List<ChangeMCP> left = leaving.getOrDefault(set, List.of());
       final List<Member> stageChanged = statusCandidates.getOrDefault(set, List.of());
       final SystemAspect storedAspect = storedSetAspect(set);
+      final List<Pending> newSnapshots =
+          pending.stream()
+              .filter(p -> isNewSnapshotFromCreate(ctx, p.item(), p.member().properties()))
+              .toList();
+      newSnapshots.forEach(p -> checkExpectedLatest(p.item(), storedSetProperties(set)));
       if (storedAspect == null) {
         // Leaving a set that has no properties changes nothing there.
         return pending.isEmpty() ? List.of() : createVersionSet(set, pending);
@@ -361,6 +368,12 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
           current =
               VersioningSideEffectSupport.readMember(
                   ctx, set, pointer, pendingStatus, retrieverContext, stageCache);
+        }
+      }
+
+      if (current != null) {
+        for (Pending snapshot : newSnapshots) {
+          checkSortsAboveLatest(snapshot, current);
         }
       }
 
@@ -632,6 +645,82 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       }
       return memberTypeOf(set);
     }
+  }
+
+  /**
+   * True for the snapshot create service writing a new snapshot's versionProperties. Other snapshot
+   * writes (the isLatest patch on the previous latest, lifecycle patches, a system-update rewrite)
+   * either aren't from that writer or find a stored row.
+   */
+  private static boolean isNewSnapshotFromCreate(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull ChangeMCP changeMCP,
+      @Nonnull VersionProperties versionProperties) {
+    final boolean fromCreate =
+        VersionSnapshotWriters.CREATE_SNAPSHOT_WRITER.equals(
+            VersionSnapshotWriters.exemptWriter(operationFingerprint));
+    final boolean newRow = changeMCP.getPreviousSystemAspect() == null;
+    return fromCreate
+        && newRow
+        && VersioningSideEffectSupport.isSnapshot(versionProperties)
+        && VersionSnapshotMarker.isSnapshotWrite(changeMCP.getUrn(), changeMCP.getSystemMetadata());
+  }
+
+  /**
+   * Fails a create whose request named an expected latest when the set's latest has moved since the
+   * create checked it. The create sends the set's latest as it read it, HEAD when the set has none
+   * yet; the set read here is the row this transaction writes over (with If-Version-Match when it
+   * becomes latest), so a create committing after this read is caught too.
+   */
+  private static void checkExpectedLatest(
+      @Nonnull ChangeMCP changeMCP, @Nullable VersionSetProperties set) {
+    final SystemMetadata systemMetadata = changeMCP.getSystemMetadata();
+    final String checked =
+        systemMetadata == null || !systemMetadata.hasProperties()
+            ? null
+            : systemMetadata.getProperties().get(VersionSnapshotMarker.EXPECTED_LATEST_KEY);
+    if (checked == null) {
+      return;
+    }
+    final Urn latest =
+        set == null || !set.hasLatest()
+            ? VersionSnapshotMarker.headOf(systemMetadata)
+            : set.getLatest();
+    if (!checked.equals(String.valueOf(latest))) {
+      throw staleLatest(
+          changeMCP,
+          String.format(
+              "latest is now %s, not %s as when %s was requested",
+              latest, checked, changeMCP.getUrn()));
+    }
+  }
+
+  /**
+   * Fails a create that a concurrent create overtook: its sortId was computed above the latest the
+   * create read, and the set's latest now sorts at or above it.
+   */
+  private static void checkSortsAboveLatest(@Nonnull Pending snapshot, @Nonnull Member latest) {
+    final Urn urn = snapshot.member().urn();
+    if (urn.equals(latest.urn())
+        || supersedes(snapshot.member().properties(), latest.properties())) {
+      return;
+    }
+    throw staleLatest(
+        snapshot.item(),
+        String.format(
+            "%s no longer sorts above latest %s (sortId %s), created concurrently",
+            urn, latest.urn(), latest.properties().getSortId()));
+  }
+
+  /**
+   * The precondition failure for a create that latest moved under; the create service reports it as
+   * STALE_LATEST.
+   */
+  private static ValidationException staleLatest(
+      @Nonnull ChangeMCP changeMCP, @Nonnull String message) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    exceptions.addException(AspectValidationException.forPrecondition(changeMCP, message));
+    return new ValidationException(exceptions);
   }
 
   /**
