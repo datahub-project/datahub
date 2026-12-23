@@ -460,5 +460,42 @@ describe('MultiStepFormContext', () => {
             // Verify the handler was called
             expect(mockNextHandler).toHaveBeenCalled();
         });
+
+        it('should run the onNextHandler on submit and not submit when it throws', async () => {
+            const onSubmit = vi.fn();
+            const handler = vi.fn();
+            const { result } = renderMultiStepContextHook<TestState>({ steps: [mockStep1], onSubmit });
+            act(() => {
+                result.current.setOnNextHandler(() => handler);
+            });
+
+            handler.mockImplementationOnce(() => {
+                throw new Error('invalid');
+            });
+            await act(async () => result.current.submit());
+            expect(handler).toHaveBeenCalledTimes(1);
+            expect(onSubmit).not.toHaveBeenCalled();
+
+            await act(async () => result.current.submit());
+            expect(handler).toHaveBeenCalledTimes(2);
+            expect(onSubmit).toHaveBeenCalledTimes(1);
+        });
+
+        it('should not run the onNextHandler of a previous step on submit', async () => {
+            const onSubmit = vi.fn();
+            const handler = vi.fn();
+            const { result } = renderMultiStepContextHook<TestState>({ steps: [mockStep1, mockStep2], onSubmit });
+            act(() => {
+                result.current.setOnNextHandler(() => handler);
+            });
+            act(() => {
+                result.current.goToNext();
+            });
+            handler.mockClear();
+
+            await act(async () => result.current.submit());
+            expect(handler).not.toHaveBeenCalled();
+            expect(onSubmit).toHaveBeenCalledTimes(1);
+        });
     });
 });
