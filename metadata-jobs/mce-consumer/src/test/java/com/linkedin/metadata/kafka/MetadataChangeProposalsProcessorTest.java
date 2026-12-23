@@ -10,6 +10,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
@@ -22,6 +23,7 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.client.SystemJavaEntityClient;
 import com.linkedin.metadata.config.cache.client.EntityClientCacheConfig;
 import com.linkedin.metadata.dao.throttle.ThrottleSensor;
@@ -39,6 +41,7 @@ import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.mxe.Topics;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
@@ -58,6 +61,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.slf4j.MDC;
 import org.testng.annotations.AfterMethod;
@@ -119,7 +123,7 @@ public class MetadataChangeProposalsProcessorTest {
             .systemTelemetryContext(
                 SystemTelemetryContext.builder()
                     .metricUtils(metricUtils)
-                    .tracer(mock(Tracer.class))
+                    .tracer(mock(Tracer.class, Mockito.RETURNS_DEEP_STUBS))
                     .build())
             .build(opContext.getSystemActorContext().getAuthentication(), false);
 
@@ -332,6 +336,29 @@ public class MetadataChangeProposalsProcessorTest {
     processor.consume(mockConsumerRecord);
 
     verify(mockEntityService).ingestProposal(eq(opContext), any(AspectsBatch.class), eq(false));
+  }
+
+  @Test
+  public void testSnapshotMarkersFromTheTopicAreStripped() throws Exception {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test~1,PROD)");
+    mcp.setEntityUrn(entityUrn);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName("status");
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    SystemMetadata systemMetadata = VersionSnapshotMarker.mark(new SystemMetadata(), entityUrn);
+    systemMetadata.getProperties().put(VersionSnapshotMarker.HEAD_KEY, "urn:li:dataset:head");
+    mcp.setSystemMetadata(systemMetadata);
+
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(mcp);
+
+    processor.consume(mockConsumerRecord);
+
+    assertFalse(VersionSnapshotMarker.hasMarker(mcp.getSystemMetadata()));
+    assertFalse(
+        mcp.getSystemMetadata().getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY));
+    verify(mockEntityService).ingestProposal(eq(opContext), any(), eq(false));
   }
 
   @Test
