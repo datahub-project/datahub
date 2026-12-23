@@ -353,7 +353,9 @@ public class ESUtilsTest {
             .withSearchFlags(flags -> flags.setFilterNonLatestVersions(true)),
         QueryFilterRewriteChain.EMPTY,
         new HashMap<>(),
-        filter);
+        filter,
+        Set.of(),
+        false);
   }
 
   private static Criterion urnCriterion(String field, String... urns) {

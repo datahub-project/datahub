@@ -120,7 +120,7 @@ public class ESUtilsNonLatestFilterTest {
 
     // The admitted hidden-stage branch sits inside the non-latest must; the soft-delete
     // exclusion sits beside it, so a removed draft is excluded however it matched the must.
-    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    BoolQueryBuilder nonLatest = nonLatestClauseOf(query);
     assertEquals(nonLatest.should().size(), 3, query.toString());
     assertEquals(query.mustNot().size(), 1, query.toString());
     String excluded = query.mustNot().get(0).toString();
@@ -135,7 +135,7 @@ public class ESUtilsNonLatestFilterTest {
     BoolQueryBuilder query =
         stageFilteredQuery(DRAFT, flags -> flags.setFilterNonLatestVersions(true));
 
-    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    BoolQueryBuilder nonLatest = nonLatestClauseOf(query);
     assertEquals(nonLatest.should().size(), 2, query.toString());
   }
 
@@ -148,10 +148,27 @@ public class ESUtilsNonLatestFilterTest {
             DRAFT,
             flags -> flags.setFilterNonLatestVersions(true).setIncludeHiddenLifecycleStages(true));
 
-    BoolQueryBuilder nonLatest = (BoolQueryBuilder) query.must().get(0);
+    BoolQueryBuilder nonLatest = nonLatestClauseOf(query);
     assertEquals(nonLatest.should().size(), 3, query.toString());
     assertAdmitsNonLatestInStages(
         nonLatest.should().get(2), "lifecycleStage.keyword", DRAFT, ARCHIVED, RETIRED);
+  }
+
+  @Test
+  public void testSnapshotsStayHiddenWhenHiddenStagesAreRequested() {
+    BoolQueryBuilder query =
+        glossaryTermFilterQuery(
+            TestOperationContexts.systemContextNoSearchAuthorization()
+                .withSearchFlags(
+                    flags ->
+                        flags
+                            .setFilterNonLatestVersions(true)
+                            .setIncludeHiddenLifecycleStages(true)),
+            null);
+
+    List<QueryBuilder> excluded = latestVersionClauseOf(query).mustNot();
+    assertEquals(excluded.size(), 1, query.toString());
+    assertTrue(excluded.get(0).toString().contains("isSnapshot"), query.toString());
   }
 
   @Test
@@ -222,6 +239,15 @@ public class ESUtilsNonLatestFilterTest {
             QueryFilterRewriteChain.EMPTY,
             v3FieldResolver,
             GLOSSARY_TERM_HIDDEN);
+    return nonLatestClauseOf(query);
+  }
+
+  /** The non-latest clause, which sits beside the snapshot exclusion in the first must. */
+  private static BoolQueryBuilder nonLatestClauseOf(BoolQueryBuilder query) {
+    return (BoolQueryBuilder) latestVersionClauseOf(query).must().get(0);
+  }
+
+  private static BoolQueryBuilder latestVersionClauseOf(BoolQueryBuilder query) {
     return (BoolQueryBuilder) query.must().get(0);
   }
 

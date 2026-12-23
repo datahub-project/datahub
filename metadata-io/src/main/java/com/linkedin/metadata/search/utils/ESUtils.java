@@ -606,11 +606,12 @@ public class ESUtils {
     }
     if (Boolean.TRUE.equals(
         opContext.getSearchContext().getSearchFlags().isFilterNonLatestVersions())) {
-      BoolQueryBuilder filterNonLatestVersions =
-          ESUtils.buildFilterNonLatestEntities(
+      finalQueryBuilder.must(
+          ESUtils.buildLatestVersionClause(
               opContext,
               queryFilterRewriteChain,
               searchableFieldTypes,
+              filter,
               Boolean.TRUE.equals(
                       opContext
                           .getSearchContext()
@@ -618,8 +619,7 @@ public class ESUtils {
                           .isIncludeHiddenLifecycleStages())
                   ? hiddenLifecycleStageUrns
                   : Collections.emptySet(),
-              v3FieldResolver != null);
-      finalQueryBuilder.must(filterNonLatestVersions);
+              v3FieldResolver != null));
     }
     if (!finalQueryBuilder.should().isEmpty()) {
       finalQueryBuilder.minimumShouldMatch(1);
@@ -2241,14 +2241,20 @@ public class ESUtils {
       @Nonnull OperationContext opContext,
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
       Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
-      @Nullable Filter filter) {
+      @Nullable Filter filter,
+      @Nonnull Set<String> admittedStageUrns,
+      boolean readV3) {
     final QueryBuilder snapshot =
         buildSnapshotQuery(opContext, queryFilterRewriteChain, searchableFieldTypes);
     final QueryBuilder visible =
         QueryBuilders.boolQuery()
             .must(
                 buildFilterNonLatestEntities(
-                    opContext, queryFilterRewriteChain, searchableFieldTypes))
+                    opContext,
+                    queryFilterRewriteChain,
+                    searchableFieldTypes,
+                    admittedStageUrns,
+                    readV3))
             .mustNot(snapshot);
     if (!admitsNamedSnapshots(opContext, filter)) {
       return visible;
