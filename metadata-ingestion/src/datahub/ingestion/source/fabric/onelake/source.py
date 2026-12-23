@@ -241,7 +241,7 @@ class WarehouseSchemaKey(WarehouseKey):
     SourceCapability.LINEAGE_COARSE,
     "Optionally enabled via `shortcuts.include_lineage`. A OneLake table shortcut "
     "target is emitted as an upstream of the shortcut table. When "
-    "`include_notebook_execution` is enabled, each notebook is modelled as a "
+    "`notebook_execution.enabled` is set, each notebook is modelled as a "
     "pipeline (DataFlow) with one Spark-job DataJob per table it writes, whose "
     "input tables are recovered from each run's Spark physical plans, whether or "
     "not this run ingested them.",
@@ -411,7 +411,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         """Re-emit dataJobInputOutput as a patch when `incremental_lineage` is on.
 
         A notebook's lineage is accumulated only over the runs within
-        `notebook_execution_history_days`. A full upsert would drop any edge from a
+        `notebook_execution.history_days`. A full upsert would drop any edge from a
         run that has since aged out of that window (and any manually added edge). A
         patch only adds the parsed edges, so lineage accumulates across ingestions.
 
@@ -727,6 +727,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                 self._queue_notebook_execution(workspace, notebook, language=None)
                 continue
 
+            # Code reconciliation parses the whole source, not the stored copy.
+            full_content = content
             if content:
                 content, truncated = truncate_notebook_content(content)
                 if truncated:
@@ -737,17 +739,21 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             yield from self._attach_sensitivity(dataset, notebook.sensitivity_label_id)
             yield dataset
 
-            self._queue_notebook_execution(workspace, notebook, language)
+            self._queue_notebook_execution(
+                workspace, notebook, language, content=full_content
+            )
 
     def _queue_notebook_execution(
         self,
         workspace: FabricWorkspace,
         notebook: FabricNotebook,
         language: Optional[str],
+        content: Optional[str] = None,
     ) -> None:
-        # The notebook source is not kept: the process view reads only
-        # Spark plans and run history, and sources can be large.
-        if self.config.include_notebook_execution:
+        # The process view reads Spark plans and run history. The source is
+        # kept only for code reconciliation, as sources can be large.
+        execution = self.config.notebook_execution
+        if execution.enabled:
             self._pending_notebooks.append(
                 PendingNotebook(
                     workspace_id=workspace.id,
@@ -757,6 +763,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     description=notebook.description,
                     owner_user_principal_name=notebook.owner_user_principal_name,
                     language=language,
+                    content=content if execution.reconcile_code else None,
                 )
             )
 
@@ -1350,7 +1357,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
 
     def _keep_workspace_notebooks(self, workspace_id: str) -> None:
         """Keep this workspace's notebook datasets, and the pipeline and jobs
-        include_notebook_execution emitted for them, from the last run."""
+        notebook_execution emitted for them, from the last run."""
         instance_prefix = (
             f"{self.config.platform_instance}." if self.config.platform_instance else ""
         )
@@ -1634,7 +1641,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         emitter = NotebookProcessEmitter(
             platform_instance=self.config.platform_instance,
             env=self.config.env,
-            execution_history_days=self.config.notebook_execution_history_days,
+            execution_history_days=self.config.notebook_execution.history_days,
+            reconcile_code=self.config.notebook_execution.reconcile_code,
             report=self.report,
             client=self.client,
             normalize_name=self._norm,

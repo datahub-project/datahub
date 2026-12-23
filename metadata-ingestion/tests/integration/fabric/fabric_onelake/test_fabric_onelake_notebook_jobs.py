@@ -217,7 +217,7 @@ def test_fabric_onelake_notebook_jobs(
                         "extract_views": False,
                         "usage": {"include_usage_statistics": False},
                         "include_notebooks": True,
-                        "include_notebook_execution": True,
+                        "notebook_execution": {"enabled": True},
                         "incremental_lineage": incremental_lineage,
                     },
                 },

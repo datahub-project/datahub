@@ -88,6 +88,10 @@ source:
     # matches the folder path (`/<folder>/.../<name>`). The notebook source is
     # stored in the `content` custom property (it can contain credentials).
     # include_notebooks: true
+    # notebook_execution:
+    #   enabled: true
+    #   reconcile_code: false
+    #   history_days: 7
     # notebook_pattern:
     #   allow:
     #     - "^/Shared/.*"
