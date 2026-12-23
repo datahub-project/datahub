@@ -126,6 +126,20 @@ def test_detached_resolver_follows_the_graph_without_calling_it(
     assert resolver.graph is None
 
 
+def test_graph_client_resolver_without_its_graph_follows_the_gms_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_ENV_VAR, "true")
+    resolver = _graph()._make_schema_resolver(
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        include_graph=False,
+    )
+    assert resolver.lookup_version == "v2"
+    assert resolver.graph is None
+
+
 def test_direct_construction_runs_v1(monkeypatch: pytest.MonkeyPatch) -> None:
     # Only the factory decides a version; a resolver built directly stays on v1.
     monkeypatch.setenv(_ENV_VAR, "true")

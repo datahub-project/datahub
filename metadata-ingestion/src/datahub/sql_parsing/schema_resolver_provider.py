@@ -105,7 +105,7 @@ class SchemaResolverProvider:
     """Creates and bulk-initializes SchemaResolver instances from DataHub.
 
     Separates SchemaResolver lifecycle management from DataHubGraph, which is
-    responsible only for fetching raw schema data via _bulk_fetch_schema_info_by_filter().
+    responsible only for fetching raw schema data via _bulk_fetch_dataset_schemas().
     """
 
     def __init__(
@@ -133,11 +133,12 @@ class SchemaResolverProvider:
         needs only a subset of a large platform doesn't load the whole platform. A
         prefix is exact (unlike a free-text query, which over-matches shared prefixes).
         """
-        resolver = SchemaResolver(
+        resolver = make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=None,
+            graph=self._graph,
+            attach_graph=False,
             report=self._report,
         )
         extra_filters: Optional[List[RawSearchFilterRule]] = (
@@ -152,8 +153,9 @@ class SchemaResolverProvider:
         scope = f", name_starts_with {name_starts_with}" if name_starts_with else ""
         logger.info(f"Fetching schemas for platform {platform}, env {env}{scope}")
         count = 0
+        schemaless = 0
         with PerfTimer() as timer:
-            for urn, schema_info in self._graph._bulk_fetch_schema_info_by_filter(
+            for urn, schema_info in self._graph._bulk_fetch_dataset_schemas(
                 platform=platform,
                 platform_instance=platform_instance,
                 env=env,
@@ -161,26 +163,33 @@ class SchemaResolverProvider:
                 batch_size=self._batch_size,
             ):
                 try:
-                    resolver.add_graphql_schema_metadata(urn, schema_info)
-                    count += 1
+                    if schema_info is None:
+                        resolver.register_urn(urn)
+                        schemaless += 1
+                    else:
+                        resolver.add_graphql_schema_metadata(urn, schema_info)
+                        count += 1
+                        if count % 1000 == 0:
+                            logger.debug(
+                                f"Loaded {count} schema info in {timer.elapsed_seconds()} seconds"
+                            )
                 except Exception:
                     logger.warning(
                         f"Failed to add schema info for {urn}", exc_info=True
                     )
-
-                if count > 0 and count % 1000 == 0:
-                    logger.debug(
-                        f"Loaded {count} schema info in {timer.elapsed_seconds()} seconds"
-                    )
+            without_schema = (
+                f" and {schemaless} datasets without a schema" if schemaless else ""
+            )
             logger.info(
-                f"Finished loading {count} schema info in {timer.elapsed_seconds()} seconds"
+                f"Finished loading {count} schema info{without_schema} in "
+                f"{timer.elapsed_seconds()} seconds"
             )
 
         if count == 0:
             logger.warning(
-                f"Bulk schema fetch returned 0 results for platform={platform}, "
+                f"Bulk schema fetch returned no schemas for platform={platform}, "
                 f"platform_instance={platform_instance}, env={env}. "
-                "Schema resolver will be empty — SQL lineage may be incomplete."
+                "SQL lineage may be incomplete."
             )
         return resolver
 

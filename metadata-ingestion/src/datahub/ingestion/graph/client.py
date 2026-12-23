@@ -1107,35 +1107,6 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             logger.debug(f"yielding {x['entity']}")
             yield x["entity"]
 
-    def _bulk_fetch_schema_info_by_filter(
-        self,
-        *,
-        platform: Union[None, str, List[str]] = None,
-        platform_instance: Optional[str] = None,
-        env: Optional[str] = None,
-        query: Optional[str] = None,
-        container: Union[None, str, List[str]] = None,
-        status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
-        batch_size: int = 100,
-        extraFilters: Optional[List[RawSearchFilterRule]] = None,
-    ) -> Iterable[Tuple[str, "GraphQLSchemaMetadata"]]:
-        """Fetch schema info for datasets that match all of the given filters.
-
-        :return: An iterable of (urn, schema info) tuple that match the filters.
-        """
-        for urn, schema_info in self._bulk_fetch_dataset_schemas(
-            platform=platform,
-            platform_instance=platform_instance,
-            env=env,
-            query=query,
-            container=container,
-            status=status,
-            batch_size=batch_size,
-            extraFilters=extraFilters,
-        ):
-            if schema_info is not None:
-                yield urn, schema_info
-
     def _bulk_fetch_dataset_schemas(
         self,
         *,
@@ -1149,8 +1120,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         extraFilters: Optional[List[RawSearchFilterRule]] = None,
         extra_or_filters: Optional[RawSearchFilter] = None,
     ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
-        """Like `_bulk_fetch_schema_info_by_filter`, but also yields (urn, None) for a
-        dataset without a schema."""
+        """Fetch schema info for datasets that match all of the given filters,
+        yielding (urn, None) for a dataset without a schema."""
         types = self._get_types(["dataset"])
 
         # Add the query default of * if no query is specified.
@@ -1926,13 +1897,14 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         include_graph: bool = True,
         report: Optional["SchemaResolverReport"] = None,
     ) -> "SchemaResolver":
-        from datahub.sql_parsing.schema_resolver import SchemaResolver
+        from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 
-        return SchemaResolver(
+        return make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=self if include_graph else None,
+            graph=self,
+            attach_graph=include_graph,
             report=report,
         )
 

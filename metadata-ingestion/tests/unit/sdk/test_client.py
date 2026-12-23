@@ -171,7 +171,7 @@ _SCHEMA: GraphQLSchemaMetadata = {
 }
 
 
-def test_bulk_fetch_yields_schemaless_datasets_only_from_dataset_schemas() -> None:
+def test_bulk_fetch_yields_schemaless_datasets() -> None:
     graph = DataHubGraph(DatahubClientConfig(server="http://fake-domain.local"))
     entities = [
         {"urn": "urn:with-schema", "schemaMetadata": _SCHEMA},
@@ -180,11 +180,7 @@ def test_bulk_fetch_yields_schemaless_datasets_only_from_dataset_schemas() -> No
     with patch.object(
         graph, "_scroll_across_entities", side_effect=lambda *_: iter(entities)
     ):
-        with_schema = list(
-            graph._bulk_fetch_schema_info_by_filter(platform="snowflake")
-        )
         every_dataset = list(graph._bulk_fetch_dataset_schemas(platform="snowflake"))
-    assert with_schema == [("urn:with-schema", _SCHEMA)]
     expected: List[Tuple[str, Optional[GraphQLSchemaMetadata]]] = [
         ("urn:with-schema", _SCHEMA),
         ("urn:schemaless", None),
