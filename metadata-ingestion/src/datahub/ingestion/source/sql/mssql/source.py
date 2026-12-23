@@ -68,7 +68,7 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_datajob_input_output_to_patch,
+    convert_datajob_input_output_to_patch_mcps,
     datajob_lineage_is_empty,
 )
 from datahub.ingestion.api.source import (
@@ -2239,7 +2239,7 @@ class SQLServerSource(SQLAlchemySource):
                 continue
 
             try:
-                patch = convert_datajob_input_output_to_patch(
+                patch = convert_datajob_input_output_to_patch_mcps(
                     urn, aspect, workunit.metadata.systemMetadata
                 )
             except Exception as e:
@@ -2255,8 +2255,8 @@ class SQLServerSource(SQLAlchemySource):
                 )
                 continue
 
-            if patch.workunits:
-                yield from patch.workunits
+            if patch.mcps:
+                yield from (workunit.as_workunit(mcp) for mcp in patch.mcps)
                 if patch.skipped:
                     # The rest converted, so the aspect is still emitted and the run
                     # looks clean. Without this the partial loss is log-only.
