@@ -31,6 +31,7 @@ from dateutil import parser as date_parser
 import datahub.emitter.mce_builder as builder
 import datahub.ingestion.source.common.m_query.data_classes
 import datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes as powerbi_data_classes
+from datahub._codegen.aspect import _Aspect
 from datahub.configuration.source_common import PlatformDetail
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey, gen_containers
@@ -55,6 +56,7 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.m_query import native_sql_parser, parser
 from datahub.ingestion.source.common.m_query.config import (
     PowerBIPlatformDetail,
@@ -95,6 +97,7 @@ from datahub.ingestion.source.powerbi.powerbi_selection import (
     workspace_verdict,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.composite_model import (
+    azure_analysis_services_models,
     remote_model_key,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
@@ -567,6 +570,11 @@ class Mapper:
         self._workspaces: Mapping[str, powerbi_data_classes.Workspace] = {}
         self._emitted_workspace_urns: Set[str] = set()
         self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
+        # Analysis Services model URNs seen this run, and the placeholders still
+        # to emit for the ones DataHub does not have.
+        # URN in the model's original casing -> the URN lineage uses.
+        self._analysis_services_urns: Dict[str, str] = {}
+        self._analysis_services_placeholders: List[MetadataChangeProposalWrapper] = []
 
     @contextmanager
     def workspace_context(
@@ -957,6 +965,10 @@ class Mapper:
             resolution=resolution,
         )
 
+        analysis_services_urns = self._analysis_services_table_upstreams(table)
+        for model_urn in analysis_services_urns:
+            _add_upstream(upstream, model_urn)
+
         composite_resolved = self._add_composite_model_lineage(
             table, ds_urn, upstream, cll_lineage
         )
@@ -967,6 +979,7 @@ class Mapper:
             and table.expression
             and not table.calculated_expression
             and not resolution.dataflow_resolved
+            and not analysis_services_urns
             and not any(lineage.upstreams for lineage in upstream_lineage)
         ):
             # The M source resolved to nothing this run (parse failure, an
@@ -2354,6 +2367,197 @@ class Mapper:
 
         return dataset_mcps
 
+    def _analysis_services_model_urns(
+        self, models: List[powerbi_data_classes.AnalysisServicesModel]
+    ) -> List[str]:
+        """Dataset URNs of Analysis Services models, matching the datasets the
+        Azure Analysis Services connector emits, which are named by catalog."""
+        pair = SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value
+        if (
+            not self.__config.extract_lineage
+            or not self.__config.is_platform_in_dataset_type_mapping(
+                pair.powerbi_data_platform_name
+            )
+        ):
+            return []
+        urns: List[str] = []
+        for model in models:
+            platform_detail = (
+                self.__dataplatform_instance_resolver.get_platform_instance(
+                    PowerBIPlatformDetail(
+                        data_platform_pair=pair, data_platform_server=model.server
+                    )
+                )
+            )
+            original_urn = builder.make_dataset_urn_with_platform_instance(
+                platform=pair.datahub_data_platform_name,
+                name=model.database,
+                platform_instance=platform_detail.platform_instance,
+                env=platform_detail.env,
+            )
+            if original_urn not in self._analysis_services_urns:
+                self._analysis_services_urns[original_urn] = (
+                    self._resolve_analysis_services_urn(
+                        original_urn, model, platform_detail.platform_instance
+                    )
+                )
+            urn = self._analysis_services_urns[original_urn]
+            if urn not in urns:
+                urns.append(urn)
+        return urns
+
+    @staticmethod
+    def _is_ingested(graph: DataHubGraph, urn: str) -> bool:
+        """False for a hidden placeholder too."""
+        if not graph.exists(urn):
+            return False
+        status = graph.get_aspect(urn, StatusClass)
+        return status is None or not status.removed
+
+    def _resolve_analysis_services_urn(
+        self,
+        original_urn: str,
+        model: powerbi_data_classes.AnalysisServicesModel,
+        platform_instance: Optional[str],
+    ) -> str:
+        """The URN lineage to a model uses. By default this source lowercases
+        lineage URNs and the Analysis Services source keeps the model's casing,
+        so the original casing is used when only that one is ingested.
+
+        A model DataHub does not have gets a hidden dataset, so the lineage edge
+        has a node until the Analysis Services connector ingests the model.
+        Nothing is written unless DataHub confirms the model is missing: the
+        hidden status would otherwise hide an ingested model."""
+        urn = self.lineage_urn_to_lowercase(original_urn)
+        graph = self.__ctx.graph
+        if graph is None:
+            return urn
+        try:
+            if (
+                urn != original_urn
+                and not self._is_ingested(graph, urn)
+                and self._is_ingested(graph, original_urn)
+            ):
+                return original_urn
+            if graph.exists(urn):
+                return urn
+        except Exception as e:
+            self.__reporter.warning(
+                title="Analysis Services Model Not Checked",
+                message="DataHub could not be asked whether an Azure Analysis Services model exists. The lineage edge is emitted without a placeholder for the model.",
+                context=urn,
+                exc=e,
+            )
+            return urn
+
+        platform = SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value.datahub_data_platform_name
+        aspects: List[_Aspect] = [
+            StatusClass(removed=True),
+            DatasetPropertiesClass(
+                name=model.database, customProperties={"server": model.server}
+            ),
+            SubTypesClass(typeNames=[DatasetSubTypes.CUBE]),
+        ]
+        if platform_instance:
+            aspects.append(
+                DataPlatformInstanceClass(
+                    platform=builder.make_data_platform_urn(platform),
+                    instance=builder.make_dataplatform_instance_urn(
+                        platform, platform_instance
+                    ),
+                )
+            )
+        self._analysis_services_placeholders.extend(
+            MetadataChangeProposalWrapper.construct_many(entityUrn=urn, aspects=aspects)
+        )
+        return urn
+
+    def analysis_services_placeholder_workunits(self) -> Iterable[MetadataWorkUnit]:
+        pending = self._analysis_services_placeholders
+        self._analysis_services_placeholders = []
+        for mcp in pending:
+            # Non-primary so stateful ingestion does not soft-delete the
+            # model once the Analysis Services connector ingests it.
+            yield mcp.as_workunit(is_primary_source=False)
+
+    def _analysis_services_table_upstreams(
+        self, table: powerbi_data_classes.Table
+    ) -> List[str]:
+        """Models one table reads. A dataset can mix Analysis Services with
+        other sources, so the dataset's models are not every table's upstream."""
+        dataset = table.dataset
+        if table.calculated_expression or table.remote_model is not None:
+            return []
+        connected = dataset.analysis_services_models if dataset else []
+        if table.expression:
+            return self._analysis_services_model_urns(
+                azure_analysis_services_models(table.expression, connected)
+            )
+        # A live connection lists the model's tables without expressions. Next
+        # to a table that has one, this is a calculation group or a table of
+        # measures, which reads no model itself.
+        if (
+            dataset is None
+            or not dataset.analysis_services_only
+            or any(t.expression for t in dataset.tables)
+        ):
+            return []
+        return self._analysis_services_model_urns(connected)
+
+    def live_connection_model_urns(
+        self, dataset: Optional[powerbi_data_classes.PowerBIDataset]
+    ) -> List[str]:
+        """Models behind a live connection: a dataset without tables, whose
+        reports and tiles therefore read the model directly."""
+        if dataset is None or dataset.tables or self._excluded_by_endorsement(dataset):
+            return []
+        return self._analysis_services_model_urns(dataset.analysis_services_models)
+
+    def _live_connection_unknown(
+        self, dataset: Optional[powerbi_data_classes.PowerBIDataset]
+    ) -> bool:
+        return (
+            dataset is not None
+            and dataset.analysis_services_models_unknown
+            and not self._excluded_by_endorsement(dataset)
+        )
+
+    def _stored_analysis_services_urns(
+        self,
+        entity_urn: str,
+        dataset: Optional[powerbi_data_classes.PowerBIDataset],
+    ) -> List[str]:
+        """Model edges an earlier run stored on a chart or report, when this run
+        could not read which models its dataset is connected to. The aspect that
+        holds them is written whole, so they would be lost otherwise."""
+        graph = self.__ctx.graph
+        if graph is None or not self._live_connection_unknown(dataset):
+            return []
+        upstreams: List[str] = []
+        try:
+            if entity_urn.startswith("urn:li:chart:"):
+                chart = graph.get_aspect(entity_urn, ChartInfoClass)
+                upstreams = (chart.inputs or []) if chart else []
+            else:
+                dashboard = graph.get_aspect(entity_urn, DashboardInfoClass)
+                edges = (dashboard.datasetEdges or []) if dashboard else []
+                upstreams = [edge.destinationUrn for edge in edges]
+        except Exception as e:
+            self.__reporter.warning(
+                title="Stored Analysis Services Lineage Not Read",
+                message="The datasources of a dataset could not be fetched, and neither could the lineage an earlier run stored. Its edge to an Azure Analysis Services model may be missing until the next run.",
+                context=entity_urn,
+                exc=e,
+            )
+        platform_urn = builder.make_data_platform_urn(
+            SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value.datahub_data_platform_name
+        )
+        return [
+            urn
+            for urn in upstreams
+            if DatasetUrn.from_string(urn).platform == platform_urn
+        ]
+
     def paginated_report_datasource_urns(
         self,
         report: powerbi_data_classes.Report,
@@ -2398,6 +2602,32 @@ class Mapper:
                     "Skipping paginated report datasource for platform %r: not "
                     "in dataset_type_mapping.",
                     ds.datasource_type,
+                )
+                continue
+
+            # The AAS connector's model dataset is named by catalog, not
+            # server.database. An internal pbiazure binding was already skipped.
+            if pair is SupportedDataPlatform.AZURE_ANALYSIS_SERVICES.value:
+                if (
+                    not powerbi_data_classes.is_azure_analysis_services_server(
+                        ds.server
+                    )
+                    or not ds.database
+                ):
+                    self.__reporter.info(
+                        title="Analysis Services Datasource Skipped",
+                        message="Only Azure Analysis Services (asazure://) datasources that name a database get lineage.",
+                        context=f"report={report.name}, server={ds.server}",
+                    )
+                    continue
+                urns.extend(
+                    self._analysis_services_model_urns(
+                        [
+                            powerbi_data_classes.AnalysisServicesModel(
+                                server=ds.server, database=ds.database
+                            )
+                        ]
+                    )
                 )
                 continue
 
@@ -2540,6 +2770,8 @@ class Mapper:
             self.to_urn_set([x for x in ds_mcps if x.entityType == Constant.DATASET]),
         )
         title = self._tile_title(tile, position)
+        ds_input.extend(self.live_connection_model_urns(tile.dataset))
+        ds_input.extend(self._stored_analysis_services_urns(chart_urn, tile.dataset))
 
         def tile_custom_properties(tile: powerbi_data_classes.Tile) -> dict:
             custom_properties: dict = {
@@ -3347,6 +3579,7 @@ class Mapper:
         report: powerbi_data_classes.Report,
         workspace: powerbi_data_classes.Workspace,
         ds_input: List[str],
+        live_model_urns: List[str],
     ) -> List[MetadataChangeProposalWrapper]:
         """One visual of a report page as a Chart entity carrying exactly the
         fields that visual reads and its visual-level filters. Its table-level
@@ -3355,7 +3588,8 @@ class Mapper:
         match no table gets no table inputs rather than the page's whole
         model, so a text box never claims lineage from every table. An empty
         `ds_input` means the page's model was not emitted, and then the
-        visual gets no inputs either."""
+        visual gets no inputs either, except the Analysis Services models of a
+        live connection when it reads any field."""
         chart_urn = builder.make_chart_urn(
             platform=self.__config.platform_name,
             platform_instance=self.__config.platform_instance,
@@ -3371,6 +3605,12 @@ class Mapper:
             chart_urn,
             f"visual {visual.name} of page {page.name}",
         )
+        inputs = list(resolved.dataset_urns) if ds_input else []
+        if visual.field_references:
+            inputs.extend(live_model_urns)
+            inputs.extend(
+                self._stored_analysis_services_urns(chart_urn, report.dataset)
+            )
         info_mcp = MetadataChangeProposalWrapper(
             entityUrn=chart_urn,
             aspect=ChartInfoClass(
@@ -3379,7 +3619,7 @@ class Mapper:
                 lastModified=ChangeAuditStamps(),
                 chartUrl=self._page_url(report, page),
                 type=VISUAL_TYPE_TO_CHART_TYPE.get(visual.visual_type or ""),
-                inputs=list(resolved.dataset_urns) if ds_input else [],
+                inputs=inputs,
                 customProperties=self._visual_properties(visual, page),
             ),
         )
@@ -3430,6 +3670,7 @@ class Mapper:
             return []
 
         logger.debug(f"Converting pages(count={len(pages)}) to charts")
+        live_model_urns = self.live_connection_model_urns(report.dataset)
 
         def to_chart_mcps(
             page: powerbi_data_classes.Page,
@@ -3471,7 +3712,13 @@ class Mapper:
                 chartUrl=self._page_url(report, page)
                 if self.__config.extract_report_page_urls
                 else None,
-                inputs=ds_input,
+                # Kept out of `ds_input`, which means "the Power BI model was
+                # emitted" to the field-usage logic around it.
+                inputs=[
+                    *ds_input,
+                    *live_model_urns,
+                    *self._stored_analysis_services_urns(chart_urn, report.dataset),
+                ],
                 customProperties=custom_properties,
             )
 
@@ -3519,7 +3766,7 @@ class Mapper:
                 for visual in page.visuals:
                     list_of_mcps.extend(
                         self.visual_to_chart_mcps(
-                            visual, page, report, workspace, ds_input
+                            visual, page, report, workspace, ds_input, live_model_urns
                         )
                     )
 
@@ -3661,6 +3908,15 @@ class Mapper:
         return (
             self.__config.emit_report_dataset_edges
             or report.type is powerbi_data_classes.ReportType.PaginatedReport
+            # Without pages, this edge is the only link to the model.
+            or (
+                not report.pages
+                and (
+                    bool(self.live_connection_model_urns(report.dataset))
+                    # Not emitting would clear the edge an earlier run stored.
+                    or self._live_connection_unknown(report.dataset)
+                )
+            )
         )
 
     def report_to_datahub_work_units(
@@ -3676,7 +3932,10 @@ class Mapper:
         # Convert pages to charts. A report has a single dataset and the same dataset used in pages to create visualization
         ds_mcps = self.to_datahub_dataset(report.dataset, workspace)
         chart_mcps = self.pages_to_chart(
-            report.pages, workspace=workspace, ds_mcps=ds_mcps, report=report
+            report.pages,
+            workspace=workspace,
+            ds_mcps=ds_mcps,
+            report=report,
         )
 
         dataset_edges = []
@@ -3690,6 +3949,12 @@ class Mapper:
             # Paginated (RDL) reports without a shared dataset get their lineage
             # solely from this fallback path.
             dataset_urns.update(self.paginated_report_datasource_urns(report))
+            dataset_urns.update(self.live_connection_model_urns(report.dataset))
+            dataset_urns.update(
+                self._stored_analysis_services_urns(
+                    self.make_dashboard_urn_for_report(report), report.dataset
+                )
+            )
             dataset_edges = [
                 EdgeClass(destinationUrn=dataset_urn)
                 for dataset_urn in sorted(dataset_urns)
@@ -4213,6 +4478,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     yield wu
 
         yield from self.extract_independent_datasets(workspace)
+        yield from self.mapper.analysis_services_placeholder_workunits()
 
     def _get_dashboard_patch_work_unit(
         self,

@@ -511,6 +511,17 @@ class PowerBIDataset:
     # by an earlier enriched run.
     definition_fetch_failed: bool = False
 
+    # Azure Analysis Services models this dataset is connected to. A live
+    # connection has one of these and no tables.
+    analysis_services_models: List["AnalysisServicesModel"] = field(
+        default_factory=list
+    )
+    # The dataset has no datasource other than those models.
+    analysis_services_only: bool = False
+    # Asking which models a dataset without tables reads failed this run, so
+    # an empty `analysis_services_models` does not mean it reads none.
+    analysis_services_models_unknown: bool = False
+
     def get_urn_part(self):
         return f"datasets.{self.id}"
 
@@ -708,10 +719,11 @@ class ReportDatasource:
                 raw,
             )
             return None
+        database = connection.get("database")
+        if not database and datasource_type.replace(" ", "") == "AnalysisServices":
+            database = connection.get("initialCatalog")
         return ReportDatasource(
-            datasource_type=datasource_type,
-            server=server,
-            database=connection.get("database"),
+            datasource_type=datasource_type, server=server, database=database
         )
 
     @property
@@ -729,6 +741,84 @@ class ReportDatasource:
         ):
             return self.database[len(PBI_DATASET_CATALOG_PREFIX) :]
         return None
+
+
+# Azure Analysis Services. `powerbi://` and `pbiazure://` servers are Power BI
+# semantic models, and any other server is an on-premises SSAS instance.
+AZURE_ANALYSIS_SERVICES_SCHEME = "asazure://"
+
+
+def is_azure_analysis_services_server(server: str) -> bool:
+    return server.strip().lower().startswith(AZURE_ANALYSIS_SERVICES_SCHEME)
+
+
+@dataclass(frozen=True)
+class AnalysisServicesModel:
+    """An Azure Analysis Services model. ``database`` is the model catalog,
+    which is the name of the dataset the Analysis Services connector emits."""
+
+    server: str
+    database: str
+
+
+def analysis_services_models_from_rows(
+    rows: List[Dict[str, Any]],
+) -> List[AnalysisServicesModel]:
+    """Azure Analysis Services models among datasource API rows."""
+    models: List[AnalysisServicesModel] = []
+    for raw in rows:
+        parsed = ReportDatasource.from_raw(raw)
+        if (
+            parsed is None
+            or parsed.datasource_type.replace(" ", "") != "AnalysisServices"
+            or not is_azure_analysis_services_server(parsed.server)
+            or not parsed.database
+        ):
+            continue
+        model = AnalysisServicesModel(server=parsed.server, database=parsed.database)
+        if model not in models:
+            models.append(model)
+    return models
+
+
+def set_analysis_services_models_from_scan(
+    dataset: PowerBIDataset,
+    dataset_raw: Dict[str, Any],
+    datasource_instances: Dict[str, Dict[str, Any]],
+) -> None:
+    """Set the Azure Analysis Services models a scanned dataset is connected to.
+
+    The scan response lists `datasourceInstances` next to `workspaces`, and a
+    dataset names the ones it uses in `datasourceUsages`.
+    `datasource_instances` is that list keyed by `datasourceId`.
+    """
+    usage_ids = {
+        usage.get("datasourceInstanceId")
+        for usage in dataset_raw.get("datasourceUsages") or []
+    }
+    models_by_usage = [
+        analysis_services_models_from_rows([datasource_instances[usage_id]])
+        if usage_id in datasource_instances
+        else []
+        for usage_id in usage_ids
+    ]
+    for models in models_by_usage:
+        dataset.analysis_services_models.extend(
+            m for m in models if m not in dataset.analysis_services_models
+        )
+    dataset.analysis_services_models.sort(key=lambda m: (m.server, m.database))
+    dataset.analysis_services_only = bool(models_by_usage) and all(models_by_usage)
+
+
+def scan_lists_datasources(
+    dataset_raw: Dict[str, Any], datasource_instances: Dict[str, Dict[str, Any]]
+) -> bool:
+    """Whether the scan names at least one datasource of this dataset that it
+    also describes, so it already says which sources the dataset reads."""
+    return any(
+        usage.get("datasourceInstanceId") in datasource_instances
+        for usage in dataset_raw.get("datasourceUsages") or []
+    )
 
 
 @dataclass

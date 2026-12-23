@@ -103,3 +103,36 @@ def test_admin_resolver_report_datasources_is_empty() -> None:
     # returns an empty list so admin_apis_only mode degrades gracefully.
     resolver = AdminAPIResolver.__new__(AdminAPIResolver)
     assert resolver.get_report_datasources(workspace=MagicMock(), report_id="r") == []
+
+
+def test_admin_resolver_reads_dataset_datasources_from_admin_endpoint() -> None:
+    resolver = AdminAPIResolver.__new__(AdminAPIResolver)
+    resolver._admin_base_url = "https://api.powerbi.com/v1.0/myorg/admin"
+    resolver.get_authorization_header = MagicMock(return_value={})  # type: ignore[method-assign]
+    session = MagicMock()
+    session.get.return_value.json.return_value = {
+        "value": [{"datasourceType": "AnalysisServices"}]
+    }
+    resolver._request_session = session
+
+    rows = resolver.get_dataset_datasources(workspace_id="w", dataset_id="d")
+
+    assert rows == [{"datasourceType": "AnalysisServices"}]
+    assert (
+        session.get.call_args.args[0]
+        == "https://api.powerbi.com/v1.0/myorg/admin/datasets/d/datasources"
+    )
+
+
+def test_initial_catalog_names_only_analysis_services_databases() -> None:
+    connection = {"server": "host", "initialCatalog": "Finance"}
+    databases = {
+        kind: ds.database
+        for kind in ("AnalysisServices", "Sql")
+        if (
+            ds := ReportDatasource.from_raw(
+                {"datasourceType": kind, "connectionDetails": connection}
+            )
+        )
+    }
+    assert databases == {"AnalysisServices": "Finance", "Sql": None}

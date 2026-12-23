@@ -197,6 +197,23 @@ class DataResolverBase(ABC):
         pass
 
     @abstractmethod
+    def get_dataset_datasources_endpoint(
+        self, workspace_id: str, dataset_id: str
+    ) -> str:
+        pass
+
+    def get_dataset_datasources(
+        self, workspace_id: str, dataset_id: str
+    ) -> List[Dict[str, Any]]:
+        """Raw datasource rows of one dataset. A failed request raises."""
+        response = self._request_session.get(
+            self.get_dataset_datasources_endpoint(workspace_id, dataset_id),
+            headers=self.get_authorization_header(),
+        )
+        response.raise_for_status()
+        return response.json().get(Constant.VALUE) or []
+
+    @abstractmethod
     def profile_dataset(
         self,
         dataset: PowerBIDataset,
@@ -412,6 +429,7 @@ class RegularAPIResolver(DataResolverBase):
         Constant.REPORT_LIST: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/reports",
         Constant.PAGE_BY_REPORT: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/reports/{REPORT_ID}/pages",
         Constant.REPORT_DATASOURCES: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/reports/{REPORT_ID}/datasources",
+        Constant.DATASET_DATASOURCES: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/datasets/{DATASET_ID}/datasources",
         Constant.DATASET_EXECUTE_QUERIES: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/datasets/{DATASET_ID}/executeQueries",
         Constant.GET_WORKSPACE_APP: "{MY_ORG_URL}/apps/{APP_ID}",
         Constant.DATASET_LIST: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/datasets",
@@ -632,6 +650,15 @@ class RegularAPIResolver(DataResolverBase):
             if (ds := ReportDatasource.from_raw(raw)) is not None
         ]
 
+    def get_dataset_datasources_endpoint(
+        self, workspace_id: str, dataset_id: str
+    ) -> str:
+        return self.API_ENDPOINTS[Constant.DATASET_DATASOURCES].format(
+            POWERBI_BASE_URL=self._base_url,
+            WORKSPACE_ID=workspace_id,
+            DATASET_ID=dataset_id,
+        )
+
     def get_users(self, workspace_id: str, entity: str, entity_id: str) -> List[User]:
         return []  # User list is not available in regular access
 
@@ -786,6 +813,7 @@ class AdminAPIResolver(DataResolverBase):
         Constant.DATASET_LIST: "{POWERBI_ADMIN_BASE_URL}/groups/{WORKSPACE_ID}/datasets",
         Constant.WORKSPACE_MODIFIED_LIST: "{POWERBI_ADMIN_BASE_URL}/workspaces/modified",
         Constant.GET_WORKSPACE_APP: "{POWERBI_ADMIN_BASE_URL}/apps",
+        Constant.DATASET_DATASOURCES: "{POWERBI_ADMIN_BASE_URL}/datasets/{DATASET_ID}/datasources",
     }
 
     def create_scan_job(self, workspace_ids: List[str]) -> str:
@@ -1049,6 +1077,14 @@ class AdminAPIResolver(DataResolverBase):
     ) -> Dict[str, str]:
         logger.debug("Get dataset parameter is unsupported in Admin API")
         return {}
+
+    def get_dataset_datasources_endpoint(
+        self, workspace_id: str, dataset_id: str
+    ) -> str:
+        return self.API_ENDPOINTS[Constant.DATASET_DATASOURCES].format(
+            POWERBI_ADMIN_BASE_URL=self._admin_base_url,
+            DATASET_ID=dataset_id,
+        )
 
     def profile_dataset(
         self,

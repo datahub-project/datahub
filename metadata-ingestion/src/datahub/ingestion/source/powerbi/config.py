@@ -87,6 +87,7 @@ class Constant:
     REPORT_LIST = "REPORT_LIST"
     PAGE_BY_REPORT = "PAGE_BY_REPORT"
     REPORT_DATASOURCES = "REPORT_DATASOURCES"
+    DATASET_DATASOURCES = "DATASET_DATASOURCES"
     DATASET_PARAMS_GET = "DATASET_PARAMS_GET"
     DATASET_LIST = "DATASET_LIST"
     WORKSPACE_MODIFIED_LIST = "WORKSPACE_MODIFIED_LIST"
@@ -732,7 +733,8 @@ class PowerBiDashboardSourceConfig(
         "The key is the server as it appears in the M-query, i.e. `host[:port]` (`:port` only for "
         "non-standard ports); for Google BigQuery it is the project name, for Databricks Unity "
         "Catalog the workspace FQDN, and for Oracle the EZ-Connect host, bare TNS alias, or "
-        "descriptor SERVICE_NAME (case-insensitive). The value is a platform-detail object; Oracle "
+        "descriptor SERVICE_NAME (case-insensitive). For Azure Analysis Services it is the full "
+        "`asazure://<region>.asazure.windows.net/<server>` address. The value is a platform-detail object; Oracle "
         "servers may add `default_schema`/`default_database`.",
     )
     # ODBC DSN to platform mapping
@@ -880,7 +882,8 @@ class PowerBiDashboardSourceConfig(
         description="Whether to emit direct lineage between Power BI reports and their input tables. "
         "When false, the next ingestion run removes all direct report-to-table edges on non-paginated reports, "
         "including edges added manually or by other sources. "
-        "Page lineage is unchanged. Paginated reports keep their direct edges because they have no pages.",
+        "Page lineage is unchanged. Paginated reports, and reports without ingested pages that are live-connected to "
+        "Azure Analysis Services, keep their direct edges because no page carries that lineage.",
     )
     # Enable/Disable extracting endorsements to tags. Please notice this may overwrite
     # any existing tags defined to those entities

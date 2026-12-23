@@ -174,8 +174,22 @@ PowerBI Source will extract lineage for the below listed PowerBI Data Sources:
 8.  Amazon Redshift
 9.  Amazon Athena
 10. Starburst / Trino
+11. Azure Analysis Services
 
 Native SQL query parsing is supported for `Snowflake`, `Amazon Redshift`, `Oracle`, and ODBC data sources.
+
+#### Azure Analysis Services
+
+Reports, pages and dashboard tiles that are live-connected to an Azure Analysis Services model get lineage to that model. So do tables that read one with `AnalysisServices.Database`. The upstream is the model dataset emitted by the `azure-analysis-services` source, named after the model's database. Only `asazure://` servers are supported: a `powerbi://` or `pbiazure://` server is a Power BI semantic model, and on-premises Analysis Services gets no lineage.
+
+For the two sources to produce the same URN:
+
+- **Casing:** Power BI lowercases lineage URNs by default (`convert_lineage_urns_to_lowercase`), and the Azure Analysis Services source keeps the original casing by default. When DataHub has the model in its original casing only, Power BI uses that URN. This needs a DataHub connection and the model to be ingested first. Otherwise, set `convert_urns_to_lowercase: true` in the Azure Analysis Services recipe if a model name has upper-case letters.
+- **Platform instance and environment:** if the Azure Analysis Services recipe sets `platform_instance` or an `env` other than `PROD`, set the same values in `server_to_platform_instance`. The key is the full server address, for example `asazure://northeurope.asazure.windows.net/my-server`.
+
+If DataHub does not have the model yet, Power BI writes a hidden placeholder dataset so the edge is kept. The Azure Analysis Services source replaces it when it ingests the model. No placeholder is written when the recipe has no DataHub connection, for example with a file sink.
+
+The connection comes from the admin scan. For a dataset the scan returns without tables or a usable datasource, the connector calls the dataset datasources API, one request per dataset. If that call fails, the run reports `Dataset Datasources Not Fetched` and keeps the edges to models that an earlier run stored. After five failures in a row it stops calling the API for the rest of the run. Without `admin_apis_only`, the service principal must be a member of the workspace. Live connections are not resolved with `metadata_api_mode: workspace_apis`.
 
 #### ODBC Hierarchical Navigation
 
