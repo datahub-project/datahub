@@ -23,7 +23,7 @@ from datahub.ingestion.source.odcs.odcs_config import ServerMapping
 from datahub.ingestion.source.sap_datasphere.config import ConnectionPlatformConfig
 from datahub.ingestion.source.unity.config import FederationConnectionDetail
 
-# Every config model with an env field, built from just that env.
+# Config models with an env field, built from just that env.
 ENV_SITES: Dict[str, Callable[[str], BaseModel]] = {
     "EnvConfigMixin": lambda env: EnvConfigMixin(env=env),
     "PlatformDetail": lambda env: PlatformDetail(env=env),
@@ -157,7 +157,8 @@ def test_every_env_config_field_is_checked() -> None:
                 ):
                     unchecked.add(f"{name} {config.name}.{field.target.id}")
 
-    # Annotate a new env field with `Env` instead of adding it to the exceptions.
-    assert unchecked == set(NOT_AN_UNCHECKED_ENV)
+    assert unchecked == set(NOT_AN_UNCHECKED_ENV), (
+        "Annotate the env field of a new config class with `Env` from source_common"
+    )
     # A copy of the rule refuses the custom environments that validate_env accepts.
     assert own_rules == set()

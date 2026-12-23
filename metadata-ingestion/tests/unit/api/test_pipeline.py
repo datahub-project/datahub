@@ -604,8 +604,13 @@ class TestPipeline:
 
         pipeline.raise_from_status()
         assert execute_graphql.call_count == requests
-        titles = [w.title for w in pipeline.source.get_report().warnings]
-        assert ("Environment not known to DataHub" in titles) == warned
+        contexts = [
+            context
+            for warning in pipeline.source.get_report().warnings
+            if warning.title == "Environment not known to DataHub"
+            for context in warning.context
+        ]
+        assert [context.split(";")[0] for context in contexts] == ["PERF"] * warned
 
     @time_machine.travel(FROZEN_TIME, tick=False)
     def test_run_including_fake_transformation(self):

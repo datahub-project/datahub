@@ -626,7 +626,7 @@ class Pipeline:
                 else set()
             )
         except Exception as e:
-            if "FieldUndefined" not in str(e) and "UnknownType" not in str(e):
+            if "FieldUndefined" not in str(e):
                 logger.info(f"Could not check envs {sorted(self._custom_envs)}: {e}")
                 return
             accepted = set()  # The server predates custom environments.
@@ -634,9 +634,10 @@ class Pipeline:
             self.source.get_report().warning(
                 title="Environment not known to DataHub",
                 message="DataHub rejects new assets in this environment and lineage "
-                "to them. Fix the env in the recipe, or register it in Settings > "
-                "Environments.",
-                context=f"{env}; accepted: {sorted(ALL_ENV_TYPES | accepted)}",
+                "to them. Fix the env in the recipe. If the server has custom "
+                "environments enabled, you can register it in Settings > "
+                "Environments instead.",
+                context=f"{env}; known: {sorted(ALL_ENV_TYPES | accepted)}",
             )
 
     def _notify_reporters_on_ingestion_completion(self) -> None:
