@@ -20,8 +20,21 @@ from utilities.domains import Domain
 pytestmark = pytest.mark.domain(Domain.CATALOG)
 
 
-def _column_copy(snapshot_urn: str) -> str:
-    return f"urn:li:schemaField:({snapshot_urn},id)"
+def _id_column(dataset_urn: str) -> str:
+    return f"urn:li:schemaField:({dataset_urn},id)"
+
+
+@pytest.fixture
+def documented_orders(auth_session: TestSessionWrapper, orders: str) -> str:
+    """``orders`` with metadata on its id column; a column without any gets no copy."""
+    response = sh.upsert(
+        auth_session,
+        "schemaField",
+        _id_column(orders),
+        {"documentation": {"documentations": [{"documentation": "order id"}]}},
+    )
+    assert response.status_code == 200, response.text
+    return orders
 
 
 def test_snapshot_soft_delete_keeps_the_row(
@@ -38,10 +51,10 @@ def test_snapshot_soft_delete_keeps_the_row(
 
 
 def test_snapshot_hard_delete_removes_its_column_copies(
-    auth_session: TestSessionWrapper, orders: str
+    auth_session: TestSessionWrapper, documented_orders: str
 ) -> None:
-    snapshot = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
-    column_copy = _column_copy(snapshot["urn"])
+    snapshot = sh.snapshot_ok(auth_session, documented_orders, expected_latest="HEAD")
+    column_copy = _id_column(snapshot["urn"])
     assert sh.get_entity(auth_session, "schemaField", column_copy) is not None
 
     code, text = sh.hard_delete(auth_session, "dataset", snapshot["urn"])
@@ -49,18 +62,21 @@ def test_snapshot_hard_delete_removes_its_column_copies(
 
     assert sh.get_entity(auth_session, "dataset", snapshot["urn"]) is None
     assert sh.get_entity(auth_session, "schemaField", column_copy) is None
-    assert sh.get_entity(auth_session, "dataset", orders) is not None
+    assert sh.get_entity(auth_session, "dataset", documented_orders) is not None
 
 
 @pytest.mark.parametrize("use_graphql", [False, True], ids=["openapi", "graphql"])
 def test_delete_version_set_cascades(
     auth_session: TestSessionWrapper,
-    orders: str,
+    documented_orders: str,
     use_graphql: bool,
 ) -> None:
-    first = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
-    second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
+    first = sh.snapshot_ok(auth_session, documented_orders, expected_latest="HEAD")
+    second = sh.snapshot_ok(auth_session, documented_orders, expected_latest="1")
     version_set = first["versionSet"]
+    for snapshot in (first, second):
+        column_copy = _id_column(snapshot["urn"])
+        assert sh.get_entity(auth_session, "schemaField", column_copy) is not None
     # The cascade finds members through VersionOf graph edges, written asynchronously.
     wait_for_writes_to_sync()
 
@@ -79,32 +95,35 @@ def test_delete_version_set_cascades(
         assert code == 200, (code, result)
         deleted = result.get("deletedSnapshots")
     assert sorted(deleted) == sorted([first["urn"], second["urn"]]), result
+    assert result["deletedColumnCopies"] == 2, result
 
     assert sh.get_entity(auth_session, "versionSet", version_set) is None
     for snapshot in (first, second):
         assert sh.get_entity(auth_session, "dataset", snapshot["urn"]) is None
         assert (
-            sh.get_entity(auth_session, "schemaField", _column_copy(snapshot["urn"]))
+            sh.get_entity(auth_session, "schemaField", _id_column(snapshot["urn"]))
             is None
         )
 
     # HEAD stays as an ordinary entity: no versionProperties, hard-deletable.
-    head = sh.get_entity(auth_session, "dataset", orders)
+    head = sh.get_entity(auth_session, "dataset", documented_orders)
     assert head is not None
     assert not sh.aspect_value(head, "versionProperties")
-    code, text = sh.hard_delete(auth_session, "dataset", orders)
+    code, text = sh.hard_delete(auth_session, "dataset", documented_orders)
     assert code == 200, (code, text)
 
 
 def test_delete_version_set_with_delete_head_removes_head(
-    auth_session: TestSessionWrapper, orders: str
+    auth_session: TestSessionWrapper, documented_orders: str
 ) -> None:
-    first = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
+    first = sh.snapshot_ok(auth_session, documented_orders, expected_latest="HEAD")
 
     code, result = sh.delete_set(auth_session, first["versionSet"], delete_head=True)
     assert code == 200, (code, result)
 
-    assert sh.get_entity(auth_session, "dataset", orders) is None
+    assert sh.get_entity(auth_session, "dataset", documented_orders) is None
+    live_column = _id_column(documented_orders)
+    assert sh.get_entity(auth_session, "schemaField", live_column) is None
     assert sh.get_entity(auth_session, "dataset", first["urn"]) is None
 
 
