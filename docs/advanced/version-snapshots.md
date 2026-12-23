@@ -107,7 +107,7 @@ Other snapshots may point at the ones you delete. A data product snapshot, for e
 
 **Hidden from search.** Search, autocomplete and browse return HEAD only. A snapshot is returned when the filter names it by URN, or when `filterNonLatestVersions` is `false`. To find the newest snapshot, use `resolveVersion` with `latest`.
 
-**No hints about hidden versions.** A version you may not view is reported as if it did not exist.
+**No hints about hidden versions.** A version you may not view is reported as if it did not exist. The OpenAPI resolve calls return 403 if you may not read the live entity, whether or not it exists.
 
 ## Things to know
 
