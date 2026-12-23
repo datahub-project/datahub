@@ -2196,3 +2196,19 @@ fragment ingestionExecutionRequestFields on ExecutionRequest {
         }
     }
 }
+
+fragment getRoles on Access {
+    roles {
+        role {
+            id
+            properties {
+                name
+                description
+                type
+                requestUrl
+            }
+            urn
+            isAssignedToMe
+        }
+    }
+}

@@ -712,6 +712,7 @@ entities:
       - testResults
       - subTypes
       - assetSettings
+      - access
       - versionProperties
   - name: application
     category: core
