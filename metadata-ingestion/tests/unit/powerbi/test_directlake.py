@@ -1,9 +1,11 @@
 """Unit tests for PowerBI DirectLake lineage extraction."""
 
 from typing import Literal, Optional
+from unittest.mock import MagicMock
 
 import pytest
 
+import datahub.emitter.mce_builder as builder
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
@@ -11,15 +13,17 @@ from datahub.ingestion.source.powerbi.config import (
 )
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     ResolvePlatformInstanceFromDatasetTypeMapping,
+    ResolvePlatformInstanceFromServerToPlatformInstance,
 )
 from datahub.ingestion.source.powerbi.powerbi import Mapper
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
+    Column,
     FabricArtifact,
     PowerBIDataset,
     Table,
     Workspace,
 )
-from datahub.metadata.schema_classes import UpstreamLineageClass
+from datahub.metadata.schema_classes import StringTypeClass, UpstreamLineageClass
 
 
 @pytest.fixture
@@ -175,6 +179,264 @@ class TestDirectLakeLineageExtraction:
         mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
 
         assert len(mcps) == 0
+
+    def test_extract_directlake_lineage_artifact_in_other_workspace(self):
+        """A semantic model can read a Lakehouse that lives in another workspace.
+
+        The OneLake URN and its platform instance come from the Lakehouse's
+        workspace, and the TMDL id need not match the API's casing.
+        """
+        lakehouse_workspace_id = "11111111-2222-3333-4444-555555555555"
+        lakehouse = FabricArtifact(
+            id="2afa2dbd-555b-48c8-b082-35d94f4b7836",
+            name="OtherWorkspaceLakehouse",
+            artifact_type="Lakehouse",
+            workspace_id=lakehouse_workspace_id,
+        )
+        powerbi_client = MagicMock()
+        powerbi_client.find_fabric_artifact.side_effect = lambda artifact_id: (
+            lakehouse if artifact_id.casefold() == lakehouse.id else None
+        )
+        config = PowerBiDashboardSourceConfig(
+            tenant_id="test-tenant-id",
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            server_to_platform_instance={
+                lakehouse_workspace_id: {
+                    "platform_instance": "lakehouse-tenant",
+                    "env": "PROD",
+                },
+                "ff23fbe3-7418-42f8-a675-9f10eb2b78cb": {
+                    "platform_instance": "model-tenant",
+                    "env": "PROD",
+                },
+            },
+        )
+        mapper = Mapper(
+            ctx=PipelineContext(run_id="test-run-id"),
+            config=config,
+            reporter=PowerBiDashboardSourceReport(),
+            dataplatform_instance_resolver=ResolvePlatformInstanceFromServerToPlatformInstance(
+                config
+            ),
+            powerbi_client=powerbi_client,
+        )
+        workspace = self.create_workspace_with_artifacts({})
+        table = self.create_directlake_table(
+            dependent_artifact_id="2AFA2DBD-555B-48C8-B082-35D94F4B7836"
+        )
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+
+        assert len(mcps) == 1
+        lineage = mcps[0].aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        expected_urn = f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,lakehouse-tenant.{lakehouse_workspace_id}.2afa2dbd-555b-48c8-b082-35d94f4b7836.dbo.green_tripdata_2017,PROD)"
+        assert lineage.upstreams[0].dataset == expected_urn
+
+    def test_directlake_artifact_not_ingested_warns_once(self, mapper):
+        """A Lakehouse in no ingested workspace yields one unresolved-lineage
+        warning per table, not a second one from the artifact lookup."""
+        workspace = self.create_workspace_with_artifacts({})
+        table = self.create_directlake_table()
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper._directlake_lineage_with_model_internal(table, ds_urn, workspace)
+
+        assert mcps == []
+        report = mapper._Mapper__reporter
+        assert report.directlake_lineage_unresolved == 1
+        assert [entry.title for entry in report.warnings] == [
+            "DirectLake Lineage Not Resolved"
+        ]
+
+    @pytest.mark.parametrize(
+        "mapping_key",
+        [
+            pytest.param("ff23fbe3-7418-42f8-a675-9f10eb2b78cb", id="lowercase_key"),
+            pytest.param("FF23FBE3-7418-42F8-A675-9F10EB2B78CB", id="uppercase_key"),
+        ],
+    )
+    def test_extract_directlake_lineage_mixed_case_workspace_id(
+        self, mapping_key: str
+    ) -> None:
+        """The artifact's workspace id can arrive in another casing than the
+        server_to_platform_instance key or the OneLake connector's URN: the
+        platform instance still applies and the default lowercasing gives the
+        same URN."""
+        config = PowerBiDashboardSourceConfig(
+            tenant_id="test-tenant-id",
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            server_to_platform_instance={
+                mapping_key: {"platform_instance": "contoso-tenant", "env": "PROD"}
+            },
+        )
+        mapper = Mapper(
+            ctx=PipelineContext(run_id="test-run-id"),
+            config=config,
+            reporter=PowerBiDashboardSourceReport(),
+            dataplatform_instance_resolver=ResolvePlatformInstanceFromServerToPlatformInstance(
+                config
+            ),
+        )
+        artifact = FabricArtifact(
+            id="2afa2dbd-555b-48c8-b082-35d94f4b7836",
+            name="TestLakehouse",
+            artifact_type="Lakehouse",
+            workspace_id="Ff23FBE3-7418-42f8-A675-9f10EB2B78CB",
+        )
+        workspace = self.create_workspace_with_artifacts({artifact.id: artifact})
+        table = self.create_directlake_table()
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+
+        lineage = mcps[0].aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        assert lineage.upstreams[0].dataset == (
+            "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,contoso-tenant."
+            "ff23fbe3-7418-42f8-a675-9f10eb2b78cb.2afa2dbd-555b-48c8-b082-35d94f4b7836"
+            ".dbo.green_tripdata_2017,PROD)"
+        )
+
+    def create_directlake_columns(self) -> list:
+        """A data column renamed from its OneLake source, plus a calculated column."""
+        return [
+            Column(
+                name="Fund_id",
+                dataType="string",
+                isHidden=False,
+                datahubDataType=StringTypeClass(),
+                source_column="fund_id",
+            ),
+            Column(
+                name="Fund_label",
+                dataType="string",
+                isHidden=False,
+                datahubDataType=StringTypeClass(),
+                expression='[Fund_id] & "-x"',
+            ),
+        ]
+
+    def test_extract_directlake_lineage_emits_column_lineage(self, mapper):
+        """A DirectLake column maps to the OneLake column named by its sourceColumn."""
+        workspace = self.create_workspace_with_artifact()
+        table = self.create_directlake_table()
+        table.columns = self.create_directlake_columns()
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+
+        upstream_lineage = mcps[0].aspect
+        assert upstream_lineage.fineGrainedLineages is not None
+        # Only the data column has an edge; the calculated column has no source.
+        assert len(upstream_lineage.fineGrainedLineages) == 1
+        fine_grained = upstream_lineage.fineGrainedLineages[0]
+        assert fine_grained.downstreams == [
+            builder.make_schema_field_urn(ds_urn, "Fund_id")
+        ]
+        assert fine_grained.upstreams == [
+            builder.make_schema_field_urn(
+                upstream_lineage.upstreams[0].dataset, "fund_id"
+            )
+        ]
+
+    def test_extract_directlake_lineage_scan_columns_without_source_get_no_edge(
+        self, mapper
+    ):
+        """The admin scan has no sourceColumn, and a display name can differ
+        from the OneLake column, so no edge is guessed; the column is counted."""
+        workspace = self.create_workspace_with_artifact()
+        table = self.create_directlake_table()
+        table.columns = [
+            Column(
+                name="Fund ID",
+                dataType="string",
+                isHidden=False,
+                datahubDataType=StringTypeClass(),
+                columnType="Data",
+            ),
+            Column(
+                name="Fund_label",
+                dataType="string",
+                isHidden=False,
+                datahubDataType=StringTypeClass(),
+                columnType="Calculated",
+            ),
+        ]
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+
+        lineage = mcps[0].aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        assert lineage.upstreams
+        assert lineage.fineGrainedLineages is None
+        report = mapper._Mapper__reporter
+        assert report.directlake_columns_without_source_column == 1
+
+    def test_extract_directlake_lineage_lowercases_source_column(self):
+        """convert_column_urns_to_lowercase folds sourceColumn onto a
+        lowercased OneLake field."""
+        config = PowerBiDashboardSourceConfig(
+            tenant_id="test-tenant-id",
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            convert_column_urns_to_lowercase=True,
+        )
+        mapper = Mapper(
+            ctx=PipelineContext(run_id="test-run-id"),
+            config=config,
+            reporter=PowerBiDashboardSourceReport(),
+            dataplatform_instance_resolver=ResolvePlatformInstanceFromDatasetTypeMapping(
+                config
+            ),
+        )
+        workspace = self.create_workspace_with_artifact()
+        table = self.create_directlake_table()
+        table.columns = [
+            Column(
+                name="Fund_id",
+                dataType="string",
+                isHidden=False,
+                datahubDataType=StringTypeClass(),
+                columnType="Data",
+                source_column="Fund_ID",
+            ),
+        ]
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+
+        lineage = mcps[0].aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        fine_grained = lineage.fineGrainedLineages
+        assert fine_grained is not None
+        assert fine_grained[0].upstreams == [
+            builder.make_schema_field_urn(lineage.upstreams[0].dataset, "fund_id")
+        ]
+
+    def test_directlake_lineage_with_model_internal_keeps_column_lineage(self, mapper):
+        """Merging model-internal edges must not drop the DirectLake column edges."""
+        workspace = self.create_workspace_with_artifact()
+        table = self.create_directlake_table()
+        table.columns = self.create_directlake_columns()
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper._directlake_lineage_with_model_internal(table, ds_urn, workspace)
+
+        assert len(mcps) == 1
+        assert mcps[0].aspect.fineGrainedLineages is not None
+        assert len(mcps[0].aspect.fineGrainedLineages) == 1
 
     def test_extract_directlake_lineage_no_source_expression(self, mapper):
         """Test DirectLake lineage extraction when source expression is missing."""
