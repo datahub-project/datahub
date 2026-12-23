@@ -593,3 +593,10 @@ def test_get_tables_blank_query_returns_empty():
     can become once the M-Query escape sequences are stripped."""
     assert native_sql_parser.get_tables("") == []
     assert native_sql_parser.get_tables("#(lf) #(tab)") == []
+
+
+def test_expand_m_escapes_keeps_empty_m_strings():
+    expression = 'let#(lf)    Source = Table{[version=""]}[Data]#(lf)in#(lf)    Source'
+    assert native_sql_parser.expand_m_escapes(expression) == (
+        'let\n    Source = Table{[version=""]}[Data]\nin\n    Source'
+    )

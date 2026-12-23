@@ -15,6 +15,43 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
+
+Search templates can define named word lists (`lists`) that query synonyms
+(`normalization.synonymLists`), ranking signals (`keywordMatch.valuesList` and
+`excludedValuesList`) and template bodies (`lists` and `listsJson`) read by name. See the
+[Search V3 design](../developers/search-v3-design.md#word-lists). Nothing shipped uses them.
+
+Two things change for custom templates:
+
+- A tag in a template body now reads a value only as a map key, a list or a scalar. A tag that
+  named a Java method or field of a value, such as `{{#query}}{{&trim}}{{/query}}` or
+  `{{names.size}}`, now renders nothing. The shipped templates don't use any.
+- **Rollback:** a release before this one ignores `lists`, `synonymLists` and the `*List`
+  `keywordMatch` fields without an error. A template's synonym lines stop applying, a
+  `normalization` section that set only `synonymLists` is read as empty and drops the
+  parent's normalization settings, and a body that reads `listsJson` renders empty and fails its
+  searches.
+
+**Action:** before rolling back to an earlier release, remove `lists`, `synonymLists` and
+`valuesList`/`excludedValuesList` from your custom templates, or switch them back to inline
+words. If a custom template body names a Java method or field of a value, rewrite it to read
+context values only.
+
+### Ingestion: no fallback browse path for entities a source only references ([#20801](https://github.com/datahub-project/datahub/pull/20801))
+
+**Before:** ingestion gave root containers, and data pipelines and tasks when a platform instance
+is set, a default browse path built from the running source's platform, even when that source only
+referenced an entity another source owns. That path could replace the owning source's path.
+
+**Now:** a source that sends an entity only as a reference (`is_primary_source=False`) no longer
+gives it this default path. The SQS and SNS sources now write the path for the Lambda, EventBridge
+and EventBridge Pipes region containers they share, under each container's own platform instance.
+
+**Action:** nothing for built-in sources. A custom source that marks entities it owns as
+`is_primary_source=False` must write their `browsePathsV2` itself, or they move to the "Default"
+folder. The ingestion report counts these entities in `num_fallback_skipped_non_primary`.
+
 ### Invite links now expire ([#22306](https://github.com/datahub-project/datahub/pull/22306))
 
 **Affected:** anyone who shares invite links (Settings > Users & Groups > Invite Users).
@@ -134,6 +171,40 @@ Azure Data Factory or Power BI recipes together.
 - **Python SDK:** `MetastoreKey`, `CatalogKeyWithMetastore`, `UnitySchemaKeyWithMetastore` and
   `UnityVolumeKeyWithMetastore` are removed from `datahub.emitter.mcp_builder`.
 
+### Home page Platforms module counts only default search types ([#21385](https://github.com/datahub-project/datahub/pull/21385))
+
+**Before:** the home page Platforms module counted assets of a fixed list of entity types, whether
+or not default search returns them. A platform tile could show assets that the search it opens
+could not find, and assets of types missing from the list, such as repositories or metrics,
+were not counted.
+
+**Now:** the module counts every entity type that has a platform and is in default search
+(`elasticsearch.search.defaultEntityTypes`), so a tile's count matches what clicking it finds. With
+the default configuration this adds API, Metric and Semantic Model assets. Documents are not
+counted yet: search shows only published documents, and the count does not apply that filter.
+Types added with `SEARCH_DEFAULT_ENTITY_TYPES_ADD`, such as `repository` or `aiAgent`, are counted
+too. Types removed with `SEARCH_DEFAULT_ENTITY_TYPES_REMOVE`, such as `container`, no longer count,
+and a platform with only those assets no longer appears.
+
+**Action:** none for the default configuration. If you removed a type from default search and
+want its assets counted in Platforms tiles, keep it in default search.
+
+### Python SDK: `MetadataChangeEvent` APIs are deprecated ([#21607](https://github.com/datahub-project/datahub/pull/21607))
+
+Only affects custom Python code (custom sources, transformers, scripts and tests) that builds or sends `MetadataChangeEvent` (MCE) objects; recipes that use only built-in sources need no change. Every remaining way to build, emit, write, read or accept an MCE in the Python SDK is deprecated and will be removed no earlier than June 2027. Most of them now emit a `DataHubDeprecationWarning`, logged once per process (the recipe key and CLI flag below warn in their own way, and the constants and type hints do not warn); a custom source that builds MCEs gets one message for building them and one for `MetadataWorkUnit(mce=...)`, however many MCEs it yields. **Action:** use `MetadataChangeProposalWrapper` (MCP) instead; `datahub.emitter.mcp_builder.mcps_from_mce` converts an existing MCE while you migrate, but it takes an MCE, so it is removed with the other MCE APIs.
+
+- Building `MetadataChangeEventClass` (`MetadataChangeEvent`) directly: build one `MetadataChangeProposalWrapper` per aspect. `MetadataChangeEventClass` is removed together with the snapshot classes it carries, which do not warn on their own: `ChartSnapshotClass`, `CorpGroupSnapshotClass`, `CorpUserSnapshotClass`, `DashboardSnapshotClass`, `DataFlowSnapshotClass`, `DataJobSnapshotClass`, `DatasetSnapshotClass`, `DataProcessSnapshotClass`, `DataPlatformSnapshotClass`, `MLModelSnapshotClass`, `MLPrimaryKeySnapshotClass`, `MLFeatureSnapshotClass`, `MLFeatureTableSnapshotClass`, `MLModelDeploymentSnapshotClass`, `MLModelGroupSnapshotClass`, `TagSnapshotClass`, `GlossaryTermSnapshotClass`, `GlossaryNodeSnapshotClass`, `DataHubPolicySnapshotClass`, `SchemaFieldSnapshotClass`, `DataHubRetentionSnapshotClass`.
+- `MetadataWorkUnit(mce=...)`, `MetadataWorkUnit.from_metadata(mce)` and `auto_workunit` with an MCE: use `MetadataChangeProposalWrapper(...).as_workunit()`. `MetadataWorkUnit.decompose_mce_into_mcps` goes with MCE work units and does not warn on its own. A custom transformer that builds MCEs: output MCPs.
+- `datahub.emitter.mce_builder`: `make_lineage_mce` (use an MCP with `UpstreamLineageClass`); `can_add_aspect_to_snapshot`, `can_add_aspect`, `assert_can_add_aspect` (use `mcp_builder.entity_supports_aspect(entity_type, aspect_type)`, which takes an entity type and returns a bool); `get_aspect_if_available`, `remove_aspect_if_available`, `get_or_add_aspect`, `set_aspect` (read or emit the aspect as an MCP).
+- `DataFlow.generate_mce`: use `DataFlow.generate_mcp`, which also emits the status aspect and, when set, the platform-instance aspect, and uses the flow's `name` (falling back to `id`) as its display name.
+- Passing an MCE to `DataHubGraph.emit_all`, `SynchronizedFileEmitter.emit`, `DataHubLiteLocal.write`, a built-in transformer's `transform()`, `MetadataWorkUnit.generate_workunit_id`, or directly to the `write_record_async` of the `datahub-rest`, `datahub-kafka`, `datahub-pg-queue`, `datahub-lite` and `file` sinks (and `DatahubRestSink.emit_async`): pass MCPs. These do not warn on their own; the MCE already warned where it was built or read. Passing MCEs to `write_metadata_file` warns.
+- `read_metadata_file` and `GenericFileSource.iterate_generic_file` on a file that contains MCEs: rewrite the file as MCPs, for example by running it through the `file` source into the `file` sink. `GenericFileSource.iterate_mce_file`: use `read_metadata_file(pathlib.Path(path))`, or `iterate_generic_file`, which takes a `FileInfo` from `get_filenames()` and yields `(index, record)` pairs.
+- `LegacyMCETransformer`: use `SingleAspectTransformer` or `MultipleAspectTransformer`. `AutoHelperTransformer`: use the helper in the source's `get_workunit_processors`. `SqlWorkUnit`: use `MetadataWorkUnit`.
+- The recipe key `source.extractor_config.unpack_mces_into_mcps`: it still splits MCE work units from custom sources into MCPs, and warns when set to `true`; switch the source to MCPs, then remove the key. The `datahub check metadata-file --unpack-mces` flag has no effect; remove it.
+- `datahub.testing.mce_helpers`: passing MCEs to `check_goldens_stream`; `assert_mce_entity_urn` (use `assert_mcp_entity_urn`); `assert_entity_mce_aspect` (use `assert_entity_mcp_aspect`, which takes a field-matcher dict and an aspect name instead of an aspect object and type); MCE records in the file read by `get_entity_urns`, `assert_for_each_entity`, `assert_entity_urn_like` and `assert_entity_urn_not_like` (use a file of MCPs; these stop counting MCE records); and the constants `MCEConstants` and `IGNORE_PATH_TIMESTAMPS` (no replacement; these two do not warn).
+- pgQueue: the `"mce"` payload kind (warns when a route with that kind is polled, and when set in `PgQueueConsumerConfig.payload_kind_by_route_key`) and `poll_mce_messages` (use the `"mcp"` payload kind and `poll_mcp_messages`).
+- When MCE support is removed, these type hints narrow to MCPs only, without a warning beforehand: the `Emitter` protocol's `emit`, `MetadataWorkUnit.metadata`, `DataHubLiteLocal.write`, the return type of `read_metadata_file`, `transform_urns`/`lowercase_dataset_urns`, `CompositeEmitter.emit`, `datahub.cli.cli_utils.ensure_has_system_metadata`, and the pgQueue `PayloadRouteKind`. The constants `DEFAULT_MCE_KAFKA_TOPIC` and `MCE_KEY` in `datahub.emitter.kafka_emitter` are removed (no replacement; they do not warn).
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
@@ -243,6 +314,54 @@ Links are affected the same way, without attribution: `add_institutional_memory`
 
 **Action:** none, unless code relied on the old order or on the number of requests `build()` returns.
 
+### Power BI: opt-in OneLake lineage for Fabric Lakehouse and Warehouse SQL endpoints ([#20884](https://github.com/datahub-project/datahub/pull/20884))
+
+**Before:** a semantic-model table (or Dataflow Gen2 entity) that reads a Microsoft Fabric
+Lakehouse or Warehouse through its SQL analytics endpoint (an M query calling
+`Sql.Database("<endpoint>.datawarehouse.fabric.microsoft.com", ...)`) got its upstream lineage edge
+on a generic SQL Server (`mssql`) dataset.
+
+**Now:** nothing changes by default. With the new `extract_fabric_endpoint_lineage: true`, the edge
+lands on the OneLake table (`fabric-onelake` platform, the URN the OneLake connector emits). The
+flag works in both `metadata_api_mode` settings, because the admin scan also lists the workspace's
+Lakehouses and Warehouses. When you turn it on, with the default `incremental_lineage: false`, the
+edge is rewritten in place on the next run; no entity is deleted, but the old `mssql` dataset the
+edge pointed at no longer receives lineage from Power BI. With `incremental_lineage: true`, the new
+OneLake upstream is added while the old `mssql` upstream stays, so run once with
+`incremental_lineage: false` or remove the old upstream by hand. Endpoints that cannot be matched to
+a Lakehouse or Warehouse of the same workspace keep their `mssql` edge and are reported as warnings.
+The OneLake edge is kept even if you narrowed `dataset_type_mapping` to leave out SQL Server, the
+same as DirectLake lineage, so a table that had no upstream edge under such a mapping now gets one.
+
+**Action:** none unless you turn on `extract_fabric_endpoint_lineage`. If you do, ingest the Fabric
+items with the OneLake connector so the new edge lands on an existing dataset, and map the workspace id in `server_to_platform_instance` if that source sets a platform
+instance. By default Power BI lowercases lineage URNs while the OneLake connector keeps schema,
+table and column casing, so if those names use mixed case, add the pipeline-level
+`flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` to the Power BI ingestion recipe
+(see [Lineage URN casing](../../metadata-ingestion/docs/dev_guides/lineage_urn_casing.md)). It reconciles both table and column
+references with the OneLake datasets already in DataHub. Setting `convert_urns_to_lowercase: true`
+in the OneLake ingestion recipe aligns the table-level edges, but it also lowercases that connector's
+column names (column-level edges from Power BI keep the source's column casing) and re-keys datasets
+it already ingested. Setting `convert_lineage_urns_to_lowercase: false` in the Power BI recipe only
+covers table navigations and DirectLake, not SQL queries.
+
+### Power BI: page and tile charts list only the tables they read ([#20885](https://github.com/datahub-project/datahub/pull/20885))
+
+**Before:** with `extract_report_field_usage` enabled, a report page chart and a tile pinned from a
+report listed every table of the semantic model as an input.
+
+**Now:** with `extract_report_field_usage` enabled, a page chart and a tile pinned from a report list
+as inputs only the model tables their fields read, so chart-to-table lineage edges to tables those
+charts do not read are removed on the next run. Only tables emitted in the same run count, so a
+model left out by `filter_dataset_endorsements` gives its charts no table inputs. Two new flags,
+both off by default and usable in either `metadata_api_mode`, add more: `name_untitled_tiles` names
+an untitled tile `Tile <n>` after its 1-based position in the dashboard's tile list, and
+`extract_report_page_urls` links each report page chart to the page in the Power BI service.
+
+**Action:** none if you do not use `extract_report_field_usage`. If you turn on
+`name_untitled_tiles`, note that reordering a dashboard's tiles can rename its untitled tiles; the
+chart URNs do not change.
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
@@ -258,49 +377,6 @@ through it. On the first on-prem run after upgrading, these datasets appear in t
 Pattern datasets an earlier run created are then soft-deleted only with stateful ingestion's stale
 metadata removal on; otherwise delete them yourself. Their lineage is not removed, as an
 unresolved `STORE` path leaves the QVDs the app writes unknown.
-
-### S3, GCS and Azure Blob Storage: a wildcard inside a folder name matches whole folder names ([#22230](https://github.com/datahub-project/datahub/pull/22230))
-
-A wildcard that covers only part of a folder name, such as `data/*_raw/` or
-`data/{dept}_raw/`, now matches whole folder names on all three sources:
-
-| Path spec     | S3 and GCS before          | Azure Blob Storage before     | Now                                                 |
-| ------------- | -------------------------- | ----------------------------- | --------------------------------------------------- |
-| `data/*_raw/` | usually nothing            | usually nothing               | folders ending in `_raw`, such as `data/sales_raw/` |
-| `data/ev*/`   | folders starting with `ev` | the folders inside `data/ev/` | folders starting with `ev`, such as `data/events/`  |
-
-The same applies to a bucket name on S3 and GCS: `s3://data-*-prod/{table}/` used to
-resolve to nothing, and now lists the buckets whose names match, so it starts producing
-datasets. A folder whose own name contains `*` is matched as a name and not expanded again.
-
-On S3 and GCS the old walk listed `data/<folder>/_raw/`, which the path spec then rejected,
-so such a path spec matched nothing in most recipes.
-
-**Action:** None for most recipes. If a path spec was meant to read `data/<folder>/_raw/`,
-write it as `data/*/_raw/`. On Azure Blob Storage,
-if `data/ev*/` was meant as the folders inside `data/ev/`, write `data/ev/*/`. Rewrite such
-a path spec before the first run on the new version: with stale-metadata removal enabled,
-that run soft-deletes the datasets the old reading found and the new one does not.
-
-### Azure Blob Storage: a missing container fails the run ([#22229](https://github.com/datahub-project/datahub/pull/22229))
-
-When the container a recipe names does not exist in the storage account, the run now
-fails with `Missing container`, and nothing is soft-deleted. Before, the run stopped with
-an unhandled `ResourceNotFoundError`.
-
-**Action:** If you deleted the container on purpose, remove the recipe or point it at
-another container; until then every run fails.
-
-### S3 and GCS: a missing bucket's datasets are soft-deleted, and a recipe that can read none of its buckets fails ([#22228](https://github.com/datahub-project/datahub/pull/22228))
-
-A bucket that a path spec names but that no longer exists is now skipped with the
-warning `Missing bucket`, and stale-metadata removal soft-deletes its datasets. If no
-bucket the path specs name can be read, because each one is missing or its listings failed
-before returning anything, the run fails with `None of the named buckets could be read` and nothing is soft-deleted.
-That usually means the endpoint, region or credentials point at a different store.
-
-**Action:** If you deleted a bucket that is the only one a recipe names, remove it from
-the recipe; until then every run fails.
 
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
@@ -1709,6 +1785,7 @@ option only accepts `s3://` path specs.
 - [#21311](https://github.com/datahub-project/datahub/pull/21311) **(Ingestion / Azure AD)** Users disabled in Azure AD are now ingested as suspended and can't sign in to DataHub. User country now comes from `usageLocation` instead of the mobile phone number. An `azure_ad_response_to_username_attr` that isn't a Graph user property now fails the run. **Action:** before upgrading, check that no one who still needs DataHub access is disabled in Azure AD.
 
 - [#20842](https://github.com/datahub-project/datahub/pull/20842) **(Ingestion / Power BI)** Column-level lineage now follows the same `dataset_type_mapping` filter as table-level lineage, in both `metadata_api_mode` settings. If you narrowed `dataset_type_mapping` to fewer platforms than the default, a Power BI column no longer gets a lineage edge to a column of an upstream table that the mapping excludes; before, the column edge was emitted even though the table edge was not. Duplicate column-level edges, which were emitted once per upstream table of a Power BI table, are also removed. **Action:** none unless you relied on column lineage to platforms you left out of `dataset_type_mapping`; add those platforms to the mapping to keep it. The dropped edges disappear on the next run.
+- [#20876](https://github.com/datahub-project/datahub/pull/20876) **(Ingestion / Power BI)** Column-level lineage no longer links a warehouse column to a Power BI _calculated column_ (a column defined by a DAX expression) of the same name, in both `admin_scan` and `workspace_apis` modes; such columns are computed inside the semantic model and the previous edge pointed at a column the warehouse never feeds. For semantic models read through `metadata_api_mode: workspace_apis`, column lineage now follows each column's TMDL `sourceColumn`, so a field renamed in the model points at its real upstream column instead of a same-named one. Native-SQL column lineage likewise drops edges into Power BI columns that are not source columns of the table, such as calculated columns or columns the model removed; they are counted in the report as `cll_dropped_not_a_source_column`. **Action:** none unless you relied on those edges. With the default `incremental_lineage: false` the dropped edges disappear on the next run; with `incremental_lineage: true` they stay, so run once with `incremental_lineage: false` or remove them by hand.
 
 - [#21272](https://github.com/datahub-project/datahub/pull/21272) **(GMS / Semantic search / AWS Bedrock)** When `BEDROCK_EMBEDDING_AWS_REGION` is not set, GMS now calls Bedrock for embeddings in `BEDROCK_AWS_REGION` if that is set, otherwise in `AWS_REGION`, instead of always `us-west-2`. `us-west-2` remains the default when none of the three is set. This only affects deployments that use the `aws-bedrock` embedding provider. Installs that turn on Bedrock through the Helm chart are not affected, because the chart sets `BEDROCK_EMBEDDING_AWS_REGION`. On EKS, IRSA and Pod Identity set `AWS_REGION` to the cluster's region, so a deployment can move even when nobody set the region. A document ingestion recipe that pins `aws_region: us-west-2` in its own Bedrock embedding config can fail the server check with "AWS region mismatch" once the server moves, so update that recipe too. **Action:** if Bedrock must stay in `us-west-2` while `BEDROCK_AWS_REGION` or `AWS_REGION` points elsewhere, set `BEDROCK_EMBEDDING_AWS_REGION=us-west-2`.
 
@@ -2131,6 +2208,9 @@ Requirements:
 - **(Frontend / `/admin`)** `GET /admin` and `GET /health` on the Play port (9002) are deprecated as health checks. They still return `200 GOOD` (or `503` during graceful shutdown) so existing monitors keep working, but they run on the Play connection table and can time out while the process is up. Use `GET /health/live` and `GET /health/ready` on `MANAGEMENT_SERVER_PORT` (default 4319). **Action:** point Kubernetes liveness and readiness, Docker healthchecks, and any other prober at those management paths. Do not add new checks against `/admin`. The route will be removed in a later release after charts and monitors have moved.
 
 ### Other Notable Changes
+
+- [#20425](https://github.com/datahub-project/datahub/pull/20425) **(Ingestion / Fabric OneLake)** Lakehouse tables that are OneLake shortcuts are now tagged `shortcut` and carry their origin as custom properties. This is on by default (`shortcuts.enabled: true`), so each run now calls the OneLake Shortcuts API once per lakehouse. If the ingestion identity cannot read shortcuts, the run reports a "Failed to List Shortcuts" warning and ingests the tables without the tag. Set `shortcuts.enabled: false` to turn it off.
+  Table listings that fail part-way (access refused on a schemas-enabled lakehouse, or a truncated catalog) are now reported as a "Failed to Process Tables" warning, and that item's tables from the previous run are kept instead of being removed by stale metadata removal. A warehouse with no OneLake catalog (for example a staging warehouse) is reported as information, not a warning. **Action:** none, unless you want to turn shortcut detection off.
 
 - [#19521](https://github.com/datahub-project/datahub/pull/19521) **(Actions / Glossary term propagation)** The OSS `term_propagation` action now propagates glossary terms applied at the **column** level to downstream datasets. Previously a column-level application resolved lineage against the field's `schemaField` URN, matched no dataset-level lineage, and silently propagated nothing (no log line, empty `failed_events.log`). **Term removals now propagate as well**: removing a propagated term from the source removes it from downstream datasets, whereas before removals were a no-op and downstream terms accumulated and went stale. The action is now shipped in the actions image as a **default-off** pipeline, enabled with `DATAHUB_ACTIONS_TERM_PROPAGATION_ENABLED=true`; deployments that do not enable it are unaffected. **Action:** none by default. If you already run `term_propagation`, expect column-level applications and removals to now take effect on downstream datasets. A removal is only propagated once the source no longer carries the term on any field or at the dataset level. Propagated terms are now attributed to the action, and a propagated removal deletes only that attributed entry: a term a user applied directly to a downstream dataset is kept. Terms propagated by earlier versions carry no attribution, so they are treated as user-applied and are not removed.
 

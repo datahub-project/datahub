@@ -3607,6 +3607,75 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     assertEquals(_entityServiceImpl.exists(opContext, entityUrn, true), !guarded);
   }
 
+  @Test(dataProvider = "guardedFirst")
+  public void testStructuredPropertiesRemovePatchOnMissingEntity(boolean guarded) throws Exception {
+    Urn entityUrn =
+        UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,structuredPropertiesRemove"
+                + guarded
+                + ",PROD)");
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:removedProperty");
+
+    _entityServiceImpl.ingestProposal(
+        opContext, batchOf(structuredPropertyRemovePatch(entityUrn, propertyUrn, guarded)), false);
+
+    // Without the header the REMOVE is applied to the aspect's default and re-creates the entity.
+    assertEquals(_entityServiceImpl.exists(opContext, entityUrn, true), !guarded);
+  }
+
+  @Test
+  public void testGuardedStructuredPropertiesRemovePatchOnExistingEntity() throws Exception {
+    Urn entityUrn =
+        UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,structuredPropertiesRemoveExisting,PROD)");
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:removedExistingProperty");
+    StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition()
+            .setQualifiedName("removedExistingProperty")
+            .setValueType(Urn.createFromString(DATA_TYPE_URN_PREFIX + "string"))
+            .setEntityTypes(new UrnArray(Urn.createFromString(ENTITY_TYPE_URN_PREFIX + "dataset")));
+    _entityServiceImpl.ingestProposal(
+        opContext,
+        new MetadataChangeProposal()
+            .setEntityUrn(propertyUrn)
+            .setEntityType(STRUCTURED_PROPERTY_ENTITY_NAME)
+            .setAspectName(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(GenericRecordUtils.serializeAspect(definition)),
+        TEST_AUDIT_STAMP,
+        false);
+    PrimitivePropertyValueArray values = new PrimitivePropertyValueArray();
+    values.add(PrimitivePropertyValue.create("value"));
+    _entityServiceImpl.ingestProposal(
+        opContext,
+        new MetadataChangeProposal()
+            .setEntityUrn(entityUrn)
+            .setEntityType(DATASET_ENTITY_NAME)
+            .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(
+                GenericRecordUtils.serializeAspect(
+                    new StructuredProperties()
+                        .setProperties(
+                            new StructuredPropertyValueAssignmentArray(
+                                new StructuredPropertyValueAssignment()
+                                    .setPropertyUrn(propertyUrn)
+                                    .setValues(values))))),
+        TEST_AUDIT_STAMP,
+        false);
+
+    _entityServiceImpl.ingestProposal(
+        opContext, batchOf(structuredPropertyRemovePatch(entityUrn, propertyUrn, true)), false);
+
+    assertTrue(_entityServiceImpl.exists(opContext, entityUrn, true));
+    StructuredProperties stored =
+        (StructuredProperties)
+            _entityServiceImpl.getAspect(
+                opContext, entityUrn, STRUCTURED_PROPERTIES_ASPECT_NAME, 0);
+    assertNotNull(stored);
+    assertTrue(stored.getProperties().isEmpty());
+  }
+
   @Test
   public void testIfEntityExistsDropsWriteWhenTimeseriesWriteCreatesEntity() throws Exception {
     Urn entityUrn =
@@ -3635,6 +3704,26 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
         .retrieverContext(opContext.getRetrieverContext())
         .items(List.of(items))
         .build(opContext);
+  }
+
+  private PatchItemImpl structuredPropertyRemovePatch(
+      Urn entityUrn, Urn propertyUrn, boolean guarded) {
+    GenericJsonPatch.PatchOp removeOp = new GenericJsonPatch.PatchOp();
+    removeOp.setOp(PatchOperationType.REMOVE.getValue());
+    removeOp.setPath("/properties/" + propertyUrn);
+    MetadataChangeProposal proposal =
+        new MetadataChangeProposal()
+            .setEntityUrn(entityUrn)
+            .setEntityType(DATASET_ENTITY_NAME)
+            .setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME)
+            .setChangeType(ChangeType.PATCH)
+            .setAspect(
+                GenericRecordUtils.serializePatch(
+                    GenericJsonPatch.builder().patch(List.of(removeOp)).build().getJsonPatch()));
+    if (guarded) {
+      proposal.setHeaders(new StringMap(Map.of(IF_ENTITY_EXISTS_HEADER_NAME, "true")));
+    }
+    return PatchItemImpl.builder().build(proposal, TEST_AUDIT_STAMP, opContext.getEntityRegistry());
   }
 
   private PatchItemImpl ifEntityExistsTagPatch(Urn entityUrn) throws Exception {

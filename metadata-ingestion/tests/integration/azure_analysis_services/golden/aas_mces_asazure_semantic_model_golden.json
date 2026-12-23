@@ -1557,7 +1557,7 @@
                     ],
                     "downstreamType": "FIELD",
                     "downstreams": [
-                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),order_id)"
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:azure-analysis-services,my_instance.SalesModel.Orders,PROD),OrderID)"
                     ],
                     "confidenceScore": 1.0
                 },

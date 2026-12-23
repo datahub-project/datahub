@@ -289,8 +289,7 @@ class TestEffectiveLatestVersioning:
         )
         logger.info("PASS: v2→DRAFT — v1 promoted; VSP.latest=v1")
 
-    def test_returning_from_draft_repromotes_and_demotes_sibling(self):
-        """v2→DRAFT then v2→active: v2 re-promoted, v1 demoted back."""
+    def _draft_v2_and_wait_for_v1_promotion(self) -> None:
         self._create_v1()
         self._create_v2()
 
@@ -302,6 +301,10 @@ class TestEffectiveLatestVersioning:
             assert _get_is_latest(self.graph_client, self.v1_urn) is True
 
         _v1_promoted()
+
+    def test_returning_from_draft_repromotes_and_demotes_sibling(self):
+        """v2→DRAFT then v2→active: v2 re-promoted, v1 demoted back."""
+        self._draft_v2_and_wait_for_v1_promotion()
 
         # v2 returns to active (clear stage)
         _set_stage(self.graph_client, self.v2_urn, None)
@@ -435,17 +438,7 @@ class TestEffectiveLatestVersioning:
         v2→DRAFT; v3 created (v3 becomes isLatest); v2→active:
         v2 should NOT be re-promoted — v3 has a higher sortId and is visible.
         """
-        self._create_v1()
-        self._create_v2()
-
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
-        wait_for_writes_to_sync()
-
-        @with_test_retry(max_attempts=12)
-        def _v1_promoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
-
-        _v1_promoted()
+        self._draft_v2_and_wait_for_v1_promotion()
 
         # Create v3 while v2 is hidden
         self._create_v3()
@@ -481,17 +474,7 @@ class TestEffectiveLatestVersioning:
         v1 + v2; v2→DRAFT (v1 promoted); v1→DRAFT:
         both hidden → no effective latest; both isLatest=False.
         """
-        self._create_v1()
-        self._create_v2()
-
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
-        wait_for_writes_to_sync()
-
-        @with_test_retry(max_attempts=12)
-        def _v1_promoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
-
-        _v1_promoted()
+        self._draft_v2_and_wait_for_v1_promotion()
 
         # Now send v1 to DRAFT — no visible sibling remains
         _set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
@@ -516,17 +499,7 @@ class TestEffectiveLatestVersioning:
         After both versions are hidden (isLatest=False each), clearing v1's stage
         re-promotes v1 to isLatest=True.
         """
-        self._create_v1()
-        self._create_v2()
-
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
-        wait_for_writes_to_sync()
-
-        @with_test_retry(max_attempts=12)
-        def _v1_promoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
-
-        _v1_promoted()
+        self._draft_v2_and_wait_for_v1_promotion()
 
         _set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
         wait_for_writes_to_sync()

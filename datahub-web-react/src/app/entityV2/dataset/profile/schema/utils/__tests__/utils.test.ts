@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ExtendedSchemaFields } from '@app/entityV2/dataset/profile/schema/utils/types';
 import {
+    countSchemaFields,
     countTopLevelFields,
     getParentPath,
     groupByFieldPath,
@@ -303,5 +304,24 @@ describe('countTopLevelFields', () => {
 
     it('counts the key schema when there is no value schema, as the table then shows it', () => {
         expect(countTopLevelFields([field('[version=2.0].[key=True].[type=struct].[type=string].id')])).toBe(1);
+    });
+});
+
+describe('countSchemaFields', () => {
+    it('counts nested members in the total but not in the top-level count', () => {
+        const fields = [
+            field('[version=2.0].[type=struct].[type=long].visitid'),
+            field('[version=2.0].[type=struct].[type=struct].totals'),
+            field('[version=2.0].[type=struct].[type=struct].totals.[type=long].visits'),
+        ];
+        expect(countSchemaFields(fields)).toEqual({ topLevel: 2, total: 3 });
+    });
+
+    it('leaves hidden key schema fields out of both counts', () => {
+        const fields = [
+            field('[version=2.0].[key=True].[type=struct].[type=string].id'),
+            field('[version=2.0].[type=struct].[type=string].id'),
+        ];
+        expect(countSchemaFields(fields)).toEqual({ topLevel: 1, total: 1 });
     });
 });

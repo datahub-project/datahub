@@ -43,7 +43,7 @@ public class ObjectMapperContext implements ContextInterface {
   @Nonnull private final ObjectMapper yamlMapper;
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     return Optional.empty();
   }
 

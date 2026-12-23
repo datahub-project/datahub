@@ -1,3 +1,4 @@
+import dataclasses
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -47,11 +48,16 @@ from datahub.ingestion.source.common.m_query.config import (
 from datahub.ingestion.source.common.m_query.data_classes import (
     ColumnRenameStep,
     DataAccessFunctionDetail,
+    DataflowReference,
     DataPlatformTable,
+    FabricSqlEndpointReference,
     FunctionName,
     IdentifierAccessor,
     Lineage,
     ReferencedTable,
+)
+from datahub.ingestion.source.common.m_query.fabric_endpoint import (
+    fabric_sql_endpoint_host,
 )
 from datahub.ingestion.source.common.m_query.instance_resolver import (
     AbstractDataPlatformInstanceResolver,
@@ -65,6 +71,7 @@ from datahub.ingestion.source.common.m_query.odbc import (
     DB2_PLATFORM,
     INFORMIX_PLATFORM,
     TERADATA_PLATFORM,
+    extract_database,
     extract_dsn,
     extract_platform,
     extract_server,
@@ -88,6 +95,43 @@ logger = logging.getLogger(__name__)
 _BIGQUERY_PLATFORM_NAME = (
     SupportedDataPlatform.GOOGLE_BIGQUERY.value.datahub_data_platform_name
 )
+
+# Record keys of the ``Source{[Schema=..., Item=...]}`` navigation step.
+_ACCESSOR_KEY_SCHEMA = "Schema"
+_ACCESSOR_KEY_ITEM = "Item"
+
+
+# Segments of the mssql dataset name a native query resolves to; any platform
+# instance prefix sits before them.
+_MSSQL_QUALIFIED_NAME_PARTS = 3
+
+
+def _split_mssql_qualified_name(
+    name: str, platform_instance: Optional[str], database: Optional[str] = None
+) -> Optional[Tuple[str, str, str]]:
+    """``(database, schema, table)`` from an mssql dataset name.
+
+    The name is ``[instance.]database.schema.table`` with the parts joined by
+    unescaped dots, so the platform instance the URN was built with is
+    stripped first; the first two remaining segments are then the database
+    and schema, and the rest is the table, which keeps a bracketed table
+    name containing a dot (``[v1.data]``) whole. *database*, when the query
+    named it outside the SQL (a connection argument), is matched as a whole
+    first so a database with a dot in its name is not split. None when fewer
+    than three segments remain."""
+    if platform_instance:
+        prefix = f"{platform_instance.lower()}."
+        if name.lower().startswith(prefix):
+            name = name[len(prefix) :]
+    if database and name.lower().startswith(f"{database.lower()}."):
+        schema, sep, table = name[len(database) + 1 :].partition(".")
+        if sep and schema and table:
+            return name[: len(database)], schema, table
+    parts = name.split(".")
+    if len(parts) < _MSSQL_QUALIFIED_NAME_PARTS:
+        return None
+    return parts[0], parts[1], ".".join(parts[2:])
+
 
 # First enum entry wins when multiple PowerBI names share a DataHub platform
 # (e.g. Databricks / DatabricksMultiCloud both map to "databricks").
@@ -319,6 +363,20 @@ def urn_to_lowercase(value: str, flag: bool) -> str:
     return value
 
 
+def _source_column_name(column: MQueryColumn) -> str:
+    """The name the column has in the M query output: its source column when
+    the model renamed it, otherwise the display name."""
+    return column.source_column or column.name
+
+
+def _source_columns(
+    pbi_columns: Optional[Sequence[MQueryColumn]],
+) -> List[MQueryColumn]:
+    """Columns that exist in the partition's source. A calculated column is
+    computed by DAX inside the model, so it has no upstream column."""
+    return [col for col in pbi_columns or [] if not col.is_calculated]
+
+
 def _remap_column_lineage_to_pbi_fields(
     column_lineage: List[ColumnLineageInfo],
     pbi_columns: Optional[Sequence[MQueryColumn]],
@@ -328,16 +386,21 @@ def _remap_column_lineage_to_pbi_fields(
     PowerBI fields keep their original casing from the API response. Without this
     remap the downstream schemaField URN does not resolve and the column-level
     edge points to a non-existent field. Applied for every SQL-parsing path via
-    parse_custom_sql (native-query, ODBC, and the two/three-step patterns)."""
+    parse_custom_sql (native-query, ODBC, and the two/three-step patterns).
+    A SQL output column is matched against the field's source column name, so a
+    field the model renamed still resolves to its Power BI display name."""
     if not column_lineage or not pbi_columns:
         return column_lineage
 
-    pbi_col_map: Dict[str, str] = {col.name.lower(): col.name for col in pbi_columns}
+    pbi_col_map: Dict[str, str] = {
+        _source_column_name(col).casefold(): col.name
+        for col in _source_columns(pbi_columns)
+    }
 
     remapped: List[ColumnLineageInfo] = []
     for cll_info in column_lineage:
         if cll_info.downstream and cll_info.downstream.column:
-            pbi_name = pbi_col_map.get(cll_info.downstream.column.lower())
+            pbi_name = pbi_col_map.get(cll_info.downstream.column.casefold())
             if pbi_name and pbi_name != cll_info.downstream.column:
                 cll_info = ColumnLineageInfo(
                     downstream=DownstreamColumnRef(
@@ -396,7 +459,9 @@ def _rename_sql_output_columns(
     if not column_rename_steps or not column_lineage:
         return column_lineage
 
-    pbi_names = {col.name.lower() for col in pbi_columns} if pbi_columns else set()
+    pbi_names = {
+        _source_column_name(col).lower() for col in _source_columns(pbi_columns)
+    }
     renamed_lineage: List[ColumnLineageInfo] = []
     for info in column_lineage:
         output_name = info.downstream.column if info.downstream else ""
@@ -429,9 +494,10 @@ def apply_table_rename_columns(
 ) -> Lineage:
     """Point table-navigation column lineage at Table.RenameColumns names.
 
-    Navigation lineage copies each Power BI field name onto the upstream side, so
-    the upstream column is mapped back to its pre-rename name. Native SQL lineage
-    already applied the renames in parse_custom_sql and is returned unchanged.
+    Navigation lineage copies each Power BI field's source column name (the name
+    the M query output has) onto the upstream side, so the upstream column is
+    mapped back to its pre-rename name. Native SQL lineage already applied the
+    renames in parse_custom_sql and is returned unchanged.
     """
     if (
         not column_rename_steps
@@ -442,32 +508,29 @@ def apply_table_rename_columns(
 
     updated: List[ColumnLineageInfo] = []
     for info in lineage.column_lineage:
-        downstream_name = info.downstream.column if info.downstream else ""
-        source_name = (
-            _name_before_renames(downstream_name, column_rename_steps)
-            if downstream_name
-            else downstream_name
-        )
-        if source_name == downstream_name:
+        renamed_upstreams = [
+            ColumnRef(
+                table=ref.table,
+                column=_name_before_renames(ref.column, column_rename_steps),
+            )
+            for ref in info.upstreams
+        ]
+        if all(
+            renamed.column == ref.column
+            for renamed, ref in zip(renamed_upstreams, info.upstreams, strict=True)
+        ):
             updated.append(info)
             continue
         updated.append(
             ColumnLineageInfo(
                 downstream=info.downstream,
-                upstreams=[
-                    ColumnRef(table=ref.table, column=source_name)
-                    if ref.column == downstream_name
-                    else ref
-                    for ref in info.upstreams
-                ],
+                upstreams=renamed_upstreams,
                 logic=info.logic,
             )
         )
-    return Lineage(
-        upstreams=lineage.upstreams,
-        column_lineage=updated,
-        downstream_names_are_powerbi_fields=lineage.downstream_names_are_powerbi_fields,
-    )
+    # replace() keeps the reference lists (dataflow, Fabric SQL endpoint) that a
+    # field-by-field rebuild would drop, which disabled the OneLake swap.
+    return dataclasses.replace(lineage, column_lineage=updated)
 
 
 def make_urn(
@@ -572,6 +635,72 @@ class AbstractLineage(ABC):
                 data_platform_pair=platform_pair or self.get_platform_pair(),
                 data_platform_server=server,
             )
+        )
+
+    def _fabric_endpoint_host(self, server: Optional[str]) -> Optional[str]:
+        """The Fabric SQL analytics endpoint host *server* names, or None when
+        it names none or extract_fabric_endpoint_lineage is off, so every
+        endpoint-specific default and warning stays behind the flag."""
+        if not server or not self.config.extract_fabric_endpoint_lineage:
+            return None
+        return fabric_sql_endpoint_host(server)
+
+    def _add_fabric_endpoint_references_from_urns(
+        self,
+        lineage: Lineage,
+        server: str,
+        platform_pair: Optional[DataPlatformPair] = None,
+        platform_detail: Optional[PlatformDetail] = None,
+        database: Optional[str] = None,
+    ) -> None:
+        """SQL over a Fabric SQL analytics endpoint (``[Query=...]``,
+        ``Value.NativeQuery`` or ODBC): one reference per mssql table
+        resolved, read back from the URN as ``[instance.]database.schema.table``.
+        A no-op unless `server` is a Fabric endpoint host and the platform
+        is mssql. *platform_detail* is the one the URNs were built with when
+        that was not resolved from `server` (an ODBC DSN); *database* is the
+        one the connection named, kept whole when it contains a dot."""
+        pair = platform_pair or self.get_platform_pair()
+        endpoint_host = self._fabric_endpoint_host(server)
+        if endpoint_host is None or pair.datahub_data_platform_name != (
+            SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
+        ):
+            return
+        # Strip the instance the URNs were built with.
+        platform_instance = (
+            platform_detail or self._resolve_platform_detail(server, pair)
+        ).platform_instance
+        for upstream in lineage.upstreams:
+            parts = _split_mssql_qualified_name(
+                DatasetUrn.from_string(upstream.urn).name,
+                platform_instance,
+                database,
+            )
+            if parts is None:
+                self._report_fabric_endpoint_shape_unsupported(
+                    endpoint_host,
+                    f"the query table {upstream.urn} is not database-qualified",
+                )
+                continue
+            database_name, schema_name, table_name = parts
+            lineage.fabric_endpoint_references.append(
+                FabricSqlEndpointReference(
+                    server=endpoint_host,
+                    database=database_name,
+                    schema_name=schema_name,
+                    table_name=table_name,
+                    mssql_urn=upstream.urn,
+                )
+            )
+
+    def _report_fabric_endpoint_shape_unsupported(
+        self, server: str, reason: str
+    ) -> None:
+        self.reporter.report_fabric_endpoint_m_shape_unsupported(
+            table=self.table.full_name,
+            server=server,
+            reason=reason,
+            message="A query reads a Fabric SQL analytics endpoint in a shape the connector cannot map to a OneLake table; the table keeps a generic mssql upstream (or none) instead.",
         )
 
     def _oracle_sql_has_unqualified_tables(self, query: str) -> bool:
@@ -1019,18 +1148,11 @@ class AbstractLineage(ABC):
         logger.debug(f"Native Query parsed result={parsed_result}")
         logger.debug(f"Generated dataplatform_tables={dataplatform_tables}")
 
-        # sqlglot returns downstream columns in the SQL's alias casing, which
-        # rarely matches the casing PowerBI stores its fields in. Remap in this
-        # shared SQL-parsing path so the downstream column resolves to the real
-        # PowerBI field regardless of the platform driving the parse.
-        column_lineage = _remap_column_lineage_to_pbi_fields(
-            _rename_sql_output_columns(
-                parsed_result.column_lineage
-                if parsed_result.column_lineage is not None
-                else [],
-                self.column_rename_steps,
-                self.table.columns,
-            ),
+        column_lineage = _rename_sql_output_columns(
+            parsed_result.column_lineage
+            if parsed_result.column_lineage is not None
+            else [],
+            self.column_rename_steps,
             self.table.columns,
         )
 
@@ -1043,6 +1165,37 @@ class AbstractLineage(ABC):
         # with no upstreams is a meaningless edge, so skip it rather than propagate it.
         column_lineage = [cll for cll in column_lineage if cll.upstreams]
 
+        # An output column that is not a source column of the Power BI table
+        # (a calculated column of the same name, or a column the model
+        # dropped) would become an edge onto a field it does not feed. Power
+        # BI binds a loaded column by its sourceColumn, so the output name is
+        # matched against that, not the display name: a field renamed in the
+        # model keeps no edge from an output that only shares its display name.
+        if self.table.columns:
+            source_column_names = {
+                _source_column_name(col).casefold()
+                for col in _source_columns(self.table.columns)
+            }
+            kept: List[ColumnLineageInfo] = []
+            for cll in column_lineage:
+                downstream_name = cll.downstream.column if cll.downstream else ""
+                if downstream_name.casefold() in source_column_names:
+                    kept.append(cll)
+                else:
+                    self.reporter.cll_dropped_not_a_source_column += 1
+                    self.reporter.cll_dropped_columns.append(
+                        f"{self.table.full_name}.{downstream_name}"
+                    )
+            column_lineage = kept
+
+        # sqlglot returns downstream columns in the SQL's alias casing, which
+        # rarely matches the casing PowerBI stores its fields in. Remap in this
+        # shared SQL-parsing path so the downstream column resolves to the real
+        # PowerBI field regardless of the platform driving the parse.
+        column_lineage = _remap_column_lineage_to_pbi_fields(
+            column_lineage, self.table.columns
+        )
+
         return Lineage(
             upstreams=dataplatform_tables,
             column_lineage=column_lineage,
@@ -1053,7 +1206,9 @@ class AbstractLineage(ABC):
         column_lineage = []
 
         if self.table.columns is not None:
-            for column in self.table.columns:
+            # A calculated column is computed by DAX inside the model; an edge
+            # to a same-named column of the upstream table would be invented.
+            for column in _source_columns(self.table.columns):
                 downstream = DownstreamColumnRef(
                     table=self.table.name,
                     column=column.name,
@@ -1064,12 +1219,14 @@ class AbstractLineage(ABC):
                 upstreams = [
                     ColumnRef(
                         table=urn,
-                        # Preserve the source column casing so the upstream
-                        # schemaField URN matches the warehouse's field, which
-                        # stores columns in their original casing. Lowercasing is
-                        # governed for the dataset portion by
-                        # convert_lineage_urns_to_lowercase downstream in powerbi.py.
-                        column=column.name,
+                        # The upstream column keeps the source column name and
+                        # casing (TMDL `sourceColumn` when the model renamed the
+                        # field) so the upstream schemaField URN matches the
+                        # warehouse's field, which stores columns in their
+                        # original casing. Lowercasing is governed for the
+                        # dataset portion by convert_lineage_urns_to_lowercase
+                        # downstream in powerbi.py.
+                        column=_source_column_name(column),
                     )
                 ]
 
@@ -1834,7 +1991,7 @@ class MSSqlLineage(TwoStepDataAccessPattern):
         if query:
             if self.config.enable_advance_lineage_sql_construct is False:
                 # Use previous parser to generate URN to keep backward compatibility
-                return Lineage(
+                lineage = Lineage(
                     upstreams=self.create_urn_using_old_parser(
                         query=query,
                         db_name=database,
@@ -1842,17 +1999,63 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                     ),
                     column_lineage=[],
                 )
-
-            return self.parse_custom_sql(
-                query=query,
-                database=database,
-                server=server,
-                schema=MSSqlLineage.DEFAULT_SCHEMA,
+            else:
+                lineage = self.parse_custom_sql(
+                    query=query,
+                    database=database,
+                    server=server,
+                    schema=MSSqlLineage.DEFAULT_SCHEMA,
+                )
+            self._add_fabric_endpoint_references_from_urns(
+                lineage, server, database=database
             )
+            return lineage
 
         # It is a regular case of MS-SQL
         logger.debug("Handling with regular case")
-        return self.two_level_access_pattern(data_access_func_detail)
+        lineage = self.two_level_access_pattern(data_access_func_detail)
+        endpoint_host = self._fabric_endpoint_host(server)
+        if endpoint_host:
+            self._add_fabric_endpoint_reference_from_navigation(
+                lineage,
+                endpoint_host,
+                database,
+                data_access_func_detail.identifier_accessor,
+            )
+        return lineage
+
+    def _add_fabric_endpoint_reference_from_navigation(
+        self,
+        lineage: Lineage,
+        server: str,
+        database: str,
+        accessor: Optional[IdentifierAccessor],
+    ) -> None:
+        """``Source{[Schema=..., Item=...]}`` over a Fabric endpoint: the
+        endpoint is a TDS view over OneLake tables, so the mapper swaps the
+        MSSQL edge for the OneLake one once it knows the item."""
+        table_name = accessor.items.get(_ACCESSOR_KEY_ITEM) if accessor else None
+        if not table_name:
+            self._report_fabric_endpoint_shape_unsupported(
+                server, "the navigation step has no Item"
+            )
+            return
+        if not lineage.upstreams:
+            self._report_fabric_endpoint_shape_unsupported(
+                server, "the navigation step resolved no table"
+            )
+            return
+        lineage.fabric_endpoint_references.append(
+            FabricSqlEndpointReference(
+                server=server,
+                database=database,
+                schema_name=accessor.items.get(_ACCESSOR_KEY_SCHEMA)
+                if accessor
+                else None,
+                table_name=table_name,
+                mssql_urn=lineage.upstreams[0].urn,
+            )
+        )
 
 
 class MSSqlMultiDatabaseLineage(AbstractLineage):
@@ -1881,6 +2084,14 @@ class MSSqlMultiDatabaseLineage(AbstractLineage):
         if server is None:
             logger.debug("Server not found in MSSQL Sql.Databases data access function")
             return Lineage.empty()
+        if self._fabric_endpoint_host(server) is not None:
+            # Sql.Databases(host){[Name=...]} is not mapped to OneLake yet.
+            self.reporter.report_fabric_endpoint_m_shape_unsupported(
+                table=self.table.full_name,
+                server=server,
+                reason="a Sql.Databases navigation",
+                message="A Sql.Databases navigation reads a Fabric SQL analytics endpoint; only Sql.Database queries are mapped to OneLake tables, so this table keeps a generic mssql upstream.",
+            )
 
         # Second is database name
         db_name = accessor.items.get("Name")
@@ -2006,6 +2217,70 @@ class GoogleBigQueryLineage(ThreeStepDataAccessPattern):
             data_access_func_detail.identifier_accessor.items["Name"]
             if data_access_func_detail.identifier_accessor is not None
             else ""
+        )
+
+
+# Record keys of the navigation steps below PowerPlatform.Dataflows(null) /
+# PowerBI.Dataflows(null): ...{[workspaceId=…]}[Data]{[dataflowId=…]}[Data]
+# {[entity=…, version=…]}[Data]. PowerPlatform.Dataflows adds a leading
+# {[Id="Workspaces"]} step that carries nothing we need.
+_DATAFLOW_KEY_WORKSPACE_ID = "workspaceid"
+_DATAFLOW_KEY_DATAFLOW_ID = "dataflowid"
+_DATAFLOW_KEY_ENTITY = "entity"
+
+# Dataflow entities are Power BI datasets themselves; this pair only satisfies
+# the handler contract and never reaches dataset_type_mapping.
+_POWERBI_DATAFLOW_PLATFORM_PAIR = DataPlatformPair(
+    powerbi_data_platform_name="PowerBIDataflow",
+    datahub_data_platform_name="powerbi",
+)
+
+
+class DataflowLineage(AbstractLineage):
+    """``PowerPlatform.Dataflows`` / ``PowerBI.Dataflows`` navigation. The
+    result is a DataflowReference rather than an upstream URN: only the
+    mapper knows whether the referenced dataflow entity was ingested, and an
+    edge to a dataset that does not exist is worse than none."""
+
+    def get_platform_pair(self) -> DataPlatformPair:
+        return _POWERBI_DATAFLOW_PLATFORM_PAIR
+
+    def create_lineage(
+        self, data_access_func_detail: DataAccessFunctionDetail
+    ) -> Lineage:
+        items: Dict[str, str] = {}
+        accessor: Optional[IdentifierAccessor] = (
+            data_access_func_detail.identifier_accessor
+        )
+        while accessor is not None:
+            for key, value in accessor.items.items():
+                items[key.lower()] = value
+            accessor = accessor.next
+
+        dataflow_id = items.get(_DATAFLOW_KEY_DATAFLOW_ID)
+        entity = items.get(_DATAFLOW_KEY_ENTITY)
+        if not dataflow_id or not entity:
+            if not self.config.extract_dataflows:
+                # No dataflow is ingested by choice, so there is nothing to
+                # resolve to; unchanged recipes must not gain a warning.
+                return Lineage.empty()
+            self.reporter.dataflow_references_unresolved += 1
+            self.reporter.warning(
+                title="Dataflow Reference Not Resolved",
+                message="A PowerPlatform.Dataflows / PowerBI.Dataflows navigation has no literal dataflowId or entity step (for example a parameter that could not be resolved); lineage to the dataflow is missing for this table.",
+                context=f"table={self.table.full_name}, keys={sorted(items)}",
+            )
+            return Lineage.empty()
+        return Lineage(
+            upstreams=[],
+            column_lineage=[],
+            dataflow_references=[
+                DataflowReference(
+                    workspace_id=items.get(_DATAFLOW_KEY_WORKSPACE_ID),
+                    dataflow_id=dataflow_id,
+                    entity=entity,
+                )
+            ],
         )
 
 
@@ -2160,12 +2435,23 @@ class NativeQueryLineage(AbstractLineage):
         server = data_access_tokens[1]
 
         if self.config.enable_advance_lineage_sql_construct is False:
-            return self.create_urn_using_old_parser(
+            lineage = self.create_urn_using_old_parser(
                 query=sql_query,
                 server=server,
             )
+            self._add_fabric_endpoint_references_from_urns(lineage, server)
+            return lineage
 
         database_name: Optional[str] = self.get_db_name(data_access_tokens)
+        if (
+            database_name is None
+            and platform == SupportedDataPlatform.MS_SQL
+            and self._fabric_endpoint_host(server)
+            and len(data_access_tokens) > 2
+        ):
+            # Sql.Database(host, database): a Fabric endpoint's database is
+            # the item, which the OneLake swap needs on every table.
+            database_name = data_access_tokens[2]
 
         if (
             database_name is None
@@ -2187,12 +2473,24 @@ class NativeQueryLineage(AbstractLineage):
                 context=f"table-full-name={self.table.full_name}, server={server}",
             )
 
-        return self.parse_custom_sql(
+        # An unqualified table on a Fabric endpoint lives in dbo, as for
+        # Sql.Database(..., [Query=...]); the OneLake swap needs all three parts.
+        default_schema = (
+            MSSqlLineage.DEFAULT_SCHEMA
+            if platform == SupportedDataPlatform.MS_SQL
+            and self._fabric_endpoint_host(server)
+            else None
+        )
+        lineage = self.parse_custom_sql(
             query=sql_query,
             server=server,
             database=database_name,
-            schema=None,
+            schema=default_schema,
         )
+        self._add_fabric_endpoint_references_from_urns(
+            lineage, server, database=database_name
+        )
+        return lineage
 
 
 _ODBC_NAVIGATION_KINDS: FrozenSet[str] = frozenset(
@@ -2281,6 +2579,11 @@ class OdbcLineage(AbstractLineage):
         server_name = extract_server(connect_string)
 
         dsn = extract_dsn(connect_string)
+        if not dsn and data_platform:
+            # A Fabric SQL analytics endpoint is usually reached with only
+            # Driver and Server; the host stands in for the DSN that keys the
+            # dsn_* mappings.
+            dsn = self._fabric_endpoint_host(server_name)
         if not dsn:
             self.reporter.warning(
                 title="Can not determine ODBC DSN",
@@ -2322,24 +2625,57 @@ class OdbcLineage(AbstractLineage):
             server_name = "unknown"
 
         platform_detail = self._resolve_platform_detail(server_name, platform_pair)
+        # A DSN-mapped string replaced server_name with the DSN above; the
+        # endpoint host is still in its Server= part.
+        endpoint_server = extract_server(connect_string) or server_name
+        fabric_endpoint = (
+            self._fabric_endpoint_host(endpoint_server) is not None
+            and platform_pair.datahub_data_platform_name
+            == SupportedDataPlatform.MS_SQL.value.datahub_data_platform_name
+        )
+        connect_database = extract_database(connect_string) if fabric_endpoint else None
 
         # Odbc.Query always carries SQL, so it must not fall into navigation when
         # the SQL is not a bare SELECT (e.g. UNION, CALL, or unparseable SQL).
         if data_access_func_detail.data_access_function_name == (
             FunctionName.ODBC_QUERY.value
         ) or self.is_sql_query(query, platform_pair.datahub_data_platform_name):
-            return self.query_lineage(
-                query, platform_pair, server_name, dsn, platform_detail
-            )
-        else:
-            return self.expression_lineage(
-                data_access_func_detail,
-                data_platform,
+            # The OneLake swap needs database.schema.table: on an endpoint the
+            # warehouse is the connect string's Database= and an unqualified
+            # table lives in dbo, as for Sql.Database(..., [Query=...]).
+            lineage = self.query_lineage(
+                query,
                 platform_pair,
                 server_name,
                 dsn,
                 platform_detail,
+                default_database=connect_database,
+                default_schema=(
+                    MSSqlLineage.DEFAULT_SCHEMA if fabric_endpoint else None
+                ),
             )
+            self._add_fabric_endpoint_references_from_urns(
+                lineage,
+                endpoint_server,
+                platform_pair,
+                platform_detail,
+                database=connect_database
+                or self._resolve_dsn_database_schema(dsn).database,
+            )
+            return lineage
+        # Navigation knows the database it selected, which may differ from the
+        # connect string's (or be its only source), so it adds the endpoint
+        # references itself.
+        return self.expression_lineage(
+            data_access_func_detail,
+            data_platform,
+            platform_pair,
+            server_name,
+            dsn,
+            platform_detail,
+            default_database=connect_database,
+            endpoint_server=endpoint_server,
+        )
 
     def _resolve_dsn_database_schema(self, dsn: str) -> _DsnDatabaseSchema:
         """Resolve the configured database (and optional schema) for a DSN.
@@ -2366,6 +2702,8 @@ class OdbcLineage(AbstractLineage):
         server_name: str,
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
+        default_database: Optional[str] = None,
+        default_schema: Optional[str] = None,
     ) -> Lineage:
         if not query:
             # Odbc.Query always routes here, so its SQL argument is None when it
@@ -2385,8 +2723,11 @@ class OdbcLineage(AbstractLineage):
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
-        database = dsn_levels.database
-        schema = dsn_levels.schema
+        # An explicit Database= in the connect string overrides the DSN's
+        # database, as in ODBC itself and in navigation; the schema default
+        # (dbo on a Fabric endpoint) is only a fallback, so a mapped schema wins.
+        database = default_database or dsn_levels.database
+        schema = dsn_levels.schema or default_schema
         if platform_pair.datahub_data_platform_name == ORACLE_PLATFORM:
             # Same rule as navigation: Oracle URNs carry a database only when
             # default_database opts into database.schema.table, and then the
@@ -2941,7 +3282,14 @@ class OdbcLineage(AbstractLineage):
         server_name: str,
         dsn: str,
         platform_detail: Optional[PlatformDetail] = None,
+        default_database: Optional[str] = None,
+        endpoint_server: Optional[str] = None,
     ) -> Lineage:
+        """*default_database* is the database the connect string opens; a
+        navigation that starts below the database level is qualified with
+        it before falling back to dsn_to_database_schema. *endpoint_server*,
+        when it is a Fabric SQL analytics endpoint, adds the OneLake
+        reference for the table, split on the database the navigation used."""
         if platform_detail is None:
             platform_detail = self._resolve_platform_detail(server_name, platform_pair)
 
@@ -3012,6 +3360,7 @@ class OdbcLineage(AbstractLineage):
                 break
 
         dsn_levels = self._resolve_dsn_database_schema(dsn)
+        config_database = default_database or dsn_levels.database
         # default_database opts Oracle into database.schema.table URNs (the
         # standalone connector's add_database_name_to_urn=true).
         oracle_default_database = (
@@ -3026,7 +3375,7 @@ class OdbcLineage(AbstractLineage):
             database_name=database_name,
             schema_name=schema_name,
             table_name=table_name,
-            config_database=dsn_levels.database,
+            config_database=config_database,
             config_schema=dsn_levels.schema,
             oracle_default_database=oracle_default_database,
             navigation_items=navigation_items,
@@ -3059,6 +3408,14 @@ class OdbcLineage(AbstractLineage):
             ],
             column_lineage=column_lineage,
         )
+        if endpoint_server:
+            self._add_fabric_endpoint_references_from_urns(
+                result,
+                endpoint_server,
+                platform_pair,
+                platform_detail,
+                database=database_name or config_database,
+            )
 
         if platform_pair.datahub_data_platform_name != ATHENA_PLATFORM:
             return result
@@ -3191,6 +3548,16 @@ class SupportedPattern(Enum):
     STARBURST_PRESTO = (
         StarburstTrinoLineage,
         FunctionName.STARBURST_PRESTO_DATA_ACCESS,
+    )
+
+    POWERPLATFORM_DATAFLOWS = (
+        DataflowLineage,
+        FunctionName.POWERPLATFORM_DATAFLOWS,
+    )
+
+    POWERBI_DATAFLOWS = (
+        DataflowLineage,
+        FunctionName.POWERBI_DATAFLOWS,
     )
 
     def handler(self) -> Type[AbstractLineage]:

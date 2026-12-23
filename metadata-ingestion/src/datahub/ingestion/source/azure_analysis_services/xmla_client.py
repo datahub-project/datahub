@@ -589,6 +589,11 @@ class XmlaClient:
                     data_type=col.resolved_data_type,
                     datahub_data_type=tom_data_type_to_datahub(col.resolved_data_type),
                     is_calculated=col.column_type == constants.ColumnType.CALCULATED,
+                    # Calculated-table columns carry a DAX reference here
+                    # ("Product[ProductName]"), not a source column name.
+                    source_column=col.source_column
+                    if col.column_type == constants.ColumnType.DATA
+                    else None,
                     expression=col.expression,
                     description=col.description,
                     is_hidden=col.is_hidden,

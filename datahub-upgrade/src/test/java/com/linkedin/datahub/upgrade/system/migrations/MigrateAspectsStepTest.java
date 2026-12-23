@@ -28,7 +28,6 @@ import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
-import java.lang.reflect.Method;
 import java.sql.Timestamp;
 import java.util.List;
 import java.util.Map;
@@ -435,42 +434,6 @@ public class MigrateAspectsStepTest {
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     verify(mockAspectDao).streamAspectBatchesForMigration(any(), eq(999999L), anyInt(), anyInt());
-  }
-
-  // ── withAppSource ─────────────────────────────────────────────────────────
-
-  @Test
-  public void testWithAppSourceNullInput() throws Exception {
-    Method m = MigrateAspectsStep.class.getDeclaredMethod("withAppSource", SystemMetadata.class);
-    m.setAccessible(true);
-
-    SystemMetadata result = (SystemMetadata) m.invoke(null, (SystemMetadata) null);
-
-    assertNotNull(result);
-    assertNotNull(result.getProperties());
-    assertEquals(
-        result.getProperties().get(com.linkedin.metadata.Constants.APP_SOURCE),
-        com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE);
-  }
-
-  @Test
-  public void testWithAppSourceCopiesAndAddsSource() throws Exception {
-    Method m = MigrateAspectsStep.class.getDeclaredMethod("withAppSource", SystemMetadata.class);
-    m.setAccessible(true);
-
-    SystemMetadata input = new SystemMetadata();
-    StringMap props = new StringMap();
-    props.put("existingKey", "existingValue");
-    input.setProperties(props);
-
-    SystemMetadata result = (SystemMetadata) m.invoke(null, input);
-
-    assertEquals(result.getProperties().get("existingKey"), "existingValue");
-    assertEquals(
-        result.getProperties().get(com.linkedin.metadata.Constants.APP_SOURCE),
-        com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE);
-    // original must not be mutated
-    assertNull(input.getProperties().get(com.linkedin.metadata.Constants.APP_SOURCE));
   }
 
   // ── helpers ───────────────────────────────────────────────────────────────

@@ -109,6 +109,19 @@ public class MergedSearchTemplate {
   @Nonnull Map<String, String> parameters;
 
   /**
+   * Named word lists merged root-first by name, in the order they were first set. Ranking list
+   * references are already resolved into {@link #ranking}. Empty when the template sets none.
+   */
+  @Builder.Default @Nonnull Map<String, List<String>> lists = Map.of();
+
+  /** {@link #lists}, each encoded once as a JSON array, for {@code listsJson}. */
+  @Builder.Default @Nonnull Map<String, String> listsJson = Map.of();
+
+  /** Synonym lines of the lists {@code normalization.synonymLists} names, parsed once. */
+  @Builder.Default @Nonnull
+  SearchTemplateSynonyms.Groups synonymGroups = SearchTemplateSynonyms.Groups.NONE;
+
+  /**
    * Latest {@code systemMetadata.aspectModified} time on this template and its parents. Zero when
    * none of those rows recorded a write time.
    */

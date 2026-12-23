@@ -1632,7 +1632,13 @@
         },
         {
           "capability": "LINEAGE_FINE",
-          "description": "Extracted from view definitions via SQL parsing when `extract_views` is enabled",
+          "description": "View definitions are parsed when `extract_views` is enabled. When `shortcuts.include_lineage` is enabled and the origin table was ingested, shortcut columns are mapped onto the origin columns with the same name.",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "DATA_PROFILING",
+          "description": "Optionally enabled via `profiling`. Uses the SQL Analytics Endpoint and the Microsoft ODBC Driver for SQL Server, the same profiler as `mssql-odbc`.",
           "subtype_modifier": null,
           "supported": true
         },
@@ -1669,6 +1675,12 @@
         {
           "capability": "SCHEMA_METADATA",
           "description": "Enabled by default",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "LINEAGE_COARSE",
+          "description": "Optionally enabled via `shortcuts.include_lineage`. A OneLake table shortcut target is emitted as an upstream of the shortcut table.",
           "subtype_modifier": null,
           "supported": true
         }
@@ -2435,6 +2447,12 @@
         {
           "capability": "OWNERSHIP",
           "description": "Automatically ingests ownership information from table properties based on `user_ownership_property` and `group_ownership_property`",
+          "subtype_modifier": null,
+          "supported": true
+        },
+        {
+          "capability": "TAGS",
+          "description": "Table- and column-level labels from Iceberg REST catalogs (for example, Unity Catalog tags). Enable with `extract_catalog_labels`.",
           "subtype_modifier": null,
           "supported": true
         },
@@ -3923,13 +3941,14 @@
           "description": "Enabled by default",
           "subtype_modifier": [
             "Workspace",
-            "Semantic Model"
+            "Semantic Model",
+            "Dataflow"
           ],
           "supported": true
         },
         {
           "capability": "LINEAGE_FINE",
-          "description": "Enabled by default, configured using `extract_column_level_lineage`.",
+          "description": "Enabled by default, configured using `extract_column_level_lineage`. In `metadata_api_mode: workspace_apis` or with `enrich_from_item_definitions`, `extract_report_field_usage` adds the model fields each report page reads as `inputFields` on the page chart, and `extract_report_visuals` (which requires `extract_report_field_usage`) emits each named, non-group visual as its own chart with the fields it reads.",
           "subtype_modifier": null,
           "supported": true
         },
@@ -3965,7 +3984,7 @@
         },
         {
           "capability": "OPERATION_CAPTURE",
-          "description": "Optionally enabled via `extract_refresh_history`: the latest dataset refresh as an Operation aspect",
+          "description": "Optionally enabled via `extract_refresh_history`: the latest completed and latest failed dataset refresh as Operation aspects, plus the refresh schedule as custom properties",
           "subtype_modifier": null,
           "supported": true
         },
@@ -3989,7 +4008,7 @@
         },
         {
           "capability": "LINEAGE_COARSE",
-          "description": "Enabled by default, configured using `extract_lineage`. In `metadata_api_mode: workspace_apis` lineage comes from the semantic-model definitions (TMDL partitions) without admin API access.",
+          "description": "Enabled by default, configured using `extract_lineage`. In `metadata_api_mode: workspace_apis` lineage comes from the semantic-model definitions (TMDL partitions) without admin API access. With `extract_dataflows` (workspace_apis only) Dataflow Gen2 entities get upstream lineage from their M queries and downstream lineage to the semantic-model tables that read them.",
           "subtype_modifier": null,
           "supported": true
         },

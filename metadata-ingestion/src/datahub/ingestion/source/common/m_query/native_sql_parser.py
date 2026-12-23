@@ -60,13 +60,19 @@ class ExternalQueryExtraction:
             )
 
 
-def remove_special_characters(native_query: str) -> str:
+def expand_m_escapes(expression: str) -> str:
+    """Expand M escape sequences such as #(lf) and strip ANSI codes, leaving
+    quotes as they are so the result is still valid M."""
     for char in SPECIAL_CHARACTERS:
-        native_query = native_query.replace(char, SPECIAL_CHARACTERS[char])
+        expression = expression.replace(char, SPECIAL_CHARACTERS[char])
 
     ansi_escape_regx = re.compile(ANSI_ESCAPE_CHARACTERS)
 
-    native_query = ansi_escape_regx.sub("", native_query)
+    return ansi_escape_regx.sub("", expression)
+
+
+def remove_special_characters(native_query: str) -> str:
+    native_query = expand_m_escapes(native_query)
 
     # Replace "" quotes by ". Sqlglot is not handling column name alias surrounded with two double quotes
 
