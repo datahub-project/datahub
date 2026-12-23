@@ -229,6 +229,11 @@ jobs:
                   || (github.event.workflow_run.event == 'push'
                       && (github.event.workflow_run.head_branch == github.event.repository.default_branch
                           || startsWith(github.event.workflow_run.head_branch, 'releases/'))))))
+    # workflow_run gets read-only cache access by default, which skips the
+    # callee's save of the Slack thread id and breaks threading per commit.
+    # The job runs default-branch workflow code and writes only that cache.
+    # actionlint:ignore-next-line cache-write-untrusted -- only saves the slack-thread-<sha> thread id
+    cache-mode: write
     uses: ./.github/workflows/notify-slack-status.yml
     secrets: inherit
     with:
@@ -247,6 +252,8 @@ jobs:
       && github.event.workflow_run.name == 'E2E Tests'
       && github.event.workflow_run.event == 'push'
       && github.event.workflow_run.conclusion == 'success'
+    cache-mode: none
+    # actionlint:ignore-next-line cache-operation -- no thread_ts_file is passed, so the callee skips its cache steps
     uses: ./.github/workflows/notify-slack-status.yml
     secrets: inherit
     with:
