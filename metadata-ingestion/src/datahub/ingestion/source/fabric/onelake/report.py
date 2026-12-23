@@ -44,6 +44,7 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     # Shortcut origins linked at table level only: this run did not ingest
     # them, so their columns are unknown.
     shortcut_upstreams_not_ingested: LossyList[str] = field(default_factory=LossyList)
+    notebooks_scanned: int = 0
 
     # Filtered entities
     filtered_workspaces: LossyList[str] = field(default_factory=LossyList)
@@ -54,6 +55,7 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     schemas_not_found: LossyList[str] = field(default_factory=LossyList)
     filtered_tables: LossyList[str] = field(default_factory=LossyList)
     filtered_views: LossyList[str] = field(default_factory=LossyList)
+    filtered_notebooks: LossyList[str] = field(default_factory=LossyList)
 
     # Views whose definition was unavailable (e.g. caller lacks
     # `VIEW DEFINITION` permission); their lineage cannot be parsed.
@@ -131,6 +133,14 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     def report_view_filtered(self, view_name: str) -> None:
         """Record a filtered view."""
         self.filtered_views.append(view_name)
+
+    def report_notebook_scanned(self) -> None:
+        """Increment notebooks scanned counter."""
+        self.notebooks_scanned += 1
+
+    def report_notebook_filtered(self, notebook_path: str) -> None:
+        """Record a notebook excluded by notebook_pattern."""
+        self.filtered_notebooks.append(notebook_path)
 
     def report_view_missing_definition(self, view_name: str) -> None:
         """Record a view whose SQL definition was unavailable for lineage parsing."""
