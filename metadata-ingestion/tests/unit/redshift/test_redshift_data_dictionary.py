@@ -6,6 +6,7 @@ from typing import Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 from datahub.ingestion.source.redshift.query import RedshiftServerlessQuery
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import (
     InboundDatashare,
     PartialInboundDatashare,
@@ -23,9 +24,9 @@ def test_get_query_result_binds_parameters_separately() -> None:
     """Parameters must reach the driver as bind values, never interpolated into
     the (query-tagged) SQL text."""
     cursor = MagicMock()
-    RedshiftDataDictionary(is_serverless=False).get_query_result(
-        make_connection(cursor), "select %s", ("x",)
-    )
+    RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    ).get_query_result(make_connection(cursor), "select %s", ("x",))
     executed_sql, params = cursor.execute.call_args[0]
     assert executed_sql.endswith("select %s")
     assert params == ("x",)
@@ -33,13 +34,18 @@ def test_get_query_result_binds_parameters_separately() -> None:
 
 def test_serverless_dictionary_uses_serverless_queries() -> None:
     assert isinstance(
-        RedshiftDataDictionary(is_serverless=True).queries, RedshiftServerlessQuery
+        RedshiftDataDictionary(
+            is_serverless=True, query_retry=RedshiftQueryRetry.disabled()
+        ).queries,
+        RedshiftServerlessQuery,
     )
 
 
 def test_get_databases_and_database_details() -> None:
     conn = make_connection(make_cursor(["datname"], [("dev",), ("prod",)]))
-    assert RedshiftDataDictionary(is_serverless=False).get_databases(conn) == [
+    assert RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    ).get_databases(conn) == [
         "dev",
         "prod",
     ]
@@ -47,12 +53,16 @@ def test_get_databases_and_database_details() -> None:
     conn = make_connection(
         make_cursor(["name", "type", "options"], [("dev", "shared", "{}")])
     )
-    db = RedshiftDataDictionary(is_serverless=False).get_database_details(conn, "dev")
+    db = RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    ).get_database_details(conn, "dev")
     assert db == RedshiftDatabase(name="dev", type="shared", options="{}")
 
     conn = make_connection(make_cursor(["name", "type", "options"], []))
     assert (
-        RedshiftDataDictionary(is_serverless=False).get_database_details(conn, "dev")
+        RedshiftDataDictionary(
+            is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+        ).get_database_details(conn, "dev")
         is None
     )
 
@@ -73,7 +83,9 @@ def test_enrich_tables_is_keyed_by_schema_and_table() -> None:
         ("dev", "public", "orders", 10, 100, 90, 1.0, None, False),
         ("dev", "public", "mv", 1, 5, 5, 1.0, None, True),
     ]
-    dictionary = RedshiftDataDictionary(is_serverless=False)
+    dictionary = RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    )
     with patch.object(
         RedshiftDataDictionary,
         "get_query_result",
@@ -155,7 +167,9 @@ def test_get_tables_and_views_merges_enrichment_stats() -> None:
         _table_row("mv", "MATERIALIZED VIEW", view_definition="select 1"),
         _table_row("v", "VIEW", view_definition="select 2"),
     ]
-    dictionary = RedshiftDataDictionary(is_serverless=False)
+    dictionary = RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    )
     with (
         patch.object(dictionary, "enrich_tables", return_value=enriched),
         patch.object(
@@ -184,7 +198,9 @@ def test_get_tables_and_views_merges_enrichment_stats() -> None:
 
 def test_get_tables_and_views_without_enrichment_leaves_stats_unset() -> None:
     rows = [_table_row("orders", "TABLE", creation_time=datetime(2024, 1, 1))]
-    dictionary = RedshiftDataDictionary(is_serverless=False)
+    dictionary = RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    )
     with (
         patch.object(dictionary, "enrich_tables") as enrich,
         patch.object(
@@ -244,9 +260,9 @@ def test_get_columns_for_schema_groups_columns_by_table() -> None:
         "get_query_result",
         return_value=make_cursor(columns, rows),
     ):
-        result = RedshiftDataDictionary(is_serverless=False).get_columns_for_schema(
-            MagicMock(), "dev", schema
-        )
+        result = RedshiftDataDictionary(
+            is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+        ).get_columns_for_schema(MagicMock(), "dev", schema)
 
     assert set(result) == {"orders", "users"}
     note = result["orders"][1]
@@ -283,9 +299,9 @@ def test_get_lineage_rows_unescapes_ddl_and_tolerates_missing_columns() -> None:
         return_value=make_cursor(columns, rows),
     ):
         lineage_rows = list(
-            RedshiftDataDictionary(is_serverless=False).get_lineage_rows(
-                MagicMock(), "select ..."
-            )
+            RedshiftDataDictionary(
+                is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+            ).get_lineage_rows(MagicMock(), "select ...")
         )
 
     assert len(lineage_rows) == 1
@@ -318,9 +334,9 @@ def test_temporary_and_alter_rows_skip_entries_without_session() -> None:
         return_value=make_cursor(columns, rows),
     ):
         temp_rows = list(
-            RedshiftDataDictionary(is_serverless=False).get_temporary_rows(
-                MagicMock(), "q"
-            )
+            RedshiftDataDictionary(
+                is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+            ).get_temporary_rows(MagicMock(), "q")
         )
     assert [r.session_id for r in temp_rows] == ["7"]
     assert temp_rows[0].query_text == "create table #b\nas select 1"
@@ -331,9 +347,9 @@ def test_temporary_and_alter_rows_skip_entries_without_session() -> None:
         return_value=make_cursor(columns, rows),
     ):
         alter_rows = list(
-            RedshiftDataDictionary(is_serverless=False).get_alter_table_commands(
-                MagicMock(), "q"
-            )
+            RedshiftDataDictionary(
+                is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+            ).get_alter_table_commands(MagicMock(), "q")
         )
     assert [r.transaction_id for r in alter_rows] == [2]
 
@@ -348,9 +364,9 @@ def test_datashare_lookups() -> None:
         ),
     ):
         outbound = list(
-            RedshiftDataDictionary(is_serverless=False).get_outbound_datashares(
-                MagicMock()
-            )
+            RedshiftDataDictionary(
+                is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+            ).get_outbound_datashares(MagicMock())
         )
     assert [
         (s.share_name, s.producer_namespace, s.source_database) for s in outbound
@@ -364,9 +380,9 @@ def test_datashare_lookups() -> None:
             [("INBOUND", "s2", "ns2", "dev")],
         ),
     ):
-        inbound = RedshiftDataDictionary(is_serverless=False).get_inbound_datashare(
-            MagicMock(), "dev"
-        )
+        inbound = RedshiftDataDictionary(
+            is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+        ).get_inbound_datashare(MagicMock(), "dev")
     assert inbound == InboundDatashare(
         share_name="s2", producer_namespace="ns2", consumer_database="dev"
     )
@@ -377,9 +393,9 @@ def test_datashare_lookups() -> None:
         return_value=make_cursor(["share_type"], []),
     ):
         assert (
-            RedshiftDataDictionary(is_serverless=False).get_inbound_datashare(
-                MagicMock(), "dev"
-            )
+            RedshiftDataDictionary(
+                is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+            ).get_inbound_datashare(MagicMock(), "dev")
             is None
         )
 

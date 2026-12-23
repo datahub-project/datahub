@@ -14,12 +14,11 @@ from tenacity import (
 )
 
 from datahub.ingestion.agent.error_policy import sqlstate_code
+from datahub.ingestion.source.redshift.constants import QUERY_RETRY_MAX_BACKOFF_SECONDS
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
-
-MAX_BACKOFF_SECONDS = 300.0
 
 # Never retried, even when the message also matches an allow-listed signal:
 # 28 = invalid authorization, 42 = syntax error or access rule violation
@@ -69,11 +68,17 @@ class RedshiftQueryRetriesExhausted(redshift_connector.error.DatabaseError):
     keep handling the failure as they did before the retry existed.
     """
 
-    def __init__(self, attempts: int, last_error: BaseException) -> None:
+    def __init__(
+        self, attempts: int, last_error: BaseException, query_id: Optional[str] = None
+    ) -> None:
+        query = f" [{query_id}]" if query_id is not None else ""
         super().__init__(
-            f"Redshift query still failed after {attempts} attempts: {last_error}"
+            f"Redshift query{query} still failed after {attempts} attempts: "
+            f"{last_error}"
         )
         self.attempts = attempts
+        self.last_error = last_error
+        self.query_id = query_id
 
 
 def is_retryable_redshift_error(e: BaseException) -> bool:
@@ -100,11 +105,7 @@ def is_out_of_resources_error(e: BaseException) -> bool:
     )
 
 
-def _no_retry_wait(_wait_seconds: float) -> None:
-    pass
-
-
-def _no_exhausted(_attempts: int) -> None:
+def _ignore(*_args: object) -> None:
     pass
 
 
@@ -112,20 +113,21 @@ def _no_exhausted(_attempts: int) -> None:
 class RedshiftQueryRetry:
     """Runs a Redshift statement again when it fails with an error that
     `is_retryable_redshift_error` accepts, waiting `initial_backoff_seconds` and then
-    doubling the wait, up to `MAX_BACKOFF_SECONDS`, before each further attempt.
+    doubling the wait, up to `QUERY_RETRY_MAX_BACKOFF_SECONDS`, before each further
+    attempt.
 
     Re-running a statement on the same connection is only safe because the source
     opens its connections with `autocommit = True`: a failed statement does not leave
     an aborted transaction behind that would make every later statement fail.
 
-    `on_retry` gets the wait before each retry, and `on_exhausted` the attempt count
-    when a retryable error outlasts every attempt, so the caller can report both.
+    `on_retry` gets the wait before each retry, and `on_exhausted` is called when a
+    retryable error outlasts every attempt, so the caller can report both.
     """
 
     max_attempts: int
     initial_backoff_seconds: float
     on_retry: Callable[[float], None]
-    on_exhausted: Callable[[int], None]
+    on_exhausted: Callable[[], None]
     sleep: Callable[[float], None] = time.sleep
 
     def __post_init__(self) -> None:
@@ -146,29 +148,36 @@ class RedshiftQueryRetry:
         return cls(
             max_attempts=1,
             initial_backoff_seconds=0,
-            on_retry=_no_retry_wait,
-            on_exhausted=_no_exhausted,
+            on_retry=_ignore,
+            on_exhausted=_ignore,
         )
 
-    def _before_sleep(self, retry_state: RetryCallState) -> None:
+    def _before_sleep(
+        self, retry_state: RetryCallState, query_id: Optional[str]
+    ) -> None:
         error = retry_state.outcome.exception() if retry_state.outcome else None
         wait = retry_state.next_action.sleep if retry_state.next_action else 0.0
         self.on_retry(wait)
-        logger.warning(
-            f"Redshift query failed with a retryable error (attempt "
+        # INFO, not WARNING: a query that runs out of attempts is reported anyway.
+        query = f" [{query_id}]" if query_id is not None else ""
+        logger.info(
+            f"Redshift query{query} failed with a retryable error (attempt "
             f"{retry_state.attempt_number} of {self.max_attempts}); retrying in "
             f"{wait:.0f}s: {error}"
         )
 
-    def call(self, fn: Callable[[], T]) -> T:
+    def call(self, fn: Callable[[], T], query_id: Optional[str] = None) -> T:
+        """Runs `fn`, retrying it as described above. `query_id` names the statement
+        in the retry log lines and in `RedshiftQueryRetriesExhausted`."""
         retrying = Retrying(
             retry=retry_if_exception(is_retryable_redshift_error),
             stop=stop_after_attempt(self.max_attempts),
             wait=wait_exponential(
-                multiplier=self.initial_backoff_seconds, max=MAX_BACKOFF_SECONDS
+                multiplier=self.initial_backoff_seconds,
+                max=QUERY_RETRY_MAX_BACKOFF_SECONDS,
             ),
             sleep=self.sleep,
-            before_sleep=self._before_sleep,
+            before_sleep=lambda state: self._before_sleep(state, query_id),
             reraise=True,
         )
         try:
@@ -176,6 +185,6 @@ class RedshiftQueryRetry:
         except Exception as e:
             attempts = retrying.statistics.get("attempt_number", 1)
             if attempts > 1 and is_retryable_redshift_error(e):
-                self.on_exhausted(attempts)
-                raise RedshiftQueryRetriesExhausted(attempts, e) from e
+                self.on_exhausted()
+                raise RedshiftQueryRetriesExhausted(attempts, e, query_id) from e
             raise

@@ -282,18 +282,24 @@ def is_shared_database(db: Optional[RedshiftDatabase]) -> bool:
 
 # this is a class to be a proxy to query Redshift
 class RedshiftDataDictionary:
-    """Runs every query the source sends to Redshift. `query_retry` applies to each
-    of them, so a statement cannot skip the retry by forgetting to pass it."""
+    """Runs the source's metadata, lineage and usage queries. `query_retry` applies
+    to each of them, so a statement cannot skip the retry by forgetting to pass it.
+    Classification sampling, profiling and the connection test's `select 1` run
+    elsewhere and are not retried.
+
+    `query_retry` is required so that every place that builds a dictionary chooses
+    its policy; pass `RedshiftQueryRetry.disabled()` to run each query once."""
 
     def __init__(
         self,
         is_serverless: bool,
-        query_retry: Optional[RedshiftQueryRetry] = None,
+        *,
+        query_retry: RedshiftQueryRetry,
     ) -> None:
         self.queries: RedshiftCommonQuery = RedshiftProvisionedQuery()
         if is_serverless:
             self.queries = RedshiftServerlessQuery()
-        self.query_retry = query_retry or RedshiftQueryRetry.disabled()
+        self.query_retry = query_retry
 
     def get_query_result(
         self,
@@ -307,16 +313,20 @@ class RedshiftDataDictionary:
         with PerfTimer() as timer:
             query_hash_id = hash(tagged_query)
             logger.info(f"Executing query [{query_hash_id}]\n{tagged_query}")
+
             # Pass values as bind parameters (paramstyle="format", %s) rather than
             # interpolating them into the SQL string, so config/catalog-derived
             # values are never concatenated into the query text.
             # redshift_connector reads the whole result set inside execute, so a
             # resource error can only come from here, never from a later fetch:
             # retrying execute alone is enough.
-            if parameters is not None:
-                self.query_retry.call(lambda: cursor.execute(tagged_query, parameters))
-            else:
-                self.query_retry.call(lambda: cursor.execute(tagged_query))
+            def _execute() -> None:
+                if parameters is not None:
+                    cursor.execute(tagged_query, parameters)
+                else:
+                    cursor.execute(tagged_query)
+
+            self.query_retry.call(_execute, query_id=str(query_hash_id))
             logger.info(
                 f"Time taken query [{query_hash_id}: {timer.elapsed_seconds():.3f} seconds"
             )

@@ -254,9 +254,10 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
             test_report.capability_report = {}
             try:
-                RedshiftDataDictionary(is_serverless=config.is_serverless).get_schemas(
-                    connection, database=config.database
-                )
+                RedshiftDataDictionary(
+                    is_serverless=config.is_serverless,
+                    query_retry=RedshiftQueryRetry.disabled(),
+                ).get_schemas(connection, database=config.database)
                 test_report.capability_report[SourceCapability.SCHEMA_METADATA] = (
                     CapabilityReport(capable=True)
                 )

@@ -17,15 +17,11 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.aws.s3_util import strip_s3_prefix
 from datahub.ingestion.source.redshift.config import LineageMode, RedshiftConfig
+from datahub.ingestion.source.redshift.exception import redshift_title_and_message
 from datahub.ingestion.source.redshift.query import (
     RedshiftCommonQuery,
     RedshiftProvisionedQuery,
     RedshiftServerlessQuery,
-)
-from datahub.ingestion.source.redshift.query_retry import (
-    OUT_OF_RESOURCES_TITLE,
-    WLM_HINT,
-    is_out_of_resources_error,
 )
 from datahub.ingestion.source.redshift.redshift_schema import (
     LineageRow,
@@ -531,11 +527,10 @@ class RedshiftSqlLineage(Closeable):
 
         # Handle all the temp tables up front.
         if self.config.resolve_temp_table_in_lineage:
-            # Drain the temp-table rows into a local cache before feeding them to
-            # the aggregator: add_observed_query parses SQL (slow), and doing that
-            # inline while iterating the live Redshift cursor holds the cursor open
-            # for the whole aggregation, which Redshift can time out on large query
-            # histories. See _populate_lineage_agg for the same pattern.
+            # Read the temp-table rows into a local cache before feeding them to
+            # the aggregator: add_observed_query parses SQL (slow), and caching
+            # first keeps that parsing out of the fetch. See _populate_lineage_agg
+            # for the same pattern.
             with FileBackedList[TempTableRow]() as temp_rows:
                 for temp_row in self.get_temp_tables(connection=connection):
                     temp_rows.append(temp_row)
@@ -725,15 +720,15 @@ class RedshiftSqlLineage(Closeable):
             # main SQL-parsed lineage), so a total failure here — e.g. a missing
             # SELECT grant on STL_QUERYTEXT / SYS_QUERY_HISTORY — must surface as a
             # failure, not a warning that still exits successfully.
-            out_of_resources = is_out_of_resources_error(e)
-            self.report.failure(
-                title=OUT_OF_RESOURCES_TITLE
-                if out_of_resources
-                else "Failed to extract lineage/usage from query history",
-                message=WLM_HINT
-                if out_of_resources
-                else "Could not process the unified query history; usage and "
+            title, message = redshift_title_and_message(
+                e,
+                "Failed to extract lineage/usage from query history",
+                "Could not process the unified query history; usage and "
                 "SQL-parsed lineage will be missing for this database.",
+            )
+            self.report.failure(
+                title=title,
+                message=message,
                 context=f"database={self.database}, window={self.start_time}..{self.end_time}",
                 exc=e,
             )
@@ -754,13 +749,11 @@ class RedshiftSqlLineage(Closeable):
                 lineage_type.name, PerfTimer()
             )
             with timer:
-                # Drain the cursor into a local cache first, then process. The
+                # Read every row into a local cache first, then process. The
                 # processors call SqlParsingAggregator.add_observed_query, which
-                # parses SQL and is slow; running it inline while iterating the
-                # live Redshift cursor keeps the cursor open for the entire
-                # aggregation, which Redshift can time out on large query
-                # histories. Draining first releases the cursor quickly, and the
-                # FileBackedList keeps memory bounded for large result sets.
+                # parses SQL and is slow; caching first keeps that parsing out of
+                # the fetch, and the FileBackedList keeps memory bounded for large
+                # result sets.
                 with FileBackedList[LineageRow]() as lineage_rows:
                     for lineage_row in self.data_dictionary.get_lineage_rows(
                         conn=connection, query=query
@@ -770,12 +763,12 @@ class RedshiftSqlLineage(Closeable):
                     for lineage_row in lineage_rows:
                         processor(lineage_row)
         except Exception as e:
-            out_of_resources = is_out_of_resources_error(e)
+            title, message = redshift_title_and_message(
+                e, "Failed to extract some lineage", "Failed to extract lineage"
+            )
             self.report.warning(
-                title=OUT_OF_RESOURCES_TITLE
-                if out_of_resources
-                else "Failed to extract some lineage",
-                message=WLM_HINT if out_of_resources else "Failed to extract lineage",
+                title=title,
+                message=message,
                 context=f"type={lineage_type.name}, query='{query}'",
                 exc=e,
             )

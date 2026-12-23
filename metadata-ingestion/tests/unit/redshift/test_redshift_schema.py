@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import RedshiftDataDictionary
 from tests.unit.redshift.conftest import make_cursor
 
@@ -19,7 +20,9 @@ def test_get_schemas_populates_owner(mock_get_query_result: MagicMock) -> None:
         SCHEMA_COLUMNS, [("public", "local", "etluser", None, None, None)]
     )
     conn = MagicMock()
-    schemas = RedshiftDataDictionary(is_serverless=False).get_schemas(conn, "mydb")
+    schemas = RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    ).get_schemas(conn, "mydb")
 
     assert len(schemas) == 1
     assert schemas[0].name == "public"
@@ -39,7 +42,9 @@ def test_get_schemas_mixed_owned_and_external(mock_get_query_result: MagicMock) 
         ],
     )
     conn = MagicMock()
-    schemas = RedshiftDataDictionary(is_serverless=False).get_schemas(conn, "mydb")
+    schemas = RedshiftDataDictionary(
+        is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+    ).get_schemas(conn, "mydb")
 
     assert len(schemas) == 3
     assert schemas[0].owner == "alice"

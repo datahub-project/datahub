@@ -1,4 +1,4 @@
-from typing import Callable, Iterable, TypeVar, Union
+from typing import Callable, Iterable, Tuple, TypeVar, Union
 
 import redshift_connector
 from typing_extensions import ParamSpec
@@ -12,6 +12,20 @@ from datahub.ingestion.source.redshift.report import RedshiftReport
 
 T = TypeVar("T")
 P = ParamSpec("P")
+
+_METADATA_FAILURE_TITLE = "Failed to extract some metadata"
+_METADATA_FAILURE_MESSAGE = "Failed to extract some metadata from Redshift."
+
+
+def redshift_title_and_message(
+    e: BaseException, title: str, message: str
+) -> Tuple[str, str]:
+    """The report title and message for `e`: the caller's own, unless the cluster
+    was out of resources. Then the title says so and the WLM hint follows the
+    caller's message, which still says what the failure cost."""
+    if is_out_of_resources_error(e):
+        return OUT_OF_RESOURCES_TITLE, f"{message} {WLM_HINT}"
+    return title, message
 
 
 def handle_redshift_exceptions(
@@ -44,7 +58,10 @@ def report_redshift_failure(
 ) -> None:
     error_message = str(e).lower()
     if is_out_of_resources_error(e):
-        report.failure(title=OUT_OF_RESOURCES_TITLE, message=WLM_HINT, exc=e)
+        title, message = redshift_title_and_message(
+            e, _METADATA_FAILURE_TITLE, _METADATA_FAILURE_MESSAGE
+        )
+        report.failure(title=title, message=message, exc=e)
     elif "permission denied" in error_message:
         if "svv_table_info" in error_message:
             report.failure(
@@ -72,7 +89,5 @@ def report_redshift_failure(
         )
     else:
         report.failure(
-            title="Failed to extract some metadata",
-            message="Failed to extract some metadata from Redshift.",
-            exc=e,
+            title=_METADATA_FAILURE_TITLE, message=_METADATA_FAILURE_MESSAGE, exc=e
         )

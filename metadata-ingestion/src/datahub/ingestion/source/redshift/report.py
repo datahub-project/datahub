@@ -82,5 +82,5 @@ class RedshiftReport(
         self.num_query_retries += 1
         self.query_retry_wait_seconds += wait_seconds
 
-    def record_query_retries_exhausted(self, attempts: int) -> None:
+    def record_query_retries_exhausted(self) -> None:
         self.num_query_retries_exhausted += 1

@@ -18,7 +18,10 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.redshift.config import RedshiftConfig
-from datahub.ingestion.source.redshift.query_retry import redshift_sqlstate
+from datahub.ingestion.source.redshift.query_retry import (
+    RedshiftQueryRetry,
+    redshift_sqlstate,
+)
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftDataDictionary,
     RedshiftSchema,
@@ -127,7 +130,10 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
         self._config = config
         # No query retry: a probe answers a question now, it does not wait out a
         # busy cluster.
-        self._dictionary = RedshiftDataDictionary(is_serverless=config.is_serverless)
+        self._dictionary = RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        )
         self._shared: Optional[bool] = None
         self._listing: Optional[
             Tuple[Dict[str, List[RedshiftTable]], Dict[str, List[RedshiftView]]]

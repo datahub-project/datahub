@@ -11,6 +11,7 @@ from datahub.emitter.mce_builder import make_dataset_urn, make_user_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.sink.file import write_metadata_file
 from datahub.ingestion.source.redshift.config import RedshiftConfig
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftDataDictionary,
     RedshiftTable,
@@ -117,7 +118,9 @@ def test_redshift_usage_source(mock_cursor, mock_connection, pytestconfig, tmp_p
         connection=mock_connection,
         report=source_report,
         dataset_urn_builder=lambda table: make_dataset_urn("redshift", table),
-        data_dictionary=RedshiftDataDictionary(is_serverless=False),
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+        ),
     )
 
     all_tables: Dict[str, Dict[str, List[Union[RedshiftView, RedshiftTable]]]] = {
@@ -225,7 +228,9 @@ def test_redshift_usage_filtering(mock_cursor, mock_connection, pytestconfig, tm
         connection=mock_connection,
         report=RedshiftReport(),
         dataset_urn_builder=lambda table: make_dataset_urn("redshift", table),
-        data_dictionary=RedshiftDataDictionary(is_serverless=False),
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+        ),
     )
 
     all_tables: Dict[str, Dict[str, List[Union[RedshiftView, RedshiftTable]]]] = {
@@ -276,7 +281,9 @@ def test_duplicate_operations_dropped():
         report=report,
         dataset_urn_builder=MagicMock(),
         redundant_run_skip_handler=None,
-        data_dictionary=RedshiftDataDictionary(is_serverless=False),
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=False, query_retry=RedshiftQueryRetry.disabled()
+        ),
     )
 
     user = make_user_urn("jdoe")

@@ -9,6 +9,7 @@ from datahub.ingestion.source.redshift.exception import report_redshift_failure
 from datahub.ingestion.source.redshift.lineage import LineageCollectorType
 from datahub.ingestion.source.redshift.query_retry import (
     OUT_OF_RESOURCES_TITLE,
+    WLM_HINT,
     RedshiftQueryRetriesExhausted,
     RedshiftQueryRetry,
     is_retryable_redshift_error,
@@ -38,6 +39,9 @@ OUT_OF_MEMORY = _server_error(
     "or re-write the query (Out of Memory)",
 )
 PERMISSION_DENIED = _server_error("42501", "permission denied for relation stl_scan")
+STATEMENT_TIMEOUT = _server_error(
+    "57014", "canceling statement due to statement timeout"
+)
 
 
 @pytest.fixture
@@ -149,6 +153,10 @@ def test_query_reports_exhausted_retries(sleeps: List[float]) -> None:
     # Callers that handle the driver's errors keep handling this one.
     assert isinstance(excinfo.value, redshift_connector.Error)
     assert excinfo.value.__cause__ is OUT_OF_MEMORY
+    assert excinfo.value.last_error is OUT_OF_MEMORY
+    # Names the statement, as the "Executing query [...]" log line does.
+    assert excinfo.value.query_id is not None
+    assert f"[{excinfo.value.query_id}]" in str(excinfo.value)
     assert sleeps == [30, 60]
     assert report.num_query_retries == 2
     assert report.num_query_retries_exhausted == 1
@@ -189,16 +197,31 @@ def test_single_attempt_disables_retries(sleeps: List[float]) -> None:
     assert sleeps == []
 
 
-def test_source_builds_the_retry_from_config() -> None:
-    source = make_source(
-        query_retry_max_attempts=4, query_retry_initial_backoff_seconds=10
-    )
-    query_retry = source.data_dictionary.query_retry
+def test_timeout_after_a_retry_is_raised_unchanged(sleeps: List[float]) -> None:
+    report = RedshiftReport()
+    conn = _connection(OUT_OF_MEMORY, STATEMENT_TIMEOUT)
 
-    assert query_retry.max_attempts == 4
-    assert query_retry.initial_backoff_seconds == 10
-    query_retry.on_retry(10)
-    assert source.report.num_query_retries == 1
+    with pytest.raises(redshift_connector.ProgrammingError) as excinfo:
+        _dictionary(sleeps, report).get_schemas(conn, "dev")
+
+    assert excinfo.value is STATEMENT_TIMEOUT
+    assert sleeps == [30]
+    assert report.num_query_retries == 1
+    assert report.num_query_retries_exhausted == 0
+
+
+def test_source_retries_metadata_queries_and_reports_them() -> None:
+    source = make_source(
+        query_retry_max_attempts=3, query_retry_initial_backoff_seconds=0
+    )
+    conn = _connection(OUT_OF_MEMORY, OUT_OF_MEMORY, OUT_OF_MEMORY)
+
+    with pytest.raises(RedshiftQueryRetriesExhausted):
+        source.data_dictionary.get_schemas(conn, "dev")
+
+    assert conn.cursor.return_value.execute.call_count == 3
+    assert source.report.num_query_retries == 2
+    assert source.report.num_query_retries_exhausted == 1
 
 
 def test_lineage_collector_recovers_after_out_of_memory(sleeps: List[float]) -> None:
@@ -240,7 +263,10 @@ def test_lineage_collector_warns_with_wlm_hint_once_retries_run_out(
 
     assert sleeps == [5]
     assert extractor.report.num_query_retries_exhausted == 1
-    assert [w.title for w in extractor.report.warnings] == [OUT_OF_RESOURCES_TITLE]
+    [warning] = extractor.report.warnings
+    assert warning.title == OUT_OF_RESOURCES_TITLE
+    # The hint follows the collector's own message rather than replacing it.
+    assert warning.message == f"Failed to extract lineage {WLM_HINT}"
 
 
 def test_unified_query_feed_is_retried(sleeps: List[float]) -> None:
@@ -269,6 +295,28 @@ def test_unified_query_feed_is_retried(sleeps: List[float]) -> None:
     assert sleeps == [30]
     assert extractor.aggregator.add_observed_query.call_count == 1
     assert not extractor.report.failures
+
+
+def test_unified_query_feed_fails_with_wlm_hint_once_retries_run_out(
+    sleeps: List[float],
+) -> None:
+    extractor = make_lineage_extractor(
+        email_domain="example.com",
+        include_usage_statistics=True,
+        include_column_usage_stats=True,
+    )
+    extractor.data_dictionary = _dictionary(
+        sleeps, extractor.report, max_attempts=2, initial_backoff_seconds=5
+    )
+
+    extractor._populate_unified_queries(_connection(OUT_OF_MEMORY, OUT_OF_MEMORY))
+
+    [failure] = extractor.report.failures
+    assert failure.title == OUT_OF_RESOURCES_TITLE
+    assert failure.message is not None
+    assert "usage and SQL-parsed lineage will be missing" in failure.message
+    assert failure.message.endswith(WLM_HINT)
+    assert not extractor.report.warnings
 
 
 def test_usage_history_query_is_retried(sleeps: List[float]) -> None:
@@ -302,4 +350,8 @@ def test_metadata_failure_names_the_cluster_resources(error: Exception) -> None:
 
     report_redshift_failure(report, error)  # type: ignore[arg-type]
 
-    assert [f.title for f in report.failures] == [OUT_OF_RESOURCES_TITLE]
+    [failure] = report.failures
+    assert failure.title == OUT_OF_RESOURCES_TITLE
+    assert (
+        failure.message == f"Failed to extract some metadata from Redshift. {WLM_HINT}"
+    )

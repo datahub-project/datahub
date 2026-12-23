@@ -34,6 +34,7 @@ from datahub.ingestion.source.profiling.config import ProfilingConfig
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.redshift.lineage import RedshiftSqlLineage
 from datahub.ingestion.source.redshift.profile import RedshiftProfiler
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift import RedshiftSource
 from datahub.ingestion.source.redshift.redshift_schema import (
     LineageRow,
@@ -176,7 +177,10 @@ def make_lineage_extractor(
         PipelineContext(run_id="test"),
         config.database,
         redundant_run_skip_handler=skip_handler,
-        data_dictionary=RedshiftDataDictionary(is_serverless=config.is_serverless),
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
     extractor.known_urns = {redshift_urn(name) for name in known_tables or []}
     return extractor
@@ -204,7 +208,10 @@ def make_usage_extractor(
             config, ctx=PipelineContext(run_id="test")
         ).gen_dataset_urn,
         redundant_run_skip_handler=skip_handler,
-        data_dictionary=RedshiftDataDictionary(is_serverless=config.is_serverless),
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
 
