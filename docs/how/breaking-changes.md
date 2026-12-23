@@ -31,7 +31,7 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 - `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
-### Hard-deleting a dataset also deletes its columns' own metadata ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
+### Hard-deleting a dataset also deletes its columns' own metadata ([#22457](https://github.com/datahub-project/datahub/pull/22457))
 
 **Affected:** anyone who hard-deletes datasets with the CLI or through the APIs, and every
 deployment that runs the built-in `datahub-gc` cleanup. That cleanup is on by default. It runs daily
@@ -51,7 +51,7 @@ dataset. To keep it for longer, raise `soft_deleted_entities_cleanup.retention_d
 `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` on `datahub-gms`. That also keeps the other
 entities that a hard delete removes because they depend on the deleted one.
 
-### A version set with version snapshots can't be hard-deleted directly ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
+### A version set with version snapshots can't be hard-deleted directly ([#22457](https://github.com/datahub-project/datahub/pull/22457))
 
 **Affected:** API and CLI users who hard-delete `versionSet` entities. Version sets that never had
 a version snapshot are not affected.
