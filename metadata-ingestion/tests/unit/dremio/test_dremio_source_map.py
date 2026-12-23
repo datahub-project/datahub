@@ -677,31 +677,39 @@ def test_platform_instance_warning_only_for_listed_mappings(
 
 
 @pytest.mark.parametrize(
-    "config_instance,mapping_instance,expected",
+    "config_instance,mappings,expected",
     [
-        pytest.param(None, None, ["source=remote_dremio, platform=dremio"], id="none"),
+        pytest.param(
+            None, None, ["source=remote_dremio, platform=dremio"], id="auto_built"
+        ),
+        pytest.param(
+            None,
+            [DremioSourceMapping(source_name="remote_dremio", platform="dremio")],
+            ["source=remote_dremio, platform=dremio"],
+            id="listed_without_instance",
+        ),
         pytest.param("local", None, [], id="source_config_instance"),
-        pytest.param(None, "remote", [], id="mapping_instance"),
+        pytest.param(
+            None,
+            [
+                DremioSourceMapping(
+                    source_name="remote_dremio",
+                    platform="dremio",
+                    platform_instance="remote",
+                )
+            ],
+            [],
+            id="mapping_instance",
+        ),
     ],
 )
 def test_platform_instance_warning_for_dremio_to_dremio(
     monkeypatch: pytest.MonkeyPatch,
     config_instance: Optional[str],
-    mapping_instance: Optional[str],
+    mappings: Optional[List[DremioSourceMapping]],
     expected: List[str],
 ) -> None:
     # Without any instance, remote and local Dremio URNs share one namespace.
-    mappings = (
-        [
-            DremioSourceMapping(
-                source_name="remote_dremio",
-                platform="dremio",
-                platform_instance=mapping_instance,
-            )
-        ]
-        if mapping_instance
-        else None
-    )
     source = _dremio_source(monkeypatch, mappings, platform_instance=config_instance)
     source._validate_source_mappings(
         _source_map("DREMIOTODREMIO", None, "remote_dremio", mappings=mappings)
@@ -719,6 +727,8 @@ def test_database_in_path_on_file_object_storage_type_warns(
             "MYFS": DremioSourceTypeOverride(
                 platform="s3", category="file_object_storage", database_in_path=True
             ),
+            # No category: S3 is a built-in object storage type.
+            "S3": DremioSourceTypeOverride(platform="s3", database_in_path=True),
             "MYDB": DremioSourceTypeOverride(
                 platform="postgres", category="database", database_in_path=True
             ),
@@ -726,7 +736,8 @@ def test_database_in_path_on_file_object_storage_type_warns(
     )
     source._validate_source_mappings({})
     assert _warning_contexts(source, "database_in_path is ignored") == [
-        "source_type=MYFS"
+        "source_type=MYFS",
+        "source_type=S3",
     ]
 
 

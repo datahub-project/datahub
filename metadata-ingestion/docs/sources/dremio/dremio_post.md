@@ -58,7 +58,8 @@ Each Dremio table in a mapped source gets a COPY upstream on the source platform
   lowercased. If you ingested the target with non-default
   casing, set `convert_urns_to_lowercase` on the mapping, for example `true` for SQL Server
   ingested with `convert_urns_to_lowercase: true` (which that connector recommends for lineage),
-  or `false` for Snowflake ingested with `convert_urns_to_lowercase: false`. The option applies to
+  or `false` for Snowflake ingested with `convert_urns_to_lowercase: false` or for Redshift
+  ingested with uppercase letters in `database`. The option applies to
   database sources only; object storage and Dremio-to-Dremio mappings ignore it. Changing it
   later changes the upstream URNs; with `incremental_lineage: true` the old edges stay, so run
   once with `incremental_lineage: false` or remove the old edges.
